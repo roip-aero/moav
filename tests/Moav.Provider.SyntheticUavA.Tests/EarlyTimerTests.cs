@@ -13,27 +13,36 @@ public class EarlyTimerTests
         await provider.StartAsync(Harness.Token);
         var reader = provider.ReadAsync(Harness.Token).GetAsyncEnumerator(Harness.Token);
         var next = reader.MoveNextAsync().AsTask(); // Attach the reader to this session before time advances.
-        var count = 0;
 
-        // Each timer fires 1 ms before it is due. Advance in 1 ms steps and inspect every report as soon as it is
-        // available, against the clock at that moment.
-        for (var i = 0; i < 5_100; i++)
+        // Each timer fires 1 ms before it is due. FakeTimeProvider runs timer callbacks synchronously inside Advance,
+        // so the clock reading right after a step that emitted reports is their production time.
+        var producedAt = new List<DateTimeOffset>();
+        for (var i = 0; i < 5_000; i++)
         {
             clock.Inner.Advance(TimeSpan.FromMilliseconds(1));
-            while (next.IsCompleted)
+            while (producedAt.Count < provider.Statistics.Emitted)
             {
-                Assert.True(await next);
-                var report = reader.Current;
-                Assert.True(report.SourceTimestamp <= clock.GetUtcNow(), $"source {report.SourceTimestamp:O} is after now {clock.GetUtcNow():O}");
-                Assert.Equal(0, (report.SourceTimestamp!.Value - Harness.Epoch).Ticks % TimeSpan.FromSeconds(1).Ticks);
-                count++;
-                next = reader.MoveNextAsync().AsTask();
+                producedAt.Add(clock.GetUtcNow());
             }
         }
 
-        Assert.Equal(10, count); // 5 periods x 2 entities.
         await provider.StopAsync(Harness.Token);
-        Assert.False(await next.WaitAsync(Harness.Guard, Harness.Token));
+        var reports = new List<Abstractions.IncomingReport>();
+        while (await next.WaitAsync(Harness.Guard, Harness.Token))
+        {
+            reports.Add(reader.Current);
+            next = reader.MoveNextAsync().AsTask();
+        }
+
+        Assert.Equal(10, reports.Count); // 5 periods x 2 entities.
+        Assert.Equal(reports.Count, producedAt.Count);
+        for (var k = 0; k < reports.Count; k++)
+        {
+            var source = reports[k].SourceTimestamp!.Value;
+            Assert.True(source <= producedAt[k], $"source {source:O} is after production time {producedAt[k]:O}");
+            Assert.Equal(0, (source - Harness.Epoch).Ticks % TimeSpan.FromSeconds(1).Ticks);
+        }
+
         await reader.DisposeAsync();
     }
 

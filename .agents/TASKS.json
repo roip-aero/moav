@@ -149,7 +149,7 @@
       "id": "T-05",
       "title": "M1 deterministic synthetic provider A",
       "owner": "claude",
-      "reviewer": "gemini",
+      "reviewer": "codex",
       "depends_on": [
         "T-03"
       ],
@@ -174,13 +174,15 @@
         "References only Moav.Provider.Abstractions and Moav.Contracts; all values invented"
       ],
       "reassigned_from": "codex",
-      "note": "Codex usage limit reached 2026-12-20 ~19:30 (resets 21:19); reassigned to Claude subagent per user instruction not to stop."
+      "note": "Codex usage limit reached 2026-12-20 ~19:30 (resets 21:19); reassigned to Claude subagent per user instruction not to stop.",
+      "reviewer_reassigned_from": "gemini",
+      "review_note": "Gemini free tier repeatedly failed reviews (per-minute token cap, then fallback model 404) on 2026-12-20; Codex quota reset 21:19, so review moved to Codex (still a different model from the Claude implementer)."
     },
     {
       "id": "T-06",
       "title": "M1 ingestion core: catalog validation, extraction, bounded channel, ordered processor, snapshot store",
       "owner": "claude",
-      "reviewer": "gemini",
+      "reviewer": "codex",
       "depends_on": [
         "T-03"
       ],
@@ -211,20 +213,21 @@
         "Subscription registry: subscribe-with-snapshot captures a boundary W; a test injects an observation during snapshot initialization (deterministic barrier) and proves it is delivered exactly once, neither lost nor duplicated; unsubscribe releases registrations (registry count returns to zero)",
         "Domain/Application contain no ASP.NET or SignalR references"
       ],
-      "reviewer_reassigned_from": "codex",
-      "note": "Codex usage limit reached 2026-12-20 ~19:30 (resets 21:19); reassigned to Claude subagent per user instruction not to stop."
+      "reviewer_reassigned_from": "gemini",
+      "note": "Codex usage limit reached 2026-12-20 ~19:30 (resets 21:19); reassigned to Claude subagent per user instruction not to stop.",
+      "review_note": "Gemini free tier repeatedly failed reviews (per-minute token cap, then fallback model 404) on 2026-12-20; Codex quota reset 21:19, so review moved to Codex (still a different model from the Claude implementer)."
     },
     {
       "id": "T-07",
       "title": "M1 gateway REST + SignalR hub wired to provider A",
       "owner": "claude",
-      "reviewer": "gemini",
+      "reviewer": "codex",
       "depends_on": [
         "T-02",
         "T-05",
         "T-06"
       ],
-      "status": "in_progress",
+      "status": "in_review",
       "retries": 0,
       "branch": "agent/T-07-gateway-api",
       "worktree": "../wt-T-07",
@@ -246,7 +249,9 @@
         "Batching caps 50 ms / 500 items; invalid stream selections rejected atomically with per-stream reasons",
         "Integration tests (WebApplicationFactory + real SignalR client) prove an A observation reaches a hub subscriber with matching providerId/entityId/timestamp/value and zero leaked subscriptions after disconnect",
         "Readiness becomes healthy once the catalog is validated and the provider started; gateway core never branches on fixture names"
-      ]
+      ],
+      "reviewer_reassigned_from": "gemini",
+      "review_note": "Gemini free tier repeatedly failed reviews (per-minute token cap, then fallback model 404) on 2026-12-20; Codex quota reset 21:19, so review moved to Codex (still a different model from the Claude implementer)."
     },
     {
       "id": "T-08",

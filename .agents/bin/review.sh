@@ -21,7 +21,7 @@ else
   trap 'rmdir "$LOCK" 2>/dev/null || true' EXIT
   for attempt in 1 2 3 4 5; do
     # Attempts 1-2 use the CLI default model; later attempts fall back to a model with its own free-tier quota.
-    MODEL_ARGS=(); [ "$attempt" -ge 3 ] && MODEL_ARGS=(-m "${GEMINI_FALLBACK_MODEL:-gemini-2.5-flash}")
+    MODEL_ARGS=(); [ "$attempt" -ge 3 ] && MODEL_ARGS=(-m "${GEMINI_FALLBACK_MODEL:-gemini-3.5-flash-lite}")
     echo "[review] $ID gemini attempt $attempt ${MODEL_ARGS[*]:-default model}"
     if ( cd "$WT" && cat "$DIFFFILE" | timeout 900 "$ROOT/.agents/bin/gemini-run.sh" "${MODEL_ARGS[@]}" --approval-mode plan -o text -p "$(cat "$PROMPTFILE")" ) > "$OUT" 2> "$ROOT/.agents/reviews/$ID-review.log" && [ -s "$OUT" ]; then break; fi
     if [ "$attempt" -lt 5 ]; then

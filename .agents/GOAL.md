@@ -1,0 +1,58 @@
+# Goal · Implement roadmap M0 (Foundation) and M1 (First working vertical slice)
+
+Source of truth: `docs/implementation/roadmap.md` (M0, M1), `docs/architecture/overview.md`,
+`docs/specification/*.md`, `docs/decisions/README.md` (ADR-001…ADR-015), `GLOSSARY.md`.
+Where this file and the docs disagree, the docs win.
+
+## Done means
+
+**M0 exit** · A clean checkout can restore, build deterministically, lint/format-check, start the
+Gateway natively and through the Aspire AppHost, inspect `/health/live` and `/health/ready`,
+observe a traced HTTP request, and shut down cleanly. Fast tests pass with no distributed
+infrastructure and no OTLP exporter configured.
+
+**M1 exit** · One generated observation from synthetic provider A reaches the C# SDK, the
+TypeScript SDK and the Vue visualization with matching providerId, entityId, timestamp and value.
+One provider only (`demo.uav-a`). The three-source demo is M7–M8 and out of scope here.
+
+## Scope
+
+M0
+1. `global.json` pinning the .NET 10 SDK, `Moav.slnx`, `Directory.Build.props` (nullable,
+   deterministic, analyzers, warnings as errors), `Directory.Packages.props` (central versions),
+   `.editorconfig`, root `package.json` npm workspace with one lockfile, strict TypeScript,
+   ESLint, Prettier.
+2. `src/Moav.ServiceDefaults`, `src/Moav.Gateway`, `src/Moav.AppHost`: liveness, readiness,
+   structured logging, metrics, tracing, safe HTTP defaults. Before a provider exists the gateway
+   exposes only host probes and clearly reports data services as unavailable.
+3. Fast repository verification script (`scripts/verify.*`), project dependency-direction checks,
+   documented prerequisites and exact commands. No empty future projects.
+
+M1
+1. Shared JSON fixture (`synthetic/` or `contracts/fixtures/`) for `a.overview`: two fictional A
+   entities, two numeric measurements, one boolean, one enum. Failing schema, stream-identity,
+   snapshot and cancellation tests first. Test doubles use manually controlled time (TimeProvider).
+2. Minimal immutable contracts (`Moav.Contracts`), provider ports (`Moav.Provider.Abstractions`),
+   deterministic source A (`providers/Moav.Provider.SyntheticUavA`). Validate the catalog and
+   prepare JSON Pointer extraction paths. Atomic rejection of an invalid report; independent
+   current state per entity.
+3. Bounded channel, single ordered processor, snapshot store (`Moav.Domain`/`Moav.Application`).
+   REST: `/api/v1/system/info`, `/api/v1/catalog`, `/api/v1/signals`, `/api/v1/current/signals/query`.
+   Thin SignalR hub `/hubs/v1/communication` (SubscribeSignals, Unsubscribe, Snapshot,
+   SnapshotComplete, SignalBatch). Test: an observation arriving during snapshot initialization is
+   neither lost nor applied twice.
+4. Minimal C# (`Moav.Client`) and TypeScript (`packages/client`, `@moav/client`) SDKs: discovery,
+   connect, subscribe, unsubscribe, dispose. Both run against a real local gateway with the same
+   fixtures. Zero leaked subscriptions.
+5. Vue 3 + Vite + TS app (`apps/demo`) consuming `@moav/client` through the workspace only.
+   Discover a numeric stream, show live values. Browser automation (Playwright) verifies a changed
+   descriptor is discoverable and disconnect is visible.
+6. Startup instructions, trace evidence, end-to-end smoke test. No history, operations, scenarios
+   or station controls.
+
+## Constraints
+
+- All data invented. No restricted ICDs, real logs, production addresses or network bridges (spec README "Scope and trust").
+- Gateway core, SDKs and consumers never branch on fixture names (`demo.uav-a`, `unit-a`, …).
+- Dependency direction per `docs/architecture/overview.md` "Proposed repository" table.
+- Keep every increment runnable. Update `docs/implementation/requirements.md` / roadmap exit notes with actual evidence and known limits.

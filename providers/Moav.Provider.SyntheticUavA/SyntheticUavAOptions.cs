@@ -1,0 +1,37 @@
+namespace Moav.Provider.SyntheticUavA;
+
+/// <summary>Settings for <see cref="SyntheticUavAProvider"/>. Read once when the provider is constructed.</summary>
+public sealed class SyntheticUavAOptions
+{
+    /// <summary>Suggested configuration section for binding.</summary>
+    public const string SectionName = "Providers:SyntheticUavA";
+
+    /// <summary>Default <see cref="Seed"/>.</summary>
+    public const int DefaultSeed = 1;
+
+    /// <summary>Default <see cref="BufferCapacity"/>.</summary>
+    public const int DefaultBufferCapacity = 32;
+
+    /// <summary>Largest accepted <see cref="IntervalMs"/> (one hour).</summary>
+    public const int MaxIntervalMs = 3_600_000;
+
+    /// <summary>Largest accepted <see cref="BufferCapacity"/>.</summary>
+    public const int MaxBufferCapacity = 10_000;
+
+    /// <summary>
+    /// Source seed. Each entity derives an independent random stream from this seed and its stable generator ID, so equal
+    /// seeds and equal time advances reproduce identical reports.
+    /// </summary>
+    public int Seed { get; set; } = DefaultSeed;
+
+    /// <summary>
+    /// Production period in milliseconds. Null uses the report's catalog <c>expectedIntervalMs</c> (1000 ms in the fixture).
+    /// </summary>
+    public int? IntervalMs { get; set; }
+
+    /// <summary>
+    /// Reports buffered for the reader. When the buffer is full the generator skips sampling instead of dropping reports
+    /// it already produced, so a slow reader slows the source down.
+    /// </summary>
+    public int BufferCapacity { get; set; } = DefaultBufferCapacity;
+}

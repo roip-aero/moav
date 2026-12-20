@@ -1,3 +1,5 @@
+using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 using Corvus.Json;
 using CorvusSchema = Corvus.Json.Validator.JsonSchema;
@@ -22,9 +24,10 @@ public sealed class ReportSchema
 
     private readonly CorvusSchema schema;
 
-    private ReportSchema(string schemaId, int version, CorvusSchema schema)
+    private ReportSchema(string schemaId, int version, CorvusSchema schema, JsonElement document)
     {
         SchemaId = schemaId;
+        Document = document.Clone();
         Version = version;
         this.schema = schema;
     }
@@ -34,6 +37,9 @@ public sealed class ReportSchema
 
     /// <summary>Schema version.</summary>
     public int Version { get; }
+
+    /// <summary>The schema document, used to resolve signal paths at catalog load.</summary>
+    internal JsonElement Document { get; }
 
     /// <summary>Validates and prepares <paramref name="document"/>. Errors are appended to <paramref name="errors"/>.</summary>
     public static ReportSchema? TryPrepare(string schemaId, int version, JsonElement document, int maxDepth, List<string> errors)
@@ -57,10 +63,14 @@ public sealed class ReportSchema
             CorvusSchema prepared;
             lock (PrepareLock)
             {
-                prepared = CorvusSchema.FromText(document.GetRawText(), $"urn:moav:catalog-schema:{schemaId}:{version}");
+                // Corvus caches prepared validators by URI; the content hash keeps a changed schema with the same
+                // identity from reusing a stale validator within one process.
+                var text = document.GetRawText();
+                var hash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(text)));
+                prepared = CorvusSchema.FromText(text, $"urn:moav:catalog-schema:{schemaId}:{version}:{hash}");
             }
 
-            return new ReportSchema(schemaId, version, prepared);
+            return new ReportSchema(schemaId, version, prepared, document);
         }
 #pragma warning disable CA1031 // Any failure to compile a provider-supplied schema is a catalog error, reported with its message.
         catch (Exception ex)

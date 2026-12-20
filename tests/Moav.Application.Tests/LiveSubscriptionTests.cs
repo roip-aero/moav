@@ -1,6 +1,7 @@
 using Moav.Application.Live;
 using Moav.Contracts.Identity;
 using Moav.Contracts.Observations;
+using Moav.Contracts.Quality;
 using Moav.Contracts.Subscriptions;
 
 namespace Moav.Application.Tests;
@@ -96,8 +97,18 @@ public class LiveSubscriptionTests
         Assert.Equal(2, outcome.Rejections.Count);
         Assert.Contains(outcome.Rejections, r => r.Stream == unknown && r.Code == "UNKNOWN_STREAM");
         Assert.Contains(outcome.Rejections, r => r.Stream == ambiguous && r.Code == "AMBIGUOUS_TARGET");
+        Assert.Equal("VALIDATION_FAILED", outcome.RejectionCode);
         Assert.Equal(0, f.Live.SubscriptionCount);
         Assert.Equal(0, f.Live.InterestedStreamCount);
+    }
+
+    [Fact]
+    public void Common_per_stream_rejection_code_becomes_the_request_code()
+    {
+        var f = new TestFixture();
+        var outcome = f.Live.Subscribe("c1", Request("s1", DeliveryMode.EveryObservation,
+            new StreamKey(TestFixture.ProviderId, null, "a.level"), new StreamKey(TestFixture.ProviderId, null, "a.phase")));
+        Assert.Equal("AMBIGUOUS_TARGET", outcome.RejectionCode);
     }
 
     [Fact]
@@ -198,5 +209,138 @@ public class LiveSubscriptionTests
         Assert.Null(state.Latest);
         Assert.Equal(Contracts.Quality.Freshness.NeverReceived, state.Freshness);
         Assert.Equal(TestFixture.Start, state.EvaluatedAt);
+    }
+
+    [Fact]
+    public void Snapshot_race_is_resolved_at_the_boundary_deterministically()
+    {
+        var f = new TestFixture();
+        f.Processor.Process(TestFixture.Make("unit-a", 1, TestFixture.Start));
+
+        using var captureEntered = new ManualResetEventSlim();
+        using var releaseCapture = new ManualResetEventSlim();
+        using var producerAtGate = new ManualResetEventSlim();
+        f.Live.CaptureHookForTests = () =>
+        {
+            captureEntered.Set();
+            releaseCapture.Wait(TimeSpan.FromSeconds(10));
+        };
+        f.Live.CommitHookForTests = producerAtGate.Set;
+
+        SubscribeOutcome? outcome = null;
+        Exception? failure = null;
+        var subscriber = new Thread(() => Guard(() => outcome = f.Live.Subscribe("c1", Request("s1")), ref failure));
+        subscriber.Start();
+        Assert.True(captureEntered.Wait(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken), "capture did not start");
+
+        // Capture is paused inside the gate. The producer's commit now has to wait for the gate.
+        var producer = new Thread(() => Guard(() => f.Processor.Process(TestFixture.Make("unit-a", 2, TestFixture.Start.AddSeconds(1))), ref failure));
+        producer.Start();
+        Assert.True(producerAtGate.Wait(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken), "producer did not reach the gate");
+        SpinWait.SpinUntil(() => (producer.ThreadState & ThreadState.WaitSleepJoin) != 0, TimeSpan.FromSeconds(2));
+        Assert.True(producer.IsAlive, "the producer must not pass the gate while capture holds it");
+
+        releaseCapture.Set();
+        Assert.True(subscriber.Join(TimeSpan.FromSeconds(10)));
+        Assert.True(producer.Join(TimeSpan.FromSeconds(10)));
+        Assert.Null(failure);
+
+        Assert.NotNull(outcome);
+        Assert.True(outcome.Accepted);
+        Assert.Equal(1, outcome.BoundarySequence);
+        var snapshot = Assert.Single(outcome.Snapshot);
+        Assert.Equal(1, snapshot.Latest!.Value!.Value.GetInt32());
+
+        var live = outcome.Subscription!.Drain(100);
+        Assert.Equal(0, live.Lost);
+        var injected = Assert.Single(live.Observations);
+        Assert.Equal(2, injected.Value!.Value.GetInt32());
+        Assert.True(injected.IngestionSequence > outcome.BoundarySequence);
+
+        Assert.True(f.Live.Unsubscribe("c1", "s1"));
+        Assert.Equal(0, f.Live.SubscriptionCount);
+        Assert.Equal(0, f.Live.InterestedStreamCount);
+    }
+
+    private static void Guard(Action action, ref Exception? failure)
+    {
+        try
+        {
+            action();
+        }
+#pragma warning disable CA1031 // Failures on helper threads are reported by the test instead of crashing the process.
+        catch (Exception ex)
+#pragma warning restore CA1031
+        {
+            failure = ex;
+        }
+    }
+
+    [Fact]
+    public void Latest_mode_ignores_late_and_duplicate_arrivals_before_draining()
+    {
+        var f = new TestFixture();
+        var subscription = f.Live.Subscribe("c1", Request("s1", DeliveryMode.Latest)).Subscription!;
+        var current = TestFixture.Make("unit-a", 10, TestFixture.Start.AddSeconds(5), "o1");
+        f.Processor.Process(current);
+        f.Processor.Process(TestFixture.Make("unit-a", 3, TestFixture.Start, "o2"));
+        f.Processor.Process(current);
+
+        var batch = subscription.Drain(100);
+        var delivered = Assert.Single(batch.Observations);
+        Assert.Equal(10, delivered.Value!.Value.GetInt32());
+        Assert.Equal(ObservationFlags.None, delivered.Flags);
+        Assert.Equal(0, batch.Lost);
+
+        f.Processor.Process(TestFixture.Make("unit-a", 4, TestFixture.Start.AddSeconds(1), "o3"));
+        f.Processor.Process(current);
+        Assert.Empty(subscription.Drain(100).Observations);
+    }
+
+    [Fact]
+    public void Every_observation_mode_routes_late_and_duplicate_occurrences()
+    {
+        var f = new TestFixture();
+        var subscription = f.Live.Subscribe("c1", Request("s1")).Subscription!;
+        var current = TestFixture.Make("unit-a", 10, TestFixture.Start.AddSeconds(5), "o1");
+        f.Processor.Process(current);
+        f.Processor.Process(TestFixture.Make("unit-a", 3, TestFixture.Start, "o2"));
+        f.Processor.Process(current);
+
+        var flags = subscription.Drain(100).Observations.Select(o => o.Flags).ToList();
+        Assert.Equal([ObservationFlags.None, ObservationFlags.OutOfOrder, ObservationFlags.Duplicate], flags);
+    }
+
+    [Fact]
+    public void On_change_mode_delivers_only_value_availability_or_quality_transitions()
+    {
+        var f = new TestFixture();
+        f.Processor.Process(TestFixture.Make("unit-a", 5, TestFixture.Start, "o1"));
+        var outcome = f.Live.Subscribe("c1", Request("s1", DeliveryMode.OnChange));
+        Assert.Equal(5, outcome.Snapshot.Single().Latest!.Value!.Value.GetInt32());
+        var subscription = outcome.Subscription!;
+
+        f.Processor.Process(TestFixture.Make("unit-a", 5, TestFixture.Start.AddSeconds(1), "o2"));  // unchanged vs snapshot
+        var changed = TestFixture.Make("unit-a", 6, TestFixture.Start.AddSeconds(2), "o3");
+        f.Processor.Process(changed);                                                              // value change
+        f.Processor.Process(changed);                                                              // duplicate only
+        f.Processor.Process(TestFixture.Make("unit-a", 6, TestFixture.Start.AddSeconds(1), "o4")); // quality: out of order
+        f.Processor.Process(TestFixture.Make("unit-a", 6, TestFixture.Start.AddSeconds(3), "o5")); // quality back to normal
+        f.Processor.Process(TestFixture.Make("unit-a", 6, TestFixture.Start.AddSeconds(4), "o6")); // unchanged
+
+        var delivered = subscription.Drain(100).Observations;
+        Assert.Equal([6, 6, 6], delivered.Select(o => o.Value!.Value.GetInt32()));
+        Assert.Equal([ObservationFlags.None, ObservationFlags.OutOfOrder, ObservationFlags.None], delivered.Select(o => o.Flags));
+    }
+
+    [Fact]
+    public void On_change_mode_without_snapshot_delivers_the_first_observation()
+    {
+        var f = new TestFixture();
+        f.Processor.Process(TestFixture.Make("unit-a", 5, TestFixture.Start, "o1"));
+        var subscription = f.Live.Subscribe("c1", new SubscribeSignalsRequest("s1", [LevelA], DeliveryMode.OnChange, IncludeSnapshot: false)).Subscription!;
+        f.Processor.Process(TestFixture.Make("unit-a", 5, TestFixture.Start.AddSeconds(1), "o2"));
+        f.Processor.Process(TestFixture.Make("unit-a", 5, TestFixture.Start.AddSeconds(2), "o3"));
+        Assert.Single(subscription.Drain(100).Observations);
     }
 }

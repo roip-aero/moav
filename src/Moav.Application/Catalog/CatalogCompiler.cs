@@ -183,6 +183,20 @@ public static class CatalogCompiler
                 errors.Add($"Signal '{signal.Id}' has a non-positive interval or staleness threshold.");
             }
 
+            // Resolve both paths against the owning schema so impossible or type-incompatible paths fail readiness.
+            if (owner.Schema is { } ownerSchema)
+            {
+                if (SchemaPathChecker.CheckValue(ownerSchema.Document, valuePointer, signal) is { } valueProblem)
+                {
+                    errors.Add($"Signal '{signal.Id}' valuePath '{signal.ValuePath}' does not match schema '{ownerSchema.SchemaId}' v{ownerSchema.Version}: {valueProblem}.");
+                }
+
+                if (timestampPointer is not null && SchemaPathChecker.CheckTimestamp(ownerSchema.Document, timestampPointer) is { } timestampProblem)
+                {
+                    errors.Add($"Signal '{signal.Id}' timestampPath '{signal.TimestampPath}' does not match schema '{ownerSchema.SchemaId}' v{ownerSchema.Version}: {timestampProblem}.");
+                }
+            }
+
             owner.Signals.Add(new SignalPlan(signal, valuePointer, timestampPointer));
         }
 
@@ -201,6 +215,6 @@ public static class CatalogCompiler
             catalog.Signals,
             catalog.Schemas);
         var plans = reports.Values.Select(r => new ReportPlan(r.Descriptor, r.Schema!, r.Signals));
-        return new CompiledCatalog(manifest, plans, entities);
+        return new CompiledCatalog(manifest, plans, entities, sources);
     }
 }

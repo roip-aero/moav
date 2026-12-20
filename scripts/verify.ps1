@@ -12,7 +12,7 @@ if (-not $SkipDotnet) {
   Invoke-Step 'restore' { dotnet restore Moav.slnx }
   Invoke-Step 'build'   { dotnet build Moav.slnx -c Release --no-restore }
   Invoke-Step 'format'  { dotnet format Moav.slnx --verify-no-changes --no-restore }
-  Invoke-Step 'test'    { dotnet test Moav.slnx -c Release --no-build }
+  Invoke-Step 'test'    { dotnet test --solution Moav.slnx -c Release --no-build }
 }
 if (-not $SkipNpm) {
   Invoke-Step 'npm ci'  { npm ci --no-audit --no-fund }

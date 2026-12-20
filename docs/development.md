@@ -35,7 +35,7 @@ No database server, message broker, container runtime or telemetry collector is 
 | Format check | `dotnet format Moav.slnx --verify-no-changes` and `npm run format:check` |
 | Apply formatting | `dotnet format Moav.slnx` and `npm run format` |
 | Lint | Analyzers run during `dotnet build`; `npm run lint` |
-| Tests | `dotnet test Moav.slnx -c Release` and `npm test` |
+| Tests | `dotnet test --solution Moav.slnx -c Release` (Microsoft.Testing.Platform mode, set in `global.json`; use `--project <csproj>` for one project) and `npm test` |
 
 Pass `--skip-npm` / `--skip-dotnet` (bash) or `-SkipNpm` / `-SkipDotnet` (PowerShell) to run one half. Running the PowerShell script may need `powershell -ExecutionPolicy Bypass -File scripts/verify.ps1` where script execution is restricted.
 

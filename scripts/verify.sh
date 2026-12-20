@@ -13,7 +13,7 @@ if [ "$SKIP_DOTNET" = 0 ]; then
   step "restore";  dotnet restore Moav.slnx
   step "build";    dotnet build Moav.slnx -c Release --no-restore
   step "format";   dotnet format Moav.slnx --verify-no-changes --no-restore
-  step "test";     dotnet test Moav.slnx -c Release --no-build
+  step "test";     dotnet test --solution Moav.slnx -c Release --no-build
 fi
 if [ "$SKIP_NPM" = 0 ]; then
   step "node $(node --version), npm $(npm --version)"

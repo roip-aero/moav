@@ -1,0 +1,40 @@
+{
+  "description": "Signal values the gateway must extract from each valid report. Invalid reports extract nothing and change no state.",
+  "valid": {
+    "valid-unit-a-1": [
+      { "signalId": "a.level", "availability": "present", "value": 42 },
+      { "signalId": "a.reading-x", "availability": "present", "value": 1.25 },
+      { "signalId": "a.available", "availability": "present", "value": true },
+      { "signalId": "a.phase", "availability": "present", "value": "survey" }
+    ],
+    "valid-unit-a2-1": [
+      { "signalId": "a.level", "availability": "present", "value": 7 },
+      { "signalId": "a.reading-x", "availability": "present", "value": -0.5 },
+      { "signalId": "a.available", "availability": "present", "value": false },
+      { "signalId": "a.phase", "availability": "present", "value": "idle" }
+    ],
+    "valid-unit-a-null-reading": [
+      { "signalId": "a.level", "availability": "present", "value": 43 },
+      { "signalId": "a.reading-x", "availability": "null", "value": null },
+      { "signalId": "a.available", "availability": "present", "value": true },
+      { "signalId": "a.phase", "availability": "present", "value": "survey" }
+    ],
+    "valid-unit-a-no-source-time": [
+      { "signalId": "a.level", "availability": "present", "value": 44, "flags": ["sourceTimeUnavailable"] },
+      { "signalId": "a.reading-x", "availability": "present", "value": 2.5, "flags": ["sourceTimeUnavailable"] },
+      { "signalId": "a.available", "availability": "present", "value": true, "flags": ["sourceTimeUnavailable"] },
+      { "signalId": "a.phase", "availability": "present", "value": "return", "flags": ["sourceTimeUnavailable"] }
+    ]
+  },
+  "invalid": ["invalid-wrong-type", "invalid-missing-required", "invalid-unknown-enum"],
+  "streams": [
+    { "providerId": "demo.uav-a", "entityId": "unit-a", "id": "a.level" },
+    { "providerId": "demo.uav-a", "entityId": "unit-a", "id": "a.reading-x" },
+    { "providerId": "demo.uav-a", "entityId": "unit-a", "id": "a.available" },
+    { "providerId": "demo.uav-a", "entityId": "unit-a", "id": "a.phase" },
+    { "providerId": "demo.uav-a", "entityId": "unit-a2", "id": "a.level" },
+    { "providerId": "demo.uav-a", "entityId": "unit-a2", "id": "a.reading-x" },
+    { "providerId": "demo.uav-a", "entityId": "unit-a2", "id": "a.available" },
+    { "providerId": "demo.uav-a", "entityId": "unit-a2", "id": "a.phase" }
+  ]
+}

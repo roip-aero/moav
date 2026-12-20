@@ -1,0 +1,68 @@
+using Moav.Contracts.Observations;
+using Moav.Contracts.Quality;
+
+namespace Moav.Domain.State;
+
+/// <summary>Result of offering an observation to a stream's current state.</summary>
+public enum StateUpdate
+{
+    /// <summary>The observation became the latest eligible state.</summary>
+    Applied,
+
+    /// <summary>Duplicates never refresh current state.</summary>
+    IgnoredDuplicate,
+
+    /// <summary>Older than current state; preserved elsewhere, never rolls current state back.</summary>
+    IgnoredLate,
+}
+
+/// <summary>
+/// Current state of one signal stream. Not thread-safe: owned by the single ordered processor and read under its lock.
+/// </summary>
+/// <remarks>
+/// Ordering uses effective time, with ingestion sequence breaking ties within a runtime. Clocks of different origins are
+/// never compared because each cell belongs to one stream of one origin.
+/// </remarks>
+public sealed class SignalStateCell
+{
+    /// <summary>Latest eligible observation (present, explicit null or absent), or null if never received.</summary>
+    public SignalObservation? Latest { get; private set; }
+
+    /// <summary>Latest observation with a present, valid value. Retained when newer nulls or absences arrive.</summary>
+    public SignalObservation? LastValid { get; private set; }
+
+    /// <summary>
+    /// Returns true when <paramref name="candidate"/> would be ordered before the current latest observation,
+    /// i.e. it must be flagged <see cref="ObservationFlags.OutOfOrder"/>.
+    /// </summary>
+    public bool IsOutOfOrder(SignalObservation candidate) => Latest is { } latest && Compare(candidate, latest) < 0;
+
+    /// <summary>Applies <paramref name="observation"/> if it is eligible to become current state.</summary>
+    public StateUpdate Offer(SignalObservation observation)
+    {
+        ArgumentNullException.ThrowIfNull(observation);
+        if (observation.Flags.HasFlag(ObservationFlags.Duplicate))
+        {
+            return StateUpdate.IgnoredDuplicate;
+        }
+
+        if (observation.Validity != Validity.Valid || IsOutOfOrder(observation))
+        {
+            return StateUpdate.IgnoredLate;
+        }
+
+        Latest = observation;
+        if (observation.Availability == Availability.Present)
+        {
+            LastValid = observation;
+        }
+
+        return StateUpdate.Applied;
+    }
+
+    private static int Compare(SignalObservation a, SignalObservation b)
+    {
+        var byTime = a.EffectiveTimestamp.CompareTo(b.EffectiveTimestamp);
+        return byTime != 0 ? byTime : a.IngestionSequence.CompareTo(b.IngestionSequence);
+    }
+}

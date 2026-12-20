@@ -11,7 +11,7 @@ approval: on-request
 sandbox: read-only
 reasoning effort: medium
 reasoning summaries: none
-session id: 01a29472-3a2c-7652-b70a-ccdde1f13b39
+session id: 01a29479-04e5-7531-b867-efb957668eeb
 --------
 user
 REVIEW ONLY - DO NOT EDIT ANY FILES.
@@ -165,7 +165,7 @@ index 0000000..5e122f3
 +}
 diff --git a/contracts/fixtures/a-overview/expected/extractions.json b/contracts/fixtures/a-overview/expected/extractions.json
 new file mode 100644
-index 0000000..12223d2
+index 0000000..fd2b530
 --- /dev/null
 +++ b/contracts/fixtures/a-overview/expected/extractions.json
 @@ -0,0 +1,40 @@
@@ -186,7 +186,7 @@ index 0000000..12223d2
 +    ],
 +    "valid-unit-a-null-reading": [
 +      { "signalId": "a.level", "availability": "present", "value": 43 },
-+      { "signalId": "a.reading-x", "availability": "null" },
++      { "signalId": "a.reading-x", "availability": "null", "value": null },
 +      { "signalId": "a.available", "availability": "present", "value": true },
 +      { "signalId": "a.phase", "availability": "present", "value": "survey" }
 +    ],
@@ -709,10 +709,10 @@ index 0000000..55bcdfc
 +</Project>
 diff --git a/src/Moav.Contracts/Observations/Observations.cs b/src/Moav.Contracts/Observations/Observations.cs
 new file mode 100644
-index 0000000..87784d2
+index 0000000..92e6e51
 --- /dev/null
 +++ b/src/Moav.Contracts/Observations/Observations.cs
-@@ -0,0 +1,90 @@
+@@ -0,0 +1,93 @@
 +using System.Text.Json;
 +using System.Text.Json.Serialization;
 +using Moav.Contracts.Quality;
@@ -746,8 +746,10 @@ index 0000000..87784d2
 +}
 +
 +/// <summary>
-+/// One measurement extracted from a report occurrence. <see cref="Value"/> is omitted when <see cref="Availability"/> is
-+/// <see cref="Availability.Null"/> or <see cref="Availability.Absent"/>.
++/// One measurement extracted from a report occurrence. Explicit null and absence stay distinct on the wire:
++/// <see cref="Availability.Present"/> carries the value, <see cref="Availability.Null"/> carries <c>"value": null</c>
++/// (a <see cref="JsonElement"/> of kind <see cref="JsonValueKind.Null"/>), and <see cref="Availability.Absent"/> omits
++/// <c>value</c> entirely (C# null).
 +/// </summary>
 +/// <param name="ProviderId">Originating source.</param>
 +/// <param name="EntityId">Entity, if the report is entity-scoped.</param>
@@ -760,7 +762,7 @@ index 0000000..87784d2
 +/// <param name="SourceTimestamp">Source time, if supplied.</param>
 +/// <param name="ReceivedTimestamp">Gateway receipt time.</param>
 +/// <param name="EffectiveTimestamp">Source time, or receipt time when source time is unavailable.</param>
-+/// <param name="Value">Logical value in its wire representation.</param>
++/// <param name="Value">Logical value in its wire representation; a JSON null element for explicit null; C# null when absent.</param>
 +/// <param name="Availability">Present, explicit null or absent.</param>
 +/// <param name="Validity">Schema validity of the parent report.</param>
 +/// <param name="Flags">Quality flags.</param>
@@ -782,6 +784,7 @@ index 0000000..87784d2
 +    ObservationFlags Flags)
 +{
 +    /// <summary>Immutable snapshot.</summary>
++    [JsonConverter(typeof(NullPreservingJsonElementConverter))]
 +    public JsonElement? Value { get; init => field = Snapshot.OptionalJson(value); } = Snapshot.OptionalJson(Value);
 +}
 +
@@ -909,10 +912,10 @@ index 0000000..a081944
 +}
 diff --git a/src/Moav.Contracts/Serialization/Converters.cs b/src/Moav.Contracts/Serialization/Converters.cs
 new file mode 100644
-index 0000000..3eaa0ac
+index 0000000..6a604f3
 --- /dev/null
 +++ b/src/Moav.Contracts/Serialization/Converters.cs
-@@ -0,0 +1,98 @@
+@@ -0,0 +1,128 @@
 +using System.Globalization;
 +using System.Text.Json;
 +using System.Text.Json.Serialization;
@@ -959,6 +962,36 @@ index 0000000..3eaa0ac
 +    /// <inheritdoc />
 +    public override void Write(Utf8JsonWriter writer, long value, JsonSerializerOptions options) =>
 +        writer.WriteStringValue(value.ToString(CultureInfo.InvariantCulture));
++}
++
++/// <summary>
++/// Keeps an explicit JSON <c>null</c> distinct from a missing property for optional JSON values: a JSON <c>null</c> token is
++/// read as a <see cref="JsonElement"/> whose kind is <see cref="JsonValueKind.Null"/>, while a missing property stays C# null
++/// (and, with <see cref="JsonIgnoreCondition.WhenWritingNull"/>, is omitted on write).
++/// </summary>
++public sealed class NullPreservingJsonElementConverter : JsonConverter<JsonElement?>
++{
++    private static readonly JsonElement NullElement = JsonDocument.Parse("null").RootElement.Clone();
++
++    /// <inheritdoc />
++    public override bool HandleNull => true;
++
++    /// <inheritdoc />
++    public override JsonElement? Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options) =>
++        reader.TokenType == JsonTokenType.Null ? NullElement : JsonElement.ParseValue(ref reader);
++
++    /// <inheritdoc />
++    public override void Write(Utf8JsonWriter writer, JsonElement? value, JsonSerializerOptions options)
++    {
++        if (value is { } element)
++        {
++            element.WriteTo(writer);
++        }
++        else
++        {
++            writer.WriteNullValue();
++        }
++    }
 +}
 +
 +/// <summary>Serializes <see cref="ObservationFlags"/> as an array of camelCase flag names, e.g. <c>["duplicate"]</c>.</summary>
@@ -1089,7 +1122,7 @@ index 0000000..e4a7da8
 +}
 diff --git a/src/Moav.Contracts/Serialization/UtcTimestamp.cs b/src/Moav.Contracts/Serialization/UtcTimestamp.cs
 new file mode 100644
-index 0000000..e163928
+index 0000000..9f5fccf
 --- /dev/null
 +++ b/src/Moav.Contracts/Serialization/UtcTimestamp.cs
 @@ -0,0 +1,45 @@
@@ -1135,7 +1168,7 @@ index 0000000..e163928
 +        return true;
 +    }
 +
-+    [GeneratedRegex(@"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,7})?(Z|[+-]\d{2}:\d{2})$", RegexOptions.CultureInvariant, matchTimeoutMilliseconds: 100)]
++    [GeneratedRegex(@"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,7})?(Z|[+-]\d{2}:\d{2})\z", RegexOptions.CultureInvariant, matchTimeoutMilliseconds: 100)]
 +    private static partial Regex IsoPattern();
 +}
 diff --git a/src/Moav.Contracts/Subscriptions/Subscriptions.cs b/src/Moav.Contracts/Subscriptions/Subscriptions.cs
@@ -1442,10 +1475,10 @@ index 0000000..122bc39
 +</Project>
 diff --git a/src/Moav.Provider.Abstractions/Ports.cs b/src/Moav.Provider.Abstractions/Ports.cs
 new file mode 100644
-index 0000000..81ef746
+index 0000000..c47e874
 --- /dev/null
 +++ b/src/Moav.Provider.Abstractions/Ports.cs
-@@ -0,0 +1,41 @@
+@@ -0,0 +1,53 @@
 +namespace Moav.Provider.Abstractions;
 +
 +/// <summary>Loads a consistent revision of descriptors, supported entities and optional capabilities.</summary>
@@ -1465,7 +1498,12 @@ index 0000000..81ef746
 +    IAsyncEnumerable<IncomingReport> ReadAsync(CancellationToken cancellationToken);
 +}
 +
-+/// <summary>Initialize, start, stop and release provider resources.</summary>
++/// <summary>Initialize, start, stop and release provider resources, each with cancellation.</summary>
++/// <remarks>
++/// The gateway calls <see cref="StopAsync"/> then <see cref="ReleaseAsync"/> within its shutdown deadline (15 s by default).
++/// <see cref="IAsyncDisposable.DisposeAsync"/> is an idempotent fallback equivalent to <c>ReleaseAsync(CancellationToken.None)</c>
++/// for callers that only hold the disposable.
++/// </remarks>
 +public interface IProviderLifecycle : IAsyncDisposable
 +{
 +    /// <summary>Prepares resources. Called once before <see cref="StartAsync"/>.</summary>
@@ -1476,6 +1514,13 @@ index 0000000..81ef746
 +
 +    /// <summary>Stops production. Idempotent. Reports already yielded remain valid.</summary>
 +    Task StopAsync(CancellationToken cancellationToken);
++
++    /// <summary>
++    /// Releases connections, timers and buffers. Idempotent. When <paramref name="cancellationToken"/> is cancelled the
++    /// implementation must abandon remaining graceful work, release what it can synchronously and complete promptly,
++    /// throwing <see cref="OperationCanceledException"/> if graceful release was cut short.
++    /// </summary>
++    Task ReleaseAsync(CancellationToken cancellationToken);
 +}
 +
 +/// <summary>Exposes per-source connectivity, activity, reason codes and transitions.</summary>
@@ -1533,10 +1578,12 @@ index 0000000..0885c2e
 +}
 diff --git a/src/Moav.Provider.Abstractions/ProviderHealth.cs b/src/Moav.Provider.Abstractions/ProviderHealth.cs
 new file mode 100644
-index 0000000..04e467a
+index 0000000..077e2ad
 --- /dev/null
 +++ b/src/Moav.Provider.Abstractions/ProviderHealth.cs
-@@ -0,0 +1,64 @@
+@@ -0,0 +1,70 @@
++using Moav.Contracts.Serialization;
++
 +namespace Moav.Provider.Abstractions;
 +
 +/// <summary>Connectivity states of a source (operations.md "Configuration and startup" step 4).</summary>
@@ -1600,7 +1647,11 @@ index 0000000..04e467a
 +    DateTimeOffset ChangedAt);
 +
 +/// <summary>Health of every source exposed by a provider.</summary>
-+public sealed record ProviderHealthSnapshot(IReadOnlyList<SourceHealth> Sources);
++public sealed record ProviderHealthSnapshot(IReadOnlyList<SourceHealth> Sources)
++{
++    /// <summary>Immutable snapshot.</summary>
++    public IReadOnlyList<SourceHealth> Sources { get; init => field = Snapshot.List(value); } = Snapshot.List(Sources);
++}
 diff --git a/tests/Moav.Contracts.Tests/Fixture.cs b/tests/Moav.Contracts.Tests/Fixture.cs
 new file mode 100644
 index 0000000..134feaf
@@ -1628,10 +1679,10 @@ index 0000000..134feaf
 +}
 diff --git a/tests/Moav.Contracts.Tests/FixtureTests.cs b/tests/Moav.Contracts.Tests/FixtureTests.cs
 new file mode 100644
-index 0000000..85d5e70
+index 0000000..38f510f
 --- /dev/null
 +++ b/tests/Moav.Contracts.Tests/FixtureTests.cs
-@@ -0,0 +1,166 @@
+@@ -0,0 +1,167 @@
 +using System.Text.Json;
 +using Corvus.Json;
 +using Moav.Contracts.Catalog;
@@ -1740,6 +1791,7 @@ index 0000000..85d5e70
 +                        Assert.True(JsonElement.DeepEquals(item.GetProperty("value"), resolved.Value), $"{file.Name} {signal.Id}");
 +                        break;
 +                    case "null":
++                        Assert.Equal(JsonValueKind.Null, item.GetProperty("value").ValueKind);
 +                        Assert.Equal(JsonValueKind.Null, resolved?.ValueKind);
 +                        break;
 +                    default:
@@ -1800,10 +1852,10 @@ index 0000000..85d5e70
 +}
 diff --git a/tests/Moav.Contracts.Tests/Moav.Contracts.Tests.csproj b/tests/Moav.Contracts.Tests/Moav.Contracts.Tests.csproj
 new file mode 100644
-index 0000000..4d29c9a
+index 0000000..b40212e
 --- /dev/null
 +++ b/tests/Moav.Contracts.Tests/Moav.Contracts.Tests.csproj
-@@ -0,0 +1,12 @@
+@@ -0,0 +1,13 @@
 +<Project Sdk="Microsoft.NET.Sdk">
 +  <ItemGroup>
 +    <ProjectReference Include="..\..\src\Moav.Contracts\Moav.Contracts.csproj" />
@@ -1811,6 +1863,7 @@ index 0000000..4d29c9a
 +  </ItemGroup>
 +  <ItemGroup>
 +    <PackageReference Include="Corvus.Json.Validator" />
++    <PackageReference Include="Microsoft.Extensions.TimeProvider.Testing" />
 +  </ItemGroup>
 +  <ItemGroup>
 +    <None Include="..\..\contracts\fixtures\**\*.json" LinkBase="fixtures" CopyToOutputDirectory="PreserveNewest" />
@@ -1911,13 +1964,14 @@ index 0000000..494e948
 +}
 diff --git a/tests/Moav.Contracts.Tests/ProviderAbstractionsTests.cs b/tests/Moav.Contracts.Tests/ProviderAbstractionsTests.cs
 new file mode 100644
-index 0000000..0a2d5aa
+index 0000000..f075ea0
 --- /dev/null
 +++ b/tests/Moav.Contracts.Tests/ProviderAbstractionsTests.cs
-@@ -0,0 +1,86 @@
+@@ -0,0 +1,156 @@
 +using System.Runtime.CompilerServices;
 +using System.Text.Json;
 +using System.Threading.Channels;
++using Microsoft.Extensions.Time.Testing;
 +using Moav.Provider.Abstractions;
 +
 +namespace Moav.Contracts.Tests;
@@ -2001,6 +2055,75 @@ index 0000000..0a2d5aa
 +        }
 +    }
 +}
++
++public class ProviderLifecycleContractTests
++{
++    [Fact]
++    public async Task Release_with_cancelled_budget_completes_promptly_and_still_frees_resources()
++    {
++        var time = new FakeTimeProvider();
++        await using var provider = new SlowReleaseProvider(time);
++        await provider.InitializeAsync(TestContext.Current.CancellationToken);
++        await provider.StartAsync(TestContext.Current.CancellationToken);
++        await provider.StopAsync(TestContext.Current.CancellationToken);
++
++        using var budget = new CancellationTokenSource(TimeSpan.FromMilliseconds(50), time);
++        var release = provider.ReleaseAsync(budget.Token);
++        Assert.False(release.IsCompleted, "graceful release is still flushing");
++
++        time.Advance(TimeSpan.FromMilliseconds(50));
++
++        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => release.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken));
++        Assert.True(provider.Released, "resources are released even when graceful release is cut short");
++
++        await provider.ReleaseAsync(TestContext.Current.CancellationToken);
++        Assert.Equal(1, provider.ReleaseCount);
++    }
++
++    /// <summary>Lifecycle whose graceful flush would take far longer than the shutdown budget.</summary>
++    private sealed class SlowReleaseProvider(TimeProvider time) : IProviderLifecycle
++    {
++        private int releaseCount;
++
++        public bool Released { get; private set; }
++
++        public int ReleaseCount => Volatile.Read(ref releaseCount);
++
++        public Task InitializeAsync(CancellationToken cancellationToken) => Task.CompletedTask;
++
++        public Task StartAsync(CancellationToken cancellationToken) => Task.CompletedTask;
++
++        public Task StopAsync(CancellationToken cancellationToken) => Task.CompletedTask;
++
++        public async Task ReleaseAsync(CancellationToken cancellationToken)
++        {
++            if (Interlocked.Increment(ref releaseCount) > 1)
++            {
++                Interlocked.Decrement(ref releaseCount);
++                return;
++            }
++
++            try
++            {
++                await Task.Delay(TimeSpan.FromMinutes(5), time, cancellationToken);
++            }
++            finally
++            {
++                Released = true;
++            }
++        }
++
++        public ValueTask DisposeAsync()
++        {
++            if (Interlocked.CompareExchange(ref releaseCount, 1, 0) == 0)
++            {
++                Released = true;
++            }
++
++            return ValueTask.CompletedTask;
++        }
++    }
++}
 diff --git a/tests/Moav.Contracts.Tests/ResourceIdTests.cs b/tests/Moav.Contracts.Tests/ResourceIdTests.cs
 new file mode 100644
 index 0000000..358e3f9
@@ -2062,10 +2185,10 @@ index 0000000..358e3f9
 +}
 diff --git a/tests/Moav.Contracts.Tests/SerializationTests.cs b/tests/Moav.Contracts.Tests/SerializationTests.cs
 new file mode 100644
-index 0000000..4f70fc2
+index 0000000..9a9f92e
 --- /dev/null
 +++ b/tests/Moav.Contracts.Tests/SerializationTests.cs
-@@ -0,0 +1,195 @@
+@@ -0,0 +1,216 @@
 +using System.Text.Json;
 +using Moav.Contracts.Catalog;
 +using Moav.Contracts.Observations;
@@ -2107,6 +2230,8 @@ index 0000000..4f70fc2
 +    [InlineData("\"2026-13-01T10:00:00Z\"")]
 +    [InlineData("\"2026-01-01T10:00:00+0200\"")]
 +    [InlineData("\" 2026-01-01T10:00:00Z\"")]
++    [InlineData("\"2026-01-01T10:00:00Z\\n\"")]
++    [InlineData("\"2026-01-01T10:00:00Z \"")]
 +    public void Timestamps_without_explicit_offset_are_rejected(string json) =>
 +        Assert.Throws<JsonException>(() => JsonSerializer.Deserialize<DateTimeOffset>(json, MoavJson.Options));
 +
@@ -2157,20 +2282,39 @@ index 0000000..4f70fc2
 +    }
 +
 +    [Fact]
++    public void Explicit_null_is_written_as_json_null_and_absence_omits_the_value()
++    {
++        var explicitNull = Observation(1) with { Value = JsonSerializer.SerializeToElement<object?>(null), Availability = Availability.Null };
++        var absent = Observation(1) with { Value = null, Availability = Availability.Absent };
++
++        using var nullDoc = JsonDocument.Parse(JsonSerializer.Serialize(explicitNull, MoavJson.Options));
++        Assert.Equal(JsonValueKind.Null, nullDoc.RootElement.GetProperty("value").ValueKind);
++        using var absentDoc = JsonDocument.Parse(JsonSerializer.Serialize(absent, MoavJson.Options));
++        Assert.False(absentDoc.RootElement.TryGetProperty("value", out _));
++
++        var nullRoundTrip = JsonSerializer.Deserialize<SignalObservation>(nullDoc.RootElement.GetRawText(), MoavJson.Options)!;
++        Assert.Equal(JsonValueKind.Null, nullRoundTrip.Value?.ValueKind);
++        Assert.Equal(Availability.Null, nullRoundTrip.Availability);
++        var absentRoundTrip = JsonSerializer.Deserialize<SignalObservation>(absentDoc.RootElement.GetRawText(), MoavJson.Options)!;
++        Assert.Null(absentRoundTrip.Value);
++        Assert.Equal(Availability.Absent, absentRoundTrip.Availability);
++    }
++
++    [Fact]
 +    public void Quality_is_camel_case_and_flags_are_an_array()
 +    {
 +        var observation = Observation(1) with
 +        {
 +            Value = null,
-+            Availability = Availability.Null,
++            Availability = Availability.Absent,
 +            Flags = ObservationFlags.Duplicate | ObservationFlags.SourceTimeUnavailable,
 +        };
 +        using var doc = JsonDocument.Parse(JsonSerializer.Serialize(observation, MoavJson.Options));
 +        var root = doc.RootElement;
-+        Assert.Equal("null", root.GetProperty("availability").GetString());
++        Assert.Equal("absent", root.GetProperty("availability").GetString());
 +        Assert.Equal("valid", root.GetProperty("validity").GetString());
 +        Assert.Equal(["duplicate", "sourceTimeUnavailable"], root.GetProperty("flags").EnumerateArray().Select(e => e.GetString()));
-+        Assert.False(root.TryGetProperty("value", out _), "an unavailable measurement carries no value property");
++        Assert.False(root.TryGetProperty("value", out _), "an absent measurement carries no value property");
 +
 +        var roundTrip = JsonSerializer.Deserialize<SignalObservation>(root.GetRawText(), MoavJson.Options)!;
 +        Assert.Equal(observation.Flags, roundTrip.Flags);
@@ -2316,10 +2460,10 @@ index 0000000..910dda5
 +}
 
 codex
-I’m using the repository’s code-review skill to check T-03 against the main checkout’s decisions and the cited specs. I’ll keep the review read-only.
+I’m using the `code-review` skill to check the diff against the main checkout’s binding decisions and the cited specs. I’ll keep the review read-only.
 exec
-"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command "Get-Content .agents/skills/code-review/SKILL.md; Get-Content C:/Workspaces/moav/.agents/GOAL.md,C:/Workspaces/moav/.agents/context/architecture.md | Select-String -Pattern '"'^#|T-03|contract|signal|provider|fixture|json|wire'"'" in C:\Workspaces\wt-T-03
- succeeded in 358ms:
+"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command 'Get-Content .agents/skills/code-review/SKILL.md; Get-Content C:/Workspaces/moav/.agents/GOAL.md,C:/Workspaces/moav/.agents/context/architecture.md' in C:\Workspaces\wt-T-03
+ succeeded in 181ms:
 ---
 name: code-review
 description: "Review the changes since a fixed point (commit, branch, tag, or merge-base) along two axes: Standards (does the code follow this repo's documented coding standards?) and Spec (does the code match what the originating issue/spec asked for?). Runs both reviews in parallel sub-agents and reports them side by side. Use when the user wants to review a branch, a PR, work-in-progress changes, or asks to \"review since X\"."
@@ -2409,116 +2553,158 @@ A change can pass one axis and fail the other:
 - Code that does exactly what the issue asked but breaks the project's conventions �+' **Spec pass, Standards fail.**
 
 Reporting them separately stops one axis from masking the other.
-
 # Goal A� Implement roadmap M0 (Foundation) and M1 (First working vertical slice)
+
+Source of truth: `docs/implementation/roadmap.md` (M0, M1), `docs/architecture/overview.md`,
+`docs/specification/*.md`, `docs/decisions/README.md` (ADR-001�?�ADR-015), `GLOSSARY.md`.
+Where this file and the docs disagree, the docs win.
+
 ## Done means
+
+**M0 exit** A� A clean checkout can restore, build deterministically, lint/format-check, start the
+Gateway natively and through the Aspire AppHost, inspect `/health/live` and `/health/ready`,
+observe a traced HTTP request, and shut down cleanly. Fast tests pass with no distributed
+infrastructure and no OTLP exporter configured.
+
 **M1 exit** A� One generated observation from synthetic provider A reaches the C# SDK, the
 TypeScript SDK and the Vue visualization with matching providerId, entityId, timestamp and value.
 One provider only (`demo.uav-a`). The three-source demo is M7�?"M8 and out of scope here.
+
 ## Scope
+
+M0
 1. `global.json` pinning the .NET 10 SDK, `Moav.slnx`, `Directory.Build.props` (nullable,
+   deterministic, analyzers, warnings as errors), `Directory.Packages.props` (central versions),
    `.editorconfig`, root `package.json` npm workspace with one lockfile, strict TypeScript,
+   ESLint, Prettier.
+2. `src/Moav.ServiceDefaults`, `src/Moav.Gateway`, `src/Moav.AppHost`: liveness, readiness,
    structured logging, metrics, tracing, safe HTTP defaults. Before a provider exists the gateway
+   exposes only host probes and clearly reports data services as unavailable.
+3. Fast repository verification script (`scripts/verify.*`), project dependency-direction checks,
+   documented prerequisites and exact commands. No empty future projects.
+
+M1
 1. Shared JSON fixture (`synthetic/` or `contracts/fixtures/`) for `a.overview`: two fictional A
+   entities, two numeric measurements, one boolean, one enum. Failing schema, stream-identity,
    snapshot and cancellation tests first. Test doubles use manually controlled time (TimeProvider).
 2. Minimal immutable contracts (`Moav.Contracts`), provider ports (`Moav.Provider.Abstractions`),
    deterministic source A (`providers/Moav.Provider.SyntheticUavA`). Validate the catalog and
    prepare JSON Pointer extraction paths. Atomic rejection of an invalid report; independent
+   current state per entity.
+3. Bounded channel, single ordered processor, snapshot store (`Moav.Domain`/`Moav.Application`).
    REST: `/api/v1/system/info`, `/api/v1/catalog`, `/api/v1/signals`, `/api/v1/current/signals/query`.
    Thin SignalR hub `/hubs/v1/communication` (SubscribeSignals, Unsubscribe, Snapshot,
    SnapshotComplete, SignalBatch). Test: an observation arriving during snapshot initialization is
+   neither lost nor applied twice.
+4. Minimal C# (`Moav.Client`) and TypeScript (`packages/client`, `@moav/client`) SDKs: discovery,
+   connect, subscribe, unsubscribe, dispose. Both run against a real local gateway with the same
    fixtures. Zero leaked subscriptions.
+5. Vue 3 + Vite + TS app (`apps/demo`) consuming `@moav/client` through the workspace only.
+   Discover a numeric stream, show live values. Browser automation (Playwright) verifies a changed
+   descriptor is discoverable and disconnect is visible.
+6. Startup instructions, trace evidence, end-to-end smoke test. No history, operations, scenarios
+   or station controls.
+
 ## Constraints
+
+- All data invented. No restricted ICDs, real logs, production addresses or network bridges (spec README "Scope and trust").
 - Gateway core, SDKs and consumers never branch on fixture names (`demo.uav-a`, `unit-a`, �?�).
+- Dependency direction per `docs/architecture/overview.md` "Proposed repository" table.
+- Keep every increment runnable. Update `docs/implementation/requirements.md` / roadmap exit notes with actual evidence and known limits.
 # Architecture context for M0 + M1
+
 ## Target layout
+Projects and packages required for M0 and M1 milestones, enforcing strict dependency direction (`docs/architecture/overview.md`).
+
 - **src/Moav.Contracts**: Immutable public envelopes, IDs, and error models. References: None.
+- **src/Moav.ServiceDefaults**: Shared Aspire/OpenTelemetry hosting configuration. References: None.
 - **src/Moav.Domain**: M1 ordering, quality invariants, and snapshot models. References: `Moav.Contracts`.
-- **src/Moav.Provider.Abstractions**: M1 provider ports (`IMetadataProvider`, `IReportSource`, `IProviderLifecycle`). 
-References: `Moav.Contracts`.
-- **src/Moav.Application**: M1 bounded channel, ordered processor, and in-memory snapshot store. References: 
-`Moav.Domain`, `Moav.Contracts`, `Moav.Provider.Abstractions`.
-- **src/Moav.Gateway**: REST/SignalR entry point and composition root. References: `Moav.Contracts`, 
-`Moav.ServiceDefaults`, `Moav.Domain`, `Moav.Application`, `Moav.Provider.Abstractions`.
-- **providers/Moav.Provider.SyntheticUavA**: M1 deterministic source A implementation. References: 
-`Moav.Provider.Abstractions`, `Moav.Contracts`.
+- **src/Moav.Provider.Abstractions**: M1 provider ports (`IMetadataProvider`, `IReportSource`, `IProviderLifecycle`). References: `Moav.Contracts`.
+- **src/Moav.Application**: M1 bounded channel, ordered processor, and in-memory snapshot store. References: `Moav.Domain`, `Moav.Contracts`, `Moav.Provider.Abstractions`.
+- **src/Moav.Gateway**: REST/SignalR entry point and composition root. References: `Moav.Contracts`, `Moav.ServiceDefaults`, `Moav.Domain`, `Moav.Application`, `Moav.Provider.Abstractions`.
+- **src/Moav.AppHost**: .NET Aspire orchestration. References: `Moav.Gateway`.
+- **providers/Moav.Provider.SyntheticUavA**: M1 deterministic source A implementation. References: `Moav.Provider.Abstractions`, `Moav.Contracts`.
 - **src/Moav.Client**: C# NuGet SDK. References: `Moav.Contracts`.
+- **packages/client**: TypeScript npm package (`@moav/client`). References: None.
+- **apps/demo**: Vue 3 reference application. References: `@moav/client` (via workspace).
 - **contracts/fixtures/ (or synthetic/)**: Shared JSON fixtures for `a.overview`.
+
 ## ADR map
-- **ADR-002**: Constrains M1. Signal has one owning report and explicit `valuePath` 
-(`docs/specification/contracts.md`).
+Constraints for M0/M1 derived from `docs/decisions/README.md`.
+
+- **ADR-001**: Constrains M1. Single gateway process per deployment (`docs/architecture/overview.md`).
+- **ADR-002**: Constrains M1. Signal has one owning report and explicit `valuePath` (`docs/specification/contracts.md`).
 - **ADR-003**: Constrains M1. Use JSON Schema Draft 2020-12 for report validation (`docs/specification/contracts.md`).
 - **ADR-004**: Constrains M1. Uses exactly one provider (`demo.uav-a`) for the first slice.
 - **ADR-005**: Constrains M1. Bounded channels for backpressure/loss disclosure (`docs/specification/contracts.md`).
+- **ADR-006**: Constrains M1. Live publication may precede persistence (M1 is in-memory only).
+- **ADR-007**: Deferred to M3. M1 uses in-memory snapshot store.
 - **ADR-008**: Constrains M1. REST for queries/actions; SignalR for live events (`docs/specification/api.md`).
+- **ADR-009**: Deferred to M5. M1 excludes durable asynchronous requests.
+- **ADR-010**: Constrains M1. SDK behavioral parity between C# and TS (`docs/specification/sdk.md`).
+- **ADR-011**: Deferred to M6. M1 uses direct SDK-to-Gateway connection.
+- **ADR-012**: Constrains M0. Aspire/OpenTelemetry for service orchestration (`docs/specification/operations.md`).
+- **ADR-013**: Constrains M0/M1. Synthetic-only data, no authentication (`docs/specification/README.md`).
+- **ADR-014**: Deferred to M4. M1 focuses on simple delivery without complex recovery.
 - **ADR-015**: Constrains M1. Generic JSON data only; no provider-supplied UI (`docs/specification/operations.md`).
+
 ## Contracts in scope
-Exact M1 types and methods required for the first vertical slice (`docs/specification/contracts.md`, 
-`docs/specification/api.md`).
-- **IncomingReport**: `providerId`, `entityId?`, `schemaVersion`, `sourceSessionId?`, `observationId`, 
-`sourceTimestamp`, `receivedTimestamp`, `data` (JSON object).
+Exact M1 types and methods required for the first vertical slice (`docs/specification/contracts.md`, `docs/specification/api.md`).
+
+- **IncomingReport**: `providerId`, `entityId?`, `schemaVersion`, `sourceSessionId?`, `observationId`, `sourceTimestamp`, `receivedTimestamp`, `data` (JSON object).
 - **Descriptors**: `providerId`, `id`, `reportId`, `valuePath` (JSON Pointer), `valueType`, `unit`, `categoryPath[]`.
 - **Signal Observation**: `parentRef`, `signalId`, `value`, `sourceTimestamp`, `receivedTimestamp`, `flags`.
 - **Stream Key**: `(providerId, entityId?, signalId|reportId)`.
+- **Quality/Freshness**: `validity` (valid, invalid), `availability` (present, null, absent), `freshness` (fresh, stale).
 - **REST Routes**: `GET /system/info`, `GET /catalog`, `POST /current/signals/query`.
 - **SignalR Methods**: `SubscribeSignals`, `Unsubscribe`.
 - **SignalR Events**: `Snapshot`, `SnapshotComplete`, `SignalBatch`.
+
 ## Toolchain and commands
+Standard repo environment and verification for M0/M1 (`docs/architecture/overview.md`, `docs/implementation/roadmap.md`).
+
 - **Runtime**: .NET 10 SDK (pinned in `global.json`), Node LTS (Node 20 compatibility floor).
+- **Orchestration**: .NET Aspire AppHost.
 - **Workspaces**: npm workspaces with a single `package-lock.json`.
+- **Formatting/Lint**: `.editorconfig`, `Directory.Build.props` (Analyzers, WarningsAsErrors), ESLint, Prettier.
+- **Verification**: `dotnet build`, `dotnet test`, `npm test`, `scripts/verify.*` (fast verification script).
+
 ## Test obligations
+M0/M1 verification requirements (`docs/implementation/roadmap.md`, `docs/specification/verification.md`).
+
+- **TDD-First**: Failing schema, stream-identity, and cancellation tests must precede implementation.
 - **Controlled Time**: All time-dependent logic (stale-after, source vs receipt) must use `TimeProvider` fakes.
+- **Snapshot Race**: Explicit test for observations arriving during snapshot initialization.
 - **SDK Parity**: Verify C# and TS SDKs against the same gateway fixture and check for zero leaked subscriptions.
+- **Playwright**: Browser automation must verify descriptor discovery and live value updates in the Vue app.
+- **E2E Smoke**: Full path (Source A -> Gateway -> SDK -> Vue) with matching values and timestamps.
+
 ## Conflicts, ambiguities and risks
-- **Persistence Gap**: `docs/specification/contracts.md` requires "restored provenance," but SQLite is M3. 
-**Resolution**: M1 uses a mock/null persistence layer; state is volatile.
-- **API Availability**: `api.md` lists `/system/info`, but M0 roadmap says "expose only host probes" before a provider 
-exists. **Resolution**: M0 implements `/health/live` and `/health/ready`; M1 adds catalog/info once Provider A is 
-wired.
-- **Schema Dialect**: `contracts.md` proposes JSON Schema Draft 2020-12. **Risk**: Cross-language validator parity (C# 
-vs TS). **Resolution**: M1 uses a strictly tested subset of Draft 2020-12 as specified in `VAL-01`.
-- **Versioning**: Roadmap mentions "catalog revisions" and "API versions." **Ambiguity**: Is the catalog revision a 
-hash or a GUID? **Resolution**: M1 uses the fixture ID `demo-r1` as the revision string.
+- **Persistence Gap**: `docs/specification/contracts.md` requires "restored provenance," but SQLite is M3. **Resolution**: M1 uses a mock/null persistence layer; state is volatile.
+- **API Availability**: `api.md` lists `/system/info`, but M0 roadmap says "expose only host probes" before a provider exists. **Resolution**: M0 implements `/health/live` and `/health/ready`; M1 adds catalog/info once Provider A is wired.
+- **Schema Dialect**: `contracts.md` proposes JSON Schema Draft 2020-12. **Risk**: Cross-language validator parity (C# vs TS). **Resolution**: M1 uses a strictly tested subset of Draft 2020-12 as specified in `VAL-01`.
+- **Versioning**: Roadmap mentions "catalog revisions" and "API versions." **Ambiguity**: Is the catalog revision a hash or a GUID? **Resolution**: M1 uses the fixture ID `demo-r1` as the revision string.
+
 ## Orchestrator decisions (Claude, binding for all tasks)
-- **Corrections to the map above.** `IncomingReport` carries no gateway fields: the gateway stamps 
-`receivedTimestamp`, `observationRef`, `ingestionSequence` and `gatewaySessionId` on admission and never trusts 
-provider values (contracts.md "Processing order" 1). Provider supplies `providerId`, optional `entityId`, `reportId`, 
-`schemaVersion`, optional `sourceSessionId`, optional `observationId`, optional `sourceTimestamp`, `data`. Signal 
-observations carry `observationRef` (parent), `signalId`, stream key, logical `value`, `availability`, `validity`, 
-`flags`, `sourceTimestamp?`, `receivedTimestamp`, `effectiveTimestamp`, `ingestionSequence` (decimal string). 
-`/system/info` is added in M1 (T-07), not M0.
-- **Shared-file ownership (agent workflow only).** `Moav.slnx` and `Directory.Packages.props` are created by T-01 and 
-afterwards edited ONLY by the orchestrator at merge time. A task adding a project builds/tests it by path; the 
-orchestrator adds it to `Moav.slnx` in the merge commit. If a task needs a NuGet package not in 
-`Directory.Packages.props`, it uses `VersionOverride` on its `PackageReference`; the orchestrator centralizes it on 
-merge. `package.json` (root) workspaces are `packages/*` and `apps/*`, so npm tasks never edit the root file. This is 
-a rule for concurrent agent tasks, not a repository convention: `docs/development.md` documents the permanent human 
-workflow (add projects to `Moav.slnx`, versions to `Directory.Packages.props`) and must NOT mention agent ownership.
-- **Toolchain.** .NET SDK 10.0.405 is installed and pinned (`rollForward: latestFeature`). TFM `net10.0`. Node 24 LTS 
-for development. The Node 20 compatibility floor applies to published/consumed packages (`@moav/client` declares 
-`engines.node >= 20` and must avoid APIs newer than Node 20.0); the private root dev workspace may require newer Node 
-for its tooling (`>= 20.19`, required by ESLint 9 dependencies). Testing on Node 20 is a separate matrix job scheduled 
-for M9 (roadmap verification cadence) and is recorded as a known limit until then. Test framework: xUnit v3 + 
-`Microsoft.Extensions.TimeProvider.Testing` (FakeTimeProvider). Packages shipped with the .NET 10 runtime/ASP.NET Core 
-(Microsoft.AspNetCore.*, Microsoft.Extensions.* from dotnet/runtime) stay on 10.0.x. Packages from dotnet/extensions 
-(Http.Resilience, ServiceDiscovery, TimeProvider.Testing, Diagnostics.Testing) use their own 10.N line, which targets 
-net10.0. JSON Schema validation uses Corvus.Json.Validator (Apache-2.0, Draft 2020-12); JsonSchema.Net is excluded 
-because of its OSMF EULA licence.
-- **Fixture names.** Only provider, fixture and test code may mention `demo.uav-a`, `unit-a`, `a.overview`. Gateway 
-core, SDKs and the Vue app must discover them.
 
-
+- **Corrections to the map above.** `IncomingReport` carries no gateway fields: the gateway stamps `receivedTimestamp`, `observationRef`, `ingestionSequence` and `gatewaySessionId` on admission and never trusts provider values (contracts.md "Processing order" 1). Provider supplies `providerId`, optional `entityId`, `reportId`, `schemaVersion`, optional `sourceSessionId`, optional `observationId`, optional `sourceTimestamp`, `data`. Signal observations carry `observationRef` (parent), `signalId`, stream key, logical `value`, `availability`, `validity`, `flags`, `sourceTimestamp?`, `receivedTimestamp`, `effectiveTimestamp`, `ingestionSequence` (decimal string). `/system/info` is added in M1 (T-07), not M0.
+- **Shared-file ownership (agent workflow only).** `Moav.slnx` and `Directory.Packages.props` are created by T-01 and afterwards edited ONLY by the orchestrator at merge time. A task adding a project builds/tests it by path; the orchestrator adds it to `Moav.slnx` in the merge commit. If a task needs a NuGet package not in `Directory.Packages.props`, it uses `VersionOverride` on its `PackageReference`; the orchestrator centralizes it on merge. `package.json` (root) workspaces are `packages/*` and `apps/*`, so npm tasks never edit the root file. This is a rule for concurrent agent tasks, not a repository convention: `docs/development.md` documents the permanent human workflow (add projects to `Moav.slnx`, versions to `Directory.Packages.props`) and must NOT mention agent ownership.
+- **Toolchain.** .NET SDK 10.0.405 is installed and pinned (`rollForward: latestFeature`). TFM `net10.0`. Node 24 LTS for development. The Node 20 compatibility floor applies to published/consumed packages (`@moav/client` declares `engines.node >= 20` and must avoid APIs newer than Node 20.0); the private root dev workspace may require newer Node for its tooling (`>= 20.19`, required by ESLint 9 dependencies). Testing on Node 20 is a separate matrix job scheduled for M9 (roadmap verification cadence) and is recorded as a known limit until then. Test framework: xUnit v3 + `Microsoft.Extensions.TimeProvider.Testing` (FakeTimeProvider). Packages shipped with the .NET 10 runtime/ASP.NET Core (Microsoft.AspNetCore.*, Microsoft.Extensions.* from dotnet/runtime) stay on 10.0.x. Packages from dotnet/extensions (Http.Resilience, ServiceDiscovery, TimeProvider.Testing, Diagnostics.Testing) use their own 10.N line, which targets net10.0. JSON Schema validation uses Corvus.Json.Validator (Apache-2.0, Draft 2020-12); JsonSchema.Net is excluded because of its OSMF EULA licence.
+- **Verification commands** (all tasks must leave these green): `dotnet build Moav.slnx -c Release`, `dotnet test Moav.slnx -c Release`, `dotnet format Moav.slnx --verify-no-changes`, `npm run lint`, `npm run format:check`, `npm test` �?" wrapped by `scripts/verify.sh` / `scripts/verify.ps1`.
+- **Fixture revision.** The a.overview fixture catalog revision is `demo-a-r1` (single-provider M1 fixture). `demo-r1` in the contracts.md example belongs to the future combined catalog; do not align them.
+- **Fixture names.** Only provider, fixture and test code may mention `demo.uav-a`, `unit-a`, `a.overview`. Gateway core, SDKs and the Vue app must discover them.
 
 exec
-"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command 'git log -5 --oneline; git branch --show-current; git ls-files "*CONTRIBUTING*" "*STANDARDS*" docs/development.md; Get-Content docs/specification/contracts.md' in C:\Workspaces\wt-T-03
- succeeded in 318ms:
+"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command "git log -7 --oneline; git ls-files --others --exclude-standard; git rev-parse HEAD; Get-Content docs/specification/contracts.md; git ls-files | Select-String 'CONTRIBUTING|CODING_STANDARDS|development.md'" in C:\Workspaces\wt-T-03
+ succeeded in 429ms:
 4ec7f57 Fix foundation: run dotnet test on Microsoft.Testing.Platform
 f747eba Fix foundation: enable XML docs so IDE0005 runs in build
 c13f6bf Orchestrator: T-01 done
 b1e105f Merge T-01: M0 repository foundation and toolchain
 774e846 T-01: M0 repository foundation and toolchain
-agent/T-03-contracts
-docs/development.md
+8ef9996 Orchestrator: scope agent-only file ownership and Node floor
+d1c4b06 Orchestrator: clarify package version and JSON Schema library decisions
+4ec7f57c14258bbb9d6a4216a9aca0b8b7dcee31
 # Contracts, identity and ingestion
 
 ## Catalog
@@ -2595,72 +2781,109 @@ Separate validity (valid, invalid, unknown), flags (duplicate, out of order, out
 
 Restore compatible persisted state per source and entity on startup, preserving original timestamps. Start a new gateway session. On a new synthetic session the prior session is historical context until replaced. Bound state by admitted streams and catalog entities. Account for evicted identity windows and unknown loss honestly.
 
+docs/development.md
+
+
+
 exec
-"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command "git rev-parse HEAD; git ls-files --others --exclude-standard | Select-Object -First 4; git diff --stat HEAD | Select-Object -Last 3; Get-Content C:/Workspaces/moav/.agents/GOAL.md; Select-String -Path docs/decisions/README.md,docs/architecture/overview.md -Pattern 'ADR-002|ADR-003|ADR-010|"'^## Provider ports'"' -Context 0,8" in C:\Workspaces\wt-T-03
- succeeded in 533ms:
-4ec7f57c14258bbb9d6a4216a9aca0b8b7dcee31
- tests/Moav.Contracts.Tests/SerializationTests.cs   | 195 +++++++++++++++++++++
+"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command "git diff --merge-base HEAD --stat; git diff --cached --stat; Get-Content docs/development.md | Select-String 'test|standard'; Select-String -Path docs/decisions/README.md -Pattern 'ADR-002|ADR-003|ADR-010' -Context 0,5; Select-String -Path docs/architecture/overview.md -Pattern '"'^## Provider ports'"' -Context 0,16; Get-Content Directory.Packages.props" in C:\Workspaces\wt-T-03
+ succeeded in 397ms:
+ contracts/fixtures/a-overview/README.md            |  13 ++
+ contracts/fixtures/a-overview/catalog.json         | 110 +++++++++++
+ .../fixtures/a-overview/expected/extractions.json  |  40 ++++
+ .../reports/invalid-missing-required.json          |  10 +
+ .../a-overview/reports/invalid-unknown-enum.json   |  10 +
+ .../a-overview/reports/invalid-wrong-type.json     |  10 +
+ .../a-overview/reports/valid-unit-a-1.json         |  10 +
+ .../reports/valid-unit-a-no-source-time.json       |   9 +
+ .../reports/valid-unit-a-null-reading.json         |  10 +
+ .../a-overview/reports/valid-unit-a2-1.json        |  10 +
+ src/Moav.Contracts/Catalog/Descriptors.cs          | 150 ++++++++++++++
+ src/Moav.Contracts/Catalog/LogicalValueType.cs     |  49 +++++
+ src/Moav.Contracts/Errors/ErrorCodes.cs            |  51 +++++
+ src/Moav.Contracts/Identity/ResourceId.cs          |  58 ++++++
+ src/Moav.Contracts/Identity/StreamKey.cs           |  36 ++++
+ src/Moav.Contracts/Moav.Contracts.csproj           |   7 +
+ src/Moav.Contracts/Observations/Observations.cs    |  93 +++++++++
+ src/Moav.Contracts/Observations/Queries.cs         |  28 +++
+ src/Moav.Contracts/Quality/QualityModel.cs         |  64 ++++++
+ src/Moav.Contracts/Serialization/Converters.cs     | 128 ++++++++++++
+ src/Moav.Contracts/Serialization/MoavJson.cs       |  36 ++++
+ src/Moav.Contracts/Serialization/Snapshot.cs       |  28 +++
+ src/Moav.Contracts/Serialization/UtcTimestamp.cs   |  45 +++++
+ src/Moav.Contracts/Subscriptions/Subscriptions.cs  | 136 +++++++++++++
+ src/Moav.Contracts/System/SystemInfo.cs            |  62 ++++++
+ src/Moav.Provider.Abstractions/IncomingReport.cs   |  70 +++++++
+ .../Moav.Provider.Abstractions.csproj              |  10 +
+ src/Moav.Provider.Abstractions/Ports.cs            |  53 +++++
+ src/Moav.Provider.Abstractions/ProviderCatalog.cs  |  38 ++++
+ src/Moav.Provider.Abstractions/ProviderHealth.cs   |  70 +++++++
+ tests/Moav.Contracts.Tests/Fixture.cs              |  19 ++
+ tests/Moav.Contracts.Tests/FixtureTests.cs         | 167 ++++++++++++++++
+ .../Moav.Contracts.Tests.csproj                    |  13 ++
+ tests/Moav.Contracts.Tests/OwnershipTests.cs       |  87 +++++++++
+ .../ProviderAbstractionsTests.cs                   | 156 +++++++++++++++
+ tests/Moav.Contracts.Tests/ResourceIdTests.cs      |  53 +++++
+ tests/Moav.Contracts.Tests/SerializationTests.cs   | 216 +++++++++++++++++++++
  tests/Moav.Contracts.Tests/StreamKeyTests.cs       |  47 +++++
- 38 files changed, 2058 insertions(+)
-# Goal A� Implement roadmap M0 (Foundation) and M1 (First working vertical slice)
+ 38 files changed, 2202 insertions(+)
+ contracts/fixtures/a-overview/README.md            |  13 ++
+ contracts/fixtures/a-overview/catalog.json         | 110 +++++++++++
+ .../fixtures/a-overview/expected/extractions.json  |  40 ++++
+ .../reports/invalid-missing-required.json          |  10 +
+ .../a-overview/reports/invalid-unknown-enum.json   |  10 +
+ .../a-overview/reports/invalid-wrong-type.json     |  10 +
+ .../a-overview/reports/valid-unit-a-1.json         |  10 +
+ .../reports/valid-unit-a-no-source-time.json       |   9 +
+ .../reports/valid-unit-a-null-reading.json         |  10 +
+ .../a-overview/reports/valid-unit-a2-1.json        |  10 +
+ src/Moav.Contracts/Catalog/Descriptors.cs          | 150 ++++++++++++++
+ src/Moav.Contracts/Catalog/LogicalValueType.cs     |  49 +++++
+ src/Moav.Contracts/Errors/ErrorCodes.cs            |  51 +++++
+ src/Moav.Contracts/Identity/ResourceId.cs          |  58 ++++++
+ src/Moav.Contracts/Identity/StreamKey.cs           |  36 ++++
+ src/Moav.Contracts/Moav.Contracts.csproj           |   7 +
+ src/Moav.Contracts/Observations/Observations.cs    |  93 +++++++++
+ src/Moav.Contracts/Observations/Queries.cs         |  28 +++
+ src/Moav.Contracts/Quality/QualityModel.cs         |  64 ++++++
+ src/Moav.Contracts/Serialization/Converters.cs     | 128 ++++++++++++
+ src/Moav.Contracts/Serialization/MoavJson.cs       |  36 ++++
+ src/Moav.Contracts/Serialization/Snapshot.cs       |  28 +++
+ src/Moav.Contracts/Serialization/UtcTimestamp.cs   |  45 +++++
+ src/Moav.Contracts/Subscriptions/Subscriptions.cs  | 136 +++++++++++++
+ src/Moav.Contracts/System/SystemInfo.cs            |  62 ++++++
+ src/Moav.Provider.Abstractions/IncomingReport.cs   |  70 +++++++
+ .../Moav.Provider.Abstractions.csproj              |  10 +
+ src/Moav.Provider.Abstractions/Ports.cs            |  53 +++++
+ src/Moav.Provider.Abstractions/ProviderCatalog.cs  |  38 ++++
+ src/Moav.Provider.Abstractions/ProviderHealth.cs   |  70 +++++++
+ tests/Moav.Contracts.Tests/Fixture.cs              |  19 ++
+ tests/Moav.Contracts.Tests/FixtureTests.cs         | 167 ++++++++++++++++
+ .../Moav.Contracts.Tests.csproj                    |  13 ++
+ tests/Moav.Contracts.Tests/OwnershipTests.cs       |  87 +++++++++
+ .../ProviderAbstractionsTests.cs                   | 156 +++++++++++++++
+ tests/Moav.Contracts.Tests/ResourceIdTests.cs      |  53 +++++
+ tests/Moav.Contracts.Tests/SerializationTests.cs   | 216 +++++++++++++++++++++
+ tests/Moav.Contracts.Tests/StreamKeyTests.cs       |  47 +++++
+ 38 files changed, 2202 insertions(+)
 
-Source of truth: `docs/implementation/roadmap.md` (M0, M1), `docs/architecture/overview.md`,
-`docs/specification/*.md`, `docs/decisions/README.md` (ADR-001�?�ADR-015), `GLOSSARY.md`.
-Where this file and the docs disagree, the docs win.
-
-## Done means
-
-**M0 exit** A� A clean checkout can restore, build deterministically, lint/format-check, start the
-Gateway natively and through the Aspire AppHost, inspect `/health/live` and `/health/ready`,
-observe a traced HTTP request, and shut down cleanly. Fast tests pass with no distributed
-infrastructure and no OTLP exporter configured.
-
-**M1 exit** A� One generated observation from synthetic provider A reaches the C# SDK, the
-TypeScript SDK and the Vue visualization with matching providerId, entityId, timestamp and value.
-One provider only (`demo.uav-a`). The three-source demo is M7�?"M8 and out of scope here.
-
-## Scope
-
-M0
-1. `global.json` pinning the .NET 10 SDK, `Moav.slnx`, `Directory.Build.props` (nullable,
-   deterministic, analyzers, warnings as errors), `Directory.Packages.props` (central versions),
-   `.editorconfig`, root `package.json` npm workspace with one lockfile, strict TypeScript,
-   ESLint, Prettier.
-2. `src/Moav.ServiceDefaults`, `src/Moav.Gateway`, `src/Moav.AppHost`: liveness, readiness,
-   structured logging, metrics, tracing, safe HTTP defaults. Before a provider exists the gateway
-   exposes only host probes and clearly reports data services as unavailable.
-3. Fast repository verification script (`scripts/verify.*`), project dependency-direction checks,
-   documented prerequisites and exact commands. No empty future projects.
-
-M1
-1. Shared JSON fixture (`synthetic/` or `contracts/fixtures/`) for `a.overview`: two fictional A
-   entities, two numeric measurements, one boolean, one enum. Failing schema, stream-identity,
-   snapshot and cancellation tests first. Test doubles use manually controlled time (TimeProvider).
-2. Minimal immutable contracts (`Moav.Contracts`), provider ports (`Moav.Provider.Abstractions`),
-   deterministic source A (`providers/Moav.Provider.SyntheticUavA`). Validate the catalog and
-   prepare JSON Pointer extraction paths. Atomic rejection of an invalid report; independent
-   current state per entity.
-3. Bounded channel, single ordered processor, snapshot store (`Moav.Domain`/`Moav.Application`).
-   REST: `/api/v1/system/info`, `/api/v1/catalog`, `/api/v1/signals`, `/api/v1/current/signals/query`.
-   Thin SignalR hub `/hubs/v1/communication` (SubscribeSignals, Unsubscribe, Snapshot,
-   SnapshotComplete, SignalBatch). Test: an observation arriving during snapshot initialization is
-   neither lost nor applied twice.
-4. Minimal C# (`Moav.Client`) and TypeScript (`packages/client`, `@moav/client`) SDKs: discovery,
-   connect, subscribe, unsubscribe, dispose. Both run against a real local gateway with the same
-   fixtures. Zero leaked subscriptions.
-5. Vue 3 + Vite + TS app (`apps/demo`) consuming `@moav/client` through the workspace only.
-   Discover a numeric stream, show live values. Browser automation (Playwright) verifies a changed
-   descriptor is discoverable and disconnect is visible.
-6. Startup instructions, trace evidence, end-to-end smoke test. No history, operations, scenarios
-   or station controls.
-
-## Constraints
-
-- All data invented. No restricted ICDs, real logs, production addresses or network bridges (spec README "Scope and trust").
-- Gateway core, SDKs and consumers never branch on fixture names (`demo.uav-a`, `unit-a`, �?�).
-- Dependency direction per `docs/architecture/overview.md` "Proposed repository" table.
-- Keep every increment runnable. Update `docs/implementation/requirements.md` / roadmap exit notes with actual evidence and known limits.
-
+## Tested prerequisites
+| Tool | Tested version | Notes |
+| .NET SDK | 10.0.405 | Pinned in `global.json` with `rollForward: latestFeature` (10.0.405 or any later 10.0 patch or 
+feature band) |
+| Node.js | 24.21.0 (LTS) | Development uses a supported Node LTS. The private root workspace declares `engines.node 
+>= 20.19` because its ESLint 9 tooling needs it. Published packages such as `@moav/client` declare the Node 20 
+compatibility floor separately; that floor is tested in a separate job (roadmap M9) and is not yet exercised |
+| `Directory.Build.props` | Shared build settings: `net10.0`, nullable, deterministic, analyzers 
+(`latest-recommended`), warnings as errors, code style enforced in build. Projects ending in `.Tests` become xUnit v3 
+test projects automatically |
+| Tests | `dotnet test --solution Moav.slnx -c Release` (Microsoft.Testing.Platform mode, set in `global.json`; use 
+`--project <csproj>` for one project) and `npm test` |
+- Add a .NET project under `src/`, `providers/` or `tests/` only when it contains working code, then add it to 
+`Moav.slnx`.
+- Add an npm workspace under `packages/` or `apps/`. Give it `build` and `test` scripts, which the root scripts pick 
+up automatically. The root `lint` and `format:check` scripts already cover every workspace through the shared ESLint 
+and Prettier configuration.
 > docs\decisions\README.md:8:| ADR-002 | Reports preserve observation context. Stable signals support independent 
 consumers | Each signal has one owning report and an explicit path |
 > docs\decisions\README.md:9:| ADR-003 | JSON Schema supports unknown payloads without consumer rebuilds | Validate 
@@ -2676,8 +2899,6 @@ be uncommitted or lost |
 require an early measured feasibility gate |
   docs\decisions\README.md:14:| ADR-008 | REST handles queries and actions, SignalR handles live events | Reconcile 
 notifications from authoritative state |
-  docs\decisions\README.md:15:| ADR-009 | Durable asynchronous acceptance resolves ambiguous submission retries | 
-Persist before 202 and avoid automatic reexecution |
 > docs\decisions\README.md:16:| ADR-010 | Framework-independent SDKs allow diverse consumers | Share wire fixtures and 
 enforce behavioral parity |
   docs\decisions\README.md:17:| ADR-011 | Support direct applications and application-owned BFFs | Domain logic, 
@@ -2703,25 +2924,67 @@ cancellation |
   docs\architecture\overview.md:58:| IProviderHealth | Expose connectivity, activity, reason codes and transitions |
   docs\architecture\overview.md:59:| IOperationProvider | Optional ExecuteAsync(context, progress, cancellationToken) 
 returns eventual OperationOutcome |
+  docs\architecture\overview.md:60:
+  docs\architecture\overview.md:61:Core ports are mandatory. Entities, observation identity, source time, operations, 
+cancellation, progress, diagnostics and simulation controls are capability-driven. A read-only implementation supplies 
+no dummy handlers. Transport parsing and provider buffers stay behind the port. The gateway owns validation, 
+extraction, history, request identity and client recovery. The conformance package exercises the public ports with 
+controlled synthetic fixtures.
+  docs\architecture\overview.md:62:
+  docs\architecture\overview.md:63:## Build and release
+  docs\architecture\overview.md:64:
+  docs\architecture\overview.md:65:Use Moav.slnx, pinned .NET 10 SDK in global.json, central NuGet versions, 
+deterministic builds, nullable types, analyzers, warnings as errors and .editorconfig. Use npm workspaces with one 
+lockfile, strict TypeScript, ESLint, Prettier and isolated package installation checks. Use a supported Node LTS for 
+development and test the accepted Node 20 compatibility floor separately. Build locally before distribution. 
+Coordinate 0.x prereleases and 1.0.0 versions across packages. Keep API, catalog, payload, storage, fixture and export 
+versions independent. No registry publication is implied.
+<Project>
+  <!-- Central package versions. Owned by the orchestrator after T-01: tasks use VersionOverride for anything missing. -->
+  <PropertyGroup>
+    <ManagePackageVersionsCentrally>true</ManagePackageVersionsCentrally>
+    <CentralPackageTransitivePinningEnabled>false</CentralPackageTransitivePinningEnabled>
+    <AspireVersion>17.0.2</AspireVersion>
+    <AspNetCoreVersion>10.0.16</AspNetCoreVersion>
+    <ExtensionsVersion>10.0.16</ExtensionsVersion>
+    <ExtensionsPlatformVersion>10.11.1</ExtensionsPlatformVersion>
+    <OpenTelemetryVersion>1.22.0</OpenTelemetryVersion>
+  </PropertyGroup>
+  <ItemGroup Label="Aspire">
+    <PackageVersion Include="Aspire.Hosting.AppHost" Version="$(AspireVersion)" />
+    <PackageVersion Include="Aspire.Hosting.JavaScript" Version="$(AspireVersion)" />
+    <PackageVersion Include="Aspire.Hosting.Testing" Version="$(AspireVersion)" />
+  </ItemGroup>
+  <ItemGroup Label="Hosting and telemetry">
+    <PackageVersion Include="Microsoft.Extensions.Http.Resilience" Version="$(ExtensionsPlatformVersion)" />
+    <PackageVersion Include="Microsoft.Extensions.ServiceDiscovery" Version="$(ExtensionsPlatformVersion)" />
+    <PackageVersion Include="OpenTelemetry.Exporter.OpenTelemetryProtocol" Version="$(OpenTelemetryVersion)" />
+    <PackageVersion Include="OpenTelemetry.Extensions.Hosting" Version="$(OpenTelemetryVersion)" />
+    <PackageVersion Include="OpenTelemetry.Instrumentation.AspNetCore" Version="$(OpenTelemetryVersion)" />
+    <PackageVersion Include="OpenTelemetry.Instrumentation.Http" Version="$(OpenTelemetryVersion)" />
+    <PackageVersion Include="OpenTelemetry.Instrumentation.Runtime" Version="$(OpenTelemetryVersion)" />
+  </ItemGroup>
+  <ItemGroup Label="Libraries">
+    <PackageVersion Include="Corvus.Json.Validator" Version="5.8.15" />
+    <PackageVersion Include="Microsoft.AspNetCore.SignalR.Client" Version="$(AspNetCoreVersion)" />
+    <PackageVersion Include="Microsoft.Extensions.DependencyInjection.Abstractions" Version="$(ExtensionsVersion)" />
+    <PackageVersion Include="Microsoft.Extensions.Http" Version="$(ExtensionsVersion)" />
+    <PackageVersion Include="Microsoft.Extensions.Logging.Abstractions" Version="$(ExtensionsVersion)" />
+    <PackageVersion Include="Microsoft.Extensions.Options" Version="$(ExtensionsVersion)" />
+  </ItemGroup>
+  <ItemGroup Label="Testing">
+    <PackageVersion Include="Microsoft.AspNetCore.Mvc.Testing" Version="$(AspNetCoreVersion)" />
+    <PackageVersion Include="Microsoft.Extensions.Diagnostics.Testing" Version="$(ExtensionsPlatformVersion)" />
+    <PackageVersion Include="Microsoft.Extensions.TimeProvider.Testing" Version="$(ExtensionsPlatformVersion)" />
+    <PackageVersion Include="xunit.v3" Version="4.0.4" />
+  </ItemGroup>
+</Project>
 
 
 
 exec
-"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command "Get-Content C:/Workspaces/moav/.agents/context/architecture.md -Tail 13; Get-Content docs/specification/api.md -TotalCount 55; Get-Content Directory.Packages.props | Select-String 'Corvus'; Get-ChildItem tests/Moav.Contracts.Tests/bin -Recurse -Filter Moav.Contracts.Tests.dll" in C:\Workspaces\wt-T-03
- succeeded in 312ms:
-## Conflicts, ambiguities and risks
-- **Persistence Gap**: `docs/specification/contracts.md` requires "restored provenance," but SQLite is M3. **Resolution**: M1 uses a mock/null persistence layer; state is volatile.
-- **API Availability**: `api.md` lists `/system/info`, but M0 roadmap says "expose only host probes" before a provider exists. **Resolution**: M0 implements `/health/live` and `/health/ready`; M1 adds catalog/info once Provider A is wired.
-- **Schema Dialect**: `contracts.md` proposes JSON Schema Draft 2020-12. **Risk**: Cross-language validator parity (C# vs TS). **Resolution**: M1 uses a strictly tested subset of Draft 2020-12 as specified in `VAL-01`.
-- **Versioning**: Roadmap mentions "catalog revisions" and "API versions." **Ambiguity**: Is the catalog revision a hash or a GUID? **Resolution**: M1 uses the fixture ID `demo-r1` as the revision string.
-
-## Orchestrator decisions (Claude, binding for all tasks)
-
-- **Corrections to the map above.** `IncomingReport` carries no gateway fields: the gateway stamps `receivedTimestamp`, `observationRef`, `ingestionSequence` and `gatewaySessionId` on admission and never trusts provider values (contracts.md "Processing order" 1). Provider supplies `providerId`, optional `entityId`, `reportId`, `schemaVersion`, optional `sourceSessionId`, optional `observationId`, optional `sourceTimestamp`, `data`. Signal observations carry `observationRef` (parent), `signalId`, stream key, logical `value`, `availability`, `validity`, `flags`, `sourceTimestamp?`, `receivedTimestamp`, `effectiveTimestamp`, `ingestionSequence` (decimal string). `/system/info` is added in M1 (T-07), not M0.
-- **Shared-file ownership (agent workflow only).** `Moav.slnx` and `Directory.Packages.props` are created by T-01 and afterwards edited ONLY by the orchestrator at merge time. A task adding a project builds/tests it by path; the orchestrator adds it to `Moav.slnx` in the merge commit. If a task needs a NuGet package not in `Directory.Packages.props`, it uses `VersionOverride` on its `PackageReference`; the orchestrator centralizes it on merge. `package.json` (root) workspaces are `packages/*` and `apps/*`, so npm tasks never edit the root file. This is a rule for concurrent agent tasks, not a repository convention: `docs/development.md` documents the permanent human workflow (add projects to `Moav.slnx`, versions to `Directory.Packages.props`) and must NOT mention agent ownership.
-- **Toolchain.** .NET SDK 10.0.405 is installed and pinned (`rollForward: latestFeature`). TFM `net10.0`. Node 24 LTS for development. The Node 20 compatibility floor applies to published/consumed packages (`@moav/client` declares `engines.node >= 20` and must avoid APIs newer than Node 20.0); the private root dev workspace may require newer Node for its tooling (`>= 20.19`, required by ESLint 9 dependencies). Testing on Node 20 is a separate matrix job scheduled for M9 (roadmap verification cadence) and is recorded as a known limit until then. Test framework: xUnit v3 + `Microsoft.Extensions.TimeProvider.Testing` (FakeTimeProvider). Packages shipped with the .NET 10 runtime/ASP.NET Core (Microsoft.AspNetCore.*, Microsoft.Extensions.* from dotnet/runtime) stay on 10.0.x. Packages from dotnet/extensions (Http.Resilience, ServiceDiscovery, TimeProvider.Testing, Diagnostics.Testing) use their own 10.N line, which targets net10.0. JSON Schema validation uses Corvus.Json.Validator (Apache-2.0, Draft 2020-12); JsonSchema.Net is excluded because of its OSMF EULA licence.
-- **Verification commands** (all tasks must leave these green): `dotnet build Moav.slnx -c Release`, `dotnet test Moav.slnx -c Release`, `dotnet format Moav.slnx --verify-no-changes`, `npm run lint`, `npm run format:check`, `npm test` �?" wrapped by `scripts/verify.sh` / `scripts/verify.ps1`.
-- **Fixture names.** Only provider, fixture and test code may mention `demo.uav-a`, `unit-a`, `a.overview`. Gateway core, SDKs and the Vue app must discover them.
+"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command 'Get-Content docs/specification/api.md | Select-Object -First 55; Get-Content Directory.Build.props; Get-ChildItem tests/Moav.Contracts.Tests -Name; git log HEAD..HEAD --oneline' in C:\Workspaces\wt-T-03
+ succeeded in 318ms:
 # Gateway API v1
 
 Proposed transport contract. Publish OpenAPI for REST, versioned machine-readable hub envelopes, JSON Schema for dynamic payloads and shared examples. Return resources directly. Collections expose items, nextCursor, hasMore and relevant revision or snapshot metadata. Use ProblemDetails with stable code, status, title, detail, traceId, applicable correlationId and field errors. Never expose stack traces.
@@ -2777,19 +3040,68 @@ Emit Snapshot, SnapshotComplete, SignalBatch, ReportBatch, DeliveryGap, RequestC
 
 ```mermaid
 sequenceDiagram
+<Project>
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <LangVersion>latest</LangVersion>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Deterministic>true</Deterministic>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <AnalysisLevel>latest-recommended</AnalysisLevel>
+    <EnforceCodeStyleInBuild>true</EnforceCodeStyleInBuild>
+    <!-- Required by IDE0005 (unused usings) during build. Missing XML docs are not an error; public packages document their surface. -->
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+    <NoWarn>$(NoWarn);CS1591</NoWarn>
+    <Authors>Moav contributors</Authors>
+    <Product>Moav</Product>
+    <VersionPrefix>0.1.0</VersionPrefix>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
 
-    <PackageVersion Include="Corvus.Json.Validator" Version="5.8.15" />
+  <!-- Reproducible builds on CI agents (any provider). -->
+  <PropertyGroup Condition="'$(CI)' == 'true' or '$(TF_BUILD)' == 'true' or '$(GITHUB_ACTIONS)' == 'true'">
+    <ContinuousIntegrationBuild>true</ContinuousIntegrationBuild>
+  </PropertyGroup>
 
-LastWriteTime : 12/20/2026 7:13:34 PM
-Length        : 54784
-Name          : Moav.Contracts.Tests.dll
-
-
-
+  <!-- Test projects: anything under tests/ or named *.Tests. -->
+  <PropertyGroup Condition="$(MSBuildProjectName.EndsWith('.Tests'))">
+    <IsTestProject>true</IsTestProject>
+    <OutputType>Exe</OutputType>
+    <!-- Test method names use underscores; test classes are public by xUnit convention. -->
+    <NoWarn>$(NoWarn);CA1707;CA1515;CA2007;CA1849;CA1859</NoWarn>
+  </PropertyGroup>
+  <ItemGroup Condition="$(MSBuildProjectName.EndsWith('.Tests'))">
+    <!-- xunit.v3 4.x runs on Microsoft.Testing.Platform (enabled for dotnet test in global.json). -->
+    <PackageReference Include="xunit.v3" />
+    <Using Include="Xunit" />
+  </ItemGroup>
+</Project>
+bin
+obj
+Fixture.cs
+FixtureTests.cs
+Moav.Contracts.Tests.csproj
+OwnershipTests.cs
+ProviderAbstractionsTests.cs
+ResourceIdTests.cs
+SerializationTests.cs
+StreamKeyTests.cs
 
 exec
-"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command "rg -n 'demo-a-r1|demo-r1|signalId\"|expectedRange|expected range|observationRef' docs | Select-Object -First 24; Get-Content .prettierignore; Get-Content package.json | Select-String format; Get-Content C:/Workspaces/moav/.agents/context/architecture.md -Head 36" in C:\Workspaces\wt-T-03
- succeeded in 322ms:
+"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command "Get-ChildItem tests/Moav.Contracts.Tests/bin -Recurse -Include *.trx,Moav.Contracts.Tests.dll | Select-Object FullName,LastWriteTime; Get-ChildItem C:/Workspaces/moav/.agents -Name; git grep -n -E 'signalId|stream key' docs/specification/sdk.md docs/specification/verification.md; Get-Content .prettierignore" in C:\Workspaces\wt-T-03
+ succeeded in 329ms:
+
+FullName                                                                                      LastWriteTime        
+--------                                                                                      -------------        
+C:\Workspaces\wt-T-03\tests\Moav.Contracts.Tests\bin\Release\net10.0\Moav.Contracts.Tests.dll 12/20/2026 7:21:17 PM
+bin
+context
+licenses
+reviews
+skills
+GOAL.md
+TASKS.json
 # Prettier formats the npm workspace and its configuration only.
 *.md
 docs/
@@ -2813,123 +3125,30 @@ package-lock.json
 contracts/
 synthetic/
 
-    "format": "prettier --write . --ignore-unknown",
-    "format:check": "prettier --check . --ignore-unknown"
-# Architecture context for M0 + M1
-
-## Target layout
-Projects and packages required for M0 and M1 milestones, enforcing strict dependency direction (`docs/architecture/overview.md`).
-
-- **src/Moav.Contracts**: Immutable public envelopes, IDs, and error models. References: None.
-- **src/Moav.ServiceDefaults**: Shared Aspire/OpenTelemetry hosting configuration. References: None.
-- **src/Moav.Domain**: M1 ordering, quality invariants, and snapshot models. References: `Moav.Contracts`.
-- **src/Moav.Provider.Abstractions**: M1 provider ports (`IMetadataProvider`, `IReportSource`, `IProviderLifecycle`). References: `Moav.Contracts`.
-- **src/Moav.Application**: M1 bounded channel, ordered processor, and in-memory snapshot store. References: `Moav.Domain`, `Moav.Contracts`, `Moav.Provider.Abstractions`.
-- **src/Moav.Gateway**: REST/SignalR entry point and composition root. References: `Moav.Contracts`, `Moav.ServiceDefaults`, `Moav.Domain`, `Moav.Application`, `Moav.Provider.Abstractions`.
-- **src/Moav.AppHost**: .NET Aspire orchestration. References: `Moav.Gateway`.
-- **providers/Moav.Provider.SyntheticUavA**: M1 deterministic source A implementation. References: `Moav.Provider.Abstractions`, `Moav.Contracts`.
-- **src/Moav.Client**: C# NuGet SDK. References: `Moav.Contracts`.
-- **packages/client**: TypeScript npm package (`@moav/client`). References: None.
-- **apps/demo**: Vue 3 reference application. References: `@moav/client` (via workspace).
-- **contracts/fixtures/ (or synthetic/)**: Shared JSON fixtures for `a.overview`.
-
-## ADR map
-Constraints for M0/M1 derived from `docs/decisions/README.md`.
-
-- **ADR-001**: Constrains M1. Single gateway process per deployment (`docs/architecture/overview.md`).
-- **ADR-002**: Constrains M1. Signal has one owning report and explicit `valuePath` (`docs/specification/contracts.md`).
-- **ADR-003**: Constrains M1. Use JSON Schema Draft 2020-12 for report validation (`docs/specification/contracts.md`).
-- **ADR-004**: Constrains M1. Uses exactly one provider (`demo.uav-a`) for the first slice.
-- **ADR-005**: Constrains M1. Bounded channels for backpressure/loss disclosure (`docs/specification/contracts.md`).
-- **ADR-006**: Constrains M1. Live publication may precede persistence (M1 is in-memory only).
-- **ADR-007**: Deferred to M3. M1 uses in-memory snapshot store.
-- **ADR-008**: Constrains M1. REST for queries/actions; SignalR for live events (`docs/specification/api.md`).
-- **ADR-009**: Deferred to M5. M1 excludes durable asynchronous requests.
-- **ADR-010**: Constrains M1. SDK behavioral parity between C# and TS (`docs/specification/sdk.md`).
-- **ADR-011**: Deferred to M6. M1 uses direct SDK-to-Gateway connection.
-- **ADR-012**: Constrains M0. Aspire/OpenTelemetry for service orchestration (`docs/specification/operations.md`).
-- **ADR-013**: Constrains M0/M1. Synthetic-only data, no authentication (`docs/specification/README.md`).
-- **ADR-014**: Deferred to M4. M1 focuses on simple delivery without complex recovery.
-- **ADR-015**: Constrains M1. Generic JSON data only; no provider-supplied UI (`docs/specification/operations.md`).
-
 
 
 exec
-"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command "git grep -n -E 'demo-a-r1|demo-r1|signalId\"|expectedRange|expected range|observationRef' -- docs | Select-Object -First 20; Get-Content docs/architecture/overview.md | Select-Object -Skip 59 -First 7; Get-ChildItem C:/Workspaces/moav/.agents -Name" in C:\Workspaces\wt-T-03
- succeeded in 372ms:
-.agents/TASKS.json:205:        "Current state is independent per (providerId, entityId, signalId); late report does not roll back newer state; explicit null marks unavailable while retaining last valid value; freshness computed from FakeTimeProvider",
-.agents/context/architecture.md:43:- **Signal Observation**: `parentRef`, `signalId`, `value`, `sourceTimestamp`, `receivedTimestamp`, `flags`.
-.agents/context/architecture.md:44:- **Stream Key**: `(providerId, entityId?, signalId|reportId)`.
-.agents/context/architecture.md:73:- **Versioning**: Roadmap mentions "catalog revisions" and "API versions." **Ambiguity**: Is the catalog revision a hash or a GUID? **Resolution**: M1 uses the fixture ID `demo-r1` as the revision string.
-.agents/context/architecture.md:77:- **Corrections to the map above.** `IncomingReport` carries no gateway fields: the gateway stamps `receivedTimestamp`, `observationRef`, `ingestionSequence` and `gatewaySessionId` on admission and never trusts provider values (contracts.md "Processing order" 1). Provider supplies `providerId`, optional `entityId`, `reportId`, `schemaVersion`, optional `sourceSessionId`, optional `observationId`, optional `sourceTimestamp`, `data`. Signal observations carry `observationRef` (parent), `signalId`, stream key, logical `value`, `availability`, `validity`, `flags`, `sourceTimestamp?`, `receivedTimestamp`, `effectiveTimestamp`, `ingestionSequence` (decimal string). `/system/info` is added in M1 (T-07), not M0.
-.agents/reviews/T-01-review.log:786:- **Signal Observation**: `parentRef`, `signalId`, `value`, `sourceTimestamp`, `receivedTimestamp`, `flags`.
-.agents/reviews/T-01-review.log:787:- **Stream Key**: `(providerId, entityId?, signalId|reportId)`.
-.agents/reviews/T-01-review.log:807:hash or a GUID? **Resolution**: M1 uses the fixture ID `demo-r1` as the revision string.
-.agents/reviews/T-01-review.log:812:observations carry `observationRef` (parent), `signalId`, stream key, logical `value`, `availability`, `validity`, 
-contracts/fixtures/a-overview/catalog.json:2:  "revision": "demo-a-r1",
-contracts/fixtures/a-overview/catalog.json:38:      "expectedRange": { "minimum": 0, "maximum": 100 },
-contracts/fixtures/a-overview/expected/extractions.json:5:      { "signalId": "a.level", "availability": "present", "value": 42 },
-contracts/fixtures/a-overview/expected/extractions.json:6:      { "signalId": "a.reading-x", "availability": "present", "value": 1.25 },
-contracts/fixtures/a-overview/expected/extractions.json:7:      { "signalId": "a.available", "availability": "present", "value": true },
-contracts/fixtures/a-overview/expected/extractions.json:8:      { "signalId": "a.phase", "availability": "present", "value": "survey" }
-contracts/fixtures/a-overview/expected/extractions.json:11:      { "signalId": "a.level", "availability": "present", "value": 7 },
-contracts/fixtures/a-overview/expected/extractions.json:12:      { "signalId": "a.reading-x", "availability": "present", "value": -0.5 },
-contracts/fixtures/a-overview/expected/extractions.json:13:      { "signalId": "a.available", "availability": "present", "value": false },
-contracts/fixtures/a-overview/expected/extractions.json:14:      { "signalId": "a.phase", "availability": "present", "value": "idle" }
-contracts/fixtures/a-overview/expected/extractions.json:17:      { "signalId": "a.level", "availability": "present", "value": 43 },
+"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command "Select-String C:/Workspaces/moav/.agents/TASKS.json -Pattern '\"T-03\"' -Context 0,14 | Select-Object -First 1; Get-ChildItem C:/Workspaces/moav/.agents/context -Name; Get-Content docs/specification/sdk.md | Select-Object -First 20" in C:\Workspaces\wt-T-03
+ succeeded in 280ms:
 
-Core ports are mandatory. Entities, observation identity, source time, operations, cancellation, progress, diagnostics and simulation controls are capability-driven. A read-only implementation supplies no dummy handlers. Transport parsing and provider buffers stay behind the port. The gateway owns validation, extraction, history, request identity and client recovery. The conformance package exercises the public ports with controlled synthetic fixtures.
-
-## Build and release
-
-Use Moav.slnx, pinned .NET 10 SDK in global.json, central NuGet versions, deterministic builds, nullable types, analyzers, warnings as errors and .editorconfig. Use npm workspaces with one lockfile, strict TypeScript, ESLint, Prettier and isolated package installation checks. Use a supported Node LTS for development and test the accepted Node 20 compatibility floor separately. Build locally before distribution. Coordinate 0.x prereleases and 1.0.0 versions across packages. Keep API, catalog, payload, storage, fixture and export versions independent. No registry publication is implied.
-bin
-context
-licenses
-reviews
-skills
-GOAL.md
-TASKS.json
-
-exec
-"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command '$sample = "2026-01-01T10:00:00Z`n"; $parsed = [DateTimeOffset]::MinValue; $sample -cmatch '"'"'^'"\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(\\.\\d{1,7})?(Z|[+-]\\d{2}:\\d{2})"'$'"'; [DateTimeOffset]::TryParse("'$sample,[cultureinfo]::InvariantCulture,[System.Globalization.DateTimeStyles]::RoundtripKind,[ref]$parsed); Get-Content C:/Workspaces/moav/.agents/TASKS.json | Select-String '"'T-03\"' -Context 0,10 | Select-Object -First 1" in C:\Workspaces\wt-T-03
- succeeded in 335ms:
-True
-Cannot create type. Only core types are supported in this language mode.
-At line:2 char:163
-+ ... }:\d{2})$'; [DateTimeOffset]::TryParse($sample,[cultureinfo]::Invaria ...
-+                 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-    + CategoryInfo          : InvalidOperation: (:) [], RuntimeException
-    + FullyQualifiedErrorId : CannotCreateTypeConstrainedLanguage
- 
-
->       "id": "T-03",
-        "title": "M1 contracts, provider ports and shared a.overview fixture",
-        "owner": "claude",
-        "reviewer": "codex",
-        "depends_on": [
-          "T-01"
-        ],
-        "status": "in_review",
-        "retries": 1,
-        "branch": "agent/T-03-contracts",
-
-
-
-exec
-"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command "Get-Content C:/Workspaces/moav/.agents/TASKS.json | Select-String 'T-03\"' -Context 0,35 | Select-Object -First 1; Get-Content docs/specification/sdk.md -TotalCount 14" in C:\Workspaces\wt-T-03
- succeeded in 298ms:
-
->       "id": "T-03",
-        "title": "M1 contracts, provider ports and shared a.overview fixture",
-        "owner": "claude",
-        "reviewer": "codex",
-        "depends_on": [
-          "T-01"
-        ],
-        "status": "in_review",
-        "retries": 1,
-        "branch": "agent/T-03-contracts",
+> C:\Workspaces\moav\.agents\TASKS.json:87:      "id": "T-03",
+  C:\Workspaces\moav\.agents\TASKS.json:88:      "title": "M1 contracts, provider ports and shared a.overview fixture",
+  C:\Workspaces\moav\.agents\TASKS.json:89:      "owner": "claude",
+  C:\Workspaces\moav\.agents\TASKS.json:90:      "reviewer": "codex",
+  C:\Workspaces\moav\.agents\TASKS.json:91:      "depends_on": [
+  C:\Workspaces\moav\.agents\TASKS.json:92:        "T-01"
+  C:\Workspaces\moav\.agents\TASKS.json:93:      ],
+  C:\Workspaces\moav\.agents\TASKS.json:94:      "status": "in_review",
+  C:\Workspaces\moav\.agents\TASKS.json:95:      "retries": 3,
+  C:\Workspaces\moav\.agents\TASKS.json:96:      "branch": "agent/T-03-contracts",
+  C:\Workspaces\moav\.agents\TASKS.json:97:      "worktree": "../wt-T-03",
+  C:\Workspaces\moav\.agents\TASKS.json:98:      "adr_refs": [
+  C:\Workspaces\moav\.agents\TASKS.json:99:        "docs/decisions/README.md#ADR-002",
+  C:\Workspaces\moav\.agents\TASKS.json:100:        "docs/decisions/README.md#ADR-003",
+  C:\Workspaces\moav\.agents\TASKS.json:101:        "docs/decisions/README.md#ADR-010",
+architecture.md
+base-branch.env
+phase1-prompt.txt
 # SDK and consumer contracts
 
 Distribute Moav.Contracts, Moav.Client, Moav.Provider.Abstractions and Moav.Provider.Testing as NuGet packages and @moav/client as an independent npm package. The client packages have no provider, storage, gateway host, UI or Aspire dependencies. Generate TS REST types from OpenAPI. Hand-design the public interfaces and test SignalR envelopes in both languages.
@@ -2945,18 +3164,17 @@ Distribute Moav.Contracts, Moav.Client, Moav.Provider.Abstractions and Moav.Prov
 
 Use ICommunicationClient and CommunicationClient with language-native names. Configure base URL, application ID, timeouts and retry policies per client. No global state. REST is independent. ConnectAsync or connect explicitly starts real-time communication, checking compatibility first. Share concurrent connection attempts. Disconnect permits reuse. Disposal is idempotent, stops timers, reconnects and owned work, releases handles and owned transports, and prevents reuse.
 
+C# supports direct construction, optional DI, injected HttpClient and ILogger, thread-safe BFF usage, CancellationToken, IAsyncDisposable and IAsyncEnumerable batches. Optional hosted integration lives outside core. TypeScript supports browser and Node, ES modules, declarations, source maps, callbacks or async iteration per handle, AbortSignal and explicit disposal. No mandatory reactive library.
+
+Keep dynamic payloads safe with logical value kinds and checked accessors. Validate envelopes and representations by default. Offer strict full schema validation. Typed subscriptions require verified schema version and runtime validation before exposing T. TypeScript uses unknown and discriminated outcomes. Preserve exact numeric and timestamp representations. Distinguish connection, validation, compatibility, resource and subscription exceptions from terminal operation outcomes.
+
+Retry safe REST calls up to three total attempts with jitter, Retry-After and caller deadline. Retry submissions only with the same key. Use a single retry owner. Retry initial and interrupted real-time connections immediately, then after 1, 2, 5, 10 and 30 seconds with jitter, capped at 30 seconds until stopped or permanently incompatible. Follow [recovery rules](api.md). Handle states are pending, initializing, live, interrupted, recovering, closed and faulted. Report stale cache provenance on disconnect.
 
 
-codex
-I found a mismatch between the fixture revision and the main checkout’s M1 decision. I’m checking the wire examples and timestamp parser for any other concrete failures.
+
 exec
-"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command "Get-Content C:/Workspaces/moav/.agents/TASKS.json | Select-Object -Skip 97 -First 38; Select-String -Path docs/specification/*.md -Pattern '\"signalId\"|\"id\": \"a.level\"'" in C:\Workspaces\wt-T-03
- succeeded in 309ms:
-      "adr_refs": [
-        "docs/decisions/README.md#ADR-002",
-        "docs/decisions/README.md#ADR-003",
-        "docs/decisions/README.md#ADR-010",
-        "docs/specification/contracts.md",
+"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command "Get-Content C:/Workspaces/moav/.agents/TASKS.json | Select-Object -Skip 102 -First 20; Get-ChildItem C:/Workspaces/moav/.agents/reviews -Name | Select-String '03'" in C:\Workspaces\wt-T-03
+ succeeded in 261ms:
         "docs/architecture/overview.md#provider-ports"
       ],
       "files": [
@@ -2977,71 +3195,478 @@ exec
       "id": "T-04",
       "title": "M0 project dependency-direction checks",
       "owner": "codex",
-      "reviewer": "gemini",
-      "depends_on": [
-        "T-02",
-        "T-03"
-      ],
-      "status": "pending",
-      "retries": 0,
-      "branch": "agent/T-04-arch-tests",
-      "worktree": "../wt-T-04",
-      "adr_refs": [
-        "docs/decisions/README.md#ADR-001",
-        "docs/architecture/overview.md#proposed-repository"
-      ],
-
-docs\specification\api.md:27:    {"providerId":"demo.uav-a","entityId":"unit-a","signalId":"a.level"},
-docs\specification\api.md:28:    {"providerId":"demo.uav-b","entityId":"unit-b","signalId":"b.review-score"},
-docs\specification\api.md:29:    {"providerId":"demo.station","entityId":"desk-1","signalId":"station.depth"}
-
-
-
-exec
-"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command "Get-ChildItem C:/Workspaces/moav/.agents/reviews -Name | Select-String 'T-03'; Get-Content src/Moav.Contracts/Serialization/UtcTimestamp.cs -Tail 7" in C:\Workspaces\wt-T-03
- succeeded in 300ms:
 
 T-03-findings.md
 T-03-review.log
-        value = parsed.ToUniversalTime();
-        return true;
-    }
-
-    [GeneratedRegex(@"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,7})?(Z|[+-]\d{2}:\d{2})$", RegexOptions.CultureInvariant, matchTimeoutMilliseconds: 100)]
-    private static partial Regex IsoPattern();
-}
 
 
 
 exec
-"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command 'Get-Content C:/Workspaces/moav/.agents/reviews/T-03-findings.md -Tail 15' in C:\Workspaces\wt-T-03
- succeeded in 193ms:
-- **Immutable contracts are not guaranteed.** `src/Moav.Contracts/Catalog/Descriptors.cs`, `src/Moav.Provider.Abstractions/ProviderCatalog.cs`, and `src/Moav.Contracts/Observations/Observations.cs` retain caller-owned collections or borrowed `JsonElement` values. A caller can mutate a published catalog without changing its revision, or dispose a document and invalidate its schema. Use immutable collection snapshots and clone JSON payloads at construction. Add ownership regression tests.
-- **Timestamp parsing can silently lose precision.** `src/Moav.Contracts/Serialization/UtcTimestamp.cs:29` uses permissive `DateTimeOffset.TryParse`, which can round fractional seconds beyond seven digits and accept non-ISO formats. Use strict ISO 8601 parsing and reject unrepresentable precision or preserve it losslessly. Add tests for excess fractional digits and malformed timestamps.
-- **Decimal round-trip test is incomplete.** `tests/Moav.Contracts.Tests/SerializationTests.cs:59�?"68` serializes an existing decimal string without deserializing it. Round-trip the observation through `MoavJson.Options` and assert that the resulting value remains a JSON string with identical digits.
-- **Stream keys leak a computed property onto the wire.** `src/Moav.Contracts/Identity/StreamKey.cs:26` exposes `IsValid` as a serializable public getter, adding `"isValid":true` to serialized keys despite its absence from the shared fixture. Apply `[JsonIgnore]` and assert the exact serialized property set.
-- **Binding fixture-name restriction is violated.** `src/Moav.Contracts/Identity/ResourceId.cs:14,17` and `src/Moav.Contracts/Identity/StreamKey.cs:7` mention reserved fixture identities in public XML documentation. Replace them with unrelated generic examples, as required by the main checkout�?Ts Orchestrator decisions.
+"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command 'Get-Content C:/Workspaces/moav/.agents/reviews/T-03-findings.md -TotalCount 12; git diff --cached --check' in C:\Workspaces\wt-T-03
+ succeeded in 231ms:
+- **`tests/Moav.Contracts.Tests/ProviderAbstractionsTests.cs:98,133` �?" Uncontrolled test timing.** The lifecycle test uses a real 50 ms cancellation deadline and a five-minute `Task.Delay`. This violates the M1 controlled-time requirement in `GOAL.md` and `docs/implementation/roadmap.md`. Inject `FakeTimeProvider` into the test double and cancellation budget, then advance it explicitly after release begins. Keep the outer timeout as a hang guard.
 
 ## Notes (non-blocking)
 
-- `contracts/fixtures/a-overview/catalog.json:2` uses `demo-a-r1`, whereas the architecture context specifies `demo-r1`. Align the revision before downstream integration.
-- `tests/Moav.Contracts.Tests/ProviderAbstractionsTests.cs:35�?"59` polls a concurrently modified `List` without a startup timeout. A `TaskCompletionSource` with a bounded wait would make cancellation testing deterministic.
-- Test-first chronology cannot be established from the uncommitted diff. This was a read-only review. No builds or tests were executed, and no files were edited.
+- `src/Moav.Contracts/Catalog/Descriptors.cs:87` declares `DisplayName` as non-nullable, although the signal descriptor example in `contracts.md` omits it. Add a round-trip test using that exact example and define how an omitted display name is handled.
+- The staged diff contains the required test coverage, but test-first chronology cannot be verified from the diff alone.
+- Review was read-only. No files were modified or tests executed.
+
+exec
+"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command 'Get-ChildItem contracts/fixtures/a-overview -Filter *.json -Recurse | ForEach-Object { [pscustomobject]@{name=$_.BaseName;json=(Get-Content -Raw $_.FullName)} } | ConvertTo-Json' in C:\Workspaces\wt-T-03
+ succeeded in 319ms:
+Cannot convert value to type "System.Management.Automation.LanguagePrimitives+InternalPSCustomObject". Only core types 
+are supported in this language mode.
+At line:2 char:88
++ ... ch-Object { [pscustomobject]@{name=$_.BaseName;json=(Get-Content -Raw ...
++                 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : InvalidArgument: (:) [], RuntimeException
+    + FullyQualifiedErrorId : ConversionSupportedOnlyToCoreTypes
+ 
+Cannot convert value to type "System.Management.Automation.LanguagePrimitives+InternalPSCustomObject". Only core types 
+are supported in this language mode.
+At line:2 char:88
++ ... ch-Object { [pscustomobject]@{name=$_.BaseName;json=(Get-Content -Raw ...
++                 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : InvalidArgument: (:) [], RuntimeException
+    + FullyQualifiedErrorId : ConversionSupportedOnlyToCoreTypes
+ 
+Cannot convert value to type "System.Management.Automation.LanguagePrimitives+InternalPSCustomObject". Only core types 
+are supported in this language mode.
+At line:2 char:88
++ ... ch-Object { [pscustomobject]@{name=$_.BaseName;json=(Get-Content -Raw ...
++                 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : InvalidArgument: (:) [], RuntimeException
+    + FullyQualifiedErrorId : ConversionSupportedOnlyToCoreTypes
+ 
+Cannot convert value to type "System.Management.Automation.LanguagePrimitives+InternalPSCustomObject". Only core types 
+are supported in this language mode.
+At line:2 char:88
++ ... ch-Object { [pscustomobject]@{name=$_.BaseName;json=(Get-Content -Raw ...
++                 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : InvalidArgument: (:) [], RuntimeException
+    + FullyQualifiedErrorId : ConversionSupportedOnlyToCoreTypes
+ 
+Cannot convert value to type "System.Management.Automation.LanguagePrimitives+InternalPSCustomObject". Only core types 
+are supported in this language mode.
+At line:2 char:88
++ ... ch-Object { [pscustomobject]@{name=$_.BaseName;json=(Get-Content -Raw ...
++                 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : InvalidArgument: (:) [], RuntimeException
+    + FullyQualifiedErrorId : ConversionSupportedOnlyToCoreTypes
+ 
+Cannot convert value to type "System.Management.Automation.LanguagePrimitives+InternalPSCustomObject". Only core types 
+are supported in this language mode.
+At line:2 char:88
++ ... ch-Object { [pscustomobject]@{name=$_.BaseName;json=(Get-Content -Raw ...
++                 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : InvalidArgument: (:) [], RuntimeException
+    + FullyQualifiedErrorId : ConversionSupportedOnlyToCoreTypes
+ 
+Cannot convert value to type "System.Management.Automation.LanguagePrimitives+InternalPSCustomObject". Only core types 
+are supported in this language mode.
+At line:2 char:88
++ ... ch-Object { [pscustomobject]@{name=$_.BaseName;json=(Get-Content -Raw ...
++                 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : InvalidArgument: (:) [], RuntimeException
+    + FullyQualifiedErrorId : ConversionSupportedOnlyToCoreTypes
+ 
+Cannot convert value to type "System.Management.Automation.LanguagePrimitives+InternalPSCustomObject". Only core types 
+are supported in this language mode.
+At line:2 char:88
++ ... ch-Object { [pscustomobject]@{name=$_.BaseName;json=(Get-Content -Raw ...
++                 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : InvalidArgument: (:) [], RuntimeException
+    + FullyQualifiedErrorId : ConversionSupportedOnlyToCoreTypes
+ 
+Cannot convert value to type "System.Management.Automation.LanguagePrimitives+InternalPSCustomObject". Only core types 
+are supported in this language mode.
+At line:2 char:88
++ ... ch-Object { [pscustomobject]@{name=$_.BaseName;json=(Get-Content -Raw ...
++                 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : InvalidArgument: (:) [], RuntimeException
+    + FullyQualifiedErrorId : ConversionSupportedOnlyToCoreTypes
+ 
+
+exec
+"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command 'git diff --cached --name-only -- contracts | Where-Object { $_.EndsWith('"'.json') } | ForEach-Object { [IO.Path]::GetFileNameWithoutExtension("'$_) + '"' ' + ((Get-Content -LiteralPath "'$_) -join '"' ') }" in C:\Workspaces\wt-T-03
+ succeeded in 234ms:
+Cannot invoke method. Method invocation is supported only on core types in this language mode.
+At line:2 char:103
++ ... ch-Object { [IO.Path]::GetFileNameWithoutExtension($_) + ' ' + ((Get- ...
++                 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : InvalidOperation: (:) [], RuntimeException
+    + FullyQualifiedErrorId : MethodInvocationNotSupportedInConstrainedLanguage
+ 
+Cannot invoke method. Method invocation is supported only on core types in this language mode.
+At line:2 char:103
++ ... ch-Object { [IO.Path]::GetFileNameWithoutExtension($_) + ' ' + ((Get- ...
++                 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : InvalidOperation: (:) [], RuntimeException
+    + FullyQualifiedErrorId : MethodInvocationNotSupportedInConstrainedLanguage
+ 
+Cannot invoke method. Method invocation is supported only on core types in this language mode.
+At line:2 char:103
++ ... ch-Object { [IO.Path]::GetFileNameWithoutExtension($_) + ' ' + ((Get- ...
++                 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : InvalidOperation: (:) [], RuntimeException
+    + FullyQualifiedErrorId : MethodInvocationNotSupportedInConstrainedLanguage
+ 
+Cannot invoke method. Method invocation is supported only on core types in this language mode.
+At line:2 char:103
++ ... ch-Object { [IO.Path]::GetFileNameWithoutExtension($_) + ' ' + ((Get- ...
++                 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : InvalidOperation: (:) [], RuntimeException
+    + FullyQualifiedErrorId : MethodInvocationNotSupportedInConstrainedLanguage
+ 
+Cannot invoke method. Method invocation is supported only on core types in this language mode.
+At line:2 char:103
++ ... ch-Object { [IO.Path]::GetFileNameWithoutExtension($_) + ' ' + ((Get- ...
++                 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : InvalidOperation: (:) [], RuntimeException
+    + FullyQualifiedErrorId : MethodInvocationNotSupportedInConstrainedLanguage
+ 
+Cannot invoke method. Method invocation is supported only on core types in this language mode.
+At line:2 char:103
++ ... ch-Object { [IO.Path]::GetFileNameWithoutExtension($_) + ' ' + ((Get- ...
++                 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : InvalidOperation: (:) [], RuntimeException
+    + FullyQualifiedErrorId : MethodInvocationNotSupportedInConstrainedLanguage
+ 
+Cannot invoke method. Method invocation is supported only on core types in this language mode.
+At line:2 char:103
++ ... ch-Object { [IO.Path]::GetFileNameWithoutExtension($_) + ' ' + ((Get- ...
++                 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : InvalidOperation: (:) [], RuntimeException
+    + FullyQualifiedErrorId : MethodInvocationNotSupportedInConstrainedLanguage
+ 
+Cannot invoke method. Method invocation is supported only on core types in this language mode.
+At line:2 char:103
++ ... ch-Object { [IO.Path]::GetFileNameWithoutExtension($_) + ' ' + ((Get- ...
++                 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : InvalidOperation: (:) [], RuntimeException
+    + FullyQualifiedErrorId : MethodInvocationNotSupportedInConstrainedLanguage
+ 
+Cannot invoke method. Method invocation is supported only on core types in this language mode.
+At line:2 char:103
++ ... ch-Object { [IO.Path]::GetFileNameWithoutExtension($_) + ' ' + ((Get- ...
++                 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : InvalidOperation: (:) [], RuntimeException
+    + FullyQualifiedErrorId : MethodInvocationNotSupportedInConstrainedLanguage
+ 
 
 codex
-- **Timestamp validation still accepts malformed input.** `src/Moav.Contracts/Serialization/UtcTimestamp.cs:43` uses `$`, which matches before a final newline in .NET. The subsequent permissive `DateTimeOffset.TryParse` can accept that trailing whitespace. Replace `$` with `\z` and add a regression test in `tests/Moav.Contracts.Tests/SerializationTests.cs` rejecting `"2026-01-01T10:00:00Z\n"`.
+The lifecycle test now uses `FakeTimeProvider` for both the cancellation deadline and the simulated delay. I’m checking the fixture’s expected values and stream keys against the catalog in memory.
+exec
+"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command 'git diff --cached -- contracts/fixtures/a-overview' in C:\Workspaces\wt-T-03
+ succeeded in 169ms:
+diff --git a/contracts/fixtures/a-overview/README.md b/contracts/fixtures/a-overview/README.md
+new file mode 100644
+index 0000000..467a5bd
+--- /dev/null
++++ b/contracts/fixtures/a-overview/README.md
+@@ -0,0 +1,13 @@
++# a.overview fixture
++
++Language-neutral, entirely invented fixture for the M1 vertical slice. It is consumed by xUnit (.NET) and Vitest (TypeScript).
++
++| File | Content |
++| --- | --- |
++| `catalog.json` | Provider catalog for `demo.uav-a`: two entities (`unit-a`, `unit-a2`), report `a.overview`, four signals (two numeric, one boolean, one enum) and the report's Draft 2020-12 schema |
++| `reports/valid-*.json` | Incoming reports that must validate and be admitted. Includes an explicit null (`readings.x`) and a report without source time |
++| `reports/invalid-*.json` | Incoming reports that must be rejected atomically: wrong type, missing required field, unknown enum symbol |
++| `expected/extractions.json` | Signal values extracted from each valid report, the invalid report list and the eight stream keys |
++
++`readings.y` is present in the schema but no signal declares it, so it must never be extracted automatically.
++Gateway core, SDKs and applications must discover these identities and never hardcode them.
+diff --git a/contracts/fixtures/a-overview/catalog.json b/contracts/fixtures/a-overview/catalog.json
+new file mode 100644
+index 0000000..5e122f3
+--- /dev/null
++++ b/contracts/fixtures/a-overview/catalog.json
+@@ -0,0 +1,110 @@
++{
++  "revision": "demo-a-r1",
++  "sources": [
++    {
++      "providerId": "demo.uav-a",
++      "displayName": "Synthetic UAV A",
++      "revision": "a-r1",
++      "capabilities": ["entities", "sourceTime", "sourceSession", "observationIdentity"]
++    }
++  ],
++  "entities": [
++    { "providerId": "demo.uav-a", "id": "unit-a", "displayName": "Unit A", "entityType": "fictional-vehicle" },
++    { "providerId": "demo.uav-a", "id": "unit-a2", "displayName": "Unit A2", "entityType": "fictional-vehicle" }
++  ],
++  "reports": [
++    {
++      "providerId": "demo.uav-a",
++      "id": "a.overview",
++      "displayName": "Overview",
++      "schemaId": "a.overview",
++      "schemaVersion": 1,
++      "entityScoped": true,
++      "expectedIntervalMs": 1000,
++      "categoryPath": ["Overview"],
++      "tags": ["sample"],
++      "description": "Invented periodic overview of a fictional unit."
++    }
++  ],
++  "signals": [
++    {
++      "providerId": "demo.uav-a",
++      "id": "a.level",
++      "reportId": "a.overview",
++      "valuePath": "/sampleLevel",
++      "valueType": "int32",
++      "displayName": "Sample level",
++      "unit": "count",
++      "expectedRange": { "minimum": 0, "maximum": 100 },
++      "expectedIntervalMs": 1000,
++      "staleAfterMs": 5000,
++      "categoryPath": ["Overview"],
++      "tags": ["sample", "comparable"]
++    },
++    {
++      "providerId": "demo.uav-a",
++      "id": "a.reading-x",
++      "reportId": "a.overview",
++      "valuePath": "/readings/x",
++      "valueType": "float64",
++      "displayName": "Reading X",
++      "unit": "unit",
++      "expectedIntervalMs": 1000,
++      "staleAfterMs": 5000,
++      "categoryPath": ["Overview", "Readings"],
++      "tags": ["sample"]
++    },
++    {
++      "providerId": "demo.uav-a",
++      "id": "a.available",
++      "reportId": "a.overview",
++      "valuePath": "/available",
++      "valueType": "boolean",
++      "displayName": "Available",
++      "expectedIntervalMs": 1000,
++      "staleAfterMs": 5000,
++      "categoryPath": ["Overview"],
++      "tags": ["sample"]
++    },
++    {
++      "providerId": "demo.uav-a",
++      "id": "a.phase",
++      "reportId": "a.overview",
++      "valuePath": "/phase",
++      "valueType": "enum",
++      "displayName": "Phase",
++      "enumValues": ["idle", "survey", "return"],
++      "expectedIntervalMs": 1000,
++      "staleAfterMs": 5000,
++      "categoryPath": ["Overview"],
++      "tags": ["sample"]
++    }
++  ],
++  "schemas": [
++    {
++      "schemaId": "a.overview",
++      "version": 1,
++      "schema": {
++        "$schema": "https://json-schema.org/draft/2020-12/schema",
++        "$id": "urn:moav:schema:demo.uav-a:a.overview:1",
++        "type": "object",
++        "required": ["sampleLevel", "available", "phase", "readings"],
++        "additionalProperties": false,
++        "properties": {
++          "sampleLevel": { "type": "integer", "minimum": 0, "maximum": 1000 },
++          "available": { "type": "boolean" },
++          "phase": { "type": "string", "enum": ["idle", "survey", "return"] },
++          "readings": {
++            "type": "object",
++            "required": ["x"],
++            "additionalProperties": false,
++            "properties": {
++              "x": { "type": ["number", "null"] },
++              "y": { "type": "number" }
++            }
++          }
++        }
++      }
++    }
++  ]
++}
+diff --git a/contracts/fixtures/a-overview/expected/extractions.json b/contracts/fixtures/a-overview/expected/extractions.json
+new file mode 100644
+index 0000000..fd2b530
+--- /dev/null
++++ b/contracts/fixtures/a-overview/expected/extractions.json
+@@ -0,0 +1,40 @@
++{
++  "description": "Signal values the gateway must extract from each valid report. Invalid reports extract nothing and change no state.",
++  "valid": {
++    "valid-unit-a-1": [
++      { "signalId": "a.level", "availability": "present", "value": 42 },
++      { "signalId": "a.reading-x", "availability": "present", "value": 1.25 },
++      { "signalId": "a.available", "availability": "present", "value": true },
++      { "signalId": "a.phase", "availability": "present", "value": "survey" }
++    ],
++    "valid-unit-a2-1": [
++      { "signalId": "a.level", "availability": "present", "value": 7 },
++      { "signalId": "a.reading-x", "availability": "present", "value": -0.5 },
++      { "signalId": "a.available", "availability": "present", "value": false },
++      { "signalId": "a.phase", "availability": "present", "value": "idle" }
++    ],
++    "valid-unit-a-null-reading": [
++      { "signalId": "a.level", "availability": "present", "value": 43 },
++      { "signalId": "a.reading-x", "availability": "null", "value": null },
++      { "signalId": "a.available", "availability": "present", "value": true },
++      { "signalId": "a.phase", "availability": "present", "value": "survey" }
++    ],
++    "valid-unit-a-no-source-time": [
++      { "signalId": "a.level", "availability": "present", "value": 44, "flags": ["sourceTimeUnavailable"] },
++      { "signalId": "a.reading-x", "availability": "present", "value": 2.5, "flags": ["sourceTimeUnavailable"] },
++      { "signalId": "a.available", "availability": "present", "value": true, "flags": ["sourceTimeUnavailable"] },
++      { "signalId": "a.phase", "availability": "present", "value": "return", "flags": ["sourceTimeUnavailable"] }
++    ]
++  },
++  "invalid": ["invalid-wrong-type", "invalid-missing-required", "invalid-unknown-enum"],
++  "streams": [
++    { "providerId": "demo.uav-a", "entityId": "unit-a", "id": "a.level" },
++    { "providerId": "demo.uav-a", "entityId": "unit-a", "id": "a.reading-x" },
++    { "providerId": "demo.uav-a", "entityId": "unit-a", "id": "a.available" },
++    { "providerId": "demo.uav-a", "entityId": "unit-a", "id": "a.phase" },
++    { "providerId": "demo.uav-a", "entityId": "unit-a2", "id": "a.level" },
++    { "providerId": "demo.uav-a", "entityId": "unit-a2", "id": "a.reading-x" },
++    { "providerId": "demo.uav-a", "entityId": "unit-a2", "id": "a.available" },
++    { "providerId": "demo.uav-a", "entityId": "unit-a2", "id": "a.phase" }
++  ]
++}
+diff --git a/contracts/fixtures/a-overview/reports/invalid-missing-required.json b/contracts/fixtures/a-overview/reports/invalid-missing-required.json
+new file mode 100644
+index 0000000..3e0a70a
+--- /dev/null
++++ b/contracts/fixtures/a-overview/reports/invalid-missing-required.json
+@@ -0,0 +1,10 @@
++{
++  "providerId": "demo.uav-a",
++  "entityId": "unit-a",
++  "reportId": "a.overview",
++  "schemaVersion": 1,
++  "sourceSessionId": "run-1",
++  "observationId": "a-bad-2",
++  "sourceTimestamp": "2026-01-01T10:00:03.1000000Z",
++  "data": { "sampleLevel": 45, "available": true, "readings": { "x": 1 } }
++}
+diff --git a/contracts/fixtures/a-overview/reports/invalid-unknown-enum.json b/contracts/fixtures/a-overview/reports/invalid-unknown-enum.json
+new file mode 100644
+index 0000000..36eb829
+--- /dev/null
++++ b/contracts/fixtures/a-overview/reports/invalid-unknown-enum.json
+@@ -0,0 +1,10 @@
++{
++  "providerId": "demo.uav-a",
++  "entityId": "unit-a",
++  "reportId": "a.overview",
++  "schemaVersion": 1,
++  "sourceSessionId": "run-1",
++  "observationId": "a-bad-3",
++  "sourceTimestamp": "2026-01-01T10:00:04.1000000Z",
++  "data": { "sampleLevel": 45, "available": true, "phase": "warp", "readings": { "x": 1 } }
++}
+diff --git a/contracts/fixtures/a-overview/reports/invalid-wrong-type.json b/contracts/fixtures/a-overview/reports/invalid-wrong-type.json
+new file mode 100644
+index 0000000..9e58d6b
+--- /dev/null
++++ b/contracts/fixtures/a-overview/reports/invalid-wrong-type.json
+@@ -0,0 +1,10 @@
++{
++  "providerId": "demo.uav-a",
++  "entityId": "unit-a",
++  "reportId": "a.overview",
++  "schemaVersion": 1,
++  "sourceSessionId": "run-1",
++  "observationId": "a-bad-1",
++  "sourceTimestamp": "2026-01-01T10:00:02.1000000Z",
++  "data": { "sampleLevel": "high", "available": true, "phase": "survey", "readings": { "x": 1 } }
++}
+diff --git a/contracts/fixtures/a-overview/reports/valid-unit-a-1.json b/contracts/fixtures/a-overview/reports/valid-unit-a-1.json
+new file mode 100644
+index 0000000..8d6192e
+--- /dev/null
++++ b/contracts/fixtures/a-overview/reports/valid-unit-a-1.json
+@@ -0,0 +1,10 @@
++{
++  "providerId": "demo.uav-a",
++  "entityId": "unit-a",
++  "reportId": "a.overview",
++  "schemaVersion": 1,
++  "sourceSessionId": "run-1",
++  "observationId": "a-1",
++  "sourceTimestamp": "2026-01-01T10:00:00.1000000Z",
++  "data": { "sampleLevel": 42, "available": true, "phase": "survey", "readings": { "x": 1.25, "y": 3 } }
++}
+diff --git a/contracts/fixtures/a-overview/reports/valid-unit-a-no-source-time.json b/contracts/fixtures/a-overview/reports/valid-unit-a-no-source-time.json
+new file mode 100644
+index 0000000..96cac2c
+--- /dev/null
++++ b/contracts/fixtures/a-overview/reports/valid-unit-a-no-source-time.json
+@@ -0,0 +1,9 @@
++{
++  "providerId": "demo.uav-a",
++  "entityId": "unit-a",
++  "reportId": "a.overview",
++  "schemaVersion": 1,
++  "sourceSessionId": "run-1",
++  "observationId": "a-3",
++  "data": { "sampleLevel": 44, "available": true, "phase": "return", "readings": { "x": 2.5 } }
++}
+diff --git a/contracts/fixtures/a-overview/reports/valid-unit-a-null-reading.json b/contracts/fixtures/a-overview/reports/valid-unit-a-null-reading.json
+new file mode 100644
+index 0000000..17e94b4
+--- /dev/null
++++ b/contracts/fixtures/a-overview/reports/valid-unit-a-null-reading.json
+@@ -0,0 +1,10 @@
++{
++  "providerId": "demo.uav-a",
++  "entityId": "unit-a",
++  "reportId": "a.overview",
++  "schemaVersion": 1,
++  "sourceSessionId": "run-1",
++  "observationId": "a-2",
++  "sourceTimestamp": "2026-01-01T10:00:01.1000000Z",
++  "data": { "sampleLevel": 43, "available": true, "phase": "survey", "readings": { "x": null } }
++}
+diff --git a/contracts/fixtures/a-overview/reports/valid-unit-a2-1.json b/contracts/fixtures/a-overview/reports/valid-unit-a2-1.json
+new file mode 100644
+index 0000000..2019b77
+--- /dev/null
++++ b/contracts/fixtures/a-overview/reports/valid-unit-a2-1.json
+@@ -0,0 +1,10 @@
++{
++  "providerId": "demo.uav-a",
++  "entityId": "unit-a2",
++  "reportId": "a.overview",
++  "schemaVersion": 1,
++  "sourceSessionId": "run-1",
++  "observationId": "a2-1",
++  "sourceTimestamp": "2026-01-01T10:00:00.2000000Z",
++  "data": { "sampleLevel": 7, "available": false, "phase": "idle", "readings": { "x": -0.5 } }
++}
+
+codex
+APPROVED
 
 ## Notes (non-blocking)
 
-- `contracts/fixtures/a-overview/catalog.json:2` uses `demo-a-r1`, whereas the main architecture context specifies `demo-r1`. Align the fixture revision before downstream integration.
-- `src/Moav.Provider.Abstractions/ProviderHealth.cs:64` retains a caller-owned collection. Apply `Snapshot.List` to prevent subsequent mutations from changing previously published health snapshots.
-- Test-first chronology cannot be established from the uncommitted diff. This was a static, read-only review. No builds or tests were executed, and no files were edited.
+- `src/Moav.Contracts/Catalog/Descriptors.cs:87` — The `contracts.md` signal descriptor example omits `displayName`, although the record declares it non-nullable. Consider an ID fallback and a round-trip test using the exact example.
+- Independently verified all 16 expected fixture extractions and eight stream keys.
+- The staged diff cannot establish test-first chronology. Review was read-only. No files were modified or .NET tests executed.
 tokens used
-46,070
-- **Timestamp validation still accepts malformed input.** `src/Moav.Contracts/Serialization/UtcTimestamp.cs:43` uses `$`, which matches before a final newline in .NET. The subsequent permissive `DateTimeOffset.TryParse` can accept that trailing whitespace. Replace `$` with `\z` and add a regression test in `tests/Moav.Contracts.Tests/SerializationTests.cs` rejecting `"2026-01-01T10:00:00Z\n"`.
+48,536
+APPROVED
 
 ## Notes (non-blocking)
 
-- `contracts/fixtures/a-overview/catalog.json:2` uses `demo-a-r1`, whereas the main architecture context specifies `demo-r1`. Align the fixture revision before downstream integration.
-- `src/Moav.Provider.Abstractions/ProviderHealth.cs:64` retains a caller-owned collection. Apply `Snapshot.List` to prevent subsequent mutations from changing previously published health snapshots.
-- Test-first chronology cannot be established from the uncommitted diff. This was a static, read-only review. No builds or tests were executed, and no files were edited.
+- `src/Moav.Contracts/Catalog/Descriptors.cs:87` — The `contracts.md` signal descriptor example omits `displayName`, although the record declares it non-nullable. Consider an ID fallback and a round-trip test using the exact example.
+- Independently verified all 16 expected fixture extractions and eight stream keys.
+- The staged diff cannot establish test-first chronology. Review was read-only. No files were modified or .NET tests executed.

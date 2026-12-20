@@ -1,0 +1,1017 @@
+WARNING: This thread is configured to ask a human for approval. `codex exec` runs non-interactively and immediately rejects approval requests it receives.
+- To review requests yourself, run this turn from the TUI.
+- To change the thread's saved reviewer, pass `--config 'approvals_reviewer="auto_review"'` to `codex exec resume`.
+- To disable approval prompts for this and future turns, pass `--config 'approval_policy="never"'` to `codex exec resume`.
+OpenAI Codex v0.179.0
+--------
+workdir: C:\Workspaces\wt-T-01
+model: gpt-6.3-astra
+provider: openai
+approval: on-request
+sandbox: read-only
+reasoning effort: medium
+reasoning summaries: none
+session id: 01a29464-96b9-70c3-b8ca-feaf28efc172
+--------
+user
+REVIEW ONLY - DO NOT EDIT ANY FILES.
+Review task T-01: M0 repository foundation and toolchain, in the Moav repository (current directory is the task worktree; you may read any file).
+Check it against .agents/GOAL.md, .agents/context/architecture.md ("Orchestrator decisions" are binding) and the ADR/spec references: docs/decisions/README.md#ADR-001, docs/decisions/README.md#ADR-010, docs/decisions/README.md#ADR-012, docs/architecture/overview.md#build-and-release.
+Acceptance criteria:
+- global.json pins the .NET 10 SDK (10.0.4xx, rollForward latestFeature); `dotnet --version` inside the repo reports 10.0.x
+- Directory.Build.props enables Nullable, ImplicitUsings, Deterministic, ContinuousIntegrationBuild under CI, TreatWarningsAsErrors, AnalysisLevel latest-recommended, EnforceCodeStyleInBuild
+- Directory.Packages.props enables central package management and declares every package M0+M1 needs (Aspire, OpenTelemetry, SignalR client, Mvc.Testing, xUnit v3, TimeProvider.Testing, JSON Schema validator)
+- Root package.json declares npm workspaces packages/* and apps/*, engines node >=20, scripts lint, format, format:check, test, build; one package-lock.json; strict tsconfig.base.json; ESLint flat config; Prettier
+- scripts/verify.sh and scripts/verify.ps1 run restore, build, format check, tests and npm lint/format/test, fail fast, and succeed on the foundation alone
+- docs/development.md lists exact tested prerequisites (SDK, Node versions) and commands
+- No empty future projects are created
+The full diff against the base branch is provided on stdin / below.
+Output ONLY Markdown. If there are blockers, output a bulleted list of blockers (bugs, edge cases, ADR/spec violations, unmet acceptance criteria, missing tests), each with file path and a concrete fix. Do not list style nits or optional suggestions as blockers; put non-blocking notes under a final "Notes (non-blocking)" heading.
+If there are ZERO blockers, the first line of your output must be exactly: APPROVED
+
+----- DIFF -----
+diff --git a/.editorconfig b/.editorconfig
+new file mode 100644
+index 0000000..134da7e
+--- /dev/null
++++ b/.editorconfig
+@@ -0,0 +1,40 @@
++root = true
++
++[*]
++charset = utf-8
++end_of_line = lf
++indent_style = space
++indent_size = 2
++insert_final_newline = true
++trim_trailing_whitespace = true
++
++[*.md]
++trim_trailing_whitespace = false
++
++[*.{ps1,cmd}]
++end_of_line = crlf
++
++[*.cs]
++indent_size = 4
++csharp_style_namespace_declarations = file_scoped:warning
++csharp_style_var_for_built_in_types = true:suggestion
++csharp_style_var_when_type_is_apparent = true:suggestion
++csharp_style_expression_bodied_methods = when_on_single_line:suggestion
++csharp_prefer_braces = true:warning
++csharp_using_directive_placement = outside_namespace:warning
++dotnet_sort_system_directives_first = true
++dotnet_style_qualification_for_field = false:warning
++dotnet_style_readonly_field = true:warning
++dotnet_style_require_accessibility_modifiers = for_non_interface_members:warning
++dotnet_diagnostic.IDE0005.severity = warning
++dotnet_diagnostic.IDE0161.severity = warning
++dotnet_diagnostic.IDE0011.severity = warning
++# Structured logging is required, but LoggerMessage source generation is a perf choice, not a correctness rule.
++dotnet_diagnostic.CA1848.severity = suggestion
++# Libraries consumed by apps/BFFs: ConfigureAwait(false) is not required in ASP.NET Core hosting code.
++dotnet_diagnostic.CA2007.severity = none
++# Public SDK/contract types are intentionally public.
++dotnet_diagnostic.CA1515.severity = none
++
++[*.{csproj,props,targets,slnx,xml}]
++indent_size = 2
+diff --git a/.gitattributes b/.gitattributes
+new file mode 100644
+index 0000000..6ee0529
+--- /dev/null
++++ b/.gitattributes
+@@ -0,0 +1,28 @@
++# Line endings for Moav sources. Vendored skills and generated graph output keep their stored bytes.
++*.cs text eol=lf
++*.csproj text eol=lf
++*.props text eol=lf
++*.targets text eol=lf
++*.slnx text eol=lf
++*.json text eol=lf
++*.js text eol=lf
++*.mjs text eol=lf
++*.ts text eol=lf
++*.vue text eol=lf
++*.css text eol=lf
++*.html text eol=lf
++*.yml text eol=lf
++*.yaml text eol=lf
++*.sh text eol=lf
++*.editorconfig text eol=lf
++.editorconfig text eol=lf
++.gitignore text eol=lf
++.gitattributes text eol=lf
++.prettierignore text eol=lf
++*.ps1 text eol=crlf
++*.cmd text eol=crlf
++*.png binary
++*.ico binary
++.agents/skills/** -text
++.agents/licenses/** -text
++graphify-out/** -text
+diff --git a/.gitignore b/.gitignore
+new file mode 100644
+index 0000000..f905d78
+--- /dev/null
++++ b/.gitignore
+@@ -0,0 +1,20 @@
++# .NET
++bin/
++obj/
++*.user
++.vs/
++TestResults/
++artifacts/
++# Node
++node_modules/
++dist/
++coverage/
++playwright-report/
++test-results/
++*.tsbuildinfo
++# Runtime data and secrets
++*.db
++*.db-wal
++*.db-shm
++.env
++.env.*
+diff --git a/.prettierignore b/.prettierignore
+new file mode 100644
+index 0000000..1d8ece7
+--- /dev/null
++++ b/.prettierignore
+@@ -0,0 +1,22 @@
++# Prettier formats the npm workspace and its configuration only.
++*.md
++docs/
++.agents/
++.claude/
++graphify-out/
++skills-lock.json
++**/bin/
++**/obj/
++**/dist/
++**/coverage/
++**/playwright-report/
++**/test-results/
++package-lock.json
++*.cs
++*.csproj
++*.props
++*.slnx
++*.ps1
++*.sh
++contracts/
++synthetic/
+diff --git a/.prettierrc.json b/.prettierrc.json
+new file mode 100644
+index 0000000..c336724
+--- /dev/null
++++ b/.prettierrc.json
+@@ -0,0 +1,6 @@
++{
++  "singleQuote": true,
++  "trailingComma": "all",
++  "printWidth": 120,
++  "endOfLine": "lf"
++}
+diff --git a/Directory.Build.props b/Directory.Build.props
+new file mode 100644
+index 0000000..f5ebf15
+--- /dev/null
++++ b/Directory.Build.props
+@@ -0,0 +1,39 @@
++<Project>
++  <PropertyGroup>
++    <TargetFramework>net10.0</TargetFramework>
++    <LangVersion>latest</LangVersion>
++    <Nullable>enable</Nullable>
++    <ImplicitUsings>enable</ImplicitUsings>
++    <Deterministic>true</Deterministic>
++    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
++    <AnalysisLevel>latest-recommended</AnalysisLevel>
++    <EnforceCodeStyleInBuild>true</EnforceCodeStyleInBuild>
++    <GenerateDocumentationFile>false</GenerateDocumentationFile>
++    <Authors>Moav contributors</Authors>
++    <Product>Moav</Product>
++    <VersionPrefix>0.1.0</VersionPrefix>
++    <IsPackable>false</IsPackable>
++  </PropertyGroup>
++
++  <!-- Reproducible builds on CI agents (any provider). -->
++  <PropertyGroup Condition="'$(CI)' == 'true' or '$(TF_BUILD)' == 'true' or '$(GITHUB_ACTIONS)' == 'true'">
++    <ContinuousIntegrationBuild>true</ContinuousIntegrationBuild>
++  </PropertyGroup>
++
++  <!-- Test projects: anything under tests/ or named *.Tests. -->
++  <PropertyGroup Condition="$(MSBuildProjectName.EndsWith('.Tests'))">
++    <IsTestProject>true</IsTestProject>
++    <OutputType>Exe</OutputType>
++    <!-- Test method names use underscores; test classes are public by xUnit convention. -->
++    <NoWarn>$(NoWarn);CA1707;CA1515;CA2007;CA1849;CA1859</NoWarn>
++  </PropertyGroup>
++  <ItemGroup Condition="$(MSBuildProjectName.EndsWith('.Tests'))">
++    <PackageReference Include="Microsoft.NET.Test.Sdk" />
++    <PackageReference Include="xunit.v3" />
++    <PackageReference Include="xunit.runner.visualstudio">
++      <PrivateAssets>all</PrivateAssets>
++      <IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
++    </PackageReference>
++    <Using Include="Xunit" />
++  </ItemGroup>
++</Project>
+diff --git a/Directory.Packages.props b/Directory.Packages.props
+new file mode 100644
+index 0000000..e3d8b85
+--- /dev/null
++++ b/Directory.Packages.props
+@@ -0,0 +1,42 @@
++<Project>
++  <!-- Central package versions. Owned by the orchestrator after T-01: tasks use VersionOverride for anything missing. -->
++  <PropertyGroup>
++    <ManagePackageVersionsCentrally>true</ManagePackageVersionsCentrally>
++    <CentralPackageTransitivePinningEnabled>false</CentralPackageTransitivePinningEnabled>
++    <AspireVersion>17.0.2</AspireVersion>
++    <AspNetCoreVersion>10.0.16</AspNetCoreVersion>
++    <ExtensionsVersion>10.0.16</ExtensionsVersion>
++    <ExtensionsPlatformVersion>10.11.1</ExtensionsPlatformVersion>
++    <OpenTelemetryVersion>1.22.0</OpenTelemetryVersion>
++  </PropertyGroup>
++  <ItemGroup Label="Aspire">
++    <PackageVersion Include="Aspire.Hosting.AppHost" Version="$(AspireVersion)" />
++    <PackageVersion Include="Aspire.Hosting.JavaScript" Version="$(AspireVersion)" />
++    <PackageVersion Include="Aspire.Hosting.Testing" Version="$(AspireVersion)" />
++  </ItemGroup>
++  <ItemGroup Label="Hosting and telemetry">
++    <PackageVersion Include="Microsoft.Extensions.Http.Resilience" Version="$(ExtensionsPlatformVersion)" />
++    <PackageVersion Include="Microsoft.Extensions.ServiceDiscovery" Version="$(ExtensionsPlatformVersion)" />
++    <PackageVersion Include="OpenTelemetry.Exporter.OpenTelemetryProtocol" Version="$(OpenTelemetryVersion)" />
++    <PackageVersion Include="OpenTelemetry.Extensions.Hosting" Version="$(OpenTelemetryVersion)" />
++    <PackageVersion Include="OpenTelemetry.Instrumentation.AspNetCore" Version="$(OpenTelemetryVersion)" />
++    <PackageVersion Include="OpenTelemetry.Instrumentation.Http" Version="$(OpenTelemetryVersion)" />
++    <PackageVersion Include="OpenTelemetry.Instrumentation.Runtime" Version="$(OpenTelemetryVersion)" />
++  </ItemGroup>
++  <ItemGroup Label="Libraries">
++    <PackageVersion Include="Corvus.Json.Validator" Version="5.8.15" />
++    <PackageVersion Include="Microsoft.AspNetCore.SignalR.Client" Version="$(AspNetCoreVersion)" />
++    <PackageVersion Include="Microsoft.Extensions.DependencyInjection.Abstractions" Version="$(ExtensionsVersion)" />
++    <PackageVersion Include="Microsoft.Extensions.Http" Version="$(ExtensionsVersion)" />
++    <PackageVersion Include="Microsoft.Extensions.Logging.Abstractions" Version="$(ExtensionsVersion)" />
++    <PackageVersion Include="Microsoft.Extensions.Options" Version="$(ExtensionsVersion)" />
++  </ItemGroup>
++  <ItemGroup Label="Testing">
++    <PackageVersion Include="Microsoft.AspNetCore.Mvc.Testing" Version="$(AspNetCoreVersion)" />
++    <PackageVersion Include="Microsoft.Extensions.Diagnostics.Testing" Version="$(ExtensionsPlatformVersion)" />
++    <PackageVersion Include="Microsoft.Extensions.TimeProvider.Testing" Version="$(ExtensionsPlatformVersion)" />
++    <PackageVersion Include="Microsoft.NET.Test.Sdk" Version="18.13.0" />
++    <PackageVersion Include="xunit.runner.visualstudio" Version="4.0.2" />
++    <PackageVersion Include="xunit.v3" Version="4.0.4" />
++  </ItemGroup>
++</Project>
+diff --git a/Moav.slnx b/Moav.slnx
+new file mode 100644
+index 0000000..3720a9f
+--- /dev/null
++++ b/Moav.slnx
+@@ -0,0 +1,7 @@
++<Solution>
++  <Folder Name="/Solution Items/">
++    <File Path="Directory.Build.props" />
++    <File Path="Directory.Packages.props" />
++    <File Path="global.json" />
++  </Folder>
++</Solution>
+diff --git a/docs/development.md b/docs/development.md
+new file mode 100644
+index 0000000..fa5afa7
+--- /dev/null
++++ b/docs/development.md
+@@ -0,0 +1,47 @@
++# Development guide
++
++How to build and verify Moav locally. Commands are independent of any CI provider.
++
++## Tested prerequisites
++
++| Tool | Tested version | Notes |
++| --- | --- | --- |
++| .NET SDK | 10.0.405 | Pinned in `global.json` with `rollForward: latestFeature` (any 10.0.4xx or later 10.0 feature band) |
++| Node.js | 24.21.0 (LTS) | `engines.node >= 20`. Node 20 is the compatibility floor and is tested separately |
++| npm | 11.19.0 | One `package-lock.json` for all workspaces |
++| OS | Windows 11 (Git Bash and PowerShell 5.1) | The scripts are also POSIX `bash` compatible |
++
++No database server, message broker, container runtime or telemetry collector is required for the fast checks.
++
++## Repository layout
++
++| Path | Purpose |
++| --- | --- |
++| `Moav.slnx` | Solution for every .NET project |
++| `Directory.Build.props` | Shared build settings: `net10.0`, nullable, deterministic, analyzers (`latest-recommended`), warnings as errors, code style enforced in build. Projects ending in `.Tests` become xUnit v3 test projects automatically |
++| `Directory.Packages.props` | Central NuGet versions. Projects declare `PackageReference` without versions |
++| `.editorconfig` | Formatting and analyzer severities for C#, TypeScript and config files |
++| `package.json` | npm workspaces `packages/*` and `apps/*`. Root scripts fan out to workspaces |
++| `tsconfig.base.json`, `eslint.config.js`, `.prettierrc.json` | Strict TypeScript, ESLint (flat config, typescript-eslint strict) and Prettier |
++| `scripts/verify.sh`, `scripts/verify.ps1` | Fast repository verification |
++
++## Commands
++
++| Task | Command |
++| --- | --- |
++| Fast verification (everything below) | `scripts/verify.sh` or `./scripts/verify.ps1` |
++| Restore | `dotnet restore Moav.slnx` and `npm ci` |
++| Build | `dotnet build Moav.slnx -c Release` and `npm run build` |
++| Format check | `dotnet format Moav.slnx --verify-no-changes` and `npm run format:check` |
++| Apply formatting | `dotnet format Moav.slnx` and `npm run format` |
++| Lint | Analyzers run during `dotnet build`; `npm run lint` |
++| Tests | `dotnet test Moav.slnx -c Release` and `npm test` |
++
++Pass `--skip-npm` / `--skip-dotnet` (bash) or `-SkipNpm` / `-SkipDotnet` (PowerShell) to run one half. Running the PowerShell script may need `powershell -ExecutionPolicy Bypass -File scripts/verify.ps1` where script execution is restricted.
++
++## Conventions
++
++- Add a .NET project under `src/`, `providers/` or `tests/` only when it contains working code, then add it to `Moav.slnx`.
++- Add a NuGet dependency by adding a `PackageVersion` to `Directory.Packages.props` and a version-less `PackageReference` to the project.
++- Add an npm workspace under `packages/` or `apps/`. Give it `build`, `test` and (if needed) `lint` scripts. The root scripts pick them up automatically.
++- Use only invented synthetic data. See the [specification scope](specification/README.md#scope-and-trust).
+diff --git a/eslint.config.js b/eslint.config.js
+new file mode 100644
+index 0000000..470fbe7
+--- /dev/null
++++ b/eslint.config.js
+@@ -0,0 +1,31 @@
++import js from '@eslint/js';
++import prettier from 'eslint-config-prettier';
++import tseslint from 'typescript-eslint';
++
++export default tseslint.config(
++  {
++    ignores: [
++      '**/node_modules/**',
++      '**/dist/**',
++      '**/coverage/**',
++      '**/bin/**',
++      '**/obj/**',
++      '**/playwright-report/**',
++      '**/test-results/**',
++      '.agents/**',
++      'graphify-out/**',
++    ],
++  },
++  js.configs.recommended,
++  ...tseslint.configs.strict,
++  prettier,
++  {
++    languageOptions: {
++      globals: { console: 'readonly', process: 'readonly' },
++    },
++    rules: {
++      '@typescript-eslint/no-explicit-any': 'error',
++      '@typescript-eslint/consistent-type-imports': 'error',
++    },
++  },
++);
+diff --git a/global.json b/global.json
+new file mode 100644
+index 0000000..7c97bcc
+--- /dev/null
++++ b/global.json
+@@ -0,0 +1,6 @@
++{
++  "sdk": {
++    "rollForward": "latestFeature",
++    "version": "10.0.405"
++  }
++}
+diff --git a/package.json b/package.json
+new file mode 100644
+index 0000000..a679c31
+--- /dev/null
++++ b/package.json
+@@ -0,0 +1,29 @@
++{
++  "name": "moav",
++  "private": true,
++  "description": "Moav npm workspace: TypeScript SDK and Vue reference application",
++  "license": "UNLICENSED",
++  "type": "module",
++  "engines": {
++    "node": ">=20"
++  },
++  "workspaces": [
++    "packages/*",
++    "apps/*"
++  ],
++  "scripts": {
++    "build": "node scripts/workspaces.mjs build",
++    "test": "node scripts/workspaces.mjs test",
++    "lint": "eslint . --no-error-on-unmatched-pattern",
++    "format": "prettier --write . --ignore-unknown",
++    "format:check": "prettier --check . --ignore-unknown"
++  },
++  "devDependencies": {
++    "@eslint/js": "^9.39.5",
++    "eslint": "^9.39.5",
++    "eslint-config-prettier": "^10.2.0",
++    "prettier": "^3.10.3",
++    "typescript": "^5.9.3",
++    "typescript-eslint": "^8.76.0"
++  }
++}
+diff --git a/scripts/verify.ps1 b/scripts/verify.ps1
+new file mode 100644
+index 0000000..a9844fc
+--- /dev/null
++++ b/scripts/verify.ps1
+@@ -0,0 +1,24 @@
++# Fast repository verification (PowerShell). Same steps as scripts/verify.sh.
++# Usage: ./scripts/verify.ps1 [-SkipNpm] [-SkipDotnet]
++param([switch]$SkipNpm, [switch]$SkipDotnet)
++$ErrorActionPreference = 'Stop'
++Set-Location (Join-Path $PSScriptRoot '..')
++function Invoke-Step([string]$Name, [scriptblock]$Command) {
++  Write-Host "`n== $Name"
++  & $Command
++  if ($LASTEXITCODE -ne 0) { throw "Step '$Name' failed with exit code $LASTEXITCODE" }
++}
++if (-not $SkipDotnet) {
++  Invoke-Step 'restore' { dotnet restore Moav.slnx }
++  Invoke-Step 'build'   { dotnet build Moav.slnx -c Release --no-restore }
++  Invoke-Step 'format'  { dotnet format Moav.slnx --verify-no-changes --no-restore }
++  Invoke-Step 'test'    { dotnet test Moav.slnx -c Release --no-build }
++}
++if (-not $SkipNpm) {
++  Invoke-Step 'npm ci'  { npm ci --no-audit --no-fund }
++  Invoke-Step 'lint'    { npm run lint }
++  Invoke-Step 'format'  { npm run format:check }
++  Invoke-Step 'build'   { npm run build }
++  Invoke-Step 'test'    { npm test }
++}
++Write-Host "`n== verify passed"
+diff --git a/scripts/verify.sh b/scripts/verify.sh
+new file mode 100644
+index 0000000..9233d42
+--- /dev/null
++++ b/scripts/verify.sh
+@@ -0,0 +1,26 @@
++#!/usr/bin/env bash
++# Fast repository verification: restore, build, format, analyzers, unit tests, npm lint/format/test.
++# No distributed infrastructure, no telemetry exporter, no CI-provider coupling.
++# Usage: scripts/verify.sh [--skip-npm] [--skip-dotnet]
++set -euo pipefail
++cd "$(dirname "$0")/.."
++SKIP_NPM=0; SKIP_DOTNET=0
++for a in "$@"; do case "$a" in --skip-npm) SKIP_NPM=1;; --skip-dotnet) SKIP_DOTNET=1;; *) echo "unknown option $a" >&2; exit 2;; esac; done
++step() { printf '\n== %s\n' "$*"; }
++
++if [ "$SKIP_DOTNET" = 0 ]; then
++  step "dotnet SDK $(dotnet --version)"
++  step "restore";  dotnet restore Moav.slnx
++  step "build";    dotnet build Moav.slnx -c Release --no-restore
++  step "format";   dotnet format Moav.slnx --verify-no-changes --no-restore
++  step "test";     dotnet test Moav.slnx -c Release --no-build
++fi
++if [ "$SKIP_NPM" = 0 ]; then
++  step "node $(node --version), npm $(npm --version)"
++  step "npm ci";   npm ci --no-audit --no-fund
++  step "lint";     npm run lint
++  step "format";   npm run format:check
++  step "build";    npm run build
++  step "test";     npm test
++fi
++step "verify passed"
+diff --git a/scripts/workspaces.mjs b/scripts/workspaces.mjs
+new file mode 100644
+index 0000000..2fea5b4
+--- /dev/null
++++ b/scripts/workspaces.mjs
+@@ -0,0 +1,31 @@
++// Runs an npm script in every workspace that defines it. Succeeds when no workspace exists yet.
++import { execFileSync } from 'node:child_process';
++import { existsSync, readdirSync, readFileSync } from 'node:fs';
++import path from 'node:path';
++
++const script = process.argv[2];
++if (!script) {
++  console.error('usage: node scripts/workspaces.mjs <script>');
++  process.exit(2);
++}
++const root = path.resolve(import.meta.dirname, '..');
++const dirs = ['packages', 'apps']
++  .filter((d) => existsSync(path.join(root, d)))
++  .flatMap((d) => readdirSync(path.join(root, d)).map((n) => path.join(d, n)))
++  .filter((d) => existsSync(path.join(root, d, 'package.json')));
++const targets = dirs.filter(
++  (d) => JSON.parse(readFileSync(path.join(root, d, 'package.json'), 'utf8')).scripts?.[script],
++);
++if (targets.length === 0) {
++  console.log(`[workspaces] no workspace defines "${script}"`);
++  process.exit(0);
++}
++const npm = process.platform === 'win32' ? 'npm.cmd' : 'npm';
++for (const d of targets) {
++  console.log(`[workspaces] ${script} in ${d}`);
++  execFileSync(npm, ['run', script, '--workspace', d], {
++    cwd: root,
++    stdio: 'inherit',
++    shell: process.platform === 'win32',
++  });
++}
+diff --git a/tsconfig.base.json b/tsconfig.base.json
+new file mode 100644
+index 0000000..59f34af
+--- /dev/null
++++ b/tsconfig.base.json
+@@ -0,0 +1,21 @@
++{
++  "compilerOptions": {
++    "target": "ES2022",
++    "module": "ESNext",
++    "moduleResolution": "Bundler",
++    "lib": ["ES2022"],
++    "strict": true,
++    "noUncheckedIndexedAccess": true,
++    "exactOptionalPropertyTypes": true,
++    "noImplicitOverride": true,
++    "noFallthroughCasesInSwitch": true,
++    "useUnknownInCatchVariables": true,
++    "verbatimModuleSyntax": true,
++    "isolatedModules": true,
++    "forceConsistentCasingInFileNames": true,
++    "skipLibCheck": true,
++    "declaration": true,
++    "declarationMap": true,
++    "sourceMap": true
++  }
++}
+
+codex
+I’m using the repository’s `code-review` skill to check T-01 against the binding decisions and acceptance criteria. I’ll keep the review read-only.
+exec
+"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command "Get-Content .agents/skills/code-review/SKILL.md; git ls-files -s scripts/verify.sh '*package-lock.json'; Get-ChildItem -Name; dotnet --version; node --version" in C:\Workspaces\wt-T-01
+ succeeded in 429ms:
+---
+name: code-review
+description: "Review the changes since a fixed point (commit, branch, tag, or merge-base) along two axes: Standards (does the code follow this repo's documented coding standards?) and Spec (does the code match what the originating issue/spec asked for?). Runs both reviews in parallel sub-agents and reports them side by side. Use when the user wants to review a branch, a PR, work-in-progress changes, or asks to \"review since X\"."
+---
+
+Two-axis review of the changes since a fixed point the user supplies:
+
+- **Standards**: does the code conform to this repo's documented coding standards?
+- **Spec**: does the code faithfully implement the originating issue / spec?
+
+Both axes run as **parallel sub-agents** so they don't pollute each other's context, then this skill aggregates their findings. Start every sub-agent with a fresh context window.
+
+The issue tracker should have been provided to you. If not, tell the user to run `/setup-matt-pocock-skills`.
+
+## Process
+
+### 1. Pin the fixed point
+
+Whatever the user said is the fixed point (a commit SHA, branch name, tag, `main`, `HEAD~5`, etc.). If they didn't specify one, ask for it.
+
+The diff is `git diff --merge-base <fixed-point>` plus the untracked files (`git ls-files --others --exclude-standard`). List the commits with `git log <fixed-point>..HEAD --oneline`.
+
+Before going further, confirm the fixed point resolves (`git rev-parse <fixed-point>`) and the diff is non-empty. A bad ref or empty diff should fail here, not inside two parallel sub-agents.
+
+### 2. Identify the spec source
+
+Look for the originating spec, in this order:
+
+1. Issue references in the commit messages (`#123`, `Closes #45`, GitLab `!67`, etc.), fetched via the workflow in the tracker doc.
+2. A path the user passed as an argument.
+3. A spec file under `docs/`, `specs/`, or `.scratch/` matching the branch name or feature.
+4. If nothing is found, ask the user where the spec is. If they say there isn't one, the **Spec** sub-agent will skip and report "no spec available".
+
+### 3. Identify the standards sources
+
+Search the repo for every file that documents how code should be written. When `CODING_STANDARDS.md` or `CONTRIBUTING.md` exists, it must be on the list.
+
+On top of whatever the repo documents, the Standards axis always carries the **smell baseline** below: a fixed set of Fowler code smells (_Refactoring_, ch.3) that applies even when a repo documents nothing. Two rules bind it:
+
+- **The repo overrides.** A documented repo standard always wins; where it endorses something the baseline would flag, suppress the smell.
+- **Always a judgement call.** Each smell is a labelled heuristic ("possible Feature Envy"), never a hard violation. Like any standard here, skip anything tooling already enforces.
+
+Each smell reads *what it is* �+' *how to fix*; match it against the diff:
+
+- **Mysterious Name**: a function, variable, or type whose name doesn't reveal what it does or holds. �+' rename it; if no honest name comes, the design's murky.
+- **Duplicated Code**: the same logic shape appears in more than one hunk or file in the change. �+' extract the shared shape, call it from both.
+- **Feature Envy**: a method that reaches into another object's data more than its own. �+' move the method onto the data it envies.
+- **Data Clumps**: the same few fields or params keep travelling together (a type wanting to be born). �+' bundle them into one type, pass that.
+- **Primitive Obsession**: a primitive or string standing in for a domain concept that deserves its own type. �+' give the concept its own small type.
+- **Repeated Switches**: the same `switch`/`if`-cascade on the same type recurs across the change. �+' replace with polymorphism, or one map both sites share.
+- **Shotgun Surgery**: one logical change forces scattered edits across many files in the diff. �+' gather what changes together into one module.
+- **Divergent Change**: one file or module is edited for several unrelated reasons. �+' split so each module changes for one reason.
+- **Speculative Generality**: abstraction, parameters, or hooks added for needs the spec doesn't have. �+' delete it; inline back until a real need shows.
+- **Message Chains**: long `a.b().c().d()` navigation the caller shouldn't depend on. �+' hide the walk behind one method on the first object.
+- **Middle Man**: a class or function that mostly just delegates onward. �+' cut it, call the real target direct.
+- **Refused Bequest**: a subclass or implementer that ignores or overrides most of what it inherits. �+' drop the inheritance, use composition.
+
+### 4. Spawn both sub-agents in parallel
+
+Issue both sub-agent calls together, in the foreground, and aggregate the reports they return.
+
+**Standards sub-agent prompt** should include:
+
+- Both diff commands and the commit list.
+- The list of standards-source files you found in step 3, **plus the smell baseline from step 3** pasted in full (the sub-agent has no other access to it).
+- The brief: "Report, per file/hunk where relevant, (a) every place the diff violates a documented standard: cite the standard (file + the rule); and (b) any baseline smell you spot: name it and quote the hunk. Distinguish hard violations from judgement calls: documented-standard breaches can be hard, but baseline smells are always judgement calls, and a documented repo standard overrides the baseline. Skip anything tooling enforces."
+
+**Spec sub-agent prompt** should include:
+
+- Both diff commands and the commit list.
+- The path or fetched contents of the spec.
+- The brief: "Report: (a) requirements the spec asked for that are missing or partial; (b) behaviour in the diff that wasn't asked for (scope creep); (c) requirements that look implemented but where the implementation looks wrong. Quote the spec line for each finding."
+
+If the spec is missing, skip the Spec sub-agent and note this in the final report.
+
+### 5. Aggregate
+
+Present the two reports under `## Standards` and `## Spec` headings, verbatim or lightly cleaned. Do **not** merge or rerank findings, because the two axes are deliberately separate (see _Why two axes_).
+
+End with a one-line summary: total findings per axis, and the worst issue _within each axis_ (if any). Don't pick a single winner across axes: that's the reranking the separation exists to prevent.
+
+## Why two axes
+
+A change can pass one axis and fail the other:
+
+- Code that follows every standard but implements the wrong thing �+' **Standards pass, Spec fail.**
+- Code that does exactly what the issue asked but breaks the project's conventions �+' **Spec pass, Standards fail.**
+
+Reporting them separately stops one axis from masking the other.
+100644 3cb6bb1b0b47fddd2e440f3f35b7654bc5dba578 0	package-lock.json
+100644 9233d423da4c36e2976c7f6a37b565e24df51213 0	scripts/verify.sh
+.agents
+.claude
+docs
+graphify-out
+node_modules
+scripts
+.editorconfig
+.gitattributes
+.gitignore
+.prettierignore
+.prettierrc.json
+AGENTS.md
+CLAUDE.md
+Directory.Build.props
+Directory.Packages.props
+eslint.config.js
+global.json
+GLOSSARY.md
+Moav.slnx
+package-lock.json
+package.json
+README.md
+skills-lock.json
+tsconfig.base.json
+10.0.405
+v24.21.0
+
+exec
+"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command 'git log -3 --oneline; git rev-parse HEAD''^; git diff --stat HEAD''^; git ls-files --others --exclude-standard; rg -in '"'T-01|node|sdk|toolchain|verify|package|M0' .agents/GOAL.md .agents/context/architecture.md; rg '"'^##'"' docs/decisions/README.md; git ls-files '*CONTRIBUTING*' '*CODING_STANDARDS*'" in C:\Workspaces\wt-T-01
+ succeeded in 464ms:
+8a0247e Add agent orchestration workspace for M0 + M1
+426ff09 Document Moav V1 and three-source demo, add Gemini CLI skill and Graphify outputs
+1b64799 Install shared repository skills
+426ff097b5f23ed0421eb47630a6f294c5559598
+ .agents/GOAL.md                   |   58 ++
+ .agents/TASKS.json                |  232 ++++++
+ .agents/bin/gemini-run.sh         |   10 +
+ .agents/bin/review.sh             |   21 +
+ .agents/bin/task.mjs              |   55 ++
+ .agents/context/architecture.md   |   81 ++
+ .agents/context/base-branch.env   |    1 +
+ .agents/context/phase1-prompt.txt |    8 +
+ .editorconfig                     |   40 +
+ .gitattributes                    |   28 +
+ .gitignore                        |   20 +
+ .prettierignore                   |   22 +
+ .prettierrc.json                  |    6 +
+ Directory.Build.props             |   39 +
+ Directory.Packages.props          |   42 +
+ Moav.slnx                         |    7 +
+ docs/development.md               |   47 ++
+ eslint.config.js                  |   31 +
+ global.json                       |    6 +
+ package-lock.json                 | 1554 +++++++++++++++++++++++++++++++++++++
+ package.json                      |   29 +
+ scripts/verify.ps1                |   24 +
+ scripts/verify.sh                 |   26 +
+ scripts/workspaces.mjs            |   31 +
+ tsconfig.base.json                |   21 +
+ 25 files changed, 2439 insertions(+)
+.agents/GOAL.md:1:# Goal · Implement roadmap M0 (Foundation) and M1 (First working vertical slice)
+.agents/GOAL.md:3:Source of truth: `docs/implementation/roadmap.md` (M0, M1), `docs/architecture/overview.md`,
+.agents/GOAL.md:9:**M0 exit** · A clean checkout can restore, build deterministically, lint/format-check, start the
+.agents/GOAL.md:14:**M1 exit** · One generated observation from synthetic provider A reaches the C# SDK, the
+.agents/GOAL.md:15:TypeScript SDK and the Vue visualization with matching providerId, entityId, timestamp and value.
+.agents/GOAL.md:20:M0
+.agents/GOAL.md:21:1. `global.json` pinning the .NET 10 SDK, `Moav.slnx`, `Directory.Build.props` (nullable,
+.agents/GOAL.md:22:   deterministic, analyzers, warnings as errors), `Directory.Packages.props` (central versions),
+.agents/GOAL.md:23:   `.editorconfig`, root `package.json` npm workspace with one lockfile, strict TypeScript,
+.agents/GOAL.md:28:3. Fast repository verification script (`scripts/verify.*`), project dependency-direction checks,
+.agents/GOAL.md:44:4. Minimal C# (`Moav.Client`) and TypeScript (`packages/client`, `@moav/client`) SDKs: discovery,
+.agents/GOAL.md:56:- Gateway core, SDKs and consumers never branch on fixture names (`demo.uav-a`, `unit-a`, …).
+.agents/context/architecture.md:1:# Architecture context for M0 + M1
+.agents/context/architecture.md:4:Projects and packages required for M0 and M1 milestones, enforcing strict dependency direction (`docs/architecture/overview.md`).
+.agents/context/architecture.md:14:- **src/Moav.Client**: C# NuGet SDK. References: `Moav.Contracts`.
+.agents/context/architecture.md:15:- **packages/client**: TypeScript npm package (`@moav/client`). References: None.
+.agents/context/architecture.md:20:Constraints for M0/M1 derived from `docs/decisions/README.md`.
+.agents/context/architecture.md:31:- **ADR-010**: Constrains M1. SDK behavioral parity between C# and TS (`docs/specification/sdk.md`).
+.agents/context/architecture.md:32:- **ADR-011**: Deferred to M6. M1 uses direct SDK-to-Gateway connection.
+.agents/context/architecture.md:33:- **ADR-012**: Constrains M0. Aspire/OpenTelemetry for service orchestration (`docs/specification/operations.md`).
+.agents/context/architecture.md:34:- **ADR-013**: Constrains M0/M1. Synthetic-only data, no authentication (`docs/specification/README.md`).
+.agents/context/architecture.md:50:## Toolchain and commands
+.agents/context/architecture.md:51:Standard repo environment and verification for M0/M1 (`docs/architecture/overview.md`, `docs/implementation/roadmap.md`).
+.agents/context/architecture.md:53:- **Runtime**: .NET 10 SDK (pinned in `global.json`), Node LTS (Node 20 compatibility floor).
+.agents/context/architecture.md:55:- **Workspaces**: npm workspaces with a single `package-lock.json`.
+.agents/context/architecture.md:57:- **Verification**: `dotnet build`, `dotnet test`, `npm test`, `scripts/verify.*` (fast verification script).
+.agents/context/architecture.md:60:M0/M1 verification requirements (`docs/implementation/roadmap.md`, `docs/specification/verification.md`).
+.agents/context/architecture.md:65:- **SDK Parity**: Verify C# and TS SDKs against the same gateway fixture and check for zero leaked subscriptions.
+.agents/context/architecture.md:66:- **Playwright**: Browser automation must verify descriptor discovery and live value updates in the Vue app.
+.agents/context/architecture.md:67:- **E2E Smoke**: Full path (Source A -> Gateway -> SDK -> Vue) with matching values and timestamps.
+.agents/context/architecture.md:71:- **API Availability**: `api.md` lists `/system/info`, but M0 roadmap says "expose only host probes" before a provider exists. **Resolution**: M0 implements `/health/live` and `/health/ready`; M1 adds catalog/info once Provider A is wired.
+.agents/context/architecture.md:77:- **Corrections to the map above.** `IncomingReport` carries no gateway fields: the gateway stamps `receivedTimestamp`, `observationRef`, `ingestionSequence` and `gatewaySessionId` on admission and never trusts provider values (contracts.md "Processing order" 1). Provider supplies `providerId`, optional `entityId`, `reportId`, `schemaVersion`, optional `sourceSessionId`, optional `observationId`, optional `sourceTimestamp`, `data`. Signal observations carry `observationRef` (parent), `signalId`, stream key, logical `value`, `availability`, `validity`, `flags`, `sourceTimestamp?`, `receivedTimestamp`, `effectiveTimestamp`, `ingestionSequence` (decimal string). `/system/info` is added in M1 (T-07), not M0.
+.agents/context/architecture.md:78:- **Shared-file ownership.** `Moav.slnx` and `Directory.Packages.props` are created by T-01 and afterwards edited ONLY by the orchestrator at merge time. A task adding a project builds/tests it by path; the orchestrator adds it to `Moav.slnx` in the merge commit. If a task needs a NuGet package not in `Directory.Packages.props`, it uses `VersionOverride` on its `PackageReference`; the orchestrator centralizes it on merge. `package.json` (root) workspaces are `packages/*` and `apps/*`, so npm tasks never edit the root file.
+.agents/context/architecture.md:79:- **Toolchain.** .NET SDK 10.0.405 is installed and pinned (`rollForward: latestFeature`). TFM `net10.0`. Node 24 LTS for development; `engines.node >= 20`. Test framework: xUnit v3 + `Microsoft.Extensions.TimeProvider.Testing` (FakeTimeProvider). ASP.NET/Extensions packages stay on 10.0.x.
+.agents/context/architecture.md:80:- **Verification commands** (all tasks must leave these green): `dotnet build Moav.slnx -c Release`, `dotnet test Moav.slnx -c Release`, `dotnet format Moav.slnx --verify-no-changes`, `npm run lint`, `npm run format:check`, `npm test` — wrapped by `scripts/verify.sh` / `scripts/verify.ps1`.
+.agents/context/architecture.md:81:- **Fixture names.** Only provider, fixture and test code may mention `demo.uav-a`, `unit-a`, `a.overview`. Gateway core, SDKs and the Vue app must discover them.
+
+exec
+"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command "git rev-parse HEAD; git diff --stat HEAD; Get-Content .agents/TASKS.json -TotalCount 25; rg -in 'ADR-001|ADR-010|ADR-012|build and release' docs/decisions/README.md docs/architecture/overview.md -A6; node -e \"console.log([...new Set(Object.values(require('./package-lock.json').packages).map(p=>p.engines?.node))])\"" in C:\Workspaces\wt-T-01
+ succeeded in 396ms:
+8a0247e9d271a1f0055a5eaa021b73db1e805ca5
+ .editorconfig            |   40 ++
+ .gitattributes           |   28 +
+ .gitignore               |   20 +
+ .prettierignore          |   22 +
+ .prettierrc.json         |    6 +
+ Directory.Build.props    |   39 ++
+ Directory.Packages.props |   42 ++
+ Moav.slnx                |    7 +
+ docs/development.md      |   47 ++
+ eslint.config.js         |   31 +
+ global.json              |    6 +
+ package-lock.json        | 1554 ++++++++++++++++++++++++++++++++++++++++++++++
+ package.json             |   29 +
+ scripts/verify.ps1       |   24 +
+ scripts/verify.sh        |   26 +
+ scripts/workspaces.mjs   |   31 +
+ tsconfig.base.json       |   21 +
+ 17 files changed, 1973 insertions(+)
+{
+  "goal": ".agents/GOAL.md",
+  "base_branch": "main",
+  "shared_files_owned_by_orchestrator": ["Moav.slnx", "Directory.Packages.props"],
+  "tasks": [
+    {
+      "id": "T-01",
+      "title": "M0 repository foundation and toolchain",
+      "owner": "claude",
+      "reviewer": "codex",
+      "depends_on": [],
+      "status": "pending",
+      "retries": 0,
+      "branch": "agent/T-01-foundation",
+      "worktree": "../wt-T-01",
+      "adr_refs": ["docs/decisions/README.md#ADR-001", "docs/decisions/README.md#ADR-010", "docs/decisions/README.md#ADR-012", "docs/architecture/overview.md#build-and-release"],
+      "files": ["global.json", "Moav.slnx", "Directory.Build.props", "Directory.Packages.props", ".editorconfig", ".gitignore", ".gitattributes", "package.json", "package-lock.json", "tsconfig.base.json", "eslint.config.js", ".prettierrc.json", ".prettierignore", "scripts/verify.sh", "scripts/verify.ps1", "docs/development.md"],
+      "acceptance_criteria": [
+        "global.json pins the .NET 10 SDK (10.0.4xx, rollForward latestFeature); `dotnet --version` inside the repo reports 10.0.x",
+        "Directory.Build.props enables Nullable, ImplicitUsings, Deterministic, ContinuousIntegrationBuild under CI, TreatWarningsAsErrors, AnalysisLevel latest-recommended, EnforceCodeStyleInBuild",
+        "Directory.Packages.props enables central package management and declares every package M0+M1 needs (Aspire, OpenTelemetry, SignalR client, Mvc.Testing, xUnit v3, TimeProvider.Testing, JSON Schema validator)",
+        "Root package.json declares npm workspaces packages/* and apps/*, engines node >=20, scripts lint, format, format:check, test, build; one package-lock.json; strict tsconfig.base.json; ESLint flat config; Prettier",
+        "scripts/verify.sh and scripts/verify.ps1 run restore, build, format check, tests and npm lint/format/test, fail fast, and succeed on the foundation alone",
+        "docs/development.md lists exact tested prerequisites (SDK, Node versions) and commands",
+        "No empty future projects are created"
+docs/architecture/overview.md:63:## Build and release
+docs/architecture/overview.md-64-
+docs/architecture/overview.md-65-Use Moav.slnx, pinned .NET 10 SDK in global.json, central NuGet versions, deterministic builds, nullable types, analyzers, warnings as errors and .editorconfig. Use npm workspaces with one lockfile, strict TypeScript, ESLint, Prettier and isolated package installation checks. Use a supported Node LTS for development and test the accepted Node 20 compatibility floor separately. Build locally before distribution. Coordinate 0.x prereleases and 1.0.0 versions across packages. Keep API, catalog, payload, storage, fixture and export versions independent. No registry publication is implied.
+--
+docs/decisions/README.md:7:| ADR-001 | Modular monolith with ports and adapters keeps deployment local | Single gateway writer and process per deployment |
+docs/decisions/README.md-8-| ADR-002 | Reports preserve observation context. Stable signals support independent consumers | Each signal has one owning report and an explicit path |
+docs/decisions/README.md-9-| ADR-003 | JSON Schema supports unknown payloads without consumer rebuilds | Validate dynamic boundaries and preserve old schemas |
+docs/decisions/README.md-10-| ADR-004 | Fixed synthetic composition brings two UAVs and a station into one catalog | Keep one configured adapter and SDK connection. Preserve origin, fairness, independent failures and standalone startup. General multi-provider routing stays deferred |
+docs/decisions/README.md-11-| ADR-005 | Bounded channels contain resource use | Backpressure controllable inputs and disclose uncontrollable loss |
+docs/decisions/README.md-12-| ADR-006 | Independent live publication limits database-induced delay | Recent data may be uncommitted or lost |
+docs/decisions/README.md-13-| ADR-007 | SQLite minimizes deployment requirements | Individual rows and indexes require an early measured feasibility gate |
+--
+docs/decisions/README.md:16:| ADR-010 | Framework-independent SDKs allow diverse consumers | Share wire fixtures and enforce behavioral parity |
+docs/decisions/README.md-17-| ADR-011 | Support direct applications and application-owned BFFs | Domain logic, downstream sessions and long-term records belong to consumers |
+docs/decisions/README.md:18:| ADR-012 | Aspire and OpenTelemetry standardize service development | Native and Compose paths remain independent of AppHost |
+docs/decisions/README.md-19-| ADR-013 | Synthetic-only, trusted development deployments | No production inputs or network bridge. Shared clients have equal access |
+docs/decisions/README.md-20-| ADR-014 | Recoverable delivery with explicit gaps keeps resources bounded | Durable positions, coverage and idempotent backfill, without lossless guarantees |
+docs/decisions/README.md-21-| ADR-015 | Separate data validation from presentation | Generic JSON operation inputs and outputs. No provider UI or JSONForms |
+[
+  '>=20',
+  '^12.22.0 || ^14.17.0 || >=16.0.0',
+  '^12.0.0 || ^14.0.0 || >=16.0.0',
+  '^18.18.0 || ^20.9.0 || >=21.1.0',
+  '>=18.18.0',
+  '>=12.22',
+  '>=18.18',
+  undefined,
+  '>= 4',
+  '18 || 20 || >=22',
+  '20 || >=22',
+  '^20.19.0 || ^22.13.0 || >=24',
+  '>=0.4.0',
+  '>=8',
+  '>=6',
+  '>=10',
+  '>=7.0.0',
+  '>= 8',
+  '>=6.0',
+  '>=0.10',
+  '>=4.0',
+  '>=0.10.0',
+  '>=12.0.0',
+  '>=16.0.0',
+  '>=16',
+  '>=10.13.0',
+  '>=18',
+  '>=0.8.19',
+  '>= 0.8.0',
+  '*',
+  '>=12',
+  '>=14',
+  '>=4',
+  '>=18.12',
+  '>=14.17'
+]
+
+exec
+"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command "Get-Content .agents/GOAL.md; Get-Content .agents/context/architecture.md -Tail 9; node -e \"for(const [n,p] of Object.entries(require('./package-lock.json').packages)) if(p.engines?.node.includes('20.19')) console.log(n,p.version)\"; Get-ChildItem ~/.nuget/packages/microsoft.extensions.timeprovider.testing,~/.nuget/packages/microsoft.extensions.http.resilience -Name; git diff --merge-base HEAD --stat; node scripts/workspaces.mjs test; node scripts/workspaces.mjs build" in C:\Workspaces\wt-T-01
+ succeeded in 515ms:
+# Goal A� Implement roadmap M0 (Foundation) and M1 (First working vertical slice)
+
+Source of truth: `docs/implementation/roadmap.md` (M0, M1), `docs/architecture/overview.md`,
+`docs/specification/*.md`, `docs/decisions/README.md` (ADR-001�?�ADR-015), `GLOSSARY.md`.
+Where this file and the docs disagree, the docs win.
+
+## Done means
+
+**M0 exit** A� A clean checkout can restore, build deterministically, lint/format-check, start the
+Gateway natively and through the Aspire AppHost, inspect `/health/live` and `/health/ready`,
+observe a traced HTTP request, and shut down cleanly. Fast tests pass with no distributed
+infrastructure and no OTLP exporter configured.
+
+**M1 exit** A� One generated observation from synthetic provider A reaches the C# SDK, the
+TypeScript SDK and the Vue visualization with matching providerId, entityId, timestamp and value.
+One provider only (`demo.uav-a`). The three-source demo is M7�?"M8 and out of scope here.
+
+## Scope
+
+M0
+1. `global.json` pinning the .NET 10 SDK, `Moav.slnx`, `Directory.Build.props` (nullable,
+   deterministic, analyzers, warnings as errors), `Directory.Packages.props` (central versions),
+   `.editorconfig`, root `package.json` npm workspace with one lockfile, strict TypeScript,
+   ESLint, Prettier.
+2. `src/Moav.ServiceDefaults`, `src/Moav.Gateway`, `src/Moav.AppHost`: liveness, readiness,
+   structured logging, metrics, tracing, safe HTTP defaults. Before a provider exists the gateway
+   exposes only host probes and clearly reports data services as unavailable.
+3. Fast repository verification script (`scripts/verify.*`), project dependency-direction checks,
+   documented prerequisites and exact commands. No empty future projects.
+
+M1
+1. Shared JSON fixture (`synthetic/` or `contracts/fixtures/`) for `a.overview`: two fictional A
+   entities, two numeric measurements, one boolean, one enum. Failing schema, stream-identity,
+   snapshot and cancellation tests first. Test doubles use manually controlled time (TimeProvider).
+2. Minimal immutable contracts (`Moav.Contracts`), provider ports (`Moav.Provider.Abstractions`),
+   deterministic source A (`providers/Moav.Provider.SyntheticUavA`). Validate the catalog and
+   prepare JSON Pointer extraction paths. Atomic rejection of an invalid report; independent
+   current state per entity.
+3. Bounded channel, single ordered processor, snapshot store (`Moav.Domain`/`Moav.Application`).
+   REST: `/api/v1/system/info`, `/api/v1/catalog`, `/api/v1/signals`, `/api/v1/current/signals/query`.
+   Thin SignalR hub `/hubs/v1/communication` (SubscribeSignals, Unsubscribe, Snapshot,
+   SnapshotComplete, SignalBatch). Test: an observation arriving during snapshot initialization is
+   neither lost nor applied twice.
+4. Minimal C# (`Moav.Client`) and TypeScript (`packages/client`, `@moav/client`) SDKs: discovery,
+   connect, subscribe, unsubscribe, dispose. Both run against a real local gateway with the same
+   fixtures. Zero leaked subscriptions.
+5. Vue 3 + Vite + TS app (`apps/demo`) consuming `@moav/client` through the workspace only.
+   Discover a numeric stream, show live values. Browser automation (Playwright) verifies a changed
+   descriptor is discoverable and disconnect is visible.
+6. Startup instructions, trace evidence, end-to-end smoke test. No history, operations, scenarios
+   or station controls.
+
+## Constraints
+
+- All data invented. No restricted ICDs, real logs, production addresses or network bridges (spec README "Scope and trust").
+- Gateway core, SDKs and consumers never branch on fixture names (`demo.uav-a`, `unit-a`, �?�).
+- Dependency direction per `docs/architecture/overview.md` "Proposed repository" table.
+- Keep every increment runnable. Update `docs/implementation/requirements.md` / roadmap exit notes with actual evidence and known limits.
+- **Versioning**: Roadmap mentions "catalog revisions" and "API versions." **Ambiguity**: Is the catalog revision a hash or a GUID? **Resolution**: M1 uses the fixture ID `demo-r1` as the revision string.
+
+## Orchestrator decisions (Claude, binding for all tasks)
+
+- **Corrections to the map above.** `IncomingReport` carries no gateway fields: the gateway stamps `receivedTimestamp`, `observationRef`, `ingestionSequence` and `gatewaySessionId` on admission and never trusts provider values (contracts.md "Processing order" 1). Provider supplies `providerId`, optional `entityId`, `reportId`, `schemaVersion`, optional `sourceSessionId`, optional `observationId`, optional `sourceTimestamp`, `data`. Signal observations carry `observationRef` (parent), `signalId`, stream key, logical `value`, `availability`, `validity`, `flags`, `sourceTimestamp?`, `receivedTimestamp`, `effectiveTimestamp`, `ingestionSequence` (decimal string). `/system/info` is added in M1 (T-07), not M0.
+- **Shared-file ownership.** `Moav.slnx` and `Directory.Packages.props` are created by T-01 and afterwards edited ONLY by the orchestrator at merge time. A task adding a project builds/tests it by path; the orchestrator adds it to `Moav.slnx` in the merge commit. If a task needs a NuGet package not in `Directory.Packages.props`, it uses `VersionOverride` on its `PackageReference`; the orchestrator centralizes it on merge. `package.json` (root) workspaces are `packages/*` and `apps/*`, so npm tasks never edit the root file.
+- **Toolchain.** .NET SDK 10.0.405 is installed and pinned (`rollForward: latestFeature`). TFM `net10.0`. Node 24 LTS for development; `engines.node >= 20`. Test framework: xUnit v3 + `Microsoft.Extensions.TimeProvider.Testing` (FakeTimeProvider). ASP.NET/Extensions packages stay on 10.0.x.
+- **Verification commands** (all tasks must leave these green): `dotnet build Moav.slnx -c Release`, `dotnet test Moav.slnx -c Release`, `dotnet format Moav.slnx --verify-no-changes`, `npm run lint`, `npm run format:check`, `npm test` �?" wrapped by `scripts/verify.sh` / `scripts/verify.ps1`.
+- **Fixture names.** Only provider, fixture and test code may mention `demo.uav-a`, `unit-a`, `a.overview`. Gateway core, SDKs and the Vue app must discover them.
+node_modules/@typescript-eslint/visitor-keys/node_modules/eslint-visitor-keys 5.0.1
+Get-ChildItem : Cannot find path 'C:\Users\Research\.nuget\packages\microsoft.extensions.timeprovider.testing' because 
+it does not exist.
+At line:2 char:233
++ ... .version)"; Get-ChildItem ~/.nuget/packages/microsoft.extensions.time ...
++                 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : ObjectNotFound: (C:\Users\Resear...rovider.testing:String) [Get-ChildItem], ItemNotFound 
+   Exception
+    + FullyQualifiedErrorId : PathNotFound,Microsoft.PowerShell.Commands.GetChildItemCommand
+ 
+10.10.0
+ .editorconfig            |   40 ++
+ .gitattributes           |   28 +
+ .gitignore               |   20 +
+ .prettierignore          |   22 +
+ .prettierrc.json         |    6 +
+ Directory.Build.props    |   39 ++
+ Directory.Packages.props |   42 ++
+ Moav.slnx                |    7 +
+ docs/development.md      |   47 ++
+ eslint.config.js         |   31 +
+ global.json              |    6 +
+ package-lock.json        | 1554 ++++++++++++++++++++++++++++++++++++++++++++++
+ package.json             |   29 +
+ scripts/verify.ps1       |   24 +
+ scripts/verify.sh        |   26 +
+ scripts/workspaces.mjs   |   31 +
+ tsconfig.base.json       |   21 +
+ 17 files changed, 1973 insertions(+)
+[workspaces] no workspace defines "test"
+[workspaces] no workspace defines "build"
+
+web search: 
+web search: 'Added in: v20.11.0' in https://nodejs.org/docs/latest-v20.x/api/esm.html
+web search: 
+web search: site:nodejs.org import.meta.dirname added v20.11.0 esm
+exec
+"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command "node node_modules/eslint/bin/eslint.js . --no-error-on-unmatched-pattern; node node_modules/prettier/bin/prettier.cjs --check . --ignore-unknown; rg -n 'Node 20|isolated|dependency.direction' .agents/TASKS.json; Get-Content .agents/context/architecture.md -TotalCount 20" in C:\Workspaces\wt-T-01
+ succeeded in 1090ms:
+Checking formatting...
+All matched files use Prettier code style!
+71:      "title": "M0 project dependency-direction checks",
+# Architecture context for M0 + M1
+
+## Target layout
+Projects and packages required for M0 and M1 milestones, enforcing strict dependency direction (`docs/architecture/overview.md`).
+
+- **src/Moav.Contracts**: Immutable public envelopes, IDs, and error models. References: None.
+- **src/Moav.ServiceDefaults**: Shared Aspire/OpenTelemetry hosting configuration. References: None.
+- **src/Moav.Domain**: M1 ordering, quality invariants, and snapshot models. References: `Moav.Contracts`.
+- **src/Moav.Provider.Abstractions**: M1 provider ports (`IMetadataProvider`, `IReportSource`, `IProviderLifecycle`). References: `Moav.Contracts`.
+- **src/Moav.Application**: M1 bounded channel, ordered processor, and in-memory snapshot store. References: `Moav.Domain`, `Moav.Contracts`, `Moav.Provider.Abstractions`.
+- **src/Moav.Gateway**: REST/SignalR entry point and composition root. References: `Moav.Contracts`, `Moav.ServiceDefaults`, `Moav.Domain`, `Moav.Application`, `Moav.Provider.Abstractions`.
+- **src/Moav.AppHost**: .NET Aspire orchestration. References: `Moav.Gateway`.
+- **providers/Moav.Provider.SyntheticUavA**: M1 deterministic source A implementation. References: `Moav.Provider.Abstractions`, `Moav.Contracts`.
+- **src/Moav.Client**: C# NuGet SDK. References: `Moav.Contracts`.
+- **packages/client**: TypeScript npm package (`@moav/client`). References: None.
+- **apps/demo**: Vue 3 reference application. References: `@moav/client` (via workspace).
+- **contracts/fixtures/ (or synthetic/)**: Shared JSON fixtures for `a.overview`.
+
+## ADR map
+Constraints for M0/M1 derived from `docs/decisions/README.md`.
+
+codex
+I confirmed SDK 10.0.405 and found three issues affecting clean checkouts or toolchain compatibility. ESLint, Prettier, and the empty-workspace commands passed on Node 24. I skipped the full verification scripts because they reinstall dependencies and can write build output.
+exec
+"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command "rg -n '20.19|20.9' package-lock.json | Select-Object -First 4; rg -n '20.19' package-lock.json; git ls-tree HEAD package-lock.json; git ls-files -s scripts/verify.sh; Get-Content docs/development.md | Select-Object -Last 6" in C:\Workspaces\wt-T-01
+ succeeded in 400ms:
+79:        "node": "^18.18.0 || ^20.9.0 || >=21.1.0"
+92:        "node": "^18.18.0 || ^20.9.0 || >=21.1.0"
+105:        "node": "^18.18.0 || ^20.9.0 || >=21.1.0"
+126:        "node": "^18.18.0 || ^20.9.0 || >=21.1.0"
+543:        "node": "^20.19.0 || ^22.13.0 || >=24"
+100644 9233d423da4c36e2976c7f6a37b565e24df51213 0	scripts/verify.sh
+## Conventions
+
+- Add a .NET project under `src/`, `providers/` or `tests/` only when it contains working code, then add it to `Moav.slnx`.
+- Add a NuGet dependency by adding a `PackageVersion` to `Directory.Packages.props` and a version-less `PackageReference` to the project.
+- Add an npm workspace under `packages/` or `apps/`. Give it `build`, `test` and (if needed) `lint` scripts. The root scripts pick them up automatically.
+- Use only invented synthetic data. See the [specification scope](specification/README.md#scope-and-trust).
+
+collab: Wait
+codex
+- **`Directory.Packages.props:9`** — `ExtensionsPlatformVersion` pins four `Microsoft.Extensions.*` packages to `10.11.1`, violating the binding `10.0.x` requirement in `.agents/context/architecture.md:79`. Pin compatible `10.0.x` versions or obtain an explicit orchestrator exception.
+- **`scripts/workspaces.mjs:11`, `package-lock.json:543`, `docs/development.md:10`** — The declared Node `>=20` compatibility floor is unsupported. [`import.meta.dirname` requires Node 20.11+](https://nodejs.org/download/release/v20.11.0/docs/api/esm.html), and the locked `eslint-visitor-keys` requires Node 20.19+ on Node 20. Use `fileURLToPath(import.meta.url)` for path resolution, select compatible tooling dependencies, and separately test and document the exact Node 20 version.
+- **`scripts/verify.sh`** — Git records mode `100644`, so the documented direct invocation fails with permission denied on POSIX checkouts. Commit the executable bit using `git update-index --chmod=+x scripts/verify.sh`.
+
+## Notes (non-blocking)
+
+- The worktree contains exactly one tracked `package-lock.json`, despite its omission from the supplied diff.
+- Confirmed .NET SDK `10.0.405`. ESLint, Prettier and empty-workspace build/test commands passed on Node `24.21.0`.
+- Full verification scripts were not executed because they modify dependencies and build outputs. No files were edited.
+tokens used
+22,129
+- **`Directory.Packages.props:9`** — `ExtensionsPlatformVersion` pins four `Microsoft.Extensions.*` packages to `10.11.1`, violating the binding `10.0.x` requirement in `.agents/context/architecture.md:79`. Pin compatible `10.0.x` versions or obtain an explicit orchestrator exception.
+- **`scripts/workspaces.mjs:11`, `package-lock.json:543`, `docs/development.md:10`** — The declared Node `>=20` compatibility floor is unsupported. [`import.meta.dirname` requires Node 20.11+](https://nodejs.org/download/release/v20.11.0/docs/api/esm.html), and the locked `eslint-visitor-keys` requires Node 20.19+ on Node 20. Use `fileURLToPath(import.meta.url)` for path resolution, select compatible tooling dependencies, and separately test and document the exact Node 20 version.
+- **`scripts/verify.sh`** — Git records mode `100644`, so the documented direct invocation fails with permission denied on POSIX checkouts. Commit the executable bit using `git update-index --chmod=+x scripts/verify.sh`.
+
+## Notes (non-blocking)
+
+- The worktree contains exactly one tracked `package-lock.json`, despite its omission from the supplied diff.
+- Confirmed .NET SDK `10.0.405`. ESLint, Prettier and empty-workspace build/test commands passed on Node `24.21.0`.
+- Full verification scripts were not executed because they modify dependencies and build outputs. No files were edited.

@@ -27,11 +27,12 @@ switch (cmd) {
   }
   case 'summary': for (const t of db.tasks) console.log([t.id, t.status.padEnd(11), t.owner.padEnd(6), t.reviewer.padEnd(6), `retries=${t.retries}`, t.title].join('  ')); break;
   case 'prompt': {
+    const R = root.replace(/\\/g, '/');
     const t = byId(id);
     if (field === 'implement') {
       console.log(`Implement task ${t.id}: ${t.title}.
 You are working in an isolated git worktree of the Moav repository on branch ${t.branch}.
-Read .agents/GOAL.md, .agents/context/architecture.md (especially "Orchestrator decisions", which are binding), and these ADR/spec references: ${t.adr_refs.join(', ')}.
+Read ${R}/.agents/GOAL.md and ${R}/.agents/context/architecture.md (absolute paths in the main checkout; the "Orchestrator decisions" section is binding and newer than any copy in this worktree), and these ADR/spec references: ${t.adr_refs.join(', ')}.
 Files you own (do not touch anything else): ${t.files.join(', ')}.
 NEVER edit Moav.slnx or Directory.Packages.props: build/test your projects by path (dotnet build <csproj>, dotnet test <csproj>); if you need a NuGet package not centrally declared, use VersionOverride on the PackageReference.
 Acceptance criteria:
@@ -42,7 +43,7 @@ Before finishing run: dotnet build and dotnet test for your projects (-c Release
     } else {
       console.log(`REVIEW ONLY - DO NOT EDIT ANY FILES.
 Review task ${t.id}: ${t.title}, in the Moav repository (current directory is the task worktree; you may read any file).
-Check it against .agents/GOAL.md, .agents/context/architecture.md ("Orchestrator decisions" are binding) and the ADR/spec references: ${t.adr_refs.join(', ')}.
+Check it against ${R}/.agents/GOAL.md and ${R}/.agents/context/architecture.md (absolute paths in the main checkout; "Orchestrator decisions" are binding and newer than any copy in the worktree) and the ADR/spec references: ${t.adr_refs.join(', ')}.
 Acceptance criteria:
 ${bullets(t.acceptance_criteria)}
 The full diff against the base branch is provided on stdin / below.

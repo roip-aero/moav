@@ -1,7 +1,10 @@
 {
   "goal": ".agents/GOAL.md",
   "base_branch": "main",
-  "shared_files_owned_by_orchestrator": ["Moav.slnx", "Directory.Packages.props"],
+  "shared_files_owned_by_orchestrator": [
+    "Moav.slnx",
+    "Directory.Packages.props"
+  ],
   "tasks": [
     {
       "id": "T-01",
@@ -9,12 +12,34 @@
       "owner": "claude",
       "reviewer": "codex",
       "depends_on": [],
-      "status": "pending",
-      "retries": 0,
+      "status": "needs_fix",
+      "retries": 1,
       "branch": "agent/T-01-foundation",
       "worktree": "../wt-T-01",
-      "adr_refs": ["docs/decisions/README.md#ADR-001", "docs/decisions/README.md#ADR-010", "docs/decisions/README.md#ADR-012", "docs/architecture/overview.md#build-and-release"],
-      "files": ["global.json", "Moav.slnx", "Directory.Build.props", "Directory.Packages.props", ".editorconfig", ".gitignore", ".gitattributes", "package.json", "package-lock.json", "tsconfig.base.json", "eslint.config.js", ".prettierrc.json", ".prettierignore", "scripts/verify.sh", "scripts/verify.ps1", "docs/development.md"],
+      "adr_refs": [
+        "docs/decisions/README.md#ADR-001",
+        "docs/decisions/README.md#ADR-010",
+        "docs/decisions/README.md#ADR-012",
+        "docs/architecture/overview.md#build-and-release"
+      ],
+      "files": [
+        "global.json",
+        "Moav.slnx",
+        "Directory.Build.props",
+        "Directory.Packages.props",
+        ".editorconfig",
+        ".gitignore",
+        ".gitattributes",
+        "package.json",
+        "package-lock.json",
+        "tsconfig.base.json",
+        "eslint.config.js",
+        ".prettierrc.json",
+        ".prettierignore",
+        "scripts/verify.sh",
+        "scripts/verify.ps1",
+        "docs/development.md"
+      ],
       "acceptance_criteria": [
         "global.json pins the .NET 10 SDK (10.0.4xx, rollForward latestFeature); `dotnet --version` inside the repo reports 10.0.x",
         "Directory.Build.props enables Nullable, ImplicitUsings, Deterministic, ContinuousIntegrationBuild under CI, TreatWarningsAsErrors, AnalysisLevel latest-recommended, EnforceCodeStyleInBuild",
@@ -30,13 +55,25 @@
       "title": "M0 hosting: ServiceDefaults, Gateway probes and telemetry, Aspire AppHost",
       "owner": "claude",
       "reviewer": "gemini",
-      "depends_on": ["T-01"],
+      "depends_on": [
+        "T-01"
+      ],
       "status": "pending",
       "retries": 0,
       "branch": "agent/T-02-hosting",
       "worktree": "../wt-T-02",
-      "adr_refs": ["docs/decisions/README.md#ADR-001", "docs/decisions/README.md#ADR-012", "docs/decisions/README.md#ADR-013", "docs/specification/operations.md"],
-      "files": ["src/Moav.ServiceDefaults/**", "src/Moav.Gateway/**", "src/Moav.AppHost/**", "tests/Moav.Gateway.Tests/**"],
+      "adr_refs": [
+        "docs/decisions/README.md#ADR-001",
+        "docs/decisions/README.md#ADR-012",
+        "docs/decisions/README.md#ADR-013",
+        "docs/specification/operations.md"
+      ],
+      "files": [
+        "src/Moav.ServiceDefaults/**",
+        "src/Moav.Gateway/**",
+        "src/Moav.AppHost/**",
+        "tests/Moav.Gateway.Tests/**"
+      ],
       "acceptance_criteria": [
         "Moav.ServiceDefaults provides AddServiceDefaults/MapDefaultEndpoints: structured logging, OpenTelemetry traces/metrics/logs, OTLP only when OTEL_EXPORTER_OTLP_ENDPOINT is set, HTTP resilience defaults, no business models",
         "Gateway exposes unversioned /health/live and /health/ready; before a provider exists readiness reports data services as unavailable explicitly (e.g. health entry 'provider' = Degraded/Unhealthy with reason 'no provider configured')",
@@ -51,13 +88,26 @@
       "title": "M1 contracts, provider ports and shared a.overview fixture",
       "owner": "claude",
       "reviewer": "codex",
-      "depends_on": ["T-01"],
+      "depends_on": [
+        "T-01"
+      ],
       "status": "pending",
       "retries": 0,
       "branch": "agent/T-03-contracts",
       "worktree": "../wt-T-03",
-      "adr_refs": ["docs/decisions/README.md#ADR-002", "docs/decisions/README.md#ADR-003", "docs/decisions/README.md#ADR-010", "docs/specification/contracts.md", "docs/architecture/overview.md#provider-ports"],
-      "files": ["src/Moav.Contracts/**", "src/Moav.Provider.Abstractions/**", "contracts/fixtures/**", "tests/Moav.Contracts.Tests/**"],
+      "adr_refs": [
+        "docs/decisions/README.md#ADR-002",
+        "docs/decisions/README.md#ADR-003",
+        "docs/decisions/README.md#ADR-010",
+        "docs/specification/contracts.md",
+        "docs/architecture/overview.md#provider-ports"
+      ],
+      "files": [
+        "src/Moav.Contracts/**",
+        "src/Moav.Provider.Abstractions/**",
+        "contracts/fixtures/**",
+        "tests/Moav.Contracts.Tests/**"
+      ],
       "acceptance_criteria": [
         "Moav.Contracts: immutable records for ResourceId validation (lowercase namespaced, <=256 chars), StreamKey(providerId, entityId?, signalOrReportId), CatalogManifest, SourceDescriptor, EntityDescriptor, ReportDescriptor (schema JSON), SignalDescriptor (valuePath, timestampPath?, valueType, unit, expectedIntervalMs, staleAfterMs), SignalObservation, quality enums (Validity, Availability, Freshness, flags), ProblemDetails error codes; no hosting/provider/persistence references",
         "Moav.Provider.Abstractions: IMetadataProvider, IReportSource (ReadAsync(CancellationToken) -> IAsyncEnumerable<IncomingReport>), IProviderLifecycle, IProviderHealth, immutable IncomingReport without gateway-stamped fields; references Contracts only",
@@ -71,13 +121,21 @@
       "title": "M0 project dependency-direction checks",
       "owner": "codex",
       "reviewer": "gemini",
-      "depends_on": ["T-02", "T-03"],
+      "depends_on": [
+        "T-02",
+        "T-03"
+      ],
       "status": "pending",
       "retries": 0,
       "branch": "agent/T-04-arch-tests",
       "worktree": "../wt-T-04",
-      "adr_refs": ["docs/decisions/README.md#ADR-001", "docs/architecture/overview.md#proposed-repository"],
-      "files": ["tests/Moav.Architecture.Tests/**"],
+      "adr_refs": [
+        "docs/decisions/README.md#ADR-001",
+        "docs/architecture/overview.md#proposed-repository"
+      ],
+      "files": [
+        "tests/Moav.Architecture.Tests/**"
+      ],
       "acceptance_criteria": [
         "xUnit project parses every src/**/*.csproj and providers/**/*.csproj ProjectReference and asserts the allowed-reference table from docs/architecture/overview.md (Contracts references nothing; Provider.Abstractions -> Contracts; Domain -> Contracts; Application -> Domain, Contracts, Provider.Abstractions; Client -> Contracts only; providers never reference Gateway/Application; AppHost/ServiceDefaults hold no domain types)",
         "Rule table is data-driven so later projects are checked automatically; an unknown project fails with a clear message",
@@ -90,13 +148,22 @@
       "title": "M1 deterministic synthetic provider A",
       "owner": "codex",
       "reviewer": "gemini",
-      "depends_on": ["T-03"],
+      "depends_on": [
+        "T-03"
+      ],
       "status": "pending",
       "retries": 0,
       "branch": "agent/T-05-provider-a",
       "worktree": "../wt-T-05",
-      "adr_refs": ["docs/decisions/README.md#ADR-004", "docs/decisions/README.md#ADR-013", "docs/specification/simulation.md"],
-      "files": ["providers/Moav.Provider.SyntheticUavA/**", "tests/Moav.Provider.SyntheticUavA.Tests/**"],
+      "adr_refs": [
+        "docs/decisions/README.md#ADR-004",
+        "docs/decisions/README.md#ADR-013",
+        "docs/specification/simulation.md"
+      ],
+      "files": [
+        "providers/Moav.Provider.SyntheticUavA/**",
+        "tests/Moav.Provider.SyntheticUavA.Tests/**"
+      ],
       "acceptance_criteria": [
         "Implements IMetadataProvider, IReportSource, IProviderLifecycle, IProviderHealth for providerId demo.uav-a using the catalog in contracts/fixtures/a-overview/catalog.json (embedded or copied as content)",
         "Seeded bounded random walk + periodic generator driven by injected TimeProvider; same seed and same fake-time advances produce identical report sequences (observationId, sourceTimestamp, data)",
@@ -110,13 +177,27 @@
       "title": "M1 ingestion core: catalog validation, extraction, bounded channel, ordered processor, snapshot store",
       "owner": "claude",
       "reviewer": "codex",
-      "depends_on": ["T-03"],
+      "depends_on": [
+        "T-03"
+      ],
       "status": "pending",
       "retries": 0,
       "branch": "agent/T-06-ingestion",
       "worktree": "../wt-T-06",
-      "adr_refs": ["docs/decisions/README.md#ADR-002", "docs/decisions/README.md#ADR-003", "docs/decisions/README.md#ADR-005", "docs/decisions/README.md#ADR-006", "docs/specification/contracts.md#processing-order", "docs/specification/api.md#signalr-hubsv1communication"],
-      "files": ["src/Moav.Domain/**", "src/Moav.Application/**", "tests/Moav.Domain.Tests/**", "tests/Moav.Application.Tests/**"],
+      "adr_refs": [
+        "docs/decisions/README.md#ADR-002",
+        "docs/decisions/README.md#ADR-003",
+        "docs/decisions/README.md#ADR-005",
+        "docs/decisions/README.md#ADR-006",
+        "docs/specification/contracts.md#processing-order",
+        "docs/specification/api.md#signalr-hubsv1communication"
+      ],
+      "files": [
+        "src/Moav.Domain/**",
+        "src/Moav.Application/**",
+        "tests/Moav.Domain.Tests/**",
+        "tests/Moav.Application.Tests/**"
+      ],
       "acceptance_criteria": [
         "Catalog validation rejects collisions, dangling report references and invalid JSON Pointer paths before readiness; extraction plans are prepared once",
         "Gateway stamps receivedTimestamp, observationRef and monotonic ingestionSequence; provider values for these are never trusted",
@@ -132,13 +213,26 @@
       "title": "M1 gateway REST + SignalR hub wired to provider A",
       "owner": "claude",
       "reviewer": "gemini",
-      "depends_on": ["T-02", "T-05", "T-06"],
+      "depends_on": [
+        "T-02",
+        "T-05",
+        "T-06"
+      ],
       "status": "pending",
       "retries": 0,
       "branch": "agent/T-07-gateway-api",
       "worktree": "../wt-T-07",
-      "adr_refs": ["docs/decisions/README.md#ADR-001", "docs/decisions/README.md#ADR-008", "docs/decisions/README.md#ADR-013", "docs/specification/api.md", "docs/specification/operations.md#configuration-and-startup"],
-      "files": ["src/Moav.Gateway/**", "tests/Moav.Gateway.Tests/**"],
+      "adr_refs": [
+        "docs/decisions/README.md#ADR-001",
+        "docs/decisions/README.md#ADR-008",
+        "docs/decisions/README.md#ADR-013",
+        "docs/specification/api.md",
+        "docs/specification/operations.md#configuration-and-startup"
+      ],
+      "files": [
+        "src/Moav.Gateway/**",
+        "tests/Moav.Gateway.Tests/**"
+      ],
       "acceptance_criteria": [
         "Provider selected by typed options Provider:Type (SyntheticUavA) at startup; no provider -> probes only, as in M0",
         "REST /api/v1/system/info, /api/v1/catalog, /api/v1/signals, /api/v1/entities, /api/v1/current/signals/query return contract shapes with ProblemDetails errors",
@@ -153,13 +247,22 @@
       "title": "M1 C# SDK (Moav.Client)",
       "owner": "codex",
       "reviewer": "gemini",
-      "depends_on": ["T-07"],
+      "depends_on": [
+        "T-07"
+      ],
       "status": "pending",
       "retries": 0,
       "branch": "agent/T-08-csharp-sdk",
       "worktree": "../wt-T-08",
-      "adr_refs": ["docs/decisions/README.md#ADR-008", "docs/decisions/README.md#ADR-010", "docs/specification/sdk.md"],
-      "files": ["src/Moav.Client/**", "tests/Moav.Client.Tests/**"],
+      "adr_refs": [
+        "docs/decisions/README.md#ADR-008",
+        "docs/decisions/README.md#ADR-010",
+        "docs/specification/sdk.md"
+      ],
+      "files": [
+        "src/Moav.Client/**",
+        "tests/Moav.Client.Tests/**"
+      ],
       "acceptance_criteria": [
         "ICommunicationClient/CommunicationClient: options (baseUrl, applicationId, timeouts), injected HttpClient and ILogger, no global state, references Moav.Contracts only",
         "Catalog discovery (GetCatalogAsync, GetSignalsAsync), current query, ConnectAsync with compatibility check and shared concurrent attempts, SubscribeSignalsAsync returning a handle with IAsyncEnumerable batches, UnsubscribeAsync, DisconnectAsync, idempotent DisposeAsync preventing reuse",
@@ -173,13 +276,23 @@
       "title": "M1 TypeScript SDK (@moav/client)",
       "owner": "codex",
       "reviewer": "gemini",
-      "depends_on": ["T-07"],
+      "depends_on": [
+        "T-07"
+      ],
       "status": "pending",
       "retries": 0,
       "branch": "agent/T-09-ts-sdk",
       "worktree": "../wt-T-09",
-      "adr_refs": ["docs/decisions/README.md#ADR-008", "docs/decisions/README.md#ADR-010", "docs/specification/sdk.md", "docs/specification/contracts.md#value-semantics"],
-      "files": ["packages/client/**", "package-lock.json"],
+      "adr_refs": [
+        "docs/decisions/README.md#ADR-008",
+        "docs/decisions/README.md#ADR-010",
+        "docs/specification/sdk.md",
+        "docs/specification/contracts.md#value-semantics"
+      ],
+      "files": [
+        "packages/client/**",
+        "package-lock.json"
+      ],
       "acceptance_criteria": [
         "ES module package with declarations and source maps, strict TS, works in browser and Node >=20; dependency only on @microsoft/signalr",
         "CommunicationClient: getCatalog, getSignals, queryCurrentSignals, connect (shared concurrent attempts), subscribeSignals returning a handle with callbacks and async iteration, unsubscribe, disconnect, idempotent dispose; AbortSignal support",
@@ -193,13 +306,22 @@
       "title": "M1 Vue reference app with Playwright checks",
       "owner": "codex",
       "reviewer": "gemini",
-      "depends_on": ["T-09"],
+      "depends_on": [
+        "T-09"
+      ],
       "status": "pending",
       "retries": 0,
       "branch": "agent/T-10-vue-demo",
       "worktree": "../wt-T-10",
-      "adr_refs": ["docs/decisions/README.md#ADR-010", "docs/decisions/README.md#ADR-015", "docs/specification/sdk.md#reference-consumers"],
-      "files": ["apps/demo/**", "package-lock.json"],
+      "adr_refs": [
+        "docs/decisions/README.md#ADR-010",
+        "docs/decisions/README.md#ADR-015",
+        "docs/specification/sdk.md#reference-consumers"
+      ],
+      "files": [
+        "apps/demo/**",
+        "package-lock.json"
+      ],
       "acceptance_criteria": [
         "Vue 3 + Vite + TS + Vuetify 3 + Pinia; consumes @moav/client via the npm workspace only; no direct fetch/SignalR calls and no hardcoded fixture IDs",
         "Discovers sources, entities and numeric signals from the catalog, lets the user pick one and shows live values with providerId, entityId, timestamp and quality",
@@ -213,13 +335,28 @@
       "title": "M1 integration: AppHost wiring for demo, end-to-end smoke, startup docs and evidence",
       "owner": "claude",
       "reviewer": "codex",
-      "depends_on": ["T-04", "T-08", "T-10"],
+      "depends_on": [
+        "T-04",
+        "T-08",
+        "T-10"
+      ],
       "status": "pending",
       "retries": 0,
       "branch": "agent/T-11-integration",
       "worktree": "../wt-T-11",
-      "adr_refs": ["docs/decisions/README.md#ADR-012", "docs/implementation/roadmap.md#m1--first-working-vertical-slice", "docs/implementation/requirements.md"],
-      "files": ["src/Moav.AppHost/**", "scripts/smoke.*", "docs/development.md", "docs/implementation/roadmap.md", "docs/implementation/requirements.md", "README.md"],
+      "adr_refs": [
+        "docs/decisions/README.md#ADR-012",
+        "docs/implementation/roadmap.md#m1--first-working-vertical-slice",
+        "docs/implementation/requirements.md"
+      ],
+      "files": [
+        "src/Moav.AppHost/**",
+        "scripts/smoke.*",
+        "docs/development.md",
+        "docs/implementation/roadmap.md",
+        "docs/implementation/requirements.md",
+        "README.md"
+      ],
       "acceptance_criteria": [
         "AppHost orchestrates gateway (Provider:Type=SyntheticUavA) and the Vue app",
         "scripts/smoke.* starts the gateway, verifies one observation reaches the C# SDK and the TS SDK with matching providerId, entityId, timestamp and value, then shuts down cleanly",

@@ -1,0 +1,23 @@
+<Project Sdk="Aspire.AppHost.Sdk/17.0.2">
+
+  <!-- Local orchestration only; native and Compose paths stay independent of the AppHost (ADR-012). -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <!--
+      Aspire 17 marks Aspire.AppHost.Sdk obsolete (ASPIRE012) in favour of Microsoft.NET.Sdk + AddDotnetProject,
+      which relies on the Aspire CLI bundle for DCP and the dashboard. The SDK still restores DCP and the dashboard
+      from NuGet, so `dotnet run` works from a clean checkout without extra tools. Migrate when that is no longer true.
+    -->
+    <SuppressAspireAppHostSdkObsoleteWarning>true</SuppressAspireAppHostSdkObsoleteWarning>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!-- Explicit so the central version applies; the SDK then skips its implicit reference (NU1009). -->
+    <PackageReference Include="Aspire.Hosting.AppHost" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Moav.Gateway\Moav.Gateway.csproj" />
+  </ItemGroup>
+
+</Project>

@@ -3,13 +3,14 @@ using System.Text.Json.Serialization;
 namespace Moav.Contracts.Identity;
 
 /// <summary>
-/// Identity of a stream within one deployment: (providerId, optional entityId, signalId or reportId).
+/// Identity of a signal stream within one deployment: (providerId, optional entityId, signalId). On the wire the third
+/// component is named <c>signalId</c> as in api.md; report streams (a later milestone) get their own key type.
 /// Comparison is ordinal and case-sensitive. A local entity ID is meaningful only together with its providerId.
 /// </summary>
 /// <param name="ProviderId">Originating source providerId, e.g. <c>example.source</c>.</param>
 /// <param name="EntityId">Entity scoped to the provider, or null for source-level streams.</param>
-/// <param name="Id">Signal ID for signal streams or report ID for report streams.</param>
-public sealed record StreamKey(string ProviderId, string? EntityId, string Id)
+/// <param name="Id">Signal ID (wire name <c>signalId</c>).</param>
+public sealed record StreamKey(string ProviderId, string? EntityId, [property: JsonPropertyName("signalId")] string Id)
 {
     /// <summary>Creates a stream key after validating every component.</summary>
     public static StreamKey Create(string providerId, string? entityId, string id)

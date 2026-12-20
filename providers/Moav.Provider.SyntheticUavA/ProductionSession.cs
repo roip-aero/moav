@@ -125,8 +125,17 @@ internal sealed class ProductionSession : IDisposable
                 return;
             }
 
-            var elapsedSlots = (time.GetUtcNow() - start).Ticks / period.Ticks;
-            var slot = Math.Max(nextSlot, elapsedSlots);
+            var now = time.GetUtcNow();
+            var elapsedSlots = (now - start).Ticks / period.Ticks;
+            if (elapsedSlots < nextSlot)
+            {
+                // Real timers may fire slightly early. Never stamp a slot that is not yet due (a source time in the
+                // future); re-arm for the remaining time instead.
+                timer?.Change(start + (period * nextSlot) - now, Timeout.InfiniteTimeSpan);
+                return;
+            }
+
+            var slot = elapsedSlots;
             var sourceTimestamp = start + (period * slot);
 
             // Entities that waited longest go first, so sustained backpressure is shared fairly.

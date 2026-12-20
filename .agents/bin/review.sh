@@ -15,7 +15,21 @@ echo "[review] $ID by $REVIEWER, diff $(wc -l < "$DIFFFILE") lines"
 if [ "$REVIEWER" = "codex" ]; then
   { cat "$PROMPTFILE"; echo; echo '----- DIFF -----'; cat "$DIFFFILE"; } | codex exec --skip-git-repo-check -C "$WT" -s read-only -o "$OUT" - > "$ROOT/.agents/reviews/$ID-review.log" 2>&1
 else
-  ( cd "$WT" && cat "$DIFFFILE" | "$ROOT/.agents/bin/gemini-run.sh" --approval-mode plan -o text -p "$(cat "$PROMPTFILE")" ) > "$OUT" 2> "$ROOT/.agents/reviews/$ID-review.log"
+  # Gemini free tier caps input tokens per minute: serialize Gemini reviews and retry on HTTP 429.
+  LOCK="$ROOT/.agents/reviews/.gemini.lock"
+  until mkdir "$LOCK" 2>/dev/null; do sleep 10; done
+  trap 'rmdir "$LOCK" 2>/dev/null || true' EXIT
+  for attempt in 1 2 3 4 5; do
+    # Attempts 1-2 use the CLI default model; later attempts fall back to a model with its own free-tier quota.
+    MODEL_ARGS=(); [ "$attempt" -ge 3 ] && MODEL_ARGS=(-m "${GEMINI_FALLBACK_MODEL:-gemini-3.5-flash-lite}")
+    echo "[review] $ID gemini attempt $attempt ${MODEL_ARGS[*]:-default model}"
+    if ( cd "$WT" && cat "$DIFFFILE" | timeout 900 "$ROOT/.agents/bin/gemini-run.sh" "${MODEL_ARGS[@]}" --approval-mode plan -o text -p "$(cat "$PROMPTFILE")" ) > "$OUT" 2> "$ROOT/.agents/reviews/$ID-review.log" && [ -s "$OUT" ]; then break; fi
+    if [ "$attempt" -lt 5 ]; then
+      echo "[review] $ID gemini failed or timed out (attempt $attempt), retrying in 70s"; sleep 70
+    else
+      echo "[review] $ID gemini failed (see $ID-review.log)"; break
+    fi
+  done
 fi
 rm -f "$DIFFFILE" "$PROMPTFILE"
 if head -n 3 "$OUT" | grep -qx 'APPROVED'; then echo "[review] $ID APPROVED"; else echo "[review] $ID BLOCKERS"; fi

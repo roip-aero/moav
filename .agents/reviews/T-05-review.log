@@ -1,0 +1,2284 @@
+WARNING: This thread is configured to ask a human for approval. `codex exec` runs non-interactively and immediately rejects approval requests it receives.
+- To review requests yourself, run this turn from the TUI.
+- To change the thread's saved reviewer, pass `--config 'approvals_reviewer="auto_review"'` to `codex exec resume`.
+- To disable approval prompts for this and future turns, pass `--config 'approval_policy="never"'` to `codex exec resume`.
+OpenAI Codex v0.179.0
+--------
+workdir: C:\Workspaces\wt-T-05
+model: gpt-6.3-astra
+provider: openai
+approval: on-request
+sandbox: read-only
+reasoning effort: medium
+reasoning summaries: none
+session id: 01a294ff-a2b3-77f2-b705-8d33bc23982f
+--------
+user
+REVIEW ONLY - DO NOT EDIT ANY FILES.
+Review task T-05: M1 deterministic synthetic provider A, in the Moav repository (current directory is the task worktree; you may read any file).
+Check it against C:/Workspaces/moav/.agents/GOAL.md and C:/Workspaces/moav/.agents/context/architecture.md (absolute paths in the main checkout; "Orchestrator decisions" are binding and newer than any copy in the worktree) and the ADR/spec references: docs/decisions/README.md#ADR-004, docs/decisions/README.md#ADR-013, docs/specification/simulation.md.
+Acceptance criteria:
+- Implements IMetadataProvider, IReportSource, IProviderLifecycle, IProviderHealth for providerId demo.uav-a using the catalog in contracts/fixtures/a-overview/catalog.json (embedded or copied as content)
+- Seeded bounded random walk + periodic generator driven by injected TimeProvider; same seed and same fake-time advances produce identical report sequences (observationId, sourceTimestamp, data)
+- Two entities emit independently; every generated report validates against the fixture schema
+- ReadAsync honours cancellation promptly and lifecycle Start/Stop/Dispose are idempotent; health transitions are reported
+- References only Moav.Provider.Abstractions and Moav.Contracts; all values invented
+The full diff against the base branch is provided on stdin / below and is complete: review primarily from it. Read at most a few additional files (for example a spec section or an interface the diff uses), never whole directories, to stay within API rate limits.
+Output ONLY Markdown. If there are blockers, output a bulleted list of blockers (bugs, edge cases, ADR/spec violations, unmet acceptance criteria, missing tests), each with file path and a concrete fix. Do not list style nits or optional suggestions as blockers; put non-blocking notes under a final "Notes (non-blocking)" heading.
+If there are ZERO blockers, the first line of your output must be exactly: APPROVED
+
+----- DIFF -----
+diff --git a/providers/Moav.Provider.SyntheticUavA/EmbeddedCatalog.cs b/providers/Moav.Provider.SyntheticUavA/EmbeddedCatalog.cs
+new file mode 100644
+index 0000000..f8efb7a
+--- /dev/null
++++ b/providers/Moav.Provider.SyntheticUavA/EmbeddedCatalog.cs
+@@ -0,0 +1,66 @@
++using System.Text.Json;
++using Moav.Contracts.Catalog;
++using Moav.Contracts.Serialization;
++using Moav.Provider.Abstractions;
++
++namespace Moav.Provider.SyntheticUavA;
++
++/// <summary>
++/// The provider catalog, embedded from the shared fixture <c>contracts/fixtures/a-overview/catalog.json</c> and checked for the
++/// shape this generator relies on. The gateway performs full catalog validation; this only guards the generator's assumptions.
++/// </summary>
++internal sealed class EmbeddedCatalog
++{
++    internal const string ResourceName = "Moav.Provider.SyntheticUavA.catalog.json";
++    internal const string ExpectedProviderId = "demo.uav-a";
++    internal const string ExpectedReportId = "a.overview";
++
++    private static readonly Lazy<EmbeddedCatalog> Loaded = new(Load, LazyThreadSafetyMode.ExecutionAndPublication);
++
++    private EmbeddedCatalog(ProviderCatalog catalog, SourceDescriptor source, ReportDescriptor report)
++    {
++        Catalog = catalog;
++        Source = source;
++        Report = report;
++        Entities = [.. catalog.Entities.Where(entity => entity.ProviderId == source.ProviderId)];
++    }
++
++    public static EmbeddedCatalog Instance => Loaded.Value;
++
++    public ProviderCatalog Catalog { get; }
++
++    public SourceDescriptor Source { get; }
++
++    public ReportDescriptor Report { get; }
++
++    public IReadOnlyList<EntityDescriptor> Entities { get; }
++
++    private static EmbeddedCatalog Load()
++    {
++        using var stream = typeof(EmbeddedCatalog).Assembly.GetManifestResourceStream(ResourceName)
++            ?? throw new InvalidOperationException($"Embedded catalog resource '{ResourceName}' is missing.");
++        var catalog = JsonSerializer.Deserialize<ProviderCatalog>(stream, MoavJson.Options)
++            ?? throw new InvalidOperationException("Embedded catalog is empty.");
++
++        var source = catalog.Sources.Count == 1 && catalog.Sources[0].ProviderId == ExpectedProviderId
++            ? catalog.Sources[0]
++            : throw Invalid($"exactly one source '{ExpectedProviderId}' is required");
++        var report = catalog.Reports.SingleOrDefault(r => r.ProviderId == source.ProviderId && r.Id == ExpectedReportId)
++            ?? throw Invalid($"report '{ExpectedReportId}' is required");
++        if (!report.EntityScoped)
++        {
++            throw Invalid($"report '{ExpectedReportId}' must be entity-scoped");
++        }
++
++        if (!catalog.Schemas.Any(s => s.SchemaId == report.SchemaId && s.Version == report.SchemaVersion))
++        {
++            throw Invalid($"schema '{report.SchemaId}' version {report.SchemaVersion} is required");
++        }
++
++        var loaded = new EmbeddedCatalog(catalog, source, report);
++        return loaded.Entities.Count > 0 ? loaded : throw Invalid("at least one entity is required");
++    }
++
++    private static InvalidOperationException Invalid(string reason) =>
++        new($"Embedded synthetic UAV A catalog is not usable: {reason}.");
++}
+diff --git a/providers/Moav.Provider.SyntheticUavA/EntityGenerator.cs b/providers/Moav.Provider.SyntheticUavA/EntityGenerator.cs
+new file mode 100644
+index 0000000..507aa33
+--- /dev/null
++++ b/providers/Moav.Provider.SyntheticUavA/EntityGenerator.cs
+@@ -0,0 +1,105 @@
++using System.Buffers;
++using System.Globalization;
++using System.Text.Json;
++using Moav.Provider.Abstractions;
++
++namespace Moav.Provider.SyntheticUavA;
++
++/// <summary>
++/// Generates <c>a.overview</c> payloads for one entity. All state is per entity and per session, and every random draw comes
++/// from a stream derived from the stable generator ID <c>providerId/entityId/reportId</c>, so entities are independent. The
++/// session samples every slot in order, so the n-th report of an entity is a pure function of the seed and slot n.
++/// </summary>
++/// <remarks>
++/// <list type="bullet">
++/// <item><c>sampleLevel</c>: bounded random walk reflected into 0..100 (the expected range); about 1 % of samples are
++/// isolated excursions up to 1000 (still schema-valid) that do not move the walk.</item>
++/// <item><c>available</c>: sticky toggle, lost with probability 0.03 and regained with probability 0.4 per sample.</item>
++/// <item><c>phase</c>: deterministic cycle of 30 slots (6 idle, 18 survey, 6 return) with a per-entity offset.</item>
++/// <item><c>readings.x</c>/<c>readings.y</c>: sine/cosine of the slot with per-entity period and amplitude. <c>x</c> is an
++/// explicit null while the entity is unavailable (schema-permitted null).</item>
++/// </list>
++/// </remarks>
++internal sealed class EntityGenerator
++{
++    private const int CycleLength = 30;
++    private const int IdleSlots = 6;
++    private const int SurveySlots = 18;
++    private const int LevelMinimum = 0;
++    private const int LevelMaximum = 100;
++    private const int SchemaMaximum = 1000;
++
++    private readonly string providerId;
++    private readonly string reportId;
++    private readonly int schemaVersion;
++    private readonly StableRandom random;
++    private readonly int phaseOffset;
++    private readonly int wavePeriod;
++    private readonly double amplitude;
++    private int level;
++    private bool available = true;
++    private long sequence;
++
++    public EntityGenerator(int seed, string providerId, string entityId, string reportId, int schemaVersion)
++    {
++        this.providerId = providerId;
++        this.reportId = reportId;
++        this.schemaVersion = schemaVersion;
++        EntityId = entityId;
++        random = StableRandom.ForGenerator(seed, $"{providerId}/{entityId}/{reportId}");
++        level = 30 + random.NextInt(41);
++        phaseOffset = random.NextInt(CycleLength);
++        wavePeriod = 16 + random.NextInt(17);
++        amplitude = Math.Round(5 + (random.NextDouble() * 20), 2);
++    }
++
++    public string EntityId { get; }
++
++    /// <summary>Produces the next report, sampled at <paramref name="slot"/> (time <paramref name="sourceTimestamp"/>).</summary>
++    public IncomingReport Next(string sourceSessionId, long slot, DateTimeOffset sourceTimestamp)
++    {
++        sequence++;
++
++        level = Reflect(level + random.NextInt(9) - 4);
++        var sampleLevel = random.NextDouble() < 0.01 ? Math.Min(SchemaMaximum, level + 101 + random.NextInt(300)) : level;
++        available = available ? random.NextDouble() >= 0.03 : random.NextDouble() < 0.4;
++
++        var position = (slot + phaseOffset) % CycleLength;
++        var phase = position < IdleSlots ? "idle" : position < IdleSlots + SurveySlots ? "survey" : "return";
++        var angle = 2 * Math.PI * ((slot + phaseOffset) % wavePeriod) / wavePeriod;
++
++        var buffer = new ArrayBufferWriter<byte>(128);
++        using (var writer = new Utf8JsonWriter(buffer))
++        {
++            writer.WriteStartObject();
++            writer.WriteNumber("sampleLevel", sampleLevel);
++            writer.WriteBoolean("available", available);
++            writer.WriteString("phase", phase);
++            writer.WriteStartObject("readings");
++            if (available)
++            {
++                writer.WriteNumber("x", Round(amplitude * Math.Sin(angle)));
++            }
++            else
++            {
++                writer.WriteNull("x");
++            }
++
++            writer.WriteNumber("y", Round(amplitude * Math.Cos(angle)));
++            writer.WriteEndObject();
++            writer.WriteEndObject();
++        }
++
++        using var document = JsonDocument.Parse(buffer.WrittenMemory);
++        var observationId = string.Create(CultureInfo.InvariantCulture, $"{EntityId}-{sequence}");
++        return new IncomingReport(
++            providerId, EntityId, reportId, schemaVersion, document.RootElement, sourceTimestamp, sourceSessionId, observationId);
++    }
++
++    private static int Reflect(int value) => value < LevelMinimum
++        ? LevelMinimum + (LevelMinimum - value)
++        : value > LevelMaximum ? LevelMaximum - (value - LevelMaximum) : value;
++
++    // Adding +0.0 normalizes -0.0 so the payload never contains "-0".
++    private static double Round(double value) => Math.Round(value, 3) + 0.0;
++}
+diff --git a/providers/Moav.Provider.SyntheticUavA/Moav.Provider.SyntheticUavA.csproj b/providers/Moav.Provider.SyntheticUavA/Moav.Provider.SyntheticUavA.csproj
+new file mode 100644
+index 0000000..060c76b
+--- /dev/null
++++ b/providers/Moav.Provider.SyntheticUavA/Moav.Provider.SyntheticUavA.csproj
+@@ -0,0 +1,14 @@
++<Project Sdk="Microsoft.NET.Sdk">
++  <PropertyGroup>
++    <RootNamespace>Moav.Provider.SyntheticUavA</RootNamespace>
++    <Description>Deterministic synthetic source A (demo.uav-a): seeded, TimeProvider-driven a.overview reports for two fictional entities.</Description>
++  </PropertyGroup>
++  <ItemGroup>
++    <ProjectReference Include="..\..\src\Moav.Contracts\Moav.Contracts.csproj" />
++    <ProjectReference Include="..\..\src\Moav.Provider.Abstractions\Moav.Provider.Abstractions.csproj" />
++  </ItemGroup>
++  <ItemGroup>
++    <!-- The shared fixture stays the single source of truth for the catalog: it is linked, never copied. -->
++    <EmbeddedResource Include="..\..\contracts\fixtures\a-overview\catalog.json" Link="Catalog\catalog.json" LogicalName="Moav.Provider.SyntheticUavA.catalog.json" />
++  </ItemGroup>
++</Project>
+diff --git a/providers/Moav.Provider.SyntheticUavA/ProductionSession.cs b/providers/Moav.Provider.SyntheticUavA/ProductionSession.cs
+new file mode 100644
+index 0000000..dc1c5b3
+--- /dev/null
++++ b/providers/Moav.Provider.SyntheticUavA/ProductionSession.cs
+@@ -0,0 +1,155 @@
++using System.Threading.Channels;
++using Moav.Provider.Abstractions;
++
++namespace Moav.Provider.SyntheticUavA;
++
++/// <summary>
++/// One simulation session (one lifecycle start). An asynchronous production loop produces every slot in order: slot 1 for
++/// each entity in catalog order, then slot 2, and so on, with source time <c>start + slot × period</c>. Report content is
++/// therefore a pure function of seed, catalog and slot, independent of when the reader consumes.
++/// </summary>
++/// <remarks>
++/// <para>Timing: the loop waits on the injected <see cref="TimeProvider"/> until a slot is due and never produces it earlier
++/// (a timer that fires early is simply awaited again for the remainder). A late timer, or a loop that was held up by
++/// backpressure, catches up by producing the missed slots in order; it never jumps to the latest slot.</para>
++/// <para>Backpressure means waiting, never skipping: when the bounded buffer is full, production of the next report waits for
++/// room and then resumes, so source time may lag the clock while the reader is slow. No report is ever skipped or discarded
++/// while the session runs.</para>
++/// </remarks>
++internal sealed class ProductionSession : IDisposable
++{
++    private readonly TimeProvider time;
++    private readonly DateTimeOffset start;
++    private readonly TimeSpan period;
++    private readonly EntityGenerator[] generators;
++    private readonly ProductionCounters counters;
++    private readonly Action<ProductionSession> onFault;
++    private readonly Channel<IncomingReport> reports;
++    private readonly CancellationTokenSource stopping = new();
++    private int stopped;
++    private volatile bool abandoned;
++
++    public ProductionSession(
++        string id,
++        TimeProvider time,
++        TimeSpan period,
++        int capacity,
++        IEnumerable<EntityGenerator> generators,
++        ProductionCounters counters,
++        Action<ProductionSession> onFault)
++    {
++        this.onFault = onFault;
++        Id = id;
++        this.time = time;
++        this.period = period;
++        this.generators = [.. generators];
++        this.counters = counters;
++        start = time.GetUtcNow();
++        reports = Channel.CreateBounded<IncomingReport>(new BoundedChannelOptions(capacity)
++        {
++            SingleReader = true,
++            SingleWriter = true,
++            FullMode = BoundedChannelFullMode.Wait,
++        });
++    }
++
++    /// <summary>Source session ID stamped on every report of this session.</summary>
++    public string Id { get; }
++
++    public ChannelReader<IncomingReport> Reports => reports.Reader;
++
++    /// <summary>True after release: the reader must stop without draining buffered reports.</summary>
++    public bool Abandoned => abandoned;
++
++    /// <summary>
++    /// Starts the production loop. It runs synchronously up to its first wait, so the timer for slot 1 exists when this returns.
++    /// </summary>
++    public void Start() => _ = RunAsync(stopping.Token);
++
++    /// <summary>Stops production. Reports already buffered stay readable; the reader completes after draining them.</summary>
++    public void Stop()
++    {
++        if (Interlocked.Exchange(ref stopped, 1) != 0)
++        {
++            return;
++        }
++
++        // Cancel first: the loop treats a closed buffer as a stop only once cancellation is visible.
++        stopping.Cancel();
++        reports.Writer.TryComplete();
++    }
++
++    /// <summary>Stops production and tells the reader to finish immediately, abandoning buffered reports.</summary>
++    public void Abandon()
++    {
++        abandoned = true;
++        Stop();
++    }
++
++    public void Dispose()
++    {
++        Abandon();
++        stopping.Dispose();
++    }
++
++    private async Task RunAsync(CancellationToken stop)
++    {
++        try
++        {
++            for (var slot = 1L; ; slot++)
++            {
++                var due = start + (period * slot);
++
++                // Never produce a slot before it is due: real timers may fire slightly early, so wait again for the remainder.
++                // A slot that is already due (late timer, or time lost waiting for room) is produced without waiting.
++                for (var now = time.GetUtcNow(); now < due; now = time.GetUtcNow())
++                {
++                    await Task.Delay(due - now, time, stop).ConfigureAwait(false);
++                }
++
++                foreach (var generator in generators)
++                {
++                    var report = generator.Next(Id, slot, due);
++                    if (!reports.Writer.TryWrite(report))
++                    {
++                        // Buffer full: wait for the reader instead of skipping the sample (slow cooperative producer).
++                        counters.Waited();
++                        await reports.Writer.WriteAsync(report, stop).ConfigureAwait(false);
++                    }
++
++                    counters.Emitted();
++                }
++            }
++        }
++        catch (OperationCanceledException) when (stop.IsCancellationRequested)
++        {
++            // Stopped while waiting for a slot or for room.
++        }
++        catch (ChannelClosedException) when (stop.IsCancellationRequested)
++        {
++            // Stop completed the buffer between the cancellation check and the write.
++        }
++        catch (Exception exception)
++        {
++            // Fault the session: the reader observes the exception after buffered reports.
++            Interlocked.Exchange(ref stopped, 1);
++            reports.Writer.TryComplete(exception);
++
++            // Reported off the production thread so the provider's lock is never taken inside a timer callback.
++            ThreadPool.QueueUserWorkItem(static s => s.onFault(s), this, preferLocal: false);
++        }
++    }
++}
++
++/// <summary>Thread-safe production counters shared by all sessions of a provider.</summary>
++internal sealed class ProductionCounters
++{
++    private long emitted;
++    private long waits;
++
++    public void Emitted() => Interlocked.Increment(ref emitted);
++
++    public void Waited() => Interlocked.Increment(ref waits);
++
++    public SyntheticUavAStatistics Snapshot() => new(Interlocked.Read(ref emitted), Interlocked.Read(ref waits));
++}
+diff --git a/providers/Moav.Provider.SyntheticUavA/StableRandom.cs b/providers/Moav.Provider.SyntheticUavA/StableRandom.cs
+new file mode 100644
+index 0000000..d425468
+--- /dev/null
++++ b/providers/Moav.Provider.SyntheticUavA/StableRandom.cs
+@@ -0,0 +1,44 @@
++using System.Text;
++
++namespace Moav.Provider.SyntheticUavA;
++
++/// <summary>
++/// SplitMix64 pseudo-random stream. Unlike <see cref="Random"/> and <see cref="string.GetHashCode()"/>, its output is fixed by
++/// its algorithm, so sequences are identical across processes, runtimes and machines.
++/// </summary>
++internal sealed class StableRandom
++{
++    private ulong state;
++
++    private StableRandom(ulong state) => this.state = state;
++
++    /// <summary>Creates the stream for <paramref name="generatorId"/> under <paramref name="seed"/>.</summary>
++    public static StableRandom ForGenerator(int seed, string generatorId) =>
++        new(Fnv1a64(generatorId) ^ unchecked((ulong)(uint)seed * 0x9E3779B97F4A7C15UL));
++
++    /// <summary>FNV-1a 64-bit hash of the UTF-8 bytes of <paramref name="value"/>.</summary>
++    public static ulong Fnv1a64(string value)
++    {
++        var hash = 0xCBF29CE484222325UL;
++        foreach (var b in Encoding.UTF8.GetBytes(value))
++        {
++            hash = unchecked((hash ^ b) * 0x100000001B3UL);
++        }
++
++        return hash;
++    }
++
++    public ulong NextUInt64()
++    {
++        var z = unchecked(state += 0x9E3779B97F4A7C15UL);
++        z = unchecked((z ^ (z >> 30)) * 0xBF58476D1CE4E5B9UL);
++        z = unchecked((z ^ (z >> 27)) * 0x94D049BB133111EBUL);
++        return z ^ (z >> 31);
++    }
++
++    /// <summary>Integer in [0, <paramref name="exclusiveMax"/>).</summary>
++    public int NextInt(int exclusiveMax) => (int)((NextUInt64() >> 1) % (ulong)exclusiveMax);
++
++    /// <summary>Double in [0, 1).</summary>
++    public double NextDouble() => (NextUInt64() >> 11) * (1.0 / (1UL << 53));
++}
+diff --git a/providers/Moav.Provider.SyntheticUavA/SyntheticUavAOptions.cs b/providers/Moav.Provider.SyntheticUavA/SyntheticUavAOptions.cs
+new file mode 100644
+index 0000000..27963b8
+--- /dev/null
++++ b/providers/Moav.Provider.SyntheticUavA/SyntheticUavAOptions.cs
+@@ -0,0 +1,37 @@
++namespace Moav.Provider.SyntheticUavA;
++
++/// <summary>Settings for <see cref="SyntheticUavAProvider"/>. Read once when the provider is constructed.</summary>
++public sealed class SyntheticUavAOptions
++{
++    /// <summary>Suggested configuration section for binding.</summary>
++    public const string SectionName = "Providers:SyntheticUavA";
++
++    /// <summary>Default <see cref="Seed"/>.</summary>
++    public const int DefaultSeed = 1;
++
++    /// <summary>Default <see cref="BufferCapacity"/>.</summary>
++    public const int DefaultBufferCapacity = 32;
++
++    /// <summary>Largest accepted <see cref="IntervalMs"/> (one hour).</summary>
++    public const int MaxIntervalMs = 3_600_000;
++
++    /// <summary>Largest accepted <see cref="BufferCapacity"/>.</summary>
++    public const int MaxBufferCapacity = 10_000;
++
++    /// <summary>
++    /// Source seed. Each entity derives an independent random stream from this seed and its stable generator ID, so equal
++    /// seeds reproduce identical reports for every slot, whatever the reader timing.
++    /// </summary>
++    public int Seed { get; set; } = DefaultSeed;
++
++    /// <summary>
++    /// Production period in milliseconds. Null uses the report's catalog <c>expectedIntervalMs</c> (1000 ms in the fixture).
++    /// </summary>
++    public int? IntervalMs { get; set; }
++
++    /// <summary>
++    /// Reports buffered for the reader. When the buffer is full production waits for room (it never skips a slot or drops a
++    /// report), so a slow reader slows the source down and source time lags the clock until the reader catches up.
++    /// </summary>
++    public int BufferCapacity { get; set; } = DefaultBufferCapacity;
++}
+diff --git a/providers/Moav.Provider.SyntheticUavA/SyntheticUavAProvider.cs b/providers/Moav.Provider.SyntheticUavA/SyntheticUavAProvider.cs
+new file mode 100644
+index 0000000..92cdc9d
+--- /dev/null
++++ b/providers/Moav.Provider.SyntheticUavA/SyntheticUavAProvider.cs
+@@ -0,0 +1,361 @@
++using System.Globalization;
++using System.Runtime.CompilerServices;
++using System.Security.Cryptography;
++using Moav.Provider.Abstractions;
++
++namespace Moav.Provider.SyntheticUavA;
++
++/// <summary>
++/// Deterministic synthetic source A. Publishes the embedded <c>a.overview</c> fixture catalog and, while started, produces one
++/// schema-valid report per entity and period from seeded per-entity generators driven by the injected <see cref="TimeProvider"/>.
++/// Every slot is produced, in slot order and catalog entity order; a slow reader delays production (source time then lags the
++/// clock) but never causes a slot to be skipped, so the report sequence does not depend on reader timing.
++/// </summary>
++/// <remarks>
++/// <para>Lifecycle: <see cref="InitializeAsync"/> once, then any number of <see cref="StartAsync"/>/<see cref="StopAsync"/>
++/// cycles, then <see cref="ReleaseAsync"/> (or <see cref="DisposeAsync"/>). Every start opens a new source session whose
++/// generators restart from the seed; observation IDs (<c>&lt;entityId&gt;-&lt;n&gt;</c>) are unique per session. All operations
++/// are synchronous and complete immediately, so no graceful work can be cut short by cancellation.</para>
++/// <para>Session identity is separate from the deterministic content: the source session ID
++/// <c>run-&lt;yyyyMMddTHHmmssfffZ&gt;-&lt;8 hex&gt;</c> combines the start time from the injected <see cref="TimeProvider"/> with a
++/// cryptographically random suffix, so it differs across starts, provider instances and process restarts, while observation
++/// IDs, source timestamps and payloads depend only on the seed and the slot.</para>
++/// <para><see cref="HealthChanged"/> is raised after the transition is complete, outside the provider's lock, in transition
++/// order. A handler may call lifecycle methods; transitions it causes are delivered after it returns, never nested.</para>
++/// <para><see cref="ReadAsync"/> supports a single reader. It attaches to the running session (waiting for the next start if
++/// none runs), yields its reports in production order and completes when that session stops (after draining reports already
++/// buffered). Release ends it immediately, without yielding further reports, whether its session is running or stopped and
++/// still being drained.</para>
++/// </remarks>
++public sealed class SyntheticUavAProvider : IMetadataProvider, IReportSource, IProviderLifecycle, IProviderHealth
++{
++    private readonly TimeProvider time;
++    private readonly int seed;
++    private readonly TimeSpan period;
++    private readonly int bufferCapacity;
++    private readonly EmbeddedCatalog catalog;
++    private readonly ProductionCounters counters = new();
++    private readonly Lock gate = new();
++    private readonly Queue<ProviderHealthSnapshot> healthOutbox = new();
++    private State state = State.Created;
++    private ProductionSession? session;
++    private TaskCompletionSource<ProductionSession?> nextSession = NewSessionSignal();
++    private bool publishingHealth;
++    private volatile bool released;
++    private int readerActive;
++    private volatile ProviderHealthSnapshot current;
++
++    /// <summary>Creates the provider. Both arguments are optional so it can be constructed without dependency injection.</summary>
++    /// <param name="options">Settings, read once. Null uses defaults.</param>
++    /// <param name="timeProvider">Clock and timers. Null uses <see cref="TimeProvider.System"/>.</param>
++    /// <exception cref="ArgumentOutOfRangeException">An option is outside its accepted range.</exception>
++    public SyntheticUavAProvider(SyntheticUavAOptions? options = null, TimeProvider? timeProvider = null)
++    {
++        options ??= new SyntheticUavAOptions();
++        if (options.IntervalMs is { } intervalMs)
++        {
++            ArgumentOutOfRangeException.ThrowIfLessThan(intervalMs, 1, nameof(options));
++            ArgumentOutOfRangeException.ThrowIfGreaterThan(intervalMs, SyntheticUavAOptions.MaxIntervalMs, nameof(options));
++        }
++
++        ArgumentOutOfRangeException.ThrowIfLessThan(options.BufferCapacity, 1, nameof(options));
++        ArgumentOutOfRangeException.ThrowIfGreaterThan(options.BufferCapacity, SyntheticUavAOptions.MaxBufferCapacity, nameof(options));
++
++        time = timeProvider ?? TimeProvider.System;
++        catalog = EmbeddedCatalog.Instance;
++        seed = options.Seed;
++        bufferCapacity = options.BufferCapacity;
++        period = TimeSpan.FromMilliseconds(options.IntervalMs ?? catalog.Report.ExpectedIntervalMs ?? 1000);
++        current = Health(SourceConnectivity.Initializing, SourceActivity.Unavailable, reasonCode: null);
++    }
++
++    private enum State
++    {
++        Created,
++        Initialized,
++        Running,
++        Stopped,
++        Released,
++    }
++
++    /// <summary>Originating source providerId of this provider.</summary>
++    public string ProviderId => catalog.Source.ProviderId;
++
++    /// <summary>Production period: the option override or the report's catalog <c>expectedIntervalMs</c>.</summary>
++    public TimeSpan Period => period;
++
++    /// <summary>
++    /// Source session ID of the running session, or null when not running. Unique per start:
++    /// <c>run-&lt;yyyyMMddTHHmmssfffZ&gt;-&lt;8 hex&gt;</c> (start time from the <see cref="TimeProvider"/> plus a random suffix).
++    /// </summary>
++    public string? CurrentSessionId
++    {
++        get
++        {
++            lock (gate)
++            {
++                return session?.Id;
++            }
++        }
++    }
++
++    /// <summary>Production counters across all sessions.</summary>
++    public SyntheticUavAStatistics Statistics => counters.Snapshot();
++
++    /// <inheritdoc />
++    public ProviderHealthSnapshot Current => current;
++
++    /// <inheritdoc />
++    /// <remarks>
++    /// Raised outside the provider's lock once the transition is complete, in transition order and never nested. Handlers may
++    /// call lifecycle methods.
++    /// </remarks>
++    public event EventHandler<ProviderHealthSnapshot>? HealthChanged;
++
++    /// <inheritdoc />
++    public ValueTask<ProviderCatalog> LoadCatalogAsync(CancellationToken cancellationToken)
++    {
++        cancellationToken.ThrowIfCancellationRequested();
++        return ValueTask.FromResult(catalog.Catalog);
++    }
++
++    /// <inheritdoc />
++    public Task InitializeAsync(CancellationToken cancellationToken)
++    {
++        cancellationToken.ThrowIfCancellationRequested();
++        lock (gate)
++        {
++            ObjectDisposedException.ThrowIf(state == State.Released, this);
++            if (state == State.Created)
++            {
++                state = State.Initialized;
++                Transition(SourceConnectivity.Connected, SourceActivity.Unavailable, "initialized");
++            }
++        }
++
++        PublishHealth();
++        return Task.CompletedTask;
++    }
++
++    /// <inheritdoc />
++    /// <exception cref="InvalidOperationException">The provider has not been initialized.</exception>
++    /// <exception cref="ObjectDisposedException">The provider has been released.</exception>
++    public Task StartAsync(CancellationToken cancellationToken)
++    {
++        cancellationToken.ThrowIfCancellationRequested();
++        lock (gate)
++        {
++            ObjectDisposedException.ThrowIf(state == State.Released, this);
++            if (state == State.Created)
++            {
++                throw new InvalidOperationException("InitializeAsync must complete before StartAsync.");
++            }
++
++            if (state == State.Running)
++            {
++                return Task.CompletedTask;
++            }
++
++            var id = NewSessionId(time.GetUtcNow());
++            var generators = catalog.Entities.Select(entity =>
++                new EntityGenerator(seed, ProviderId, entity.Id, catalog.Report.Id, catalog.Report.SchemaVersion));
++            var started = new ProductionSession(id, time, period, bufferCapacity, generators, counters, OnSessionFaulted);
++            started.Start();
++            session = started;
++            state = State.Running;
++
++            // Resolve readers waiting for this start before anything else can observe the new state.
++            nextSession.TrySetResult(started);
++            Transition(SourceConnectivity.Connected, SourceActivity.Active, "started");
++        }
++
++        PublishHealth();
++        return Task.CompletedTask;
++    }
++
++    /// <inheritdoc />
++    public Task StopAsync(CancellationToken cancellationToken)
++    {
++        cancellationToken.ThrowIfCancellationRequested();
++        lock (gate)
++        {
++            if (state != State.Running)
++            {
++                return Task.CompletedTask;
++            }
++
++            session?.Stop();
++            session = null;
++            nextSession = NewSessionSignal();
++            state = State.Stopped;
++            Transition(SourceConnectivity.Stopped, SourceActivity.Unavailable, "stopped");
++        }
++
++        PublishHealth();
++        return Task.CompletedTask;
++    }
++
++    /// <inheritdoc />
++    /// <remarks>
++    /// Release is entirely synchronous (cancel production, complete the buffer, wake the reader), so it always completes and
++    /// never throws <see cref="OperationCanceledException"/>, even for an already cancelled token. Reports still buffered are
++    /// abandoned, including those of a stopped session the reader is still draining: the reader completes without yielding
++    /// them.
++    /// </remarks>
++    public Task ReleaseAsync(CancellationToken cancellationToken)
++    {
++        lock (gate)
++        {
++            if (state == State.Released)
++            {
++                return Task.CompletedTask;
++            }
++
++            var wasStopped = state == State.Stopped;
++            state = State.Released;
++
++            // Provider-wide signal: the reader may be draining a stopped session this provider no longer references.
++            released = true;
++            session?.Abandon();
++            session = null;
++            nextSession.TrySetResult(null);
++            if (!wasStopped)
++            {
++                Transition(SourceConnectivity.Stopped, SourceActivity.Unavailable, "released");
++            }
++        }
++
++        PublishHealth();
++        return Task.CompletedTask;
++    }
++
++    /// <summary>Idempotent fallback equivalent to <c>ReleaseAsync(CancellationToken.None)</c>.</summary>
++    public ValueTask DisposeAsync() => new(ReleaseAsync(CancellationToken.None));
++
++    /// <inheritdoc />
++    /// <exception cref="InvalidOperationException">Another enumeration is already active (single reader).</exception>
++    public async IAsyncEnumerable<IncomingReport> ReadAsync([EnumeratorCancellation] CancellationToken cancellationToken)
++    {
++        if (Interlocked.CompareExchange(ref readerActive, 1, 0) != 0)
++        {
++            throw new InvalidOperationException("The synthetic UAV A report source supports a single reader.");
++        }
++
++        try
++        {
++            var attached = await WaitForSessionAsync().WaitAsync(cancellationToken);
++            if (attached is null)
++            {
++                yield break;
++            }
++
++            // A stopped session's buffer is already complete, so WaitToReadAsync never waits for it: checking the release
++            // signal between reports is enough to abandon a session that is being drained.
++            var reader = attached.Reports;
++            while (await reader.WaitToReadAsync(cancellationToken))
++            {
++                while (!IsAbandoned(attached) && reader.TryRead(out var report))
++                {
++                    yield return report;
++                    cancellationToken.ThrowIfCancellationRequested();
++                }
++
++                if (IsAbandoned(attached))
++                {
++                    yield break;
++                }
++            }
++        }
++        finally
++        {
++            Volatile.Write(ref readerActive, 0);
++        }
++    }
++
++    private static TaskCompletionSource<ProductionSession?> NewSessionSignal() =>
++        new(TaskCreationOptions.RunContinuationsAsynchronously);
++
++    // Start time (for readability and ordering in diagnostics) plus 32 random bits, so sessions of different provider
++    // instances or processes started at the same instant still differ. Never derived from the seed.
++    private static string NewSessionId(DateTimeOffset startedAt) => string.Create(
++        CultureInfo.InvariantCulture,
++        $"run-{startedAt.UtcDateTime:yyyyMMdd'T'HHmmssfff'Z'}-{RandomNumberGenerator.GetHexString(8, lowercase: true)}");
++
++    private bool IsAbandoned(ProductionSession attached) => released || attached.Abandoned;
++
++    private Task<ProductionSession?> WaitForSessionAsync()
++    {
++        lock (gate)
++        {
++            return state switch
++            {
++                State.Released => Task.FromResult<ProductionSession?>(null),
++                State.Running => Task.FromResult(session),
++                _ => nextSession.Task,
++            };
++        }
++    }
++
++    private void OnSessionFaulted(ProductionSession faulted)
++    {
++        lock (gate)
++        {
++            if (!ReferenceEquals(session, faulted))
++            {
++                return;
++            }
++
++            session = null;
++            nextSession = NewSessionSignal();
++            state = State.Stopped;
++            Transition(SourceConnectivity.Faulted, SourceActivity.Unavailable, "generator-fault");
++        }
++
++        PublishHealth();
++    }
++
++    // Called under the gate, after the state change it describes: records the snapshot and queues it for PublishHealth.
++    private void Transition(SourceConnectivity connectivity, SourceActivity activity, string reasonCode)
++    {
++        var snapshot = Health(connectivity, activity, reasonCode);
++        current = snapshot;
++        healthOutbox.Enqueue(snapshot);
++    }
++
++    // Delivers queued transitions outside the gate, one at a time and in order. A handler that calls a lifecycle method
++    // (reentrancy) or a concurrent caller only queues its transitions; the thread already publishing delivers them after the
++    // current handler returns, so handlers never run nested and never see the provider mid-transition. Handlers must not
++    // block (IProviderHealth contract). A throwing handler propagates to the caller; later snapshots go out on the next call.
++    private void PublishHealth()
++    {
++        while (true)
++        {
++            ProviderHealthSnapshot next;
++            lock (gate)
++            {
++                if (publishingHealth || healthOutbox.Count == 0)
++                {
++                    return;
++                }
++
++                publishingHealth = true;
++                next = healthOutbox.Dequeue();
++            }
++
++            try
++            {
++                HealthChanged?.Invoke(this, next);
++            }
++            finally
++            {
++                lock (gate)
++                {
++                    publishingHealth = false;
++                }
++            }
++        }
++    }
++
++    private ProviderHealthSnapshot Health(SourceConnectivity connectivity, SourceActivity activity, string? reasonCode) =>
++        new([new SourceHealth(catalog.Source.ProviderId, connectivity, activity, reasonCode, time.GetUtcNow())]);
++}
+diff --git a/providers/Moav.Provider.SyntheticUavA/SyntheticUavAStatistics.cs b/providers/Moav.Provider.SyntheticUavA/SyntheticUavAStatistics.cs
+new file mode 100644
+index 0000000..7283bc1
+--- /dev/null
++++ b/providers/Moav.Provider.SyntheticUavA/SyntheticUavAStatistics.cs
+@@ -0,0 +1,10 @@
++namespace Moav.Provider.SyntheticUavA;
++
++/// <summary>Synthetic production counters across all sessions of one provider instance.</summary>
++/// <remarks>
++/// Diagnostics only. Report content is deterministic, but how far production has progressed at a given moment, and how often
++/// it had to wait, depend on how fast the reader consumes.
++/// </remarks>
++/// <param name="Emitted">Reports generated and buffered for the reader. None of them is ever skipped or discarded while running.</param>
++/// <param name="BackpressureWaits">Times production found the buffer full and waited for the reader to make room.</param>
++public sealed record SyntheticUavAStatistics(long Emitted, long BackpressureWaits);
+diff --git a/tests/Moav.Provider.SyntheticUavA.Tests/CatalogTests.cs b/tests/Moav.Provider.SyntheticUavA.Tests/CatalogTests.cs
+new file mode 100644
+index 0000000..4d28b58
+--- /dev/null
++++ b/tests/Moav.Provider.SyntheticUavA.Tests/CatalogTests.cs
+@@ -0,0 +1,48 @@
++using System.Text.Json;
++using Moav.Contracts.Serialization;
++using Moav.Provider.Abstractions;
++
++namespace Moav.Provider.SyntheticUavA.Tests;
++
++public sealed class CatalogTests
++{
++    private static readonly string FixturePath = Path.Combine(AppContext.BaseDirectory, "fixtures", "a-overview", "catalog.json");
++
++    [Fact]
++    public async Task Catalog_is_the_shared_a_overview_fixture()
++    {
++        await using var provider = new SyntheticUavAProvider();
++        var fixture = JsonSerializer.Deserialize<ProviderCatalog>(File.ReadAllText(FixturePath), MoavJson.Options)!;
++
++        var catalog = await ((IMetadataProvider)provider).LoadCatalogAsync(Harness.Token);
++
++        Assert.Equal("demo-a-r1", catalog.Revision);
++        Assert.Equal(fixture.Revision, catalog.Revision);
++        Assert.Equal(fixture.Sources.Select(s => (s.ProviderId, s.Revision)), catalog.Sources.Select(s => (s.ProviderId, s.Revision)));
++        Assert.Equal(fixture.Entities, catalog.Entities);
++        Assert.Equal(["unit-a", "unit-a2"], catalog.Entities.Select(e => e.Id));
++        Assert.Equal(fixture.Reports.Select(r => (r.Id, r.SchemaId, r.SchemaVersion, r.ExpectedIntervalMs)),
++            catalog.Reports.Select(r => (r.Id, r.SchemaId, r.SchemaVersion, r.ExpectedIntervalMs)));
++        Assert.Equal(fixture.Signals.Select(s => (s.Id, s.ValuePath, s.ValueType)), catalog.Signals.Select(s => (s.Id, s.ValuePath, s.ValueType)));
++        Assert.True(JsonElement.DeepEquals(Assert.Single(fixture.Schemas).Schema, Assert.Single(catalog.Schemas).Schema));
++    }
++
++    [Fact]
++    public async Task Catalog_is_loaded_once_and_shared()
++    {
++        await using var first = new SyntheticUavAProvider();
++        await using var second = new SyntheticUavAProvider();
++
++        Assert.Same(await first.LoadCatalogAsync(Harness.Token), await second.LoadCatalogAsync(Harness.Token));
++    }
++
++    [Fact]
++    public async Task Loading_the_catalog_honours_cancellation()
++    {
++        await using var provider = new SyntheticUavAProvider();
++        using var cancelled = new CancellationTokenSource();
++        await cancelled.CancelAsync();
++
++        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => provider.LoadCatalogAsync(cancelled.Token).AsTask());
++    }
++}
+diff --git a/tests/Moav.Provider.SyntheticUavA.Tests/EarlyTimerTests.cs b/tests/Moav.Provider.SyntheticUavA.Tests/EarlyTimerTests.cs
+new file mode 100644
+index 0000000..fa9652b
+--- /dev/null
++++ b/tests/Moav.Provider.SyntheticUavA.Tests/EarlyTimerTests.cs
+@@ -0,0 +1,71 @@
++using Microsoft.Extensions.Time.Testing;
++
++namespace Moav.Provider.SyntheticUavA.Tests;
++
++public class EarlyTimerTests
++{
++    [Fact]
++    public async Task Timer_firing_early_never_produces_a_source_time_in_the_future()
++    {
++        var clock = new EarlyTimeProvider(new FakeTimeProvider(Harness.Epoch), TimeSpan.FromMilliseconds(1));
++        await using var provider = new SyntheticUavAProvider(new SyntheticUavAOptions { Seed = 3 }, clock);
++        await provider.InitializeAsync(Harness.Token);
++        await provider.StartAsync(Harness.Token);
++        var reader = provider.ReadAsync(Harness.Token).GetAsyncEnumerator(Harness.Token);
++        var next = reader.MoveNextAsync().AsTask(); // Attach the reader to this session before time advances.
++
++        // Each timer fires 1 ms before it is due. FakeTimeProvider runs timer callbacks synchronously inside Advance,
++        // so the clock reading right after a step that emitted reports is their production time.
++        var producedAt = new List<DateTimeOffset>();
++        for (var i = 0; i < 5_000; i++)
++        {
++            clock.Inner.Advance(TimeSpan.FromMilliseconds(1));
++            while (producedAt.Count < provider.Statistics.Emitted)
++            {
++                producedAt.Add(clock.GetUtcNow());
++            }
++        }
++
++        await provider.StopAsync(Harness.Token);
++        var reports = new List<Abstractions.IncomingReport>();
++        while (await next.WaitAsync(Harness.Guard, Harness.Token))
++        {
++            reports.Add(reader.Current);
++            next = reader.MoveNextAsync().AsTask();
++        }
++
++        Assert.Equal(10, reports.Count); // 5 periods x 2 entities.
++        Assert.Equal(reports.Count, producedAt.Count);
++        for (var k = 0; k < reports.Count; k++)
++        {
++            var source = reports[k].SourceTimestamp!.Value;
++            Assert.True(source <= producedAt[k], $"source {source:O} is after production time {producedAt[k]:O}");
++            Assert.Equal(0, (source - Harness.Epoch).Ticks % TimeSpan.FromSeconds(1).Ticks);
++        }
++
++        await reader.DisposeAsync();
++    }
++
++    /// <summary>Delegates to <see cref="Inner"/> but schedules every timer <c>lead</c> before it is due.</summary>
++    private sealed class EarlyTimeProvider(FakeTimeProvider inner, TimeSpan lead) : TimeProvider
++    {
++        public FakeTimeProvider Inner { get; } = inner;
++
++        public override DateTimeOffset GetUtcNow() => Inner.GetUtcNow();
++
++        public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period) =>
++            new EarlyTimer(Inner.CreateTimer(callback, state, Early(dueTime), period), lead);
++
++        private TimeSpan Early(TimeSpan due) => due == Timeout.InfiniteTimeSpan || due <= lead ? due : due - lead;
++
++        private sealed class EarlyTimer(ITimer inner, TimeSpan lead) : ITimer
++        {
++            public bool Change(TimeSpan dueTime, TimeSpan period) =>
++                inner.Change(dueTime == Timeout.InfiniteTimeSpan || dueTime <= lead ? dueTime : dueTime - lead, period);
++
++            public void Dispose() => inner.Dispose();
++
++            public ValueTask DisposeAsync() => inner.DisposeAsync();
++        }
++    }
++}
+diff --git a/tests/Moav.Provider.SyntheticUavA.Tests/GenerationTests.cs b/tests/Moav.Provider.SyntheticUavA.Tests/GenerationTests.cs
+new file mode 100644
+index 0000000..b55671f
+--- /dev/null
++++ b/tests/Moav.Provider.SyntheticUavA.Tests/GenerationTests.cs
+@@ -0,0 +1,205 @@
++using System.Text.Json;
++using Corvus.Json;
++using Moav.Provider.Abstractions;
++using CorvusSchema = Corvus.Json.Validator.JsonSchema;
++
++namespace Moav.Provider.SyntheticUavA.Tests;
++
++public sealed class GenerationTests
++{
++    private static async Task<CorvusSchema> SchemaAsync(IMetadataProvider provider)
++    {
++        var catalog = await provider.LoadCatalogAsync(Harness.Token);
++        var schema = Assert.Single(catalog.Schemas);
++        return CorvusSchema.FromText(schema.Schema.GetRawText(), "urn:moav:schema:demo.uav-a:a.overview:1");
++    }
++
++    [Fact]
++    public async Task Every_generated_report_validates_against_the_fixture_schema()
++    {
++        await using var harness = await Harness.StartedAsync(seed: 7);
++        var schema = await SchemaAsync(harness.Provider);
++
++        var reports = await harness.RunPeriodsAsync(300);
++
++        Assert.Equal(600, reports.Count);
++        var sessionId = harness.Provider.CurrentSessionId;
++        Assert.NotNull(sessionId);
++        foreach (var report in reports)
++        {
++            var result = schema.Validate(report.Data, ValidationLevel.Detailed);
++            Assert.True(result.IsValid, $"{report.ObservationId}: {JsonSerializer.Serialize(report.Data)}");
++            Assert.Equal("demo.uav-a", report.ProviderId);
++            Assert.Equal("a.overview", report.ReportId);
++            Assert.Equal(1, report.SchemaVersion);
++            Assert.Equal(sessionId, report.SourceSessionId);
++            Assert.NotNull(report.SourceTimestamp);
++        }
++
++        Assert.Equal(300, reports.Count(r => r.EntityId == "unit-a"));
++        Assert.Equal(300, reports.Count(r => r.EntityId == "unit-a2"));
++    }
++
++    [Fact]
++    public async Task Generated_values_cover_every_shape_and_stay_mostly_within_the_expected_range()
++    {
++        await using var harness = await Harness.StartedAsync(seed: 7);
++
++        var reports = await harness.RunPeriodsAsync(300);
++
++        var levels = reports.Select(r => r.Data.GetProperty("sampleLevel").GetInt32()).ToList();
++        Assert.All(levels, level => Assert.InRange(level, 0, 1000));
++        Assert.True(levels.Count(level => level <= 100) >= levels.Count * 0.95, "sampleLevel must stay mostly within 0..100.");
++        Assert.True(levels.Distinct().Count() > 20, "sampleLevel must walk.");
++
++        var phases = reports.Select(r => r.Data.GetProperty("phase").GetString()).ToHashSet();
++        Assert.Equal(["idle", "return", "survey"], phases.Order(StringComparer.Ordinal));
++
++        var available = reports.Select(r => r.Data.GetProperty("available").GetBoolean()).ToList();
++        Assert.Contains(true, available);
++        Assert.Contains(false, available);
++
++        foreach (var report in reports)
++        {
++            var x = report.Data.GetProperty("readings").GetProperty("x");
++            var isAvailable = report.Data.GetProperty("available").GetBoolean();
++            Assert.Equal(isAvailable ? JsonValueKind.Number : JsonValueKind.Null, x.ValueKind);
++            Assert.Equal(JsonValueKind.Number, report.Data.GetProperty("readings").GetProperty("y").ValueKind);
++        }
++
++        Assert.Contains(reports, r => r.Data.GetProperty("readings").GetProperty("x").ValueKind == JsonValueKind.Null);
++    }
++
++    [Fact]
++    public async Task Phase_cycles_deterministically_per_entity()
++    {
++        await using var harness = await Harness.StartedAsync(seed: 7);
++
++        var reports = await harness.RunPeriodsAsync(60);
++
++        foreach (var entity in new[] { "unit-a", "unit-a2" })
++        {
++            var phases = reports.Where(r => r.EntityId == entity).Select(r => r.Data.GetProperty("phase").GetString()).ToList();
++            Assert.Equal(phases.Take(30), phases.Skip(30));
++            Assert.Equal(6, phases.Take(30).Count(p => p == "idle"));
++            Assert.Equal(18, phases.Take(30).Count(p => p == "survey"));
++            Assert.Equal(6, phases.Take(30).Count(p => p == "return"));
++        }
++    }
++
++    [Fact]
++    public async Task Same_seed_and_same_time_advances_reproduce_identical_sequences()
++    {
++        await using var first = await Harness.StartedAsync(seed: 11);
++        await using var second = await Harness.StartedAsync(seed: 11);
++
++        var a = (await first.RunPeriodsAsync(100)).Select(Harness.Describe).ToList();
++        var b = (await second.RunPeriodsAsync(100)).Select(Harness.Describe).ToList();
++
++        Assert.Equal(a, b);
++    }
++
++    [Fact]
++    public async Task Different_seeds_produce_different_data()
++    {
++        await using var first = await Harness.StartedAsync(seed: 11);
++        await using var second = await Harness.StartedAsync(seed: 12);
++
++        var a = (await first.RunPeriodsAsync(50)).Select(r => JsonSerializer.Serialize(r.Data)).ToList();
++        var b = (await second.RunPeriodsAsync(50)).Select(r => JsonSerializer.Serialize(r.Data)).ToList();
++
++        Assert.NotEqual(a, b);
++    }
++
++    [Fact]
++    public async Task Entities_have_independent_streams_and_identities()
++    {
++        await using var harness = await Harness.StartedAsync(seed: 7);
++
++        var reports = await harness.RunPeriodsAsync(50);
++
++        var unitA = reports.Where(r => r.EntityId == "unit-a").ToList();
++        var unitA2 = reports.Where(r => r.EntityId == "unit-a2").ToList();
++        Assert.Equal(Enumerable.Range(1, 50).Select(n => $"unit-a-{n}"), unitA.Select(r => r.ObservationId));
++        Assert.Equal(Enumerable.Range(1, 50).Select(n => $"unit-a2-{n}"), unitA2.Select(r => r.ObservationId));
++        Assert.NotEqual(
++            unitA.Select(r => r.Data.GetProperty("sampleLevel").GetInt32()),
++            unitA2.Select(r => r.Data.GetProperty("sampleLevel").GetInt32()));
++        Assert.Equal(reports.Count, reports.Select(r => r.ObservationId).Distinct().Count());
++    }
++
++    [Fact]
++    public async Task Source_timestamps_follow_the_period_grid_from_the_session_start()
++    {
++        await using var harness = await Harness.StartedAsync(seed: 7);
++
++        var reports = await harness.RunPeriodsAsync(5);
++
++        var expected = Enumerable.Range(1, 5).SelectMany(n => Enumerable.Repeat(Harness.Epoch.AddSeconds(n), 2));
++        Assert.Equal(expected, reports.Select(r => r.SourceTimestamp!.Value));
++    }
++
++    [Fact]
++    public async Task Interval_override_changes_the_period()
++    {
++        await using var harness = await Harness.StartedAsync(seed: 7, intervalMs: 250);
++
++        Assert.Equal(TimeSpan.FromMilliseconds(250), harness.Provider.Period);
++        var reports = await harness.RunPeriodsAsync(4);
++
++        Assert.Equal(Harness.Epoch.AddMilliseconds(1000), reports[^1].SourceTimestamp);
++        harness.Clock.Advance(TimeSpan.FromMilliseconds(249));
++        Assert.Equal(8, harness.Provider.Statistics.Emitted);
++    }
++
++    [Fact]
++    public async Task No_report_is_produced_before_a_full_period_elapses()
++    {
++        await using var harness = await Harness.StartedAsync(seed: 7);
++
++        harness.Clock.Advance(TimeSpan.FromMilliseconds(999));
++        Assert.Equal(0, harness.Provider.Statistics.Emitted);
++
++        harness.Clock.Advance(TimeSpan.FromMilliseconds(1));
++        Assert.Equal(2, harness.Provider.Statistics.Emitted);
++    }
++
++    [Fact]
++    public async Task A_late_tick_catches_up_every_missed_slot_in_order()
++    {
++        await using var harness = await Harness.StartedAsync(seed: 7);
++
++        harness.Clock.Advance(TimeSpan.FromMilliseconds(3500));
++        var reports = await harness.TakeAsync(6);
++
++        Assert.Equal(6, harness.Provider.Statistics.Emitted);
++        Assert.Equal(Harness.SlotOrder(1, 3), reports.Select(Harness.Slot));
++
++        // Slot 4 is not produced before it is due.
++        harness.Clock.Advance(TimeSpan.FromMilliseconds(499));
++        Assert.Equal(6, harness.Provider.Statistics.Emitted);
++        harness.Clock.Advance(TimeSpan.FromMilliseconds(1));
++        var next = await harness.TakeAsync(2);
++        Assert.Equal(Harness.SlotOrder(4, 1), next.Select(Harness.Slot));
++    }
++
++    [Fact]
++    public async Task Golden_sequence_is_stable_across_processes()
++    {
++        // Pins the generator algorithm: a per-process randomized hash (string.GetHashCode) or a runtime-dependent
++        // System.Random would break this test between runs or runtime versions.
++        await using var harness = await Harness.StartedAsync(seed: 42);
++
++        var reports = await harness.RunPeriodsAsync(2);
++
++        Assert.Equal(Golden, reports.Select(Harness.Describe));
++    }
++
++    private static readonly string[] Golden =
++    [
++        """unit-a|unit-a-1|2026-01-01T00:00:01.0000000+00:00|{"sampleLevel":50,"available":true,"phase":"survey","readings":{"x":18.048,"y":-10.42}}""",
++        """unit-a2|unit-a2-1|2026-01-01T00:00:01.0000000+00:00|{"sampleLevel":50,"available":true,"phase":"idle","readings":{"x":1.625,"y":6.593}}""",
++        """unit-a|unit-a-2|2026-01-01T00:00:02.0000000+00:00|{"sampleLevel":53,"available":true,"phase":"survey","readings":{"x":14.175,"y":-15.277}}""",
++        """unit-a2|unit-a2-2|2026-01-01T00:00:02.0000000+00:00|{"sampleLevel":52,"available":true,"phase":"idle","readings":{"x":3.155,"y":6.012}}""",
++    ];
++}
+diff --git a/tests/Moav.Provider.SyntheticUavA.Tests/Harness.cs b/tests/Moav.Provider.SyntheticUavA.Tests/Harness.cs
+new file mode 100644
+index 0000000..a44db06
+--- /dev/null
++++ b/tests/Moav.Provider.SyntheticUavA.Tests/Harness.cs
+@@ -0,0 +1,131 @@
++using System.Text.Json;
++using Microsoft.Extensions.Time.Testing;
++using Moav.Provider.Abstractions;
++
++namespace Moav.Provider.SyntheticUavA.Tests;
++
++/// <summary>A provider on manually controlled time plus a single reader with bounded hang guards.</summary>
++internal sealed class Harness : IAsyncDisposable
++{
++    /// <summary>Hang guard only: every awaited operation is expected to complete without real time passing.</summary>
++    public static readonly TimeSpan Guard = TimeSpan.FromSeconds(10);
++
++    public static readonly DateTimeOffset Epoch = new(2026, 1, 1, 0, 0, 0, TimeSpan.Zero);
++
++    /// <summary>Fixture entities in catalog order (the production order within a slot).</summary>
++    public static readonly string[] Entities = ["unit-a", "unit-a2"];
++
++    private IAsyncEnumerator<IncomingReport>? reader;
++    private Task<bool>? pending;
++
++    public Harness(int seed = 7, int? intervalMs = null, int bufferCapacity = SyntheticUavAOptions.DefaultBufferCapacity)
++    {
++        Provider = new SyntheticUavAProvider(
++            new SyntheticUavAOptions { Seed = seed, IntervalMs = intervalMs, BufferCapacity = bufferCapacity }, Clock);
++    }
++
++    public FakeTimeProvider Clock { get; } = new(Epoch);
++
++    public SyntheticUavAProvider Provider { get; }
++
++    public static CancellationToken Token => TestContext.Current.CancellationToken;
++
++    public static async Task<Harness> StartedAsync(int seed = 7, int? intervalMs = null, int bufferCapacity = 32)
++    {
++        var harness = new Harness(seed, intervalMs, bufferCapacity);
++        await harness.Provider.InitializeAsync(Token);
++        await harness.Provider.StartAsync(Token);
++        return harness;
++    }
++
++    /// <summary>Starts the single enumeration of <see cref="IReportSource.ReadAsync"/> with <paramref name="cancellationToken"/>.</summary>
++    public void Open(CancellationToken? cancellationToken = null) =>
++        reader = Provider.ReadAsync(cancellationToken ?? Token).GetAsyncEnumerator(Token);
++
++    /// <summary>Starts (or returns the outstanding) MoveNextAsync without waiting for it.</summary>
++    public Task<bool> MoveNext()
++    {
++        reader ??= Provider.ReadAsync(Token).GetAsyncEnumerator(Token);
++        return pending ??= reader.MoveNextAsync().AsTask();
++    }
++
++    public async Task<IncomingReport> NextAsync()
++    {
++        var moved = await MoveNext().WaitAsync(Guard, Token);
++        pending = null;
++        Assert.True(moved, "The reader completed while a report was expected.");
++        return reader!.Current;
++    }
++
++    public async Task<List<IncomingReport>> TakeAsync(int count)
++    {
++        var reports = new List<IncomingReport>(count);
++        for (var i = 0; i < count; i++)
++        {
++            reports.Add(await NextAsync());
++        }
++
++        return reports;
++    }
++
++    /// <summary>Advances by whole periods, reading every report each period produces (two per period).</summary>
++    public async Task<List<IncomingReport>> RunPeriodsAsync(int periods)
++    {
++        var reports = new List<IncomingReport>(periods * 2);
++        for (var i = 0; i < periods; i++)
++        {
++            Clock.Advance(Provider.Period);
++            reports.AddRange(await TakeAsync(2));
++        }
++
++        return reports;
++    }
++
++    /// <summary>Asserts that the reader completes (no further report).</summary>
++    public async Task AssertCompletedAsync()
++    {
++        var moved = await MoveNext().WaitAsync(Guard, Token);
++        pending = null;
++        Assert.False(moved, "The reader yielded a report while completion was expected.");
++    }
++
++    /// <summary>
++    /// Comparable text of everything that must be reproducible. The source session ID is deliberately excluded: it is unique
++    /// per start (random suffix) and is not deterministic content.
++    /// </summary>
++    public static string Describe(IncomingReport report) =>
++        $"{report.EntityId}|{report.ObservationId}|{report.SourceTimestamp:O}|{JsonSerializer.Serialize(report.Data)}";
++
++    /// <summary>Observation ID and source time of a report: its position in the fixed production order.</summary>
++    public static (string? ObservationId, DateTimeOffset? SourceTimestamp) Slot(IncomingReport report) =>
++        (report.ObservationId, report.SourceTimestamp);
++
++    /// <summary>
++    /// The fixed production order for <paramref name="count"/> slots from <paramref name="first"/>: every entity in catalog
++    /// order per slot, source time on the period grid (1 s default period) from the session start at <see cref="Epoch"/>.
++    /// </summary>
++    public static IEnumerable<(string? ObservationId, DateTimeOffset? SourceTimestamp)> SlotOrder(int first, int count) =>
++        Enumerable.Range(first, count).SelectMany(slot => Entities.Select(entity =>
++            ((string?)$"{entity}-{slot}", (DateTimeOffset?)Epoch.AddSeconds(slot))));
++
++    public async ValueTask DisposeAsync()
++    {
++        await Provider.DisposeAsync();
++        if (reader is not null)
++        {
++            if (pending is not null)
++            {
++                try
++                {
++                    await pending.WaitAsync(Guard, CancellationToken.None);
++                }
++                catch (OperationCanceledException)
++                {
++                    // Expected when a test cancelled the read.
++                }
++            }
++
++            await reader.DisposeAsync();
++        }
++    }
++}
+diff --git a/tests/Moav.Provider.SyntheticUavA.Tests/LifecycleTests.cs b/tests/Moav.Provider.SyntheticUavA.Tests/LifecycleTests.cs
+new file mode 100644
+index 0000000..e4506c2
+--- /dev/null
++++ b/tests/Moav.Provider.SyntheticUavA.Tests/LifecycleTests.cs
+@@ -0,0 +1,428 @@
++using Microsoft.Extensions.Time.Testing;
++using Moav.Provider.Abstractions;
++
++namespace Moav.Provider.SyntheticUavA.Tests;
++
++public sealed class LifecycleTests
++{
++    private static SourceHealth Single(ProviderHealthSnapshot snapshot) => Assert.Single(snapshot.Sources);
++
++    [Fact]
++    public async Task Health_transitions_are_published_with_time_provider_timestamps()
++    {
++        await using var harness = new Harness();
++        var provider = harness.Provider;
++        var events = new List<SourceHealth>();
++        provider.HealthChanged += (_, snapshot) => events.Add(Single(snapshot));
++
++        var initial = Single(provider.Current);
++        Assert.Equal(("demo.uav-a", SourceConnectivity.Initializing, SourceActivity.Unavailable, Harness.Epoch),
++            (initial.ProviderId, initial.Connectivity, initial.Activity, initial.ChangedAt));
++
++        harness.Clock.Advance(TimeSpan.FromSeconds(1));
++        await provider.InitializeAsync(Harness.Token);
++        harness.Clock.Advance(TimeSpan.FromSeconds(1));
++        await provider.StartAsync(Harness.Token);
++        harness.Clock.Advance(TimeSpan.FromSeconds(1));
++        await provider.StopAsync(Harness.Token);
++        harness.Clock.Advance(TimeSpan.FromSeconds(1));
++        await provider.ReleaseAsync(Harness.Token);
++
++        Assert.Equal(
++            [
++                (SourceConnectivity.Connected, SourceActivity.Unavailable, "initialized", Harness.Epoch.AddSeconds(1)),
++                (SourceConnectivity.Connected, SourceActivity.Active, "started", Harness.Epoch.AddSeconds(2)),
++                (SourceConnectivity.Stopped, SourceActivity.Unavailable, "stopped", Harness.Epoch.AddSeconds(3)),
++            ],
++            events.Select(e => (e.Connectivity, e.Activity, e.ReasonCode, e.ChangedAt)));
++        Assert.Equal(events[^1], Single(provider.Current));
++    }
++
++    [Fact]
++    public async Task Release_while_running_reports_stopped()
++    {
++        await using var harness = await Harness.StartedAsync();
++
++        await harness.Provider.ReleaseAsync(Harness.Token);
++
++        var health = Single(harness.Provider.Current);
++        Assert.Equal((SourceConnectivity.Stopped, SourceActivity.Unavailable, "released"),
++            (health.Connectivity, health.Activity, health.ReasonCode));
++    }
++
++    [Fact]
++    public async Task Lifecycle_operations_are_idempotent()
++    {
++        await using var harness = new Harness();
++        var provider = harness.Provider;
++        var events = 0;
++        provider.HealthChanged += (_, _) => events++;
++
++        await provider.InitializeAsync(Harness.Token);
++        await provider.InitializeAsync(Harness.Token);
++        await provider.StartAsync(Harness.Token);
++        var sessionId = provider.CurrentSessionId;
++        await provider.StartAsync(Harness.Token);
++        Assert.NotNull(sessionId);
++        Assert.Equal(sessionId, provider.CurrentSessionId);
++        harness.Clock.Advance(provider.Period);
++        Assert.Equal(2, provider.Statistics.Emitted);
++
++        await provider.StopAsync(Harness.Token);
++        await provider.StopAsync(Harness.Token);
++        await provider.ReleaseAsync(Harness.Token);
++        await provider.ReleaseAsync(Harness.Token);
++        await provider.DisposeAsync();
++        await provider.DisposeAsync();
++
++        Assert.Equal(3, events);
++        Assert.Null(provider.CurrentSessionId);
++    }
++
++    [Fact]
++    public async Task Start_requires_initialization_and_rejects_a_released_provider()
++    {
++        await using var harness = new Harness();
++        var provider = harness.Provider;
++
++        await Assert.ThrowsAsync<InvalidOperationException>(() => provider.StartAsync(Harness.Token));
++
++        await provider.ReleaseAsync(Harness.Token);
++        await Assert.ThrowsAsync<ObjectDisposedException>(() => provider.InitializeAsync(Harness.Token));
++        await Assert.ThrowsAsync<ObjectDisposedException>(() => provider.StartAsync(Harness.Token));
++        await provider.StopAsync(Harness.Token);
++    }
++
++    [Fact]
++    public async Task Release_with_a_cancelled_token_still_releases_synchronously()
++    {
++        await using var harness = await Harness.StartedAsync();
++        using var cancelled = new CancellationTokenSource();
++        await cancelled.CancelAsync();
++
++        var release = harness.Provider.ReleaseAsync(cancelled.Token);
++
++        Assert.True(release.IsCompletedSuccessfully);
++        Assert.Equal(SourceConnectivity.Stopped, Single(harness.Provider.Current).Connectivity);
++        harness.Clock.Advance(TimeSpan.FromSeconds(5));
++        Assert.Equal(0, harness.Provider.Statistics.Emitted);
++    }
++
++    [Fact]
++    public async Task Start_and_stop_honour_a_cancelled_token()
++    {
++        await using var harness = new Harness();
++        using var cancelled = new CancellationTokenSource();
++        await cancelled.CancelAsync();
++
++        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => harness.Provider.InitializeAsync(cancelled.Token));
++        await harness.Provider.InitializeAsync(Harness.Token);
++        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => harness.Provider.StartAsync(cancelled.Token));
++        Assert.Null(harness.Provider.CurrentSessionId);
++    }
++
++    [Fact]
++    public async Task Each_start_opens_a_new_session_that_restarts_generation()
++    {
++        await using var harness = await Harness.StartedAsync(seed: 5);
++        var firstSession = harness.Provider.CurrentSessionId;
++        var first = await harness.RunPeriodsAsync(3);
++        await harness.Provider.StopAsync(Harness.Token);
++        await harness.AssertCompletedAsync();
++
++        await harness.Provider.StartAsync(Harness.Token);
++        var secondSession = harness.Provider.CurrentSessionId;
++        harness.Open();
++        var second = await harness.RunPeriodsAsync(3);
++
++        Assert.NotEqual(firstSession, secondSession);
++        Assert.All(first, r => Assert.Equal(firstSession, r.SourceSessionId));
++        Assert.All(second, r => Assert.Equal(secondSession, r.SourceSessionId));
++        Assert.Equal(first.Select(r => r.ObservationId), second.Select(r => r.ObservationId));
++        Assert.Equal(
++            first.Select(r => r.Data.GetProperty("sampleLevel").GetInt32()),
++            second.Select(r => r.Data.GetProperty("sampleLevel").GetInt32()));
++        Assert.True(second[0].SourceTimestamp > first[^1].SourceTimestamp);
++    }
++
++    [Fact]
++    public async Task Stop_drains_buffered_reports_then_completes_the_reader()
++    {
++        await using var harness = await Harness.StartedAsync();
++        _ = harness.MoveNext();
++        harness.Clock.Advance(TimeSpan.FromSeconds(1));
++        harness.Clock.Advance(TimeSpan.FromSeconds(1));
++
++        await harness.Provider.StopAsync(Harness.Token);
++        harness.Clock.Advance(TimeSpan.FromSeconds(5));
++
++        var drained = await harness.TakeAsync(4);
++        Assert.Equal(["unit-a-1", "unit-a2-1", "unit-a-2", "unit-a2-2"], drained.Select(r => r.ObservationId));
++        await harness.AssertCompletedAsync();
++        Assert.Equal(4, harness.Provider.Statistics.Emitted);
++    }
++
++    [Fact]
++    public async Task Release_completes_the_reader_promptly_without_draining()
++    {
++        await using var harness = await Harness.StartedAsync();
++        harness.Clock.Advance(TimeSpan.FromSeconds(1));
++        _ = await harness.NextAsync();
++
++        await harness.Provider.ReleaseAsync(Harness.Token);
++
++        await harness.AssertCompletedAsync();
++    }
++
++    [Theory]
++    [InlineData(false, false)]
++    [InlineData(true, false)]
++    [InlineData(false, true)]
++    public async Task Release_after_stop_abandons_reports_the_reader_has_not_drained(bool dispose, bool restartFirst)
++    {
++        await using var harness = await Harness.StartedAsync();
++        _ = harness.MoveNext(); // Attach the reader to this session.
++        harness.Clock.Advance(TimeSpan.FromSeconds(1));
++        harness.Clock.Advance(TimeSpan.FromSeconds(1));
++        var first = await harness.NextAsync();
++
++        await harness.Provider.StopAsync(Harness.Token);
++        if (restartFirst)
++        {
++            // The reader stays on the stopped session; a newer session must not keep it alive either.
++            await harness.Provider.StartAsync(Harness.Token);
++            harness.Clock.Advance(TimeSpan.FromSeconds(1));
++            await harness.Provider.StopAsync(Harness.Token);
++        }
++
++        if (dispose)
++        {
++            await harness.Provider.DisposeAsync();
++        }
++        else
++        {
++            await harness.Provider.ReleaseAsync(Harness.Token);
++        }
++
++        // Three reports of the first session were still buffered: none of them may be yielded after release.
++        Assert.Equal("unit-a-1", first.ObservationId);
++        await harness.AssertCompletedAsync();
++        Assert.Equal(restartFirst ? 6 : 4, harness.Provider.Statistics.Emitted);
++    }
++
++    [Fact]
++    public async Task Release_completes_a_reader_waiting_for_a_start()
++    {
++        await using var harness = new Harness();
++        await harness.Provider.InitializeAsync(Harness.Token);
++        var pending = harness.MoveNext();
++        Assert.False(pending.IsCompleted);
++
++        await harness.Provider.ReleaseAsync(Harness.Token);
++
++        await harness.AssertCompletedAsync();
++    }
++
++    [Fact]
++    public async Task Reader_opened_before_start_receives_the_first_session()
++    {
++        await using var harness = new Harness();
++        await harness.Provider.InitializeAsync(Harness.Token);
++        var pending = harness.MoveNext();
++
++        await harness.Provider.StartAsync(Harness.Token);
++        harness.Clock.Advance(TimeSpan.FromSeconds(1));
++
++        var report = await harness.NextAsync();
++        Assert.Equal((harness.Provider.CurrentSessionId, "unit-a-1"), (report.SourceSessionId, report.ObservationId));
++        Assert.True(pending.IsCompleted);
++    }
++
++    [Fact]
++    public async Task A_pending_read_is_cancelled_promptly()
++    {
++        await using var harness = await Harness.StartedAsync();
++        using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(Harness.Token);
++        harness.Open(cancellation.Token);
++        harness.Clock.Advance(TimeSpan.FromSeconds(1));
++        _ = await harness.TakeAsync(2);
++        var pending = harness.MoveNext();
++        Assert.False(pending.IsCompleted);
++
++        await cancellation.CancelAsync();
++
++        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => pending.WaitAsync(Harness.Guard, Harness.Token));
++    }
++
++    [Fact]
++    public async Task A_read_waiting_for_a_start_is_cancelled_promptly()
++    {
++        await using var harness = new Harness();
++        await harness.Provider.InitializeAsync(Harness.Token);
++        using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(Harness.Token);
++        harness.Open(cancellation.Token);
++        var pending = harness.MoveNext();
++
++        await cancellation.CancelAsync();
++
++        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => pending.WaitAsync(Harness.Guard, Harness.Token));
++    }
++
++    [Fact]
++    public async Task Cancellation_stops_a_reader_even_when_reports_are_buffered()
++    {
++        await using var harness = await Harness.StartedAsync();
++        using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(Harness.Token);
++        harness.Open(cancellation.Token);
++        for (var i = 0; i < 5; i++)
++        {
++            harness.Clock.Advance(TimeSpan.FromSeconds(1));
++        }
++
++        _ = await harness.NextAsync();
++        await cancellation.CancelAsync();
++
++        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => harness.MoveNext().WaitAsync(Harness.Guard, Harness.Token));
++    }
++
++    [Fact]
++    public async Task Only_one_reader_is_allowed_at_a_time()
++    {
++        await using var harness = await Harness.StartedAsync();
++        _ = harness.MoveNext();
++
++        await using var second = harness.Provider.ReadAsync(Harness.Token).GetAsyncEnumerator(Harness.Token);
++
++        await Assert.ThrowsAsync<InvalidOperationException>(() => second.MoveNextAsync().AsTask());
++    }
++
++    [Fact]
++    public async Task A_slow_reader_delays_production_but_receives_every_slot_without_gaps()
++    {
++        await using var harness = await Harness.StartedAsync(bufferCapacity: 5);
++
++        // Nobody reads for 20 periods: production fills the buffer and then waits for room instead of skipping or dropping.
++        for (var i = 0; i < 20; i++)
++        {
++            harness.Clock.Advance(TimeSpan.FromSeconds(1));
++        }
++
++        Assert.Equal(new SyntheticUavAStatistics(Emitted: 5, BackpressureWaits: 1), harness.Provider.Statistics);
++
++        // Reading frees room; production catches up slot by slot (source time lagging the clock) until every due slot is read.
++        var caughtUp = await harness.TakeAsync(40);
++        harness.Clock.Advance(TimeSpan.FromSeconds(1));
++        var next = await harness.TakeAsync(2);
++
++        Assert.Equal(Harness.SlotOrder(1, 20), caughtUp.Select(Harness.Slot));
++        Assert.Equal(Harness.SlotOrder(21, 1), next.Select(Harness.Slot));
++    }
++
++    [Fact]
++    public async Task A_reader_taking_one_report_per_period_still_gets_every_slot_in_order()
++    {
++        await using var harness = await Harness.StartedAsync(bufferCapacity: 1);
++        var reports = new List<IncomingReport>();
++
++        // Room for one report at a time and one read per period: production falls behind the clock but skips nothing.
++        for (var i = 0; i < 10; i++)
++        {
++            harness.Clock.Advance(TimeSpan.FromSeconds(1));
++            reports.Add(await harness.NextAsync());
++        }
++
++        Assert.Equal(Harness.SlotOrder(1, 5), reports.Select(Harness.Slot));
++    }
++
++    [Fact]
++    public async Task Backpressure_with_a_pending_reader_yields_the_fixed_slot_order_on_every_run()
++    {
++        // Review regression: capacity 1, MoveNextAsync outstanding, time advanced twice without awaiting the first read. The
++        // reader consumes on the thread pool while production runs, so the interleaving differs between runs; the sequence
++        // must not.
++        var runs = new List<List<string>>();
++        for (var run = 0; run < 5; run++)
++        {
++            await using var harness = await Harness.StartedAsync(seed: 9, bufferCapacity: 1);
++            var pending = harness.MoveNext();
++            harness.Clock.Advance(TimeSpan.FromSeconds(1));
++            harness.Clock.Advance(TimeSpan.FromSeconds(1));
++
++            var reports = await harness.TakeAsync(4);
++            Assert.Equal(Harness.SlotOrder(1, 2), reports.Select(Harness.Slot));
++            Assert.True(pending.IsCompleted);
++
++            // Slot 3 is not due yet; it follows once it is.
++            harness.Clock.Advance(TimeSpan.FromSeconds(1));
++            reports.AddRange(await harness.TakeAsync(2));
++            Assert.Equal(Harness.SlotOrder(1, 3), reports.Select(Harness.Slot));
++            runs.Add([.. reports.Select(Harness.Describe)]);
++        }
++
++        Assert.All(runs, r => Assert.Equal(runs[0], r));
++    }
++
++    [Fact]
++    public async Task A_health_handler_that_stops_on_start_cannot_strand_a_waiting_reader()
++    {
++        // Review regression: a reader waits for a start, and a HealthChanged handler stops the provider as soon as it sees
++        // Active. The waiting reader must resolve, and a later restart must serve new readers.
++        await using var harness = new Harness();
++        var provider = harness.Provider;
++        await provider.InitializeAsync(Harness.Token);
++        var waiting = harness.MoveNext();
++        Assert.False(waiting.IsCompleted);
++
++        var events = new List<string?>();
++        var stopOnActive = true;
++        provider.HealthChanged += (_, snapshot) =>
++        {
++            var health = Single(snapshot);
++            events.Add(health.ReasonCode);
++            if (stopOnActive && health.Activity == SourceActivity.Active)
++            {
++                stopOnActive = false;
++                Assert.True(provider.StopAsync(Harness.Token).IsCompletedSuccessfully);
++            }
++        };
++
++        await provider.StartAsync(Harness.Token);
++
++        // The original reader received the session that was stopped right away, so it completes with nothing to drain.
++        await harness.AssertCompletedAsync();
++        Assert.Null(provider.CurrentSessionId);
++        Assert.Equal(["started", "stopped"], events);
++        Assert.Equal(SourceConnectivity.Stopped, Single(provider.Current).Connectivity);
++
++        await provider.StartAsync(Harness.Token);
++        harness.Open();
++        harness.Clock.Advance(TimeSpan.FromSeconds(1));
++        var report = await harness.NextAsync();
++
++        Assert.Equal((provider.CurrentSessionId, "unit-a-1"), (report.SourceSessionId, report.ObservationId));
++        Assert.Equal(["started", "stopped", "started"], events);
++    }
++
++    [Fact]
++    public async Task Constructor_rejects_out_of_range_options()
++    {
++        Assert.Throws<ArgumentOutOfRangeException>(() => new SyntheticUavAProvider(new SyntheticUavAOptions { IntervalMs = 0 }));
++        Assert.Throws<ArgumentOutOfRangeException>(() =>
++            new SyntheticUavAProvider(new SyntheticUavAOptions { IntervalMs = SyntheticUavAOptions.MaxIntervalMs + 1 }));
++        Assert.Throws<ArgumentOutOfRangeException>(() => new SyntheticUavAProvider(new SyntheticUavAOptions { BufferCapacity = 0 }));
++
++        await using var provider = new SyntheticUavAProvider(new SyntheticUavAOptions { IntervalMs = 1 }, new FakeTimeProvider());
++        Assert.Equal(TimeSpan.FromMilliseconds(1), provider.Period);
++    }
++
++    [Fact]
++    public async Task Defaults_need_no_dependency_injection()
++    {
++        await using var provider = new SyntheticUavAProvider();
++
++        Assert.Equal("demo.uav-a", provider.ProviderId);
++        Assert.Equal(TimeSpan.FromSeconds(1), provider.Period);
++        Assert.Equal(SourceConnectivity.Initializing, Single(provider.Current).Connectivity);
++        Assert.Equal(new SyntheticUavAStatistics(0, 0), provider.Statistics);
++    }
++}
+diff --git a/tests/Moav.Provider.SyntheticUavA.Tests/Moav.Provider.SyntheticUavA.Tests.csproj b/tests/Moav.Provider.SyntheticUavA.Tests/Moav.Provider.SyntheticUavA.Tests.csproj
+new file mode 100644
+index 0000000..06a9d84
+--- /dev/null
++++ b/tests/Moav.Provider.SyntheticUavA.Tests/Moav.Provider.SyntheticUavA.Tests.csproj
+@@ -0,0 +1,12 @@
++<Project Sdk="Microsoft.NET.Sdk">
++  <ItemGroup>
++    <ProjectReference Include="..\..\providers\Moav.Provider.SyntheticUavA\Moav.Provider.SyntheticUavA.csproj" />
++  </ItemGroup>
++  <ItemGroup>
++    <PackageReference Include="Corvus.Json.Validator" />
++    <PackageReference Include="Microsoft.Extensions.TimeProvider.Testing" />
++  </ItemGroup>
++  <ItemGroup>
++    <None Include="..\..\contracts\fixtures\a-overview\catalog.json" Link="fixtures\a-overview\catalog.json" CopyToOutputDirectory="PreserveNewest" />
++  </ItemGroup>
++</Project>
+diff --git a/tests/Moav.Provider.SyntheticUavA.Tests/SessionIdentityTests.cs b/tests/Moav.Provider.SyntheticUavA.Tests/SessionIdentityTests.cs
+new file mode 100644
+index 0000000..8a7d01b
+--- /dev/null
++++ b/tests/Moav.Provider.SyntheticUavA.Tests/SessionIdentityTests.cs
+@@ -0,0 +1,85 @@
++using System.Text.Json;
++using Moav.Provider.Abstractions;
++
++namespace Moav.Provider.SyntheticUavA.Tests;
++
++/// <summary>Session identity is unique per start and kept apart from the deterministic content.</summary>
++public sealed class SessionIdentityTests
++{
++    private const string AtEpoch = "^run-20260101T000000000Z-[0-9a-f]{8}$";
++
++    [Fact]
++    public async Task Providers_started_at_the_same_time_get_different_sessions_but_identical_content()
++    {
++        await using var first = await Harness.StartedAsync(seed: 11);
++        await using var second = await Harness.StartedAsync(seed: 11);
++        var firstSession = first.Provider.CurrentSessionId;
++        var secondSession = second.Provider.CurrentSessionId;
++
++        var a = await first.RunPeriodsAsync(20);
++        var b = await second.RunPeriodsAsync(20);
++
++        Assert.Matches(AtEpoch, firstSession);
++        Assert.Matches(AtEpoch, secondSession);
++        Assert.NotEqual(firstSession, secondSession);
++        Assert.All(a, r => Assert.Equal(firstSession, r.SourceSessionId));
++        Assert.All(b, r => Assert.Equal(secondSession, r.SourceSessionId));
++        Assert.Equal(a.Select(Harness.Describe), b.Select(Harness.Describe));
++    }
++
++    [Fact]
++    public async Task Session_id_carries_the_start_time_from_the_time_provider()
++    {
++        await using var harness = new Harness();
++        await harness.Provider.InitializeAsync(Harness.Token);
++        harness.Clock.Advance(TimeSpan.FromMilliseconds(61_234));
++
++        await harness.Provider.StartAsync(Harness.Token);
++
++        Assert.Matches("^run-20260101T000101234Z-[0-9a-f]{8}$", harness.Provider.CurrentSessionId);
++    }
++
++    [Fact]
++    public async Task Every_restart_opens_a_new_session_even_at_the_same_instant()
++    {
++        await using var harness = await Harness.StartedAsync();
++        var sessions = new List<string?>();
++
++        // Time never advances: only the random suffix can tell these sessions apart.
++        for (var i = 0; i < 50; i++)
++        {
++            sessions.Add(harness.Provider.CurrentSessionId);
++            await harness.Provider.StopAsync(Harness.Token);
++            await harness.Provider.StartAsync(Harness.Token);
++        }
++
++        Assert.All(sessions, s => Assert.Matches(AtEpoch, s));
++        Assert.Equal(sessions.Count, sessions.Distinct().Count());
++    }
++
++    [Fact]
++    public async Task Restart_produces_the_same_content_under_a_new_session()
++    {
++        await using var harness = await Harness.StartedAsync(seed: 11);
++        var firstSession = harness.Provider.CurrentSessionId;
++        var first = await harness.RunPeriodsAsync(5);
++        await harness.Provider.StopAsync(Harness.Token);
++        await harness.AssertCompletedAsync();
++
++        await harness.Provider.StartAsync(Harness.Token);
++        var secondSession = harness.Provider.CurrentSessionId;
++        harness.Open();
++        var second = await harness.RunPeriodsAsync(5);
++
++        Assert.Matches("^run-20260101T000005000Z-[0-9a-f]{8}$", secondSession);
++        Assert.NotEqual(firstSession, secondSession);
++        Assert.All(second, r => Assert.Equal(secondSession, r.SourceSessionId));
++
++        // Same observation IDs and payloads; source times restart on the new session's grid (five periods later).
++        Assert.Equal(
++            first.Select(r => (r.EntityId, r.ObservationId, Payload(r), r.SourceTimestamp!.Value.AddSeconds(5))),
++            second.Select(r => (r.EntityId, r.ObservationId, Payload(r), r.SourceTimestamp!.Value)));
++    }
++
++    private static string Payload(IncomingReport report) => JsonSerializer.Serialize(report.Data);
++}
+
+codex
+I’m using the `code-review` skill to check the diff against the main checkout’s decisions and the simulation spec. I’ll keep the review read-only.
+exec
+"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command "Get-Content .agents/skills/code-review/SKILL.md; Select-String -Path C:/Workspaces/moav/.agents/GOAL.md,C:/Workspaces/moav/.agents/context/architecture.md -Pattern 'T-05|synthetic|Orchestrator decisions|provider A|simulation|TimeProvider|sessionId' | ForEach-Object { \""'$($_.LineNumber) $($_.Line)" }' in C:\Workspaces\wt-T-05
+ succeeded in 303ms:
+---
+name: code-review
+description: "Review the changes since a fixed point (commit, branch, tag, or merge-base) along two axes: Standards (does the code follow this repo's documented coding standards?) and Spec (does the code match what the originating issue/spec asked for?). Runs both reviews in parallel sub-agents and reports them side by side. Use when the user wants to review a branch, a PR, work-in-progress changes, or asks to \"review since X\"."
+---
+
+Two-axis review of the changes since a fixed point the user supplies:
+
+- **Standards**: does the code conform to this repo's documented coding standards?
+- **Spec**: does the code faithfully implement the originating issue / spec?
+
+Both axes run as **parallel sub-agents** so they don't pollute each other's context, then this skill aggregates their findings. Start every sub-agent with a fresh context window.
+
+The issue tracker should have been provided to you. If not, tell the user to run `/setup-matt-pocock-skills`.
+
+## Process
+
+### 1. Pin the fixed point
+
+Whatever the user said is the fixed point (a commit SHA, branch name, tag, `main`, `HEAD~5`, etc.). If they didn't specify one, ask for it.
+
+The diff is `git diff --merge-base <fixed-point>` plus the untracked files (`git ls-files --others --exclude-standard`). List the commits with `git log <fixed-point>..HEAD --oneline`.
+
+Before going further, confirm the fixed point resolves (`git rev-parse <fixed-point>`) and the diff is non-empty. A bad ref or empty diff should fail here, not inside two parallel sub-agents.
+
+### 2. Identify the spec source
+
+Look for the originating spec, in this order:
+
+1. Issue references in the commit messages (`#123`, `Closes #45`, GitLab `!67`, etc.), fetched via the workflow in the tracker doc.
+2. A path the user passed as an argument.
+3. A spec file under `docs/`, `specs/`, or `.scratch/` matching the branch name or feature.
+4. If nothing is found, ask the user where the spec is. If they say there isn't one, the **Spec** sub-agent will skip and report "no spec available".
+
+### 3. Identify the standards sources
+
+Search the repo for every file that documents how code should be written. When `CODING_STANDARDS.md` or `CONTRIBUTING.md` exists, it must be on the list.
+
+On top of whatever the repo documents, the Standards axis always carries the **smell baseline** below: a fixed set of Fowler code smells (_Refactoring_, ch.3) that applies even when a repo documents nothing. Two rules bind it:
+
+- **The repo overrides.** A documented repo standard always wins; where it endorses something the baseline would flag, suppress the smell.
+- **Always a judgement call.** Each smell is a labelled heuristic ("possible Feature Envy"), never a hard violation. Like any standard here, skip anything tooling already enforces.
+
+Each smell reads *what it is* �+' *how to fix*; match it against the diff:
+
+- **Mysterious Name**: a function, variable, or type whose name doesn't reveal what it does or holds. �+' rename it; if no honest name comes, the design's murky.
+- **Duplicated Code**: the same logic shape appears in more than one hunk or file in the change. �+' extract the shared shape, call it from both.
+- **Feature Envy**: a method that reaches into another object's data more than its own. �+' move the method onto the data it envies.
+- **Data Clumps**: the same few fields or params keep travelling together (a type wanting to be born). �+' bundle them into one type, pass that.
+- **Primitive Obsession**: a primitive or string standing in for a domain concept that deserves its own type. �+' give the concept its own small type.
+- **Repeated Switches**: the same `switch`/`if`-cascade on the same type recurs across the change. �+' replace with polymorphism, or one map both sites share.
+- **Shotgun Surgery**: one logical change forces scattered edits across many files in the diff. �+' gather what changes together into one module.
+- **Divergent Change**: one file or module is edited for several unrelated reasons. �+' split so each module changes for one reason.
+- **Speculative Generality**: abstraction, parameters, or hooks added for needs the spec doesn't have. �+' delete it; inline back until a real need shows.
+- **Message Chains**: long `a.b().c().d()` navigation the caller shouldn't depend on. �+' hide the walk behind one method on the first object.
+- **Middle Man**: a class or function that mostly just delegates onward. �+' cut it, call the real target direct.
+- **Refused Bequest**: a subclass or implementer that ignores or overrides most of what it inherits. �+' drop the inheritance, use composition.
+
+### 4. Spawn both sub-agents in parallel
+
+Issue both sub-agent calls together, in the foreground, and aggregate the reports they return.
+
+**Standards sub-agent prompt** should include:
+
+- Both diff commands and the commit list.
+- The list of standards-source files you found in step 3, **plus the smell baseline from step 3** pasted in full (the sub-agent has no other access to it).
+- The brief: "Report, per file/hunk where relevant, (a) every place the diff violates a documented standard: cite the standard (file + the rule); and (b) any baseline smell you spot: name it and quote the hunk. Distinguish hard violations from judgement calls: documented-standard breaches can be hard, but baseline smells are always judgement calls, and a documented repo standard overrides the baseline. Skip anything tooling enforces."
+
+**Spec sub-agent prompt** should include:
+
+- Both diff commands and the commit list.
+- The path or fetched contents of the spec.
+- The brief: "Report: (a) requirements the spec asked for that are missing or partial; (b) behaviour in the diff that wasn't asked for (scope creep); (c) requirements that look implemented but where the implementation looks wrong. Quote the spec line for each finding."
+
+If the spec is missing, skip the Spec sub-agent and note this in the final report.
+
+### 5. Aggregate
+
+Present the two reports under `## Standards` and `## Spec` headings, verbatim or lightly cleaned. Do **not** merge or rerank findings, because the two axes are deliberately separate (see _Why two axes_).
+
+End with a one-line summary: total findings per axis, and the worst issue _within each axis_ (if any). Don't pick a single winner across axes: that's the reranking the separation exists to prevent.
+
+## Why two axes
+
+A change can pass one axis and fail the other:
+
+- Code that follows every standard but implements the wrong thing �+' **Standards pass, Spec fail.**
+- Code that does exactly what the issue asked but breaks the project's conventions �+' **Spec pass, Standards fail.**
+
+Reporting them separately stops one axis from masking the other.
+14 **M1 exit** � One generated observation from synthetic provider A reaches the C# SDK, the
+32 1. Shared JSON fixture (`synthetic/` or `contracts/fixtures/`) for `a.overview`: two fictional A
+34    snapshot and cancellation tests first. Test doubles use manually controlled time (TimeProvider).
+36    deterministic source A (`providers/Moav.Provider.SyntheticUavA`). Validate the catalog and
+13 - **providers/Moav.Provider.SyntheticUavA**: M1 deterministic source A implementation. References: `Moav.Provider.Abstractions`, `Moav.Contracts`.
+17 - **contracts/fixtures/ (or synthetic/)**: Shared JSON fixtures for `a.overview`.
+34 - **ADR-013**: Constrains M0/M1. Synthetic-only data, no authentication (`docs/specification/README.md`).
+41 - **IncomingReport**: `providerId`, `entityId?`, `schemaVersion`, `sourceSessionId?`, `observationId`, `sourceTimestamp`, `receivedTimestamp`, `data` (JSON object).
+63 - **Controlled Time**: All time-dependent logic (stale-after, source vs receipt) must use `TimeProvider` fakes.
+71 - **API Availability**: `api.md` lists `/system/info`, but M0 roadmap says "expose only host probes" before a provider exists. **Resolution**: M0 implements `/health/live` and `/health/ready`; M1 adds catalog/info once Provider A is wired.
+75 ## Orchestrator decisions (Claude, binding for all tasks)
+77 - **Corrections to the map above.** `IncomingReport` carries no gateway fields: the gateway stamps `receivedTimestamp`, `observationRef`, `ingestionSequence` and `gatewaySessionId` on admission and never trusts provider values (contracts.md "Processing order" 1). Provider supplies `providerId`, optional `entityId`, `reportId`, `schemaVersion`, optional `sourceSessionId`, optional `observationId`, optional `sourceTimestamp`, `data`. Signal observations carry `observationRef` (parent), `signalId`, stream key, logical `value`, `availability`, `validity`, `flags`, `sourceTimestamp?`, `receivedTimestamp`, `effectiveTimestamp`, `ingestionSequence` (decimal string). `/system/info` is added in M1 (T-07), not M0.
+79 - **Toolchain.** .NET SDK 10.0.405 is installed and pinned (`rollForward: latestFeature`). TFM `net10.0`. Node 24 LTS for development. The Node 20 compatibility floor applies to published/consumed packages (`@moav/client` declares `engines.node >= 20` and must avoid APIs newer than Node 20.0); the private root dev workspace may require newer Node for its tooling (`>= 20.19`, required by ESLint 9 dependencies). Testing on Node 20 is a separate matrix job scheduled for M9 (roadmap verification cadence) and is recorded as a known limit until then. Test framework: xUnit v3 + `Microsoft.Extensions.TimeProvider.Testing` (FakeTimeProvider). Packages shipped with the .NET 10 runtime/ASP.NET Core (Microsoft.AspNetCore.*, Microsoft.Extensions.* from dotnet/runtime) stay on 10.0.x. Packages from dotnet/extensions (Http.Resilience, ServiceDiscovery, TimeProvider.Testing, Diagnostics.Testing) use their own 10.N line, which targets net10.0. JSON Schema validation uses Corvus.Json.Validator (Apache-2.0, Draft 2020-12); JsonSchema.Net is excluded because of its OSMF EULA licence.
+84 - **Test runner.** `dotnet test` runs in Microsoft.Testing.Platform mode (`global.json`). Use `dotnet test --project <csproj>` for one project and `dotnet test --solution Moav.slnx` for all. Test projects (name ends in `.Tests`) get xunit.v3 automatically; use `TestContext.Current.CancellationToken` and `FakeTimeProvider`.
+87 ### Decisions after the T-05/T-06/T-07 Codex reviews (2026-12-20, binding)
+99 - **Synthetic provider sessions** are unique per start (start time + random suffix) and excluded from determinism comparisons.
+
+exec
+"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command "Get-Content C:/Workspaces/moav/.agents/context/architecture.md -Tail 25; Get-Content C:/Workspaces/moav/.agents/GOAL.md; Get-Content docs/specification/simulation.md; Select-String docs/decisions/README.md -Pattern '"'^#+ ADR-00[45]|''^#+ ADR-01[34]'"'" in C:\Workspaces\wt-T-05
+ succeeded in 320ms:
+## Orchestrator decisions (Claude, binding for all tasks)
+
+- **Corrections to the map above.** `IncomingReport` carries no gateway fields: the gateway stamps `receivedTimestamp`, `observationRef`, `ingestionSequence` and `gatewaySessionId` on admission and never trusts provider values (contracts.md "Processing order" 1). Provider supplies `providerId`, optional `entityId`, `reportId`, `schemaVersion`, optional `sourceSessionId`, optional `observationId`, optional `sourceTimestamp`, `data`. Signal observations carry `observationRef` (parent), `signalId`, stream key, logical `value`, `availability`, `validity`, `flags`, `sourceTimestamp?`, `receivedTimestamp`, `effectiveTimestamp`, `ingestionSequence` (decimal string). `/system/info` is added in M1 (T-07), not M0.
+- **Shared-file ownership (agent workflow only).** `Moav.slnx` and `Directory.Packages.props` are created by T-01 and afterwards edited ONLY by the orchestrator at merge time. A task adding a project builds/tests it by path; the orchestrator adds it to `Moav.slnx` in the merge commit. If a task needs a NuGet package not in `Directory.Packages.props`, it uses `VersionOverride` on its `PackageReference`; the orchestrator centralizes it on merge. `package.json` (root) workspaces are `packages/*` and `apps/*`, so npm tasks never edit the root file. This is a rule for concurrent agent tasks, not a repository convention: `docs/development.md` documents the permanent human workflow (add projects to `Moav.slnx`, versions to `Directory.Packages.props`) and must NOT mention agent ownership.
+- **Toolchain.** .NET SDK 10.0.405 is installed and pinned (`rollForward: latestFeature`). TFM `net10.0`. Node 24 LTS for development. The Node 20 compatibility floor applies to published/consumed packages (`@moav/client` declares `engines.node >= 20` and must avoid APIs newer than Node 20.0); the private root dev workspace may require newer Node for its tooling (`>= 20.19`, required by ESLint 9 dependencies). Testing on Node 20 is a separate matrix job scheduled for M9 (roadmap verification cadence) and is recorded as a known limit until then. Test framework: xUnit v3 + `Microsoft.Extensions.TimeProvider.Testing` (FakeTimeProvider). Packages shipped with the .NET 10 runtime/ASP.NET Core (Microsoft.AspNetCore.*, Microsoft.Extensions.* from dotnet/runtime) stay on 10.0.x. Packages from dotnet/extensions (Http.Resilience, ServiceDiscovery, TimeProvider.Testing, Diagnostics.Testing) use their own 10.N line, which targets net10.0. JSON Schema validation uses Corvus.Json.Validator (Apache-2.0, Draft 2020-12); JsonSchema.Net is excluded because of its OSMF EULA licence.
+- **Verification commands** (all tasks must leave these green): `dotnet build Moav.slnx -c Release`, `dotnet test Moav.slnx -c Release`, `dotnet format Moav.slnx --verify-no-changes`, `npm run lint`, `npm run format:check`, `npm test` �?" wrapped by `scripts/verify.sh` / `scripts/verify.ps1`.
+- **Fixture revision.** The a.overview fixture catalog revision is `demo-a-r1` (single-provider M1 fixture). `demo-r1` in the contracts.md example belongs to the future combined catalog; do not align them.
+- **Fixture names.** Only provider, fixture and test code may mention `demo.uav-a`, `unit-a`, `a.overview`. Gateway core, SDKs and the Vue app must discover them.
+- **Hosting decisions from T-02.** `/health/ready` returns 503 (provider entry Unhealthy, "no provider configured") until a provider is composed; T-07 turns it healthy once the catalog validates and the provider starts. Default dev URL is `http://127.0.0.1:5080` (launch profile only; Aspire/Compose set `ASPNETCORE_URLS`). `AllowedHosts` is limited to loopback names; Compose must override it. Known limit: Aspire 17 marks `Aspire.AppHost.Sdk` and `AddProject<T>` obsolete; the AppHost suppresses ASPIRE012/CS0618 locally. Migrating to `Aspire.Hosting.Dotnet`/`AddDotnetProject` is a follow-up, not M0/M1 scope.
+- **Test runner.** `dotnet test` runs in Microsoft.Testing.Platform mode (`global.json`). Use `dotnet test --project <csproj>` for one project and `dotnet test --solution Moav.slnx` for all. Test projects (name ends in `.Tests`) get xunit.v3 automatically; use `TestContext.Current.CancellationToken` and `FakeTimeProvider`.
+- **JSON Schema runtime compilation.** Corvus.Json.Validator compiles validators with Roslyn at runtime. Every entry project that loads catalogs through `Moav.Application` (Gateway, its test projects, any host) MUST set `<PreserveCompilationContext>true</PreserveCompilationContext>`; otherwise schema preparation fails with "type or namespace 'System' could not be found". Schema preparation is serialized and happens once per schema at catalog load (~0.5 s each).
+
+### Decisions after the T-05/T-06/T-07 Codex reviews (2026-12-20, binding)
+- **StreamKey wire name.** The third component of a signal stream key is `signalId` on the wire (api.md), C# property `Id`. Fixture `expected/extractions.json` uses `signalId`.
+- **Subscription acknowledgement ordering.** After an accepted `SubscribeSignals`, the gateway first sends the `SubscriptionAck` event (HubNames.SubscriptionAck, same payload as the invocation result) to the caller, then `Snapshot`* and `SnapshotComplete` (when requested), then live `SignalBatch`es. The event stream therefore follows api.md exactly; the invocation result repeats the ack. SDKs drive state from the events and treat the invocation result as confirmation/rejection.
+- **Loss is never silent.** When a subscription's bounded queue loses observations (overflow, including during snapshot initialization), the gateway sends `DeliveryGap` (lost count, last delivered batchSequence, reason `queueOverflow`, closed=true) and closes the subscription; the client must resubscribe with a snapshot. Full in-place reinitialization is a later milestone.
+- **No provider configured = host probes only** (as in M0): REST /api/v1 and the hub are not mapped; /health/live 200, /health/ready 503.
+- **Receipt time is stamped at admission** (when the pump takes a report from the provider), carried with the report through the bounded channel; the single processor assigns ingestion sequence and observationRef in channel order (= admission order with one pump per provider).
+- **Report value validation.** A report whose declared signal values contradict the descriptor's logical type (integer ranges, finite numbers, enum membership, boolean/string kinds) or whose declared per-signal timestamp is present but not a valid UTC timestamp is rejected atomically, before the duplicate window is touched.
+- **Freshness** uses the receipt time of the last eligible measurement (availability present or null); absences do not refresh it.
+- **Delivery modes.** `Latest` routes only observations that changed current state; `OnChange` delivers when value, availability, validity or quality flags (excluding duplicate) change per stream; `EveryObservation` delivers every eligible occurrence.
+- **Report state** (latest eligible occurrence per origin/entity/report) is maintained alongside signal state; REST exposure is a later milestone.
+- **--validate-config** is part of T-07: validates options and prepares the configured catalog, exits 0/1, never starts ingestion.
+- **Batching:** split by 500 items and 256 KiB serialized size; the 50 ms delay counts from the oldest pending eligible observation.
+- **Synthetic provider sessions** are unique per start (start time + random suffix) and excluded from determinism comparisons.
+# Goal A� Implement roadmap M0 (Foundation) and M1 (First working vertical slice)
+
+Source of truth: `docs/implementation/roadmap.md` (M0, M1), `docs/architecture/overview.md`,
+`docs/specification/*.md`, `docs/decisions/README.md` (ADR-001�?�ADR-015), `GLOSSARY.md`.
+Where this file and the docs disagree, the docs win.
+
+## Done means
+
+**M0 exit** A� A clean checkout can restore, build deterministically, lint/format-check, start the
+Gateway natively and through the Aspire AppHost, inspect `/health/live` and `/health/ready`,
+observe a traced HTTP request, and shut down cleanly. Fast tests pass with no distributed
+infrastructure and no OTLP exporter configured.
+
+**M1 exit** A� One generated observation from synthetic provider A reaches the C# SDK, the
+TypeScript SDK and the Vue visualization with matching providerId, entityId, timestamp and value.
+One provider only (`demo.uav-a`). The three-source demo is M7�?"M8 and out of scope here.
+
+## Scope
+
+M0
+1. `global.json` pinning the .NET 10 SDK, `Moav.slnx`, `Directory.Build.props` (nullable,
+   deterministic, analyzers, warnings as errors), `Directory.Packages.props` (central versions),
+   `.editorconfig`, root `package.json` npm workspace with one lockfile, strict TypeScript,
+   ESLint, Prettier.
+2. `src/Moav.ServiceDefaults`, `src/Moav.Gateway`, `src/Moav.AppHost`: liveness, readiness,
+   structured logging, metrics, tracing, safe HTTP defaults. Before a provider exists the gateway
+   exposes only host probes and clearly reports data services as unavailable.
+3. Fast repository verification script (`scripts/verify.*`), project dependency-direction checks,
+   documented prerequisites and exact commands. No empty future projects.
+
+M1
+1. Shared JSON fixture (`synthetic/` or `contracts/fixtures/`) for `a.overview`: two fictional A
+   entities, two numeric measurements, one boolean, one enum. Failing schema, stream-identity,
+   snapshot and cancellation tests first. Test doubles use manually controlled time (TimeProvider).
+2. Minimal immutable contracts (`Moav.Contracts`), provider ports (`Moav.Provider.Abstractions`),
+   deterministic source A (`providers/Moav.Provider.SyntheticUavA`). Validate the catalog and
+   prepare JSON Pointer extraction paths. Atomic rejection of an invalid report; independent
+   current state per entity.
+3. Bounded channel, single ordered processor, snapshot store (`Moav.Domain`/`Moav.Application`).
+   REST: `/api/v1/system/info`, `/api/v1/catalog`, `/api/v1/signals`, `/api/v1/current/signals/query`.
+   Thin SignalR hub `/hubs/v1/communication` (SubscribeSignals, Unsubscribe, Snapshot,
+   SnapshotComplete, SignalBatch). Test: an observation arriving during snapshot initialization is
+   neither lost nor applied twice.
+4. Minimal C# (`Moav.Client`) and TypeScript (`packages/client`, `@moav/client`) SDKs: discovery,
+   connect, subscribe, unsubscribe, dispose. Both run against a real local gateway with the same
+   fixtures. Zero leaked subscriptions.
+5. Vue 3 + Vite + TS app (`apps/demo`) consuming `@moav/client` through the workspace only.
+   Discover a numeric stream, show live values. Browser automation (Playwright) verifies a changed
+   descriptor is discoverable and disconnect is visible.
+6. Startup instructions, trace evidence, end-to-end smoke test. No history, operations, scenarios
+   or station controls.
+
+## Constraints
+
+- All data invented. No restricted ICDs, real logs, production addresses or network bridges (spec README "Scope and trust").
+- Gateway core, SDKs and consumers never branch on fixture names (`demo.uav-a`, `unit-a`, �?�).
+- Dependency direction per `docs/architecture/overview.md` "Proposed repository" table.
+- Keep every increment runnable. Update `docs/implementation/requirements.md` / roadmap exit notes with actual evidence and known limits.
+# Synthetic demonstration
+
+## Three independently discoverable sources
+
+The default full demo registers one adapter named demo.combined. It composes exactly two independently implemented UAV providers and one synthetic ground station. Each supplies one entity by default. These are fictional datasets with dimensionless values and arbitrary test clocks. The examples define fixtures only. Gateway core, SDKs and consumer code must never branch on these names.
+
+| Source providerId | Entity | Report and sample fields | Independent behavior |
+| --- | --- | --- | --- |
+| demo.uav-a | unit-a | a.overview with sampleLevel, available, phase and nested readings | Declarative periodic generator with seeded random walk |
+| demo.uav-b | unit-b | b.inspection with summary.score, labels and samples[] | Independent C# event generator and programmatic catalog, no dependency on A's engine |
+| demo.station | desk-1 | station.activity with openViews, sessionState, queueDepth and counters[] | Local scripted activity, independent of both UAV streams |
+
+The station is the third source, not a BFF or relay. It neither controls nor routes data to the UAVs. Include one comparable scalar with the same fictional unit in all three catalogs. For example, assign the respective paths /sampleLevel, /summary/score and /queueDepth distinct signal IDs and unit �?ocount�?? for a comparison fixture. Other fields test enums, explicit nulls, booleans, nested data and arrays independently.
+
+## Composition rules
+
+1. The composition root selects Demo, SyntheticUavA, SyntheticUavB, GroundStation or Benchmark at startup. Combined mode is a fixed synthetic adapter. No runtime plug-in discovery or arbitrary aggregation.
+2. Publish one validated immutable catalog. Preserve source providerId and source revision for every descriptor and occurrence. Use globally unique namespaced descriptor IDs in the combined catalog. Reject collisions, dangling references, ambiguous targets and missing mandatory source catalogs before readiness. Never silently rename or overwrite definitions.
+3. Distinguish configured adapter instance ID from originating providerId. Retain origin when a source runs alone. Partition state, duplicate detection, storage, request routing, filtering and diagnostics by origin. Each source has independent time, seed, session, queue and health. Scope local entity names to origin.
+4. Merge bounded source queues fairly, preserving per-source arrival order. Assign the gateway sequence on admission. Backpressure the corresponding synthetic producer. One blocked or paused source must not stall the other two. Report per-source status and aggregate degradation. Recover only the interrupted source when possible.
+5. Route each operation to its registered owner. Validate target membership before admission. A scenario changes the selected source for all its consumers. Never silently broadcast to other sources. A test timeline may coordinate independent source changes explicitly. A disconnected source cannot receive work. Local simulator recovery controls may remain available when declared independently of data production.
+6. Run the same applicable provider contract tests standalone and combined. Reconfigure by restart with unchanged SDKs, gateway logic and applications. Scope preferences by deployment, adapter and source. Preserve old historical provenance.
+
+## Repeatability
+
+Use schema-validated JSON definitions under synthetic/ for datasets, entities, generator settings, scenario profiles and benchmark definitions where applicable. Allow only registered generator types. Support constant, uniform, bounded walk, periodic, ramp, counter, toggle, weighted enum, fixed sequence, timestamp, array, object and permitted nulls. Keep correlated synthetic state in explicit provider code. No executable expressions.
+
+Record dataset revision, engine version, per-source seed, start time, ordered inputs and scenario revision. Derive independent random streams using stable generator IDs. Use injected TimeProvider and controllable scheduling for real, accelerated and manual time. Equal inputs reproduce logical events and source times. Wall-clock receipt and network timing may differ. A reset or restart creates a new simulation session, resets generation and preserves history. Separate session identity from deterministic fixture content. A reset must allow new current values even if synthetic time rewinds. Fence previous-session late arrivals from replacing current state.
+
+Expose supported pause, resume, reset, step, speed, scenario choice, sample generation and statistics through registered harmless operations. Discover scenario choices from operation schemas and semantic capabilities. Changes are observable in request history and activity events. Keep control execution available while production is paused. No arbitrary scripts or runtime scenario authoring.
+
+## Anomaly tests
+
+Apply bounded, composable behaviors before emission. Configure source, entity, report and generator selection. Validate behavior order, probability, duration, limits and finite or repeating timelines. Support immediate activation, explicit stop and return to normal. Use fixed ordering and fixtures to assert exact counts.
+
+| Injection | Required observable outcome |
+| --- | --- |
+| Suppress optional field, report or all production | Absence and freshness changes, independently of connection status |
+| Repeat origin session and observation ID | Two occurrences, one duplicate flag, unchanged current freshness |
+| Delay an older observation | Preserved late occurrence, no current rollback |
+| Invalid type or required field missing | Atomic rejection and bounded diagnostic |
+| Schema-permitted null or unexpected range | Unavailable measurement or flagged valid measurement |
+| Omit source time | Explicit fallback flag |
+| Interrupt one source | Only its health and consumers degrade |
+| Burst and slow consumer | Bounded queues, coalescing or visible gap |
+| Pause vs silence | Intentional activity state distinct from unexpected silence |
+
+Expose attempted, suppressed, emitted, duplicate, delayed and malformed counts through synthetic diagnostics. The gateway classifies observations independently. Gateway process interruption belongs in test infrastructure.
+
+## Three-source acceptance walkthrough
+
+Discover three origins without preconfigured report IDs. Subscribe to a comparable signal from each through one SDK client, then add a report subscription. Verify parent references resolve to the right source even when local occurrence IDs coincide. Interrupt B while A and the station continue. Inspect B's last eligible state, freshness and gaps. Restore B, reconcile snapshots and history, and verify no duplicate current updates. Change the station scenario and verify neither UAV generator changes. Repeat through the BFF with two downstream consumers, then restart in each standalone configuration.
+
+M10 may add an isolated synthetic publisher and adapter using a wholly invented format. Keep it disabled by default, independent of gateway contracts and unnecessary for all core tests. No real addresses, wire definitions or platform behavior enter this project.
+
+exec
+"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command "Select-String docs/decisions/README.md -Pattern 'ADR-004|ADR-013' -Context 0,6; Get-Content src/Moav.Provider.Abstractions/IncomingReport.cs" in C:\Workspaces\wt-T-05
+ succeeded in 381ms:
+
+> docs\decisions\README.md:3:Accepted V1 design decisions. The composition strategy in ADR-004 implements the final 
+demonstration requirement and should be checked during the first integration test. These records describe design 
+consequences, not completed code.
+  docs\decisions\README.md:4:
+  docs\decisions\README.md:5:| ID | Decision and reason | Consequence |
+  docs\decisions\README.md:6:| --- | --- | --- |
+  docs\decisions\README.md:7:| ADR-001 | Modular monolith with ports and adapters keeps deployment local | Single 
+gateway writer and process per deployment |
+  docs\decisions\README.md:8:| ADR-002 | Reports preserve observation context. Stable signals support independent 
+consumers | Each signal has one owning report and an explicit path |
+  docs\decisions\README.md:9:| ADR-003 | JSON Schema supports unknown payloads without consumer rebuilds | Validate 
+dynamic boundaries and preserve old schemas |
+> docs\decisions\README.md:10:| ADR-004 | Fixed synthetic composition brings two UAVs and a station into one catalog | 
+Keep one configured adapter and SDK connection. Preserve origin, fairness, independent failures and standalone 
+startup. General multi-provider routing stays deferred |
+  docs\decisions\README.md:11:| ADR-005 | Bounded channels contain resource use | Backpressure controllable inputs and 
+disclose uncontrollable loss |
+  docs\decisions\README.md:12:| ADR-006 | Independent live publication limits database-induced delay | Recent data may 
+be uncommitted or lost |
+  docs\decisions\README.md:13:| ADR-007 | SQLite minimizes deployment requirements | Individual rows and indexes 
+require an early measured feasibility gate |
+  docs\decisions\README.md:14:| ADR-008 | REST handles queries and actions, SignalR handles live events | Reconcile 
+notifications from authoritative state |
+  docs\decisions\README.md:15:| ADR-009 | Durable asynchronous acceptance resolves ambiguous submission retries | 
+Persist before 202 and avoid automatic reexecution |
+  docs\decisions\README.md:16:| ADR-010 | Framework-independent SDKs allow diverse consumers | Share wire fixtures and 
+enforce behavioral parity |
+> docs\decisions\README.md:19:| ADR-013 | Synthetic-only, trusted development deployments | No production inputs or 
+network bridge. Shared clients have equal access |
+  docs\decisions\README.md:20:| ADR-014 | Recoverable delivery with explicit gaps keeps resources bounded | Durable 
+positions, coverage and idempotent backfill, without lossless guarantees |
+  docs\decisions\README.md:21:| ADR-015 | Separate data validation from presentation | Generic JSON operation inputs 
+and outputs. No provider UI or JSONForms |
+using System.Text.Json;
+
+namespace Moav.Provider.Abstractions;
+
+/// <summary>
+/// An immutable report produced by a provider and offered to the gateway. It deliberately has no receipt time, occurrence
+/// reference, ingestion sequence or gateway session: the gateway stamps those on admission and never trusts providers for them.
+/// </summary>
+public sealed record IncomingReport
+{
+    /// <summary>Creates a report. <paramref name="data"/> is cloned so the report owns its payload independently of the source document.</summary>
+    /// <param name="providerId">Originating source providerId.</param>
+    /// <param name="entityId">Entity, required for entity-scoped reports.</param>
+    /// <param name="reportId">Report definition ID.</param>
+    /// <param name="schemaVersion">Schema version the payload claims to conform to.</param>
+    /// <param name="data">Report payload. Must be a JSON object.</param>
+    /// <param name="sourceTimestamp">Source time, if the source supplies one.</param>
+    /// <param name="sourceSessionId">Source session, if the source supplies one.</param>
+    /// <param name="observationId">Provider observation ID used for duplicate detection, if any.</param>
+    public IncomingReport(
+        string providerId,
+        string? entityId,
+        string reportId,
+        int schemaVersion,
+        JsonElement data,
+        DateTimeOffset? sourceTimestamp = null,
+        string? sourceSessionId = null,
+        string? observationId = null)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(providerId);
+        ArgumentException.ThrowIfNullOrEmpty(reportId);
+        if (data.ValueKind != JsonValueKind.Object)
+        {
+            throw new ArgumentException("Report data must be a JSON object.", nameof(data));
+        }
+
+        ProviderId = providerId;
+        EntityId = entityId;
+        ReportId = reportId;
+        SchemaVersion = schemaVersion;
+        Data = data.Clone();
+        SourceTimestamp = sourceTimestamp;
+        SourceSessionId = sourceSessionId;
+        ObservationId = observationId;
+    }
+
+    /// <summary>Originating source providerId.</summary>
+    public string ProviderId { get; }
+
+    /// <summary>Entity, or null for source-level reports.</summary>
+    public string? EntityId { get; }
+
+    /// <summary>Report definition ID.</summary>
+    public string ReportId { get; }
+
+    /// <summary>Claimed schema version.</summary>
+    public int SchemaVersion { get; }
+
+    /// <summary>Owned, immutable payload.</summary>
+    public JsonElement Data { get; }
+
+    /// <summary>Source time, or null when the source supplies none.</summary>
+    public DateTimeOffset? SourceTimestamp { get; }
+
+    /// <summary>Source session, or null.</summary>
+    public string? SourceSessionId { get; }
+
+    /// <summary>Provider observation ID, or null.</summary>
+    public string? ObservationId { get; }
+}
+
+
+
+exec
+"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command 'Get-Content src/Moav.Provider.Abstractions/IProviderHealth.cs,src/Moav.Provider.Abstractions/IProviderLifecycle.cs' in C:\Workspaces\wt-T-05
+ exited 1 in 267ms:
+Get-Content : Cannot find path 'C:\Workspaces\wt-T-05\src\Moav.Provider.Abstractions\IProviderHealth.cs' because it 
+does not exist.
+At line:2 char:1
++ Get-Content src/Moav.Provider.Abstractions/IProviderHealth.cs,src/Moa ...
++ ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : ObjectNotFound: (C:\Workspaces\w...oviderHealth.cs:String) [Get-Content], ItemNotFoundEx 
+   ception
+    + FullyQualifiedErrorId : PathNotFound,Microsoft.PowerShell.Commands.GetContentCommand
+ 
+Get-Content : Cannot find path 'C:\Workspaces\wt-T-05\src\Moav.Provider.Abstractions\IProviderLifecycle.cs' because it 
+does not exist.
+At line:2 char:1
++ Get-Content src/Moav.Provider.Abstractions/IProviderHealth.cs,src/Moa ...
++ ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : ObjectNotFound: (C:\Workspaces\w...derLifecycle.cs:String) [Get-Content], ItemNotFoundEx 
+   ception
+    + FullyQualifiedErrorId : PathNotFound,Microsoft.PowerShell.Commands.GetContentCommand
+ 
+
+codex
+- **`providers/Moav.Provider.SyntheticUavA/ProductionSession.cs` — Sub-millisecond delays can hang fake-time execution.** `Task.Delay` truncates positive delays below one millisecond to zero. Advancing fake time by 1,999.5 ms with the default period can leave the production loop spinning synchronously before slot 2, preventing `Advance` from returning. Use a timer that preserves fractional deadlines, check cancellation inside the wait loop, and add a regression test covering fractional advances.
+- **`providers/Moav.Provider.SyntheticUavA/ProductionSession.cs` — Timer registration races can break deterministic delivery.** After backpressure clears, fake time can advance between `GetUtcNow()` and registration of the relative delay. The timer then fires later than the intended deadline, leaving an already-due report waiting for another advance. Recheck the absolute deadline immediately after arming the timer and cancel or reschedule stale waits. Add a controlled regression test that advances time during timer registration and verifies delivery without another advance.
+tokens used
+33,643
+- **`providers/Moav.Provider.SyntheticUavA/ProductionSession.cs` — Sub-millisecond delays can hang fake-time execution.** `Task.Delay` truncates positive delays below one millisecond to zero. Advancing fake time by 1,999.5 ms with the default period can leave the production loop spinning synchronously before slot 2, preventing `Advance` from returning. Use a timer that preserves fractional deadlines, check cancellation inside the wait loop, and add a regression test covering fractional advances.
+- **`providers/Moav.Provider.SyntheticUavA/ProductionSession.cs` — Timer registration races can break deterministic delivery.** After backpressure clears, fake time can advance between `GetUtcNow()` and registration of the relative delay. The timer then fires later than the intended deadline, leaving an already-due report waiting for another advance. Recheck the absolute deadline immediately after arming the timer and cancel or reschedule stale waits. Add a controlled regression test that advances time during timer registration and verifies delivery without another advance.

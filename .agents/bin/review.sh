@@ -9,7 +9,7 @@ REVIEWER="$($T get "$ID" reviewer)"; BASE="$(node -p "JSON.parse(require('fs').r
 OUT="$ROOT/.agents/reviews/$ID-findings.md"; mkdir -p "$ROOT/.agents/reviews"
 DIFFFILE="$(mktemp)"; PROMPTFILE="$(mktemp)"
 git -C "$WT" add -A -N . >/dev/null 2>&1 || true
-git -C "$WT" diff "$BASE" -- . ':(exclude)package-lock.json' > "$DIFFFILE"
+git -C "$WT" diff "$(git -C "$WT" merge-base "$BASE" HEAD)" -- . ':(exclude)package-lock.json' > "$DIFFFILE"
 $T prompt "$ID" review > "$PROMPTFILE"
 echo "[review] $ID by $REVIEWER, diff $(wc -l < "$DIFFFILE") lines"
 if [ "$REVIEWER" = "codex" ]; then

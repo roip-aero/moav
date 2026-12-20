@@ -1,9 +1,11 @@
-- **`Directory.Packages.props:9`** — `ExtensionsPlatformVersion` pins four `Microsoft.Extensions.*` packages to `10.11.1`, violating the binding `10.0.x` requirement in `.agents/context/architecture.md:79`. Pin compatible `10.0.x` versions or obtain an explicit orchestrator exception.
-- **`scripts/workspaces.mjs:11`, `package-lock.json:543`, `docs/development.md:10`** — The declared Node `>=20` compatibility floor is unsupported. [`import.meta.dirname` requires Node 20.11+](https://nodejs.org/download/release/v20.11.0/docs/api/esm.html), and the locked `eslint-visitor-keys` requires Node 20.19+ on Node 20. Use `fileURLToPath(import.meta.url)` for path resolution, select compatible tooling dependencies, and separately test and document the exact Node 20 version.
-- **`scripts/verify.sh`** — Git records mode `100644`, so the documented direct invocation fails with permission denied on POSIX checkouts. Commit the executable bit using `git update-index --chmod=+x scripts/verify.sh`.
+- **`package.json:8`, `package-lock.json:22,543`, `docs/development.md:10`** — The implementation raises the binding Node compatibility floor from `>=20` to `>=20.19`. The locked `eslint-visitor-keys@5.0.1` also excludes earlier Node 20 releases. Select compatible tooling dependencies, restore `>=20`, regenerate the lockfile, and separately test and document the Node 20 compatibility floor as required by `docs/architecture/overview.md#build-and-release`.
+- **`docs/development.md:44–45`** — Contributor instructions conflict with the binding orchestrator ownership rules. Document building and testing projects by path, using `VersionOverride` for missing dependencies, and reserving changes to `Moav.slnx` and `Directory.Packages.props` for the orchestrator at merge time.
 
 ## Notes (non-blocking)
 
-- The worktree contains exactly one tracked `package-lock.json`, despite its omission from the supplied diff.
-- Confirmed .NET SDK `10.0.405`. ESLint, Prettier and empty-workspace build/test commands passed on Node `24.21.0`.
-- Full verification scripts were not executed because they modify dependencies and build outputs. No files were edited.
+- `docs/development.md:9` should specify SDK `10.0.405` or later compatible `10.0.x` versions. Earlier `10.0.4xx` patches do not satisfy the pin.
+- Confirmed SDK `10.0.405`, Node `24.21.0`, one tracked lockfile, and executable mode `100755` for `scripts/verify.sh`.
+- The `10.11.1` Extensions packages comply with the updated binding decisions.
+- ESLint, Prettier, and empty-workspace build/test commands passed. Full verification scripts were not executed because they write dependencies and build outputs.
+- The apparent `.agents/` regressions are changes made on `main` after branching and are absent from the merge-base diff.
+- No files were edited.

@@ -11,7 +11,7 @@ approval: on-request
 sandbox: read-only
 reasoning effort: medium
 reasoning summaries: none
-session id: 01a294f9-b21d-7d52-90c7-5182301c68d5
+session id: 01a29504-03ff-7781-90f8-dbd4ac892c67
 --------
 user
 REVIEW ONLY - DO NOT EDIT ANY FILES.
@@ -30,10 +30,10 @@ If there are ZERO blockers, the first line of your output must be exactly: APPRO
 ----- DIFF -----
 diff --git a/packages/client/README.md b/packages/client/README.md
 new file mode 100644
-index 0000000..0b6b184
+index 0000000..11418e5
 --- /dev/null
 +++ b/packages/client/README.md
-@@ -0,0 +1,105 @@
+@@ -0,0 +1,131 @@
 +# @moav/client
 +
 +TypeScript SDK for the Moav gateway: discovery, current state and live signal subscriptions. ES modules with type
@@ -89,12 +89,25 @@ index 0000000..0b6b184
 +  Timestamps stay the gateway's ISO 8601 strings. Signal values are `unknown`. An explicit `"value": null` is different
 +  from a missing `value` key. Use `valuePresence`, `isExplicitNull`, `isAbsent` or `observationValue`, and the checked
 +  accessors `numberValue`, `stringValue` and `booleanValue`.
++- **Lossless numbers.** REST bodies and hub frames are parsed by a built-in lossless JSON parser. The hub uses
++  `LosslessJsonHubProtocol`, a subclass of SignalR's `JsonHubProtocol`. If a JSON number's text does not round-trip
++  exactly through `Number` (for example `9007199254740993`, `18446744073709551615` or `0.10000000000000000555`), it is
++  delivered as a `LosslessNumber`. That object holds the exact source text in `.value` and offers `toBigInt()` and
++  `toNumber()`. Check for it with `isLosslessNumber(x)`. Numbers that do round-trip stay plain `number`s.
++  `numberValue()` returns `undefined` for a `LosslessNumber`. `JSON.stringify` writes a `LosslessNumber` as a string.
++- **Validation.** Every M1 REST body and hub envelope is validated before you receive it: required fields and types,
++  int64 fields as decimal strings, UTC timestamps, known enum strings, and agreement between `availability` and `value`.
++  A REST violation rejects with `MoavProtocolError`, which carries `path` and `context`. A malformed hub event for a
++  subscription ends that handle as `faulted` with `MoavProtocolError` and releases it. The `validate*` functions are
++  exported.
 +- **Errors.** Failures throw typed errors and never return error values. `MoavApiError` carries `status`, `code`, `traceId`
 +  and `errors`, plus `rejections` for current queries. `MoavCompatibilityError` means the API major differs.
 +  `MoavSubscriptionError` carries `code` and per-stream `rejections`; a rejected subscription registers nothing.
 +  `MoavDeliveryGapError` (code `DELIVERY_GAP`) means the gateway lost observations and closed the subscription, so
 +  subscribe again. `MoavConnectionError` covers an unreachable gateway, timeouts and lost connections (`timedOut` marks a
-+  timeout). `MoavDisposedError` is thrown after `dispose()`. Aborts reject with the signal's reason.
++  timeout). `MoavProtocolError` reports a contract violation by the gateway. `MoavDisposedError` is thrown after
++  `dispose()`. Aborts reject with the signal's reason. Cancellation is decided by `signal.aborted`, so custom reasons and
++  `AbortSignal.timeout()` behave the same.
 +- **AbortSignal.** Every async method accepts `{ signal }`. For `subscribeSignals`, aborting before the acknowledgement
 +  cancels the call and releases a late acceptance. Aborting after the acknowledgement unsubscribes the handle.
 +- **Retries.** GET requests and the current-state query make up to 3 total attempts. They retry on network errors,
@@ -103,9 +116,16 @@ index 0000000..0b6b184
 +- **Catalog caching.** `getCatalog()` revalidates with `If-None-Match`. A `304` returns the cached manifest. The
 +  `manifest` and `full` views are cached separately.
 +- **Connection.** `connect()` calls `/system/info`, checks that the API major is 1, then opens the SignalR hub
-+  `/hubs/v1/communication`. Concurrent calls share one attempt, and calling it again while connected does nothing.
-+  `disconnect()` closes every handle and the client can connect again. `dispose()` is idempotent: it aborts REST calls,
-+  stops the hub and closes every handle. The hub reconnects automatically after 0, 1, 2, 5, 10 and 30 s.
++  `/hubs/v1/communication`.
++  - A failed transport start is retried after about 1, 2, 5, 10 and 30 s (±20 % jitter) until `connectTimeoutMs`
++    (default 30 s) runs out.
++  - Concurrent calls share one attempt, and calling it again while connected does nothing.
++  - `disconnect()` and `dispose()` also stop an attempt that is still starting, including its pending transport, and
++    wait for it to settle. The next `connect()` starts a fresh attempt.
++  - `disconnect()` closes every handle, and the client can connect again.
++  - `dispose()` is idempotent: it aborts REST calls and connection attempts, stops the hub and closes every handle.
++  - After a drop, the hub reconnects automatically on the same jittered schedule (0, 1, 2, 5, 10, 30 s). The schedule is
++    finite, so after the last delay the connection closes.
 +- **Subscription ordering.** The client registers routing under the subscription ID before it invokes `SubscribeSignals`.
 +  The gateway sends `SubscriptionAck`, then `Snapshot`/`SnapshotComplete`, then `SignalBatch`. Batches that arrive before
 +  any acknowledgement are buffered. If the request is rejected, they are discarded.
@@ -115,6 +135,12 @@ index 0000000..0b6b184
 +  `overflowPolicy: 'dropOldest'` (the default) discards the oldest batch and counts it in `droppedBatches`.
 +  `overflowPolicy: 'fault'` ends the handle as `faulted` with `BUFFER_OVERFLOW` and releases the gateway subscription.
 +  `discontinuities` counts `batchSequence` gaps.
++- **Callback order.** Batches reach callbacks strictly in arrival order. A backlog handed to the first callback is
++  delivered before any later live batch, and a re-entrant delivery is queued behind the current one. Whether a batch is
++  buffered for iteration is decided before callbacks run, so a callback that removes itself never causes a replay.
++- **Release exactly once.** Every subscription the gateway accepted is released exactly once, and never one the gateway
++  closed itself. This holds for an abort before the acknowledgement (late acceptance), an overflow before or after the
++  acknowledgement, a protocol fault, `unsubscribe`/`dispose` (including from inside `onError`), and disconnect.
 +- **Handle states.** A handle moves through `pending`, `initializing` and `live`, then ends in one of:
 +  - `closed`: after `unsubscribe`, `dispose` or `disconnect`. Iteration then completes normally.
 +  - `faulted`: after a delivery gap or an overflow under the `fault` policy. Iteration throws, `onError` callbacks run,
@@ -292,19 +318,20 @@ index 0000000..33a9642
 +}
 diff --git a/packages/client/src/client.ts b/packages/client/src/client.ts
 new file mode 100644
-index 0000000..e0467c1
+index 0000000..cf78627
 --- /dev/null
 +++ b/packages/client/src/client.ts
-@@ -0,0 +1,700 @@
-+import { abortReason, isAbortError, linkSignals, raceAbort, throwIfAborted } from './abort.js';
+@@ -0,0 +1,783 @@
++import { abortReason, delay, linkSignals, raceAbort, throwIfAborted } from './abort.js';
 +import {
 +  MoavApiError,
 +  MoavCompatibilityError,
 +  MoavConnectionError,
 +  MoavDisposedError,
++  MoavProtocolError,
 +  MoavSubscriptionError,
 +} from './errors.js';
-+import { createSignalRConnection, HUB_PATH } from './hub.js';
++import { createSignalRConnection, HUB_PATH, jitter, RECONNECT_DELAYS_MS } from './hub.js';
 +import type { HubConnectionFactory, HubConnectionLike } from './hub.js';
 +import { APPLICATION_ID_HEADER, RestTransport } from './http.js';
 +import type { FetchLike, RestRequest, RestResponse, RetryOptions } from './http.js';
@@ -315,22 +342,30 @@ index 0000000..e0467c1
 +import type {
 +  CatalogManifest,
 +  CurrentSignalsResult,
-+  DeliveryGap,
 +  DeliveryMode,
 +  EntityDescriptor,
 +  Page,
 +  QualityPolicy,
 +  ReportDescriptor,
-+  SignalBatch,
 +  SignalDescriptor,
-+  SnapshotChunk,
-+  SnapshotComplete,
 +  StreamKey,
 +  StreamRejection,
 +  SubscribeSignalsRequest,
 +  SubscriptionAck,
 +  SystemInfo,
 +} from './types.js';
++import {
++  envelopeSubscriptionId,
++  validateCatalog,
++  validateCurrentSignals,
++  validateDeliveryGap,
++  validatePage,
++  validateSignalBatch,
++  validateSnapshotChunk,
++  validateSnapshotComplete,
++  validateSubscriptionAck,
++  validateSystemInfo,
++} from './validate.js';
 +
 +export interface CommunicationClientOptions {
 +  /** Gateway base URL, e.g. `http://127.0.0.1:5080`. `/api/v1/...` and `/hubs/v1/communication` are appended. */
@@ -341,11 +376,16 @@ index 0000000..e0467c1
 +  readonly requestTimeoutMs?: number | undefined;
 +  /** Retry policy for safe REST calls (GET and the current-state query). Default: 3 attempts. */
 +  readonly retry?: RetryOptions | undefined;
++  /**
++   * Deadline for retrying a failed real-time transport start inside one `connect()` (jittered 0, 1, 2, 5, 10, 30 s
++   * schedule). Default 30 000 ms; 0 tries once.
++   */
++  readonly connectTimeoutMs?: number | undefined;
 +  /** `fetch` implementation. Defaults to the global `fetch`. */
 +  readonly fetch?: FetchLike | undefined;
 +  /** Optional logger; the SDK is silent without one. */
 +  readonly logger?: MoavLogger | undefined;
-+  /** Real-time connection factory. Defaults to `@microsoft/signalr` with automatic reconnect. */
++  /** Real-time connection factory. Defaults to `@microsoft/signalr` with the lossless JSON protocol. */
 +  readonly hubConnectionFactory?: HubConnectionFactory | undefined;
 +  /** Default per-subscription buffer capacity in batches. Default 1024. */
 +  readonly subscriptionBufferCapacity?: number | undefined;
@@ -392,8 +432,8 @@ index 0000000..e0467c1
 +  /** Overflow policy of this handle. Default `dropOldest`. */
 +  readonly overflowPolicy?: OverflowPolicy | undefined;
 +  /**
-+   * Aborting before the acknowledgement cancels the subscribe call (any late acceptance is released). Aborting after it
-+   * unsubscribes the handle, so the signal bounds the subscription's lifetime.
++   * Aborting before the acknowledgement rejects with `signal.reason` and releases any later acceptance. Aborting after
++   * it unsubscribes the handle, so the signal bounds the subscription's lifetime.
 +   */
 +  readonly signal?: AbortSignal | undefined;
 +}
@@ -402,7 +442,15 @@ index 0000000..e0467c1
 +export type ConnectionState = 'disconnected' | 'connecting' | 'connected' | 'reconnecting' | 'disposed';
 +
 +const DEFAULT_TIMEOUT_MS = 30_000;
++const DEFAULT_CONNECT_TIMEOUT_MS = 30_000;
 +const DEFAULT_RETRY: Required<RetryOptions> = { maxAttempts: 3, baseDelayMs: 250, maxDelayMs: 10_000 };
++
++/** One shared connection attempt. Teardown aborts `controller` and stops `connection` (the pending transport). */
++interface ConnectAttempt {
++  readonly controller: AbortController;
++  connection: HubConnectionLike | undefined;
++  promise: Promise<void>;
++}
 +
 +/**
 + * Moav gateway client: REST discovery and current state, plus explicit real-time subscriptions. No global state;
@@ -416,13 +464,13 @@ index 0000000..e0467c1
 +  readonly #logger: MoavLogger | undefined;
 +  readonly #factory: HubConnectionFactory;
 +  readonly #bufferCapacity: number;
++  readonly #connectTimeoutMs: number;
 +  readonly #lifetime = new AbortController();
 +  readonly #catalogCache = new Map<string, { etag: string; manifest: CatalogManifest }>();
 +  readonly #subscriptions = new Map<string, SubscriptionHandle>();
 +  #state: ConnectionState = 'disconnected';
 +  #connection: HubConnectionLike | undefined;
-+  #connecting: Promise<void> | undefined;
-+  #epoch = 0;
++  #attempt: ConnectAttempt | undefined;
 +  #disposing: Promise<void> | undefined;
 +
 +  constructor(options: CommunicationClientOptions) {
@@ -448,6 +496,7 @@ index 0000000..e0467c1
 +    this.#logger = options.logger;
 +    this.#factory = options.hubConnectionFactory ?? createSignalRConnection;
 +    this.#bufferCapacity = options.subscriptionBufferCapacity ?? DEFAULT_BUFFER_CAPACITY;
++    this.#connectTimeoutMs = Math.max(0, options.connectTimeoutMs ?? DEFAULT_CONNECT_TIMEOUT_MS);
 +    this.#rest = new RestTransport({
 +      baseUrl: this.baseUrl,
 +      fetch: fetchImpl,
@@ -473,7 +522,8 @@ index 0000000..e0467c1
 +
 +  /** `GET /api/v1/system/info`. */
 +  async getSystemInfo(options: CallOptions = {}): Promise<SystemInfo> {
-+    return required(await this.#send<SystemInfo>({ method: 'GET', path: 'system/info', idempotent: true }, options));
++    const body = await this.#send({ method: 'GET', path: 'system/info', idempotent: true }, options);
++    return validateSystemInfo(body, 'GET system/info');
 +  }
 +
 +  /** `GET /api/v1/catalog`, revalidated with `If-None-Match`; a 304 returns the cached manifest. */
@@ -487,14 +537,14 @@ index 0000000..e0467c1
 +      ...(view === 'full' ? { query: { view: 'full' } } : {}),
 +      ...(cached ? { headers: { 'If-None-Match': cached.etag } } : {}),
 +    };
-+    const response = await this.#sendRaw<CatalogManifest>(request, options);
++    const response = await this.#sendRaw(request, options);
 +    if (response.status === 304) {
 +      if (!cached) {
 +        throw new MoavApiError(304, undefined, 'The gateway answered 304 Not Modified without a cached catalog.');
 +      }
 +      return cached.manifest;
 +    }
-+    const manifest = required(response.body);
++    const manifest = validateCatalog(response.body, 'GET catalog');
 +    const etag = response.headers.get('ETag');
 +    if (etag) {
 +      this.#catalogCache.set(view, { etag, manifest });
@@ -506,32 +556,32 @@ index 0000000..e0467c1
 +
 +  /** One page of `GET /api/v1/signals`. */
 +  getSignals(options: PageOptions = {}): Promise<Page<SignalDescriptor>> {
-+    return this.#page<SignalDescriptor>('signals', options);
++    return this.#page('signals', options);
 +  }
 +
 +  /** All signal descriptors, following cursors. */
 +  signals(options: IterateOptions = {}): AsyncGenerator<SignalDescriptor, void, undefined> {
-+    return this.#iterate<SignalDescriptor>('signals', options);
++    return this.#iterate('signals', options);
 +  }
 +
 +  /** One page of `GET /api/v1/entities`. */
 +  getEntities(options: PageOptions = {}): Promise<Page<EntityDescriptor>> {
-+    return this.#page<EntityDescriptor>('entities', options);
++    return this.#page('entities', options);
 +  }
 +
 +  /** All entity descriptors, following cursors. */
 +  entities(options: IterateOptions = {}): AsyncGenerator<EntityDescriptor, void, undefined> {
-+    return this.#iterate<EntityDescriptor>('entities', options);
++    return this.#iterate('entities', options);
 +  }
 +
 +  /** One page of `GET /api/v1/reports`. */
 +  getReports(options: PageOptions = {}): Promise<Page<ReportDescriptor>> {
-+    return this.#page<ReportDescriptor>('reports', options);
++    return this.#page('reports', options);
 +  }
 +
 +  /** All report descriptors, following cursors. */
 +  reports(options: IterateOptions = {}): AsyncGenerator<ReportDescriptor, void, undefined> {
-+    return this.#iterate<ReportDescriptor>('reports', options);
++    return this.#iterate('reports', options);
 +  }
 +
 +  /**
@@ -539,20 +589,20 @@ index 0000000..e0467c1
 +   * whole query with a `MoavApiError` whose `rejections` lists every invalid stream. Safe to retry.
 +   */
 +  async queryCurrentSignals(streams: readonly StreamKey[], options: CallOptions = {}): Promise<CurrentSignalsResult> {
-+    return required(
-+      await this.#send<CurrentSignalsResult>(
-+        { method: 'POST', path: 'current/signals/query', body: { streams: streams.map(wireKey) }, idempotent: true },
-+        options,
-+      ),
++    const body = await this.#send(
++      { method: 'POST', path: 'current/signals/query', body: { streams: streams.map(wireKey) }, idempotent: true },
++      options,
 +    );
++    return validateCurrentSignals(body);
 +  }
 +
 +  // ---- Real-time ----------------------------------------------------------------------------------------------------
 +
 +  /**
 +   * Starts the real-time connection after checking API compatibility (`MoavCompatibilityError` when the major differs).
-+   * Concurrent calls share one attempt; calling it while connected (or reconnecting) is a no-op. Aborting `signal` only
-+   * stops this caller from waiting; the shared attempt continues and can be stopped with `disconnect()`.
++   * A failed transport start is retried on the jittered reconnect schedule within `connectTimeoutMs`. Concurrent calls
++   * share one attempt; calling it while connected (or reconnecting) is a no-op. Aborting `signal` only stops this caller
++   * from waiting; `disconnect()`/`dispose()` stop the shared attempt and its pending transport.
 +   */
 +  connect(options: CallOptions = {}): Promise<void> {
 +    try {
@@ -564,23 +614,14 @@ index 0000000..e0467c1
 +    if (this.#connection) {
 +      return Promise.resolve();
 +    }
-+    if (!this.#connecting) {
-+      const attempt = this.#connect();
-+      this.#connecting = attempt;
-+      const clear = (): void => {
-+        if (this.#connecting === attempt) {
-+          this.#connecting = undefined;
-+        }
-+      };
-+      attempt.then(clear, clear);
-+    }
-+    return raceAbort(this.#connecting, options.signal);
++    this.#attempt ??= this.#startAttempt();
++    return raceAbort(this.#attempt.promise, options.signal);
 +  }
 +
 +  /**
 +   * Subscribes to explicit signal streams. Resolves with a live handle once the gateway acknowledges; rejects with
-+   * `MoavSubscriptionError` (code plus per-stream `rejections`) when the request is rejected, or `MoavConnectionError`
-+   * when not connected. Requires `connect()` first.
++   * `MoavSubscriptionError` (code plus per-stream `rejections`) when the request is rejected, `MoavConnectionError`
++   * when not connected, or `signal.reason` when aborted. Requires `connect()` first.
 +   */
 +  async subscribeSignals(options: SubscribeSignalsOptions): Promise<SignalSubscription> {
 +    this.#ensureNotDisposed();
@@ -622,42 +663,50 @@ index 0000000..e0467c1
 +      ...(options.intervalMs !== undefined ? { intervalMs: options.intervalMs } : {}),
 +      ...(options.qualityPolicy !== undefined ? { qualityPolicy: options.qualityPolicy } : {}),
 +    };
-+    const invocation = connection.invoke<SubscriptionAck>('SubscribeSignals', request);
++    const invocation = connection.invoke<unknown>('SubscribeSignals', request);
++    /** Releases a gateway acceptance exactly once, whoever learns about it. */
++    const releaseIfAccepted = (result: unknown): void => {
++      if (isAccepted(result) && handle.claimRelease()) {
++        this.#unsubscribeOnServer(connection, subscriptionId);
++      }
++    };
 +
-+    let ack: SubscriptionAck;
++    let result: unknown;
 +    try {
-+      ack = await raceAbort(invocation, signal);
++      result = await raceAbort(invocation, signal);
 +    } catch (error) {
 +      this.#forget(handle);
-+      if (signal?.aborted && isAbortError(error)) {
++      if (signal?.aborted) {
++        // Cancellation is decided by the signal, whatever its reason (custom error, TimeoutError, ...).
++        const reason = abortReason(signal);
 +        const acceptedEarly = handle.isAcknowledged;
 +        handle.terminate('closed');
-+        // The gateway may accept the request anyway: release it once the acceptance is known.
 +        if (acceptedEarly) {
-+          this.#unsubscribeOnServer(connection, subscriptionId);
++          releaseIfAccepted({ accepted: true });
 +        } else {
-+          invocation.then(
-+            (late) => {
-+              if (late.accepted) {
-+                this.#unsubscribeOnServer(connection, subscriptionId);
-+              }
-+            },
-+            () => undefined,
-+          );
++          invocation.then(releaseIfAccepted, () => undefined);
 +        }
-+        throw abortReason(signal);
++        throw reason;
 +      }
 +      const mapped = this.#mapInvokeError(error, subscriptionId, connection);
 +      handle.terminate('closed', mapped);
 +      throw mapped;
 +    }
 +
-+    if (handle.isTerminal) {
-+      // Disconnected, interrupted, closed by a delivery gap or overflowed before the invocation returned.
++    let ack: SubscriptionAck;
++    try {
++      ack = validateSubscriptionAck(result);
++    } catch (error) {
 +      this.#forget(handle);
-+      if (ack.accepted && handle.state !== 'faulted') {
-+        this.#unsubscribeOnServer(connection, subscriptionId);
-+      }
++      releaseIfAccepted(result);
++      handle.terminate('faulted', error as Error);
++      throw error;
++    }
++
++    if (handle.isTerminal) {
++      // Disconnected, interrupted, aborted, closed by a delivery gap or faulted before the invocation returned.
++      this.#forget(handle);
++      releaseIfAccepted(ack);
 +      throw (
 +        handle.closeError ??
 +        new MoavConnectionError(`The connection ended before subscription '${subscriptionId}' was acknowledged.`)
@@ -682,8 +731,8 @@ index 0000000..e0467c1
 +  }
 +
 +  /**
-+   * Stops the real-time connection and closes every subscription handle. REST keeps working and `connect()` may be
-+   * called again.
++   * Stops the real-time connection (including an attempt still starting) and closes every subscription handle. REST
++   * keeps working and `connect()` starts a fresh attempt.
 +   */
 +  async disconnect(options: CallOptions = {}): Promise<void> {
 +    this.#ensureNotDisposed();
@@ -691,8 +740,8 @@ index 0000000..e0467c1
 +  }
 +
 +  /**
-+   * Disposes the client: aborts in-flight REST calls, stops the connection, closes every handle. Idempotent; afterwards
-+   * every method rejects with `MoavDisposedError`.
++   * Disposes the client: aborts in-flight REST calls and connection attempts, stops the connection, closes every handle.
++   * Idempotent; afterwards every method rejects with `MoavDisposedError`.
 +   */
 +  dispose(): Promise<void> {
 +    if (!this.#disposing) {
@@ -717,114 +766,159 @@ index 0000000..e0467c1
 +    }
 +  }
 +
-+  async #send<T>(request: RestRequest, options: CallOptions): Promise<T | undefined> {
-+    return (await this.#sendRaw<T>(request, options)).body;
++  async #send(request: RestRequest, options: CallOptions): Promise<unknown> {
++    return (await this.#sendRaw(request, options)).body;
 +  }
 +
-+  async #sendRaw<T>(request: RestRequest, options: CallOptions): Promise<RestResponse<T>> {
++  async #sendRaw(request: RestRequest, options: CallOptions): Promise<RestResponse<unknown>> {
 +    this.#ensureNotDisposed();
 +    const linked = linkSignals(options.signal, this.#lifetime.signal);
 +    try {
-+      return await this.#rest.send<T>({ ...request, signal: linked.signal });
++      return await this.#rest.send<unknown>({ ...request, signal: linked.signal });
 +    } finally {
 +      linked.dispose();
 +    }
 +  }
 +
-+  async #page<T>(path: string, options: PageOptions): Promise<Page<T>> {
++  async #page<K extends 'signals' | 'entities' | 'reports'>(kind: K, options: PageOptions) {
 +    const query = { providerId: options.providerId, limit: options.limit, cursor: options.cursor };
-+    return required(await this.#send<Page<T>>({ method: 'GET', path, query, idempotent: true }, options));
++    return validatePage(kind, await this.#send({ method: 'GET', path: kind, query, idempotent: true }, options));
 +  }
 +
-+  async *#iterate<T>(path: string, options: IterateOptions): AsyncGenerator<T, void, undefined> {
++  async *#iterate<T>(
++    kind: 'signals' | 'entities' | 'reports',
++    options: IterateOptions,
++  ): AsyncGenerator<T, void, undefined> {
 +    let cursor: string | undefined;
 +    do {
-+      const page: Page<T> = await this.#page<T>(path, {
++      const page = (await this.#page(kind, {
 +        providerId: options.providerId,
 +        limit: options.pageSize,
 +        cursor,
 +        signal: options.signal,
-+      });
++      })) as Page<T>;
 +      yield* page.items;
 +      cursor = page.hasMore ? page.nextCursor : undefined;
 +    } while (cursor !== undefined);
 +  }
 +
-+  async #connect(): Promise<void> {
-+    const epoch = ++this.#epoch;
++  #startAttempt(): ConnectAttempt {
++    const attempt: ConnectAttempt = {
++      controller: new AbortController(),
++      connection: undefined,
++      promise: Promise.resolve(),
++    };
++    attempt.promise = this.#connect(attempt).finally(() => {
++      if (this.#attempt === attempt) {
++        this.#attempt = undefined;
++      }
++    });
++    // Callers observe the outcome through connect(); never leave it unhandled when every caller stopped waiting.
++    attempt.promise.catch(() => undefined);
++    return attempt;
++  }
++
++  async #connect(attempt: ConnectAttempt): Promise<void> {
++    const { signal } = attempt.controller;
 +    this.#state = 'connecting';
-+    let connection: HubConnectionLike | undefined;
 +    try {
-+      const info = await this.getSystemInfo();
++      const info = await this.getSystemInfo({ signal });
 +      if (!isCompatibleApiVersion(info.apiVersion)) {
 +        throw new MoavCompatibilityError(info.apiVersion, SUPPORTED_API_MAJOR);
 +      }
-+      this.#ensureCurrent(epoch);
++      const deadline = Date.now() + this.#connectTimeoutMs;
 +      const headers: Record<string, string> =
 +        this.applicationId === undefined ? {} : { [APPLICATION_ID_HEADER]: this.applicationId };
-+      connection = this.#factory({ url: `${this.baseUrl}${HUB_PATH}`, headers, logger: this.#logger });
-+      this.#wire(connection);
-+      try {
-+        await connection.start();
-+      } catch (error) {
-+        throw new MoavConnectionError(`Could not start the real-time connection: ${describe(error)}`, { cause: error });
++      for (let retry = 1; ; retry++) {
++        throwIfAborted(signal);
++        const connection = this.#factory({ url: `${this.baseUrl}${HUB_PATH}`, headers, logger: this.#logger });
++        attempt.connection = connection;
++        this.#wire(connection);
++        try {
++          await raceAbort(connection.start(), signal);
++          throwIfAborted(signal);
++          this.#connection = connection;
++          this.#state = 'connected';
++          return;
++        } catch (error) {
++          await stopQuietly(connection);
++          throwIfAborted(signal);
++          const nominal = RECONNECT_DELAYS_MS[retry];
++          if (nominal === undefined || Date.now() + nominal > deadline) {
++            throw new MoavConnectionError(`Could not start the real-time connection: ${describe(error)}`, {
++              cause: error,
++            });
++          }
++          this.#logger?.debug?.(`moav: retrying the real-time connection in about ${nominal} ms`);
++          await delay(jitter(nominal), signal);
++        }
 +      }
-+      this.#ensureCurrent(epoch);
-+      this.#connection = connection;
-+      this.#state = 'connected';
 +    } catch (error) {
-+      if (connection && this.#connection !== connection) {
-+        await connection.stop().catch(() => undefined);
++      if (attempt.connection && this.#connection !== attempt.connection) {
++        await stopQuietly(attempt.connection);
 +      }
-+      if (epoch === this.#epoch && !this.#isDisposed()) {
++      if (this.#attempt === attempt && !this.#isDisposed()) {
 +        this.#state = 'disconnected';
 +      }
-+      throw error;
-+    }
-+  }
-+
-+  #ensureCurrent(epoch: number): void {
-+    if (this.#isDisposed()) {
-+      throw new MoavDisposedError();
-+    }
-+    if (epoch !== this.#epoch) {
-+      throw new MoavConnectionError('disconnect() was called while connecting.');
++      throw signal.aborted ? abortReason(signal) : error;
 +    }
 +  }
 +
 +  #wire(connection: HubConnectionLike): void {
-+    const route = (subscriptionId: unknown): SubscriptionHandle | undefined =>
-+      this.#connection === connection && typeof subscriptionId === 'string'
-+        ? this.#subscriptions.get(subscriptionId)
-+        : undefined;
-+    connection.on('SubscriptionAck', (ack: SubscriptionAck) => {
-+      if (ack.accepted) {
-+        route(ack.subscriptionId)?.activate(ack);
++    /** Validates a routed hub event; a malformed envelope faults the subscription it names (if any). */
++    const route = <T>(
++      payload: unknown,
++      validate: (value: unknown) => T,
++      handle: (handle: SubscriptionHandle, value: T) => void,
++    ): void => {
++      if (this.#connection !== connection) {
++        return;
 +      }
-+    });
-+    connection.on('Snapshot', (chunk: SnapshotChunk) => {
-+      route(chunk.subscriptionId)?.handleSnapshot(chunk);
-+    });
-+    connection.on('SnapshotComplete', (complete: SnapshotComplete) => {
-+      route(complete.subscriptionId)?.handleSnapshotComplete();
-+    });
-+    connection.on('SignalBatch', (batch: SignalBatch) => {
-+      const handle = route(batch.subscriptionId);
-+      if (handle) {
-+        handle.handleBatch(batch);
-+      } else {
-+        this.#logger?.debug?.(`moav: dropping batch for unknown subscription '${batch.subscriptionId}'`);
-+      }
-+    });
-+    connection.on('DeliveryGap', (gap: DeliveryGap) => {
-+      const handle = route(gap.subscriptionId);
-+      if (handle) {
-+        handle.handleDeliveryGap(gap);
-+        if (handle.isTerminal) {
-+          // The gateway closed the subscription; stop routing its ID.
-+          this.#forget(handle);
++      let value: T;
++      try {
++        value = validate(payload);
++      } catch (error) {
++        const id = envelopeSubscriptionId(payload);
++        const target = id === undefined ? undefined : this.#subscriptions.get(id);
++        this.#logger?.error?.(`moav: ${describe(error)}`);
++        if (target) {
++          target.fault(error as Error);
++          this.#forget(target);
 +        }
++        return;
 +      }
++      const id = envelopeSubscriptionId(value);
++      const target = id === undefined ? undefined : this.#subscriptions.get(id);
++      if (target) {
++        handle(target, value);
++      } else {
++        this.#logger?.debug?.(`moav: dropping an event for unknown subscription '${String(id)}'`);
++      }
++    };
++    connection.on('SubscriptionAck', (payload: unknown) => {
++      route(payload, validateSubscriptionAck, (h, ack) => {
++        if (ack.accepted) {
++          h.activate(ack);
++        }
++      });
++    });
++    connection.on('Snapshot', (payload: unknown) => {
++      route(payload, validateSnapshotChunk, (h, chunk) => h.handleSnapshot(chunk));
++    });
++    connection.on('SnapshotComplete', (payload: unknown) => {
++      route(payload, validateSnapshotComplete, (h) => h.handleSnapshotComplete());
++    });
++    connection.on('SignalBatch', (payload: unknown) => {
++      route(payload, validateSignalBatch, (h, batch) => h.handleBatch(batch));
++    });
++    connection.on('DeliveryGap', (payload: unknown) => {
++      route(payload, validateDeliveryGap, (h, gap) => {
++        h.handleDeliveryGap(gap);
++        if (h.isTerminal) {
++          // The gateway closed the subscription; stop routing its ID.
++          this.#forget(h);
++        }
++      });
 +    });
 +    connection.onreconnecting((error) => {
 +      if (this.#connection !== connection) {
@@ -862,30 +956,37 @@ index 0000000..e0467c1
 +  }
 +
 +  async #disconnect(): Promise<void> {
-+    this.#epoch++;
++    const attempt = this.#attempt;
++    this.#attempt = undefined;
++    attempt?.controller.abort(
++      this.#isDisposed()
++        ? new MoavDisposedError()
++        : new MoavConnectionError('disconnect() was called while connecting.'),
++    );
 +    const connection = this.#connection;
 +    this.#connection = undefined;
 +    if (!this.#isDisposed()) {
 +      this.#state = 'disconnected';
 +    }
 +    this.#closeAll('closed', new MoavConnectionError('The client disconnected.'));
-+    if (connection) {
-+      try {
-+        await connection.stop();
-+      } catch (error) {
-+        this.#logger?.warn?.(`moav: stopping the real-time connection failed: ${describe(error)}`);
-+      }
-+    }
++    await Promise.all([
++      connection ? stopQuietly(connection, this.#logger) : undefined,
++      attempt?.connection ? stopQuietly(attempt.connection, this.#logger) : undefined,
++      // Teardown completes only once the outstanding attempt has settled.
++      attempt?.promise.catch(() => undefined),
++    ]);
 +  }
 +
 +  /**
-+   * Ends every routed handle. A deliberate close (`closed`) completes acknowledged handles normally; pending handles
-+   * get `error` so their subscribe call rejects.
++   * Ends every routed handle. The gateway drops connection-scoped subscriptions with the connection, so the release is
++   * claimed here. A deliberate close (`closed`) completes acknowledged handles normally; pending handles get `error` so
++   * their subscribe call rejects.
 +   */
 +  #closeAll(state: 'closed' | 'interrupted', error: Error): void {
 +    const handles = [...this.#subscriptions.values()];
 +    this.#subscriptions.clear();
 +    for (const handle of handles) {
++      handle.claimRelease();
 +      handle.terminate(state, state === 'closed' && handle.isAcknowledged ? undefined : error);
 +    }
 +  }
@@ -910,12 +1011,15 @@ index 0000000..e0467c1
 +  }
 +
 +  #unsubscribeOnServer(connection: HubConnectionLike, subscriptionId: string): void {
-+    if (connection.state === 'Connected') {
++    if (this.#connection === connection && connection.state === 'Connected') {
 +      connection.invoke<boolean>('Unsubscribe', subscriptionId).catch(() => undefined);
 +    }
 +  }
 +
 +  #mapInvokeError(error: unknown, subscriptionId: string, connection: HubConnectionLike): Error {
++    if (error instanceof MoavProtocolError) {
++      return error;
++    }
 +    const parsed = parseHubError(error);
 +    if (parsed) {
 +      return new MoavSubscriptionError(parsed.code, parsed.detail, subscriptionId, [], { cause: error });
@@ -946,6 +1050,18 @@ index 0000000..e0467c1
 +  return { code: match[1], detail: (match[2] ?? '').trim() || match[1] };
 +}
 +
++function isAccepted(result: unknown): boolean {
++  return typeof result === 'object' && result !== null && (result as { accepted?: unknown }).accepted === true;
++}
++
++async function stopQuietly(connection: HubConnectionLike, logger?: MoavLogger): Promise<void> {
++  try {
++    await connection.stop();
++  } catch (error) {
++    logger?.warn?.(`moav: stopping the real-time connection failed: ${describe(error)}`);
++  }
++}
++
 +function rejectionError(subscriptionId: string, rejections: readonly StreamRejection[]): MoavSubscriptionError {
 +  const first = rejections[0];
 +  const code = first && rejections.every((r) => r.code === first.code) ? first.code : 'VALIDATION_FAILED';
@@ -964,13 +1080,6 @@ index 0000000..e0467c1
 +  return entityId === undefined || entityId === null
 +    ? { providerId: key.providerId, signalId: key.signalId }
 +    : { providerId: key.providerId, entityId, signalId: key.signalId };
-+}
-+
-+function required<T>(body: T | undefined): T {
-+  if (body === undefined) {
-+    throw new MoavConnectionError('The gateway returned an empty response body.');
-+  }
-+  return body;
 +}
 +
 +function definedOnly(retry: RetryOptions | undefined): RetryOptions {
@@ -998,10 +1107,10 @@ index 0000000..e0467c1
 +}
 diff --git a/packages/client/src/errors.ts b/packages/client/src/errors.ts
 new file mode 100644
-index 0000000..6bc04d1
+index 0000000..9ac1741
 --- /dev/null
 +++ b/packages/client/src/errors.ts
-@@ -0,0 +1,112 @@
+@@ -0,0 +1,129 @@
 +import type { DeliveryGap, ProblemDetails, StreamRejection } from './types.js';
 +
 +/** Base class of every error raised by `@moav/client`. Abort errors are the caller's `signal.reason` instead. */
@@ -1108,6 +1217,23 @@ index 0000000..6bc04d1
 +  }
 +}
 +
++/**
++ * The gateway sent a body or hub envelope that violates the wire contract: a missing or mistyped field, an int64 that is
++ * not a decimal string, a malformed timestamp, an unknown enum string, or `value`/`availability` disagreement.
++ */
++export class MoavProtocolError extends MoavError {
++  /** JSON path of the offending element, e.g. `$.observations[0].ingestionSequence`. */
++  readonly path: string;
++  /** What was being read, e.g. `SignalBatch` or `GET system/info`. */
++  readonly context: string;
++
++  constructor(context: string, path: string, problem: string) {
++    super(`Invalid ${context} from the gateway: ${path} ${problem}.`);
++    this.context = context;
++    this.path = path;
++  }
++}
++
 +/** The client or handle was disposed. */
 +export class MoavDisposedError extends MoavError {
 +  constructor(what = 'CommunicationClient') {
@@ -1116,12 +1242,13 @@ index 0000000..6bc04d1
 +}
 diff --git a/packages/client/src/http.ts b/packages/client/src/http.ts
 new file mode 100644
-index 0000000..69c2849
+index 0000000..361113b
 --- /dev/null
 +++ b/packages/client/src/http.ts
-@@ -0,0 +1,215 @@
+@@ -0,0 +1,220 @@
 +import { abortReason, delay, linkSignals, throwIfAborted } from './abort.js';
-+import { MoavApiError, MoavConnectionError } from './errors.js';
++import { MoavApiError, MoavConnectionError, MoavProtocolError } from './errors.js';
++import { parseJson } from './json.js';
 +import type { MoavLogger } from './logger.js';
 +import type { ProblemDetails } from './types.js';
 +
@@ -1228,7 +1355,7 @@ index 0000000..69c2849
 +      try {
 +        const response = await this.#attempt(request);
 +        if ((response.status >= 200 && response.status < 300) || response.status === 304) {
-+          return { status: response.status, headers: response.headers, body: parseBody<T>(response) };
++          return { status: response.status, headers: response.headers, body: parseBody<T>(response, request) };
 +        }
 +        failure = new MoavApiError(response.status, parseProblem(response.text));
 +        if (!isRetryableStatus(response.status)) {
@@ -1307,14 +1434,18 @@ index 0000000..69c2849
 +  readonly text: string;
 +}
 +
-+function parseBody<T>(response: RawResponse): T | undefined {
++function parseBody<T>(response: RawResponse, request: RestRequest): T | undefined {
 +  if (response.text === '') {
 +    return undefined;
 +  }
 +  try {
-+    return JSON.parse(response.text) as T;
++    return parseJson(response.text) as T;
 +  } catch (error) {
-+    throw new MoavConnectionError(`The gateway returned malformed JSON (HTTP ${response.status}).`, { cause: error });
++    throw new MoavProtocolError(
++      `${request.method} ${request.path} response (HTTP ${response.status})`,
++      '$',
++      `is not valid JSON (${describe(error)})`,
++    );
 +  }
 +}
 +
@@ -1323,7 +1454,7 @@ index 0000000..69c2849
 +    return undefined;
 +  }
 +  try {
-+    const parsed: unknown = JSON.parse(text);
++    const parsed: unknown = parseJson(text);
 +    return typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed)
 +      ? (parsed as ProblemDetails)
 +      : undefined;
@@ -1337,19 +1468,97 @@ index 0000000..69c2849
 +}
 diff --git a/packages/client/src/hub.ts b/packages/client/src/hub.ts
 new file mode 100644
-index 0000000..4689c9c
+index 0000000..859d376
 --- /dev/null
 +++ b/packages/client/src/hub.ts
-@@ -0,0 +1,63 @@
-+import { HubConnectionBuilder, LogLevel } from '@microsoft/signalr';
-+import type { ILogger } from '@microsoft/signalr';
+@@ -0,0 +1,142 @@
++import { HubConnectionBuilder, JsonHubProtocol, LogLevel, MessageType } from '@microsoft/signalr';
++import type { HubMessage, ILogger, IRetryPolicy, RetryContext } from '@microsoft/signalr';
++import { parseJson } from './json.js';
 +import type { MoavLogger } from './logger.js';
 +
 +/** Hub route relative to the gateway base URL. */
 +export const HUB_PATH = '/hubs/v1/communication';
 +
-+/** Reconnect delays of the real-time connection (ms). Full subscription recovery is not part of M1. */
++/**
++ * Nominal reconnect delays of the real-time connection (ms), each jittered by ±20 %. The initial `connect()` retries a
++ * failed transport start on the same schedule. The schedule is finite: after the last delay an automatic reconnect
++ * gives up and the connection closes. Subscriptions are not recovered in M1.
++ */
 +export const RECONNECT_DELAYS_MS: readonly number[] = [0, 1000, 2000, 5000, 10000, 30000];
++
++/** Applies ±20 % jitter to a nominal delay (0 stays 0). */
++export function jitter(delayMs: number, random: () => number = Math.random): number {
++  return delayMs === 0 ? 0 : Math.round(delayMs * (0.8 + random() * 0.4));
++}
++
++/** Jittered automatic-reconnect policy over {@link RECONNECT_DELAYS_MS}. */
++export class JitteredRetryPolicy implements IRetryPolicy {
++  readonly #delays: readonly number[];
++  readonly #random: () => number;
++
++  constructor(delays: readonly number[] = RECONNECT_DELAYS_MS, random: () => number = Math.random) {
++    this.#delays = delays;
++    this.#random = random;
++  }
++
++  nextRetryDelayInMilliseconds(context: RetryContext): number | null {
++    const nominal = this.#delays[context.previousRetryCount];
++    return nominal === undefined ? null : jitter(nominal, this.#random);
++  }
++}
++
++const RECORD_SEPARATOR = '\u001e';
++
++/**
++ * SignalR JSON hub protocol that parses frames with the SDK's lossless JSON parser, so numbers inside hub payloads that
++ * a double cannot represent arrive as `LosslessNumber` instead of being rounded. Writing is unchanged.
++ */
++export class LosslessJsonHubProtocol extends JsonHubProtocol {
++  override parseMessages(input: string, logger: ILogger): HubMessage[] {
++    if (typeof input !== 'string') {
++      throw new Error('Invalid input for JSON hub protocol. Expected a string.');
++    }
++    if (!input) {
++      return [];
++    }
++    if (!input.endsWith(RECORD_SEPARATOR)) {
++      throw new Error('Message is incomplete.');
++    }
++    const frames = input.split(RECORD_SEPARATOR);
++    frames.pop();
++    const messages: HubMessage[] = [];
++    for (const frame of frames) {
++      const message = parseJson(frame) as { type?: unknown; target?: unknown; invocationId?: unknown } | null;
++      if (typeof message !== 'object' || message === null || typeof message.type !== 'number') {
++        throw new Error('Invalid payload.');
++      }
++      switch (message.type) {
++        case MessageType.Invocation:
++          if (typeof message.target !== 'string' || message.target === '') {
++            throw new Error('Invalid payload for Invocation message.');
++          }
++          break;
++        case MessageType.StreamItem:
++        case MessageType.Completion:
++          if (typeof message.invocationId !== 'string' || message.invocationId === '') {
++            throw new Error('Invalid payload for Completion message.');
++          }
++          break;
++        case MessageType.Ping:
++        case MessageType.Close:
++        case MessageType.Ack:
++        case MessageType.Sequence:
++          break;
++        default:
++          logger.log(LogLevel.Information, `Unknown message type '${String(message.type)}' ignored.`);
++          continue;
++      }
++      messages.push(message as HubMessage);
++    }
++    return messages;
++  }
++}
 +
 +/**
 + * The subset of `@microsoft/signalr`'s `HubConnection` the client uses. Tests inject fakes through
@@ -1377,11 +1586,12 @@ index 0000000..4689c9c
 +
 +export type HubConnectionFactory = (options: HubConnectionFactoryOptions) => HubConnectionLike;
 +
-+/** Default factory: SignalR JSON protocol with automatic reconnect. */
++/** Default factory: lossless JSON hub protocol with jittered automatic reconnect. */
 +export const createSignalRConnection: HubConnectionFactory = (options) =>
 +  new HubConnectionBuilder()
 +    .withUrl(options.url, { headers: { ...options.headers } })
-+    .withAutomaticReconnect([...RECONNECT_DELAYS_MS])
++    .withHubProtocol(new LosslessJsonHubProtocol())
++    .withAutomaticReconnect(new JitteredRetryPolicy())
 +    .configureLogging(adaptLogger(options.logger))
 +    .build();
 +
@@ -1406,10 +1616,10 @@ index 0000000..4689c9c
 +}
 diff --git a/packages/client/src/index.ts b/packages/client/src/index.ts
 new file mode 100644
-index 0000000..a353957
+index 0000000..eb42d42
 --- /dev/null
 +++ b/packages/client/src/index.ts
-@@ -0,0 +1,52 @@
+@@ -0,0 +1,74 @@
 +export { CommunicationClient, parseHubError } from './client.js';
 +export type {
 +  CallOptions,
@@ -1427,9 +1637,17 @@ index 0000000..a353957
 +  MoavDeliveryGapError,
 +  MoavDisposedError,
 +  MoavError,
++  MoavProtocolError,
 +  MoavSubscriptionError,
 +} from './errors.js';
-+export { createSignalRConnection, HUB_PATH, RECONNECT_DELAYS_MS } from './hub.js';
++export {
++  createSignalRConnection,
++  HUB_PATH,
++  JitteredRetryPolicy,
++  LosslessJsonHubProtocol,
++  RECONNECT_DELAYS_MS,
++} from './hub.js';
++export { isLosslessNumber, LosslessNumber, parseJson } from './json.js';
 +export type { HubConnectionFactory, HubConnectionFactoryOptions, HubConnectionLike } from './hub.js';
 +export { APPLICATION_ID_HEADER, isRetryableStatus, parseRetryAfter } from './http.js';
 +export type { FetchLike, RetryOptions } from './http.js';
@@ -1461,7 +1679,385 @@ index 0000000..a353957
 +  SubscriptionCloseInfo,
 +  SubscriptionState,
 +} from './subscription.js';
++export {
++  validateCatalog,
++  validateCurrentSignals,
++  validateCurrentSignalState,
++  validateDeliveryGap,
++  validatePage,
++  validateSignalBatch,
++  validateSignalObservation,
++  validateSnapshotChunk,
++  validateSnapshotComplete,
++  validateStreamKey,
++  validateSubscriptionAck,
++  validateSystemInfo,
++} from './validate.js';
 +export type * from './types.js';
+diff --git a/packages/client/src/json.ts b/packages/client/src/json.ts
+new file mode 100644
+index 0000000..4a24f94
+--- /dev/null
++++ b/packages/client/src/json.ts
+@@ -0,0 +1,358 @@
++// Lossless JSON parsing (RFC 8259). JSON.parse rounds integers beyond 2^53 and long decimals inside signal values;
++// this parser keeps such numbers as LosslessNumber with their exact source text. It needs no JSON.parse source-text
++// access, so it works on Node 20.
++
++/**
++ * A JSON number whose exact value a JavaScript `number` cannot represent, e.g. `9007199254740993` or
++ * `0.10000000000000000555`. `value` holds the exact source text. Numbers that round-trip through `Number` stay plain
++ * `number`s. `JSON.stringify` writes the text as a JSON string (see `toJSON`).
++ */
++export class LosslessNumber {
++  /** Exact JSON source text, e.g. `"-9223372036854775808"`. */
++  readonly value: string;
++
++  constructor(value: string) {
++    if (!NUMBER_PATTERN.test(value)) {
++      throw new SyntaxError(`'${value}' is not a JSON number.`);
++    }
++    this.value = value;
++  }
++
++  /** True when the text has no fraction and no exponent. */
++  get isInteger(): boolean {
++    return !/[.eE]/.test(this.value);
++  }
++
++  /** Nearest double. Lossy by definition. */
++  toNumber(): number {
++    return Number(this.value);
++  }
++
++  /** Exact integer value. Throws `RangeError` for non-integers. */
++  toBigInt(): bigint {
++    if (!this.isInteger) {
++      throw new RangeError(`${this.value} is not an integer.`);
++    }
++    return BigInt(this.value);
++  }
++
++  toString(): string {
++    return this.value;
++  }
++
++  /** Serializes as the exact text (a JSON string), because standard JSON.stringify cannot emit raw numbers. */
++  toJSON(): string {
++    return this.value;
++  }
++}
++
++/** True for a {@link LosslessNumber}. */
++export function isLosslessNumber(value: unknown): value is LosslessNumber {
++  return value instanceof LosslessNumber;
++}
++
++const NUMBER_PATTERN = /^-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?$/;
++
++/** Parses JSON text. Numbers that do not round-trip through `Number` become {@link LosslessNumber}. */
++export function parseJson(text: string): unknown {
++  const parser = new Parser(text);
++  parser.skipWhitespace();
++  const value = parser.parseValue(0);
++  parser.skipWhitespace();
++  if (!parser.atEnd()) {
++    parser.fail('Unexpected data after the JSON value');
++  }
++  return value;
++}
++
++/** True when `Number(text)` represents the exact decimal value written in `text`. */
++export function isExactNumber(text: string, number: number): boolean {
++  if (!Number.isFinite(number)) {
++    return false;
++  }
++  return sameDecimal(canonicalDecimal(text), canonicalDecimal(numberToText(number)));
++}
++
++const MAX_DEPTH = 512;
++
++class Parser {
++  readonly #text: string;
++  #index = 0;
++
++  constructor(text: string) {
++    this.#text = text;
++  }
++
++  atEnd(): boolean {
++    return this.#index >= this.#text.length;
++  }
++
++  fail(message: string): never {
++    throw new SyntaxError(`${message} at position ${this.#index} of the JSON text.`);
++  }
++
++  skipWhitespace(): void {
++    const text = this.#text;
++    while (this.#index < text.length) {
++      const c = text.charCodeAt(this.#index);
++      if (c === 0x20 || c === 0x0a || c === 0x0d || c === 0x09) {
++        this.#index++;
++      } else {
++        break;
++      }
++    }
++  }
++
++  parseValue(depth: number): unknown {
++    if (depth > MAX_DEPTH) {
++      this.fail('JSON nesting is too deep');
++    }
++    const c = this.#text[this.#index];
++    switch (c) {
++      case '{':
++        return this.#parseObject(depth);
++      case '[':
++        return this.#parseArray(depth);
++      case '"':
++        return this.#parseString();
++      case 't':
++        return this.#literal('true', true);
++      case 'f':
++        return this.#literal('false', false);
++      case 'n':
++        return this.#literal('null', null);
++      default:
++        if (c === '-' || (c !== undefined && c >= '0' && c <= '9')) {
++          return this.#parseNumber();
++        }
++        return this.fail(c === undefined ? 'Unexpected end of JSON' : `Unexpected character '${c}'`);
++    }
++  }
++
++  #literal<T>(word: string, value: T): T {
++    if (this.#text.startsWith(word, this.#index)) {
++      this.#index += word.length;
++      return value;
++    }
++    return this.fail('Invalid literal');
++  }
++
++  #parseObject(depth: number): Record<string, unknown> {
++    const result: Record<string, unknown> = {};
++    this.#index++;
++    this.skipWhitespace();
++    if (this.#text[this.#index] === '}') {
++      this.#index++;
++      return result;
++    }
++    for (;;) {
++      if (this.#text[this.#index] !== '"') {
++        this.fail('Expected a property name');
++      }
++      const key = this.#parseString();
++      this.skipWhitespace();
++      if (this.#text[this.#index] !== ':') {
++        this.fail("Expected ':'");
++      }
++      this.#index++;
++      this.skipWhitespace();
++      const value = this.parseValue(depth + 1);
++      if (key === '__proto__') {
++        Object.defineProperty(result, key, { value, enumerable: true, configurable: true, writable: true });
++      } else {
++        result[key] = value;
++      }
++      this.skipWhitespace();
++      const next = this.#text[this.#index];
++      this.#index++;
++      if (next === '}') {
++        return result;
++      }
++      if (next !== ',') {
++        this.#index--;
++        this.fail("Expected ',' or '}'");
++      }
++      this.skipWhitespace();
++    }
++  }
++
++  #parseArray(depth: number): unknown[] {
++    const result: unknown[] = [];
++    this.#index++;
++    this.skipWhitespace();
++    if (this.#text[this.#index] === ']') {
++      this.#index++;
++      return result;
++    }
++    for (;;) {
++      result.push(this.parseValue(depth + 1));
++      this.skipWhitespace();
++      const next = this.#text[this.#index];
++      this.#index++;
++      if (next === ']') {
++        return result;
++      }
++      if (next !== ',') {
++        this.#index--;
++        this.fail("Expected ',' or ']'");
++      }
++      this.skipWhitespace();
++    }
++  }
++
++  #parseString(): string {
++    const text = this.#text;
++    let index = this.#index + 1;
++    let result = '';
++    let start = index;
++    for (;;) {
++      if (index >= text.length) {
++        this.#index = index;
++        this.fail('Unterminated string');
++      }
++      const c = text.charCodeAt(index);
++      if (c === 0x22) {
++        result += text.slice(start, index);
++        this.#index = index + 1;
++        return result;
++      }
++      if (c < 0x20) {
++        this.#index = index;
++        this.fail('Control character in string');
++      }
++      if (c !== 0x5c) {
++        index++;
++        continue;
++      }
++      result += text.slice(start, index);
++      const escape = text[index + 1];
++      switch (escape) {
++        case '"':
++        case '\\':
++        case '/':
++          result += escape;
++          index += 2;
++          break;
++        case 'b':
++          result += '\b';
++          index += 2;
++          break;
++        case 'f':
++          result += '\f';
++          index += 2;
++          break;
++        case 'n':
++          result += '\n';
++          index += 2;
++          break;
++        case 'r':
++          result += '\r';
++          index += 2;
++          break;
++        case 't':
++          result += '\t';
++          index += 2;
++          break;
++        case 'u': {
++          const hex = text.slice(index + 2, index + 6);
++          if (!/^[0-9a-fA-F]{4}$/.test(hex)) {
++            this.#index = index;
++            this.fail('Invalid unicode escape');
++          }
++          result += String.fromCharCode(parseInt(hex, 16));
++          index += 6;
++          break;
++        }
++        default:
++          this.#index = index;
++          this.fail('Invalid escape');
++      }
++      start = index;
++    }
++  }
++
++  #parseNumber(): number | LosslessNumber {
++    const text = this.#text;
++    const start = this.#index;
++    let index = start;
++    if (text[index] === '-') {
++      index++;
++    }
++    if (text[index] === '0') {
++      index++;
++    } else if (isDigit(text[index]) && text[index] !== '0') {
++      while (isDigit(text[index])) {
++        index++;
++      }
++    } else {
++      this.#index = index;
++      this.fail('Invalid number');
++    }
++    if (text[index] === '.') {
++      index++;
++      if (!isDigit(text[index])) {
++        this.#index = index;
++        this.fail('Invalid number fraction');
++      }
++      while (isDigit(text[index])) {
++        index++;
++      }
++    }
++    if (text[index] === 'e' || text[index] === 'E') {
++      index++;
++      if (text[index] === '+' || text[index] === '-') {
++        index++;
++      }
++      if (!isDigit(text[index])) {
++        this.#index = index;
++        this.fail('Invalid number exponent');
++      }
++      while (isDigit(text[index])) {
++        index++;
++      }
++    }
++    this.#index = index;
++    const source = text.slice(start, index);
++    const number = Number(source);
++    return isExactNumber(source, number) ? number : new LosslessNumber(source);
++  }
++}
++
++function isDigit(c: string | undefined): boolean {
++  return c !== undefined && c >= '0' && c <= '9';
++}
++
++/** Sign, significant digits (no leading/trailing zeros) and decimal exponent of the last digit. */
++interface Decimal {
++  readonly negative: boolean;
++  readonly digits: string;
++  readonly exponent: number;
++}
++
++function canonicalDecimal(text: string): Decimal {
++  const match = /^(-?)(\d+)(?:\.(\d+))?(?:[eE]([+-]?\d+))?$/.exec(text);
++  if (!match) {
++    return { negative: false, digits: 'NaN', exponent: 0 };
++  }
++  const fraction = match[3] ?? '';
++  let digits = (match[2] ?? '') + fraction;
++  let exponent = Number(match[4] ?? '0') - fraction.length;
++  digits = digits.replace(/^0+/, '');
++  if (digits === '') {
++    return { negative: false, digits: '0', exponent: 0 };
++  }
++  const trailing = /0+$/.exec(digits)?.[0].length ?? 0;
++  digits = digits.slice(0, digits.length - trailing);
++  exponent += trailing;
++  return { negative: match[1] === '-', digits, exponent };
++}
++
++function sameDecimal(a: Decimal, b: Decimal): boolean {
++  return a.negative === b.negative && a.digits === b.digits && a.exponent === b.exponent;
++}
++
++/** Shortest round-trip text of a finite double, in a form canonicalDecimal accepts. */
++function numberToText(number: number): string {
++  // String() yields e.g. "1e+21", "1.5e-7" or "123.45"; all match the decimal pattern after removing '+'.
++  return String(number).replace('e+', 'e');
++}
 diff --git a/packages/client/src/logger.ts b/packages/client/src/logger.ts
 new file mode 100644
 index 0000000..45e83b7
@@ -1585,10 +2181,10 @@ index 0000000..e53243b
 +}
 diff --git a/packages/client/src/subscription.ts b/packages/client/src/subscription.ts
 new file mode 100644
-index 0000000..1f1ebbc
+index 0000000..6871bf5
 --- /dev/null
 +++ b/packages/client/src/subscription.ts
-@@ -0,0 +1,448 @@
+@@ -0,0 +1,511 @@
 +import { raceAbort } from './abort.js';
 +import { MoavDeliveryGapError, MoavSubscriptionError } from './errors.js';
 +import type { MoavLogger } from './logger.js';
@@ -1705,6 +2301,12 @@ index 0000000..1f1ebbc
 +  #discontinuities = 0;
 +  #lastSequence: bigint | undefined;
 +  #releasing: Promise<void> | undefined;
++  /** Set once someone owns releasing the gateway registration (or the gateway/connection already released it). */
++  #releaseClaimed = false;
++  /** Batches waiting for serialized callback delivery. */
++  readonly #outbox: SignalBatch[] = [];
++  #draining = false;
++  #drainScheduled = false;
 +
 +  constructor(options: {
 +    subscriptionId: string;
@@ -1780,6 +2382,33 @@ index 0000000..1f1ebbc
 +    return this.#closeError;
 +  }
 +
++  /**
++   * Claims responsibility for the gateway-side release. Returns true exactly once; every path that would send
++   * `Unsubscribe` (or knows the gateway already released the subscription) claims first, so release happens at most once.
++   */
++  claimRelease(): boolean {
++    if (this.#releaseClaimed) {
++      return false;
++    }
++    this.#releaseClaimed = true;
++    return true;
++  }
++
++  /**
++   * Ends the handle as `faulted` because of a local failure (buffer overflow, protocol violation). When the gateway has
++   * accepted the subscription, the release is claimed and started before any callback runs, so an `onError` callback
++   * that disposes the handle synchronously shares the same single release.
++   */
++  fault(error: Error): void {
++    if (this.isTerminal) {
++      return;
++    }
++    if (this.#ack !== undefined && this.claimRelease()) {
++      this.#releasing ??= this.#release(this).catch(() => undefined);
++    }
++    this.terminate('faulted', error);
++  }
++
 +  // ---- Router input -------------------------------------------------------------------------------------------------
 +
 +  handleSnapshot(chunk: SnapshotChunk): void {
@@ -1832,6 +2461,8 @@ index 0000000..1f1ebbc
 +    this.#gaps.push(gap);
 +    this.#logger?.warn?.(`moav: delivery gap on '${this.subscriptionId}': ${gap.lost} lost (${gap.reason})`);
 +    if (gap.closed) {
++      // The gateway closed the subscription itself: nothing to release.
++      this.claimRelease();
 +      this.terminate('faulted', new MoavDeliveryGapError(gap));
 +    }
 +  }
@@ -1856,6 +2487,7 @@ index 0000000..1f1ebbc
 +    this.#state = state;
 +    this.#closeError = error;
 +    this.#callbacks.clear();
++    this.#outbox.length = 0;
 +    const errorCallbacks = [...this.#errorCallbacks];
 +    this.#errorCallbacks.clear();
 +    if (!this.#snapshotDone) {
@@ -1897,15 +2529,10 @@ index 0000000..1f1ebbc
 +    const first = this.#callbacks.size === 0;
 +    this.#callbacks.add(callback);
 +    if (first && !this.#iterating && this.#queue.length > 0) {
-+      // Hand the backlog to the first callback asynchronously, so the caller never re-enters its own registration.
-+      const backlog = this.#queue.splice(0);
-+      queueMicrotask(() => {
-+        for (const batch of backlog) {
-+          if (this.#callbacks.has(callback)) {
-+            this.#invoke(callback, batch);
-+          }
-+        }
-+      });
++      // Hand the backlog to callbacks asynchronously (the caller never re-enters its own registration). Later batches
++      // queue behind it in the outbox, so delivery order is preserved.
++      this.#outbox.push(...this.#queue.splice(0));
++      this.#scheduleDrain();
 +    }
 +    return () => {
 +      this.#callbacks.delete(callback);
@@ -1951,8 +2578,7 @@ index 0000000..1f1ebbc
 +  // ---- Internals ----------------------------------------------------------------------------------------------------
 +
 +  async #releaseOnce(): Promise<void> {
-+    // Terminal handles were already released (connection lost, closing gap, or fault-policy overflow).
-+    const notifyGateway = this.#ack !== undefined && !this.isTerminal;
++    const notifyGateway = this.#ack !== undefined && this.claimRelease();
 +    this.terminate('closed');
 +    if (notifyGateway) {
 +      await this.#release(this);
@@ -1981,10 +2607,10 @@ index 0000000..1f1ebbc
 +  }
 +
 +  #deliver(batch: SignalBatch): void {
-+    for (const callback of [...this.#callbacks]) {
-+      this.#invoke(callback, batch);
-+    }
-+    if (this.#iterating || this.#callbacks.size === 0) {
++    // Decide buffering before any callback runs: a callback that removes itself must not cause a replay.
++    const toIterator = this.#iterating || this.#callbacks.size === 0;
++    const toCallbacks = this.#callbacks.size > 0;
++    if (toIterator) {
 +      const waiter = this.#waiter;
 +      if (waiter && this.#queue.length === 0) {
 +        this.#waiter = undefined;
@@ -1993,21 +2619,54 @@ index 0000000..1f1ebbc
 +        this.#enqueue(batch);
 +      }
 +    }
++    if (toCallbacks && !this.isTerminal) {
++      this.#outbox.push(batch);
++      if (!this.#drainScheduled) {
++        this.#drain();
++      }
++    }
++  }
++
++  #scheduleDrain(): void {
++    if (this.#drainScheduled) {
++      return;
++    }
++    this.#drainScheduled = true;
++    queueMicrotask(() => {
++      this.#drainScheduled = false;
++      this.#drain();
++    });
++  }
++
++  /** Delivers outbox batches in order. Re-entrant calls (a callback causing delivery) only append. */
++  #drain(): void {
++    if (this.#draining) {
++      return;
++    }
++    this.#draining = true;
++    try {
++      for (let batch = this.#outbox.shift(); batch; batch = this.#outbox.shift()) {
++        for (const callback of [...this.#callbacks]) {
++          if (this.#callbacks.has(callback)) {
++            this.#invoke(callback, batch);
++          }
++        }
++      }
++    } finally {
++      this.#draining = false;
++    }
 +  }
 +
 +  #enqueue(batch: SignalBatch): void {
 +    if (this.#queue.length >= this.bufferCapacity) {
 +      if (this.overflowPolicy === 'fault') {
-+        const error = new MoavSubscriptionError(
-+          'BUFFER_OVERFLOW',
-+          `Subscription '${this.subscriptionId}' buffered more than ${this.bufferCapacity} batches.`,
-+          this.subscriptionId,
++        this.fault(
++          new MoavSubscriptionError(
++            'BUFFER_OVERFLOW',
++            `Subscription '${this.subscriptionId}' buffered more than ${this.bufferCapacity} batches.`,
++            this.subscriptionId,
++          ),
 +        );
-+        const acknowledged = this.#ack !== undefined;
-+        this.terminate('faulted', error);
-+        if (acknowledged) {
-+          this.#releasing ??= this.#release(this).catch(() => undefined);
-+        }
 +        return;
 +      }
 +      this.#queue.shift();
@@ -2039,10 +2698,10 @@ index 0000000..1f1ebbc
 +}
 diff --git a/packages/client/src/types.ts b/packages/client/src/types.ts
 new file mode 100644
-index 0000000..8c5270e
+index 0000000..5ae2248
 --- /dev/null
 +++ b/packages/client/src/types.ts
-@@ -0,0 +1,301 @@
+@@ -0,0 +1,302 @@
 +// Hand-written wire types mirroring Moav.Contracts (camelCase JSON). Properties that the gateway omits when null are
 +// optional. 64-bit integers and timestamps stay strings so their exact representation is preserved.
 +
@@ -2185,7 +2844,8 @@ index 0000000..8c5270e
 +/**
 + * One measurement extracted from a report occurrence. `value` is present on the wire for `availability: "present"`
 + * (any JSON value) and `"null"` (`value: null`); it is omitted for `"absent"`. Use the presence helpers
-+ * (`valuePresence`, `hasValueKey`) instead of comparing `value` with `undefined`.
++ * (`valuePresence`, `hasValueKey`) instead of comparing `value` with `undefined`. A JSON number that a double cannot
++ * represent exactly (e.g. `9007199254740993`) arrives as a `LosslessNumber` holding the exact text, also when nested.
 + */
 +export interface SignalObservation {
 +  readonly providerId: string;
@@ -2343,6 +3003,447 @@ index 0000000..8c5270e
 +  readonly correlationId?: string;
 +  readonly errors?: unknown;
 +  readonly [extension: string]: unknown;
++}
+diff --git a/packages/client/src/validate.ts b/packages/client/src/validate.ts
+new file mode 100644
+index 0000000..cf52a01
+--- /dev/null
++++ b/packages/client/src/validate.ts
+@@ -0,0 +1,435 @@
++// Runtime validation of the M1 wire contract (sdk.md: "Validate envelopes and representations by default").
++// Validators check required fields, types, int64 decimal strings, UTC timestamps, known enum strings and the
++// availability/value rule, then return the input typed. Unknown extra properties are tolerated (forward compatible).
++import { MoavProtocolError } from './errors.js';
++import type {
++  CatalogManifest,
++  CurrentSignalState,
++  CurrentSignalsResult,
++  DeliveryGap,
++  EntityDescriptor,
++  Page,
++  ReportDescriptor,
++  SignalBatch,
++  SignalDescriptor,
++  SignalObservation,
++  SnapshotChunk,
++  SnapshotComplete,
++  StreamKey,
++  SubscriptionAck,
++  SystemInfo,
++} from './types.js';
++
++const INT64 = /^-?\d+$/;
++/** Matches the gateway's UtcTimestamp pattern (UTC designator or explicit offset, up to 7 fractional digits). */
++const TIMESTAMP = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,7})?(Z|[+-]\d{2}:\d{2})$/;
++
++const AVAILABILITY = ['present', 'null', 'absent'] as const;
++const VALIDITY = ['unknown', 'valid', 'invalid'] as const;
++const FRESHNESS = ['unknown', 'fresh', 'stale', 'neverReceived'] as const;
++const FLAGS = ['duplicate', 'outOfOrder', 'outsideExpectedRange', 'sourceTimeUnavailable'] as const;
++const DELIVERY = ['everyObservation', 'onChange', 'latest'] as const;
++const QUALITY = ['allObservations', 'excludeDuplicates', 'validMeasurements'] as const;
++const VALUE_TYPES = [
++  'boolean',
++  'string',
++  'enum',
++  'int32',
++  'uint32',
++  'float32',
++  'float64',
++  'int64',
++  'uint64',
++  'decimal',
++  'timestamp',
++  'array',
++  'object',
++] as const;
++
++type Json = Record<string, unknown>;
++
++/** Field readers bound to one payload context; every failure throws MoavProtocolError with a JSON path. */
++class Reader {
++  constructor(readonly context: string) {}
++
++  fail(path: string, problem: string): never {
++    throw new MoavProtocolError(this.context, path, problem);
++  }
++
++  object(value: unknown, path: string): Json {
++    if (typeof value !== 'object' || value === null || Array.isArray(value)) {
++      this.fail(path, 'must be an object');
++    }
++    return value as Json;
++  }
++
++  array(value: unknown, path: string): unknown[] {
++    if (!Array.isArray(value)) {
++      this.fail(path, 'must be an array');
++    }
++    return value;
++  }
++
++  string(o: Json, key: string, path: string): string {
++    const value = o[key];
++    if (typeof value !== 'string') {
++      this.fail(`${path}.${key}`, 'must be a string');
++    }
++    return value;
++  }
++
++  optionalString(o: Json, key: string, path: string): void {
++    if (key in o) {
++      this.string(o, key, path);
++    }
++  }
++
++  boolean(o: Json, key: string, path: string): void {
++    if (typeof o[key] !== 'boolean') {
++      this.fail(`${path}.${key}`, 'must be a boolean');
++    }
++  }
++
++  integer(o: Json, key: string, path: string): void {
++    if (!Number.isSafeInteger(o[key])) {
++      this.fail(`${path}.${key}`, 'must be a safe integer number');
++    }
++  }
++
++  optionalInteger(o: Json, key: string, path: string): void {
++    if (key in o) {
++      this.integer(o, key, path);
++    }
++  }
++
++  optionalNumber(o: Json, key: string, path: string): void {
++    if (key in o && (typeof o[key] !== 'number' || !Number.isFinite(o[key]))) {
++      this.fail(`${path}.${key}`, 'must be a finite number');
++    }
++  }
++
++  int64(o: Json, key: string, path: string): void {
++    const value = o[key];
++    if (typeof value !== 'string' || !INT64.test(value)) {
++      this.fail(`${path}.${key}`, 'must be a 64-bit integer as a decimal string');
++    }
++  }
++
++  timestamp(o: Json, key: string, path: string): void {
++    const value = o[key];
++    if (typeof value !== 'string' || !TIMESTAMP.test(value)) {
++      this.fail(`${path}.${key}`, 'must be an ISO 8601 UTC timestamp string');
++    }
++  }
++
++  optionalTimestamp(o: Json, key: string, path: string): void {
++    if (key in o) {
++      this.timestamp(o, key, path);
++    }
++  }
++
++  oneOf(o: Json, key: string, allowed: readonly string[], path: string): void {
++    const value = o[key];
++    if (typeof value !== 'string' || !allowed.includes(value)) {
++      this.fail(`${path}.${key}`, `must be one of ${allowed.join(', ')}`);
++    }
++  }
++
++  stringArray(o: Json, key: string, path: string, allowed?: readonly string[]): void {
++    const items = this.array(o[key], `${path}.${key}`);
++    items.forEach((item, i) => {
++      if (typeof item !== 'string' || (allowed && !allowed.includes(item))) {
++        this.fail(`${path}.${key}[${i}]`, allowed ? `must be one of ${allowed.join(', ')}` : 'must be a string');
++      }
++    });
++  }
++
++  list(o: Json, key: string, path: string, item: (value: unknown, path: string) => void): void {
++    this.array(o[key], `${path}.${key}`).forEach((value, i) => item(value, `${path}.${key}[${i}]`));
++  }
++
++  optionalList(o: Json, key: string, path: string, item: (value: unknown, path: string) => void): void {
++    if (key in o) {
++      this.list(o, key, path, item);
++    }
++  }
++
++  // ---- Contract shapes ----------------------------------------------------------------------------------------------
++
++  streamKey(value: unknown, path: string): void {
++    const o = this.object(value, path);
++    this.string(o, 'providerId', path);
++    this.optionalString(o, 'entityId', path);
++    this.string(o, 'signalId', path);
++  }
++
++  observation(value: unknown, path: string): void {
++    const o = this.object(value, path);
++    for (const key of ['providerId', 'signalId', 'reportId', 'observationRef', 'catalogRevision', 'gatewaySessionId']) {
++      this.string(o, key, path);
++    }
++    this.optionalString(o, 'entityId', path);
++    this.int64(o, 'ingestionSequence', path);
++    this.optionalTimestamp(o, 'sourceTimestamp', path);
++    this.timestamp(o, 'receivedTimestamp', path);
++    this.timestamp(o, 'effectiveTimestamp', path);
++    this.oneOf(o, 'availability', AVAILABILITY, path);
++    this.oneOf(o, 'validity', VALIDITY, path);
++    this.stringArray(o, 'flags', path, FLAGS);
++    const hasValue = Object.prototype.hasOwnProperty.call(o, 'value');
++    switch (o['availability']) {
++      case 'present':
++        if (!hasValue || o['value'] === null) {
++          this.fail(`${path}.value`, "must be present and non-null when availability is 'present'");
++        }
++        break;
++      case 'null':
++        if (!hasValue || o['value'] !== null) {
++          this.fail(`${path}.value`, "must be null when availability is 'null'");
++        }
++        break;
++      default:
++        if (hasValue) {
++          this.fail(`${path}.value`, "must be omitted when availability is 'absent'");
++        }
++    }
++  }
++
++  currentState(value: unknown, path: string): void {
++    const o = this.object(value, path);
++    this.string(o, 'providerId', path);
++    this.optionalString(o, 'entityId', path);
++    this.string(o, 'signalId', path);
++    if ('latest' in o) {
++      this.observation(o['latest'], `${path}.latest`);
++    }
++    if ('lastValid' in o) {
++      this.observation(o['lastValid'], `${path}.lastValid`);
++    }
++    this.oneOf(o, 'freshness', FRESHNESS, path);
++    this.timestamp(o, 'evaluatedAt', path);
++  }
++
++  envelope(o: Json, path: string): void {
++    this.string(o, 'gatewaySessionId', path);
++    this.int64(o, 'generation', path);
++    this.string(o, 'subscriptionId', path);
++    this.integer(o, 'subscriptionRevision', path);
++  }
++
++  source(value: unknown, path: string): void {
++    const o = this.object(value, path);
++    this.string(o, 'providerId', path);
++    this.string(o, 'displayName', path);
++    this.string(o, 'revision', path);
++    this.stringArray(o, 'capabilities', path);
++  }
++
++  entity(value: unknown, path: string): void {
++    const o = this.object(value, path);
++    this.string(o, 'providerId', path);
++    this.string(o, 'id', path);
++    this.string(o, 'displayName', path);
++    this.optionalString(o, 'entityType', path);
++    this.optionalString(o, 'description', path);
++  }
++
++  report(value: unknown, path: string): void {
++    const o = this.object(value, path);
++    for (const key of ['providerId', 'id', 'displayName', 'schemaId']) {
++      this.string(o, key, path);
++    }
++    this.integer(o, 'schemaVersion', path);
++    this.boolean(o, 'entityScoped', path);
++    this.optionalInteger(o, 'expectedIntervalMs', path);
++    this.stringArray(o, 'categoryPath', path);
++    this.stringArray(o, 'tags', path);
++    this.optionalString(o, 'description', path);
++  }
++
++  signal(value: unknown, path: string): void {
++    const o = this.object(value, path);
++    for (const key of ['providerId', 'id', 'reportId', 'valuePath', 'displayName']) {
++      this.string(o, key, path);
++    }
++    this.oneOf(o, 'valueType', VALUE_TYPES, path);
++    this.optionalString(o, 'unit', path);
++    this.optionalString(o, 'timestampPath', path);
++    if ('enumValues' in o) {
++      this.stringArray(o, 'enumValues', path);
++    }
++    if ('expectedRange' in o) {
++      const range = this.object(o['expectedRange'], `${path}.expectedRange`);
++      this.optionalNumber(range, 'minimum', `${path}.expectedRange`);
++      this.optionalNumber(range, 'maximum', `${path}.expectedRange`);
++    }
++    this.optionalInteger(o, 'expectedIntervalMs', path);
++    this.optionalInteger(o, 'staleAfterMs', path);
++    this.stringArray(o, 'categoryPath', path);
++    this.stringArray(o, 'tags', path);
++    this.optionalString(o, 'description', path);
++  }
++}
++
++const ROOT = '$';
++
++export function validateSystemInfo(value: unknown, context = 'SystemInfo'): SystemInfo {
++  const r = new Reader(context);
++  const o = r.object(value, ROOT);
++  r.string(o, 'gatewayVersion', ROOT);
++  r.string(o, 'apiVersion', ROOT);
++  r.string(o, 'gatewaySessionId', ROOT);
++  r.optionalString(o, 'adapterInstanceId', ROOT);
++  r.stringArray(o, 'providerIds', ROOT);
++  r.optionalString(o, 'catalogRevision', ROOT);
++  r.stringArray(o, 'features', ROOT);
++  const limits = r.object(o['limits'], `${ROOT}.limits`);
++  for (const key of ['maxSignalStreamsPerConnection', 'maxBatchItems', 'maxBatchDelayMs', 'maxIncomingReportBytes']) {
++    r.integer(limits, key, `${ROOT}.limits`);
++  }
++  return value as SystemInfo;
++}
++
++export function validateCatalog(value: unknown, context = 'CatalogManifest'): CatalogManifest {
++  const r = new Reader(context);
++  const o = r.object(value, ROOT);
++  r.string(o, 'apiVersion', ROOT);
++  r.string(o, 'revision', ROOT);
++  r.string(o, 'adapterInstanceId', ROOT);
++  r.list(o, 'sources', ROOT, (v, p) => r.source(v, p));
++  r.list(o, 'entities', ROOT, (v, p) => r.entity(v, p));
++  r.list(o, 'reports', ROOT, (v, p) => r.report(v, p));
++  r.list(o, 'signals', ROOT, (v, p) => r.signal(v, p));
++  r.optionalList(o, 'schemas', ROOT, (v, p) => {
++    const schema = r.object(v, p);
++    r.string(schema, 'schemaId', p);
++    r.integer(schema, 'version', p);
++    if (!('schema' in schema)) {
++      r.fail(`${p}.schema`, 'is required');
++    }
++  });
++  return value as CatalogManifest;
++}
++
++type ItemKind = 'signals' | 'entities' | 'reports';
++type ItemOf<K extends ItemKind> = K extends 'signals'
++  ? SignalDescriptor
++  : K extends 'entities'
++    ? EntityDescriptor
++    : ReportDescriptor;
++
++export function validatePage<K extends ItemKind>(kind: K, value: unknown): Page<ItemOf<K>> {
++  const r = new Reader(`Page<${kind}>`);
++  const o = r.object(value, ROOT);
++  const item =
++    kind === 'signals'
++      ? (v: unknown, p: string) => r.signal(v, p)
++      : kind === 'entities'
++        ? (v: unknown, p: string) => r.entity(v, p)
++        : (v: unknown, p: string) => r.report(v, p);
++  r.list(o, 'items', ROOT, item);
++  r.optionalString(o, 'nextCursor', ROOT);
++  r.boolean(o, 'hasMore', ROOT);
++  r.optionalString(o, 'revision', ROOT);
++  if (o['hasMore'] === true && typeof o['nextCursor'] !== 'string') {
++    r.fail(`${ROOT}.nextCursor`, 'is required when hasMore is true');
++  }
++  return value as Page<ItemOf<K>>;
++}
++
++export function validateCurrentSignals(value: unknown): CurrentSignalsResult {
++  const r = new Reader('CurrentSignalsResult');
++  const o = r.object(value, ROOT);
++  r.string(o, 'gatewaySessionId', ROOT);
++  r.string(o, 'catalogRevision', ROOT);
++  r.list(o, 'items', ROOT, (v, p) => r.currentState(v, p));
++  return value as CurrentSignalsResult;
++}
++
++export function validateSubscriptionAck(value: unknown): SubscriptionAck {
++  const r = new Reader('SubscriptionAck');
++  const o = r.object(value, ROOT);
++  r.string(o, 'gatewaySessionId', ROOT);
++  r.int64(o, 'generation', ROOT);
++  r.string(o, 'subscriptionId', ROOT);
++  r.integer(o, 'revision', ROOT);
++  r.boolean(o, 'accepted', ROOT);
++  if ('effective' in o) {
++    const path = `${ROOT}.effective`;
++    const effective = r.object(o['effective'], path);
++    r.oneOf(effective, 'delivery', DELIVERY, path);
++    r.optionalInteger(effective, 'intervalMs', path);
++    r.oneOf(effective, 'qualityPolicy', QUALITY, path);
++    r.boolean(effective, 'includeSnapshot', path);
++  }
++  r.list(o, 'rejections', ROOT, (v, p) => {
++    const rejection = r.object(v, p);
++    r.streamKey(rejection['stream'], `${p}.stream`);
++    r.string(rejection, 'code', p);
++    r.string(rejection, 'detail', p);
++  });
++  return value as SubscriptionAck;
++}
++
++export function validateSnapshotChunk(value: unknown): SnapshotChunk {
++  const r = new Reader('Snapshot');
++  const o = r.object(value, ROOT);
++  r.envelope(o, ROOT);
++  r.int64(o, 'boundarySequence', ROOT);
++  r.list(o, 'states', ROOT, (v, p) => r.currentState(v, p));
++  return value as SnapshotChunk;
++}
++
++export function validateSnapshotComplete(value: unknown): SnapshotComplete {
++  const r = new Reader('SnapshotComplete');
++  const o = r.object(value, ROOT);
++  r.envelope(o, ROOT);
++  r.int64(o, 'boundarySequence', ROOT);
++  return value as SnapshotComplete;
++}
++
++export function validateSignalBatch(value: unknown): SignalBatch {
++  const r = new Reader('SignalBatch');
++  const o = r.object(value, ROOT);
++  r.envelope(o, ROOT);
++  r.int64(o, 'batchSequence', ROOT);
++  r.list(o, 'observations', ROOT, (v, p) => r.observation(v, p));
++  return value as SignalBatch;
++}
++
++export function validateDeliveryGap(value: unknown): DeliveryGap {
++  const r = new Reader('DeliveryGap');
++  const o = r.object(value, ROOT);
++  r.envelope(o, ROOT);
++  r.int64(o, 'afterBatchSequence', ROOT);
++  r.int64(o, 'lost', ROOT);
++  r.string(o, 'reason', ROOT);
++  r.boolean(o, 'closed', ROOT);
++  return value as DeliveryGap;
++}
++
++/** Validates one signal observation (exported for consumers that receive observations from elsewhere). */
++export function validateSignalObservation(value: unknown): SignalObservation {
++  new Reader('SignalObservation').observation(value, ROOT);
++  return value as SignalObservation;
++}
++
++/** Validates one current signal state. */
++export function validateCurrentSignalState(value: unknown): CurrentSignalState {
++  new Reader('CurrentSignalState').currentState(value, ROOT);
++  return value as CurrentSignalState;
++}
++
++/** Validates a stream key. */
++export function validateStreamKey(value: unknown): StreamKey {
++  new Reader('StreamKey').streamKey(value, ROOT);
++  return value as StreamKey;
++}
++
++/** Best-effort subscription ID of an (invalid) hub envelope, for routing a protocol fault. */
++export function envelopeSubscriptionId(value: unknown): string | undefined {
++  if (typeof value === 'object' && value !== null && typeof (value as Json)['subscriptionId'] === 'string') {
++    return (value as Json)['subscriptionId'] as string;
++  }
++  return undefined;
 +}
 diff --git a/packages/client/test/fixtures.test.ts b/packages/client/test/fixtures.test.ts
 new file mode 100644
@@ -2560,10 +3661,10 @@ index 0000000..a41c177
 +});
 diff --git a/packages/client/test/helpers/fakes.ts b/packages/client/test/helpers/fakes.ts
 new file mode 100644
-index 0000000..bcbc90f
+index 0000000..82e9ef4
 --- /dev/null
 +++ b/packages/client/test/helpers/fakes.ts
-@@ -0,0 +1,274 @@
+@@ -0,0 +1,292 @@
 +import type { FetchLike, HubConnectionFactory, HubConnectionLike } from '../../src/index.js';
 +import type {
 +  SignalBatch,
@@ -2667,14 +3768,32 @@ index 0000000..bcbc90f
 +  onInvoke: InvokeHandler = (_hub, method) =>
 +    method === 'Unsubscribe' ? Promise.resolve(true) : Promise.reject(new Error(`unexpected ${method}`));
 +
-+  start(): Promise<void> {
++  /** When set, start() waits for it (simulates a slow negotiate). */
++  startGate: Promise<void> | undefined;
++  /** When set, start() rejects with it. */
++  startError: Error | undefined;
++  startCount = 0;
++
++  async start(): Promise<void> {
++    this.startCount++;
++    this.state = 'Connecting';
++    if (this.startError) {
++      this.state = 'Disconnected';
++      throw this.startError;
++    }
++    if (this.startGate) {
++      await this.startGate;
++    }
++    if (this.state !== 'Connecting') {
++      // Like SignalR: stop() during start() fails the start.
++      throw new Error('The connection was stopped during negotiation.');
++    }
 +    this.state = 'Connected';
-+    return Promise.resolve();
 +  }
 +
 +  stop(): Promise<void> {
 +    this.stopCount++;
-+    const wasConnected = this.state !== 'Disconnected';
++    const wasConnected = this.state === 'Connected' || this.state === 'Reconnecting';
 +    this.state = 'Disconnected';
 +    if (wasConnected) {
 +      for (const cb of this.#close) {
@@ -3201,6 +4320,298 @@ index 0000000..8938079
 +    await expect(client.getSystemInfo()).rejects.toBeInstanceOf(MoavDisposedError);
 +  });
 +});
+diff --git a/packages/client/test/protocol.test.ts b/packages/client/test/protocol.test.ts
+new file mode 100644
+index 0000000..9eee152
+--- /dev/null
++++ b/packages/client/test/protocol.test.ts
+@@ -0,0 +1,286 @@
++// Runtime contract validation and lossless number handling (review blocker 5).
++import { MessageType, NullLogger } from '@microsoft/signalr';
++import type { InvocationMessage } from '@microsoft/signalr';
++import { afterEach, describe, expect, it } from 'vitest';
++import {
++  CommunicationClient,
++  isLosslessNumber,
++  LosslessJsonHubProtocol,
++  LosslessNumber,
++  MoavProtocolError,
++  parseJson,
++  validateSignalBatch,
++  validateSignalObservation,
++  validateSubscriptionAck,
++} from '../src/index.js';
++import type { CommunicationClientOptions, SignalBatch, SignalObservation } from '../src/index.js';
++import { ack, batch, FakeFetch, hubFactory, json, KEY, observation, systemInfo, tick } from './helpers/fakes.js';
++import type { FakeHub } from './helpers/fakes.js';
++
++const clients: CommunicationClient[] = [];
++
++function client(fake: FakeFetch, options: Partial<CommunicationClientOptions> = {}): CommunicationClient {
++  const created = new CommunicationClient({ baseUrl: 'http://gateway.test', fetch: fake.fetch, ...options });
++  clients.push(created);
++  return created;
++}
++
++afterEach(async () => {
++  await Promise.all(clients.splice(0).map((c) => c.dispose()));
++});
++
++/** The precision cases from the review: int64/uint64 extremes and a decimal beyond double precision. */
++const EXACT = ['9007199254740993', '-9223372036854775808', '18446744073709551615', '0.10000000000000000555'];
++
++function observationJson(valueText: string, sequence = '9007199254740993'): string {
++  return (
++    `{"providerId":"p.x","entityId":"e-1","signalId":"s.y","reportId":"r.z","observationRef":"ref-1",` +
++    `"catalogRevision":"rev","gatewaySessionId":"gw","ingestionSequence":"${sequence}",` +
++    `"sourceTimestamp":"2026-01-01T10:00:00.1234567Z","receivedTimestamp":"2026-01-01T10:00:00.2000000Z",` +
++    `"effectiveTimestamp":"2026-01-01T10:00:00.1234567Z","value":${valueText},"availability":"present",` +
++    `"validity":"valid","flags":[]}`
++  );
++}
++
++describe('lossless JSON parser', () => {
++  it.each(EXACT)('keeps %s exactly as a LosslessNumber', (text) => {
++    const parsed = parseJson(`{"value":${text},"nested":[${text}]}`) as { value: unknown; nested: unknown[] };
++    expect(isLosslessNumber(parsed.value)).toBe(true);
++    expect((parsed.value as LosslessNumber).value).toBe(text);
++    expect(String(parsed.nested[0])).toBe(text);
++    // JSON.parse rounds the same text.
++    expect(String(JSON.parse(text))).not.toBe(text);
++  });
++
++  it('keeps numbers that round-trip as plain numbers', () => {
++    expect(parseJson('[0, -0, 1.0, 0.1, 1e5, 1.5E-7, 42, -17.25, 9007199254740992, 123456789012]')).toEqual([
++      0, -0, 1, 0.1, 100000, 1.5e-7, 42, -17.25, 9007199254740992, 123456789012,
++    ]);
++  });
++
++  it('parses strings, escapes, literals and nesting like JSON.parse', () => {
++    const text = '{"a":"x\\"y\\\\z\\/\\n\\u00e9\\ud83d\\ude00","b":[true,false,null,{}],"c":{"d":[]},"__proto__":1}';
++    const parsed = parseJson(text) as Record<string, unknown>;
++    expect(parsed).toEqual(JSON.parse(text));
++    expect(Object.getPrototypeOf(parsed)).toBe(Object.prototype);
++    expect(Object.prototype.hasOwnProperty.call(parsed, '__proto__')).toBe(true);
++  });
++
++  it.each(['', '{', '[1,]', '{"a":1,}', '01', '1.', '-', 'tru', '"\\x"', '"a', '{"a" 1}', '[1] 2', 'NaN'])(
++    'rejects malformed JSON %j',
++    (text) => {
++      expect(() => parseJson(text)).toThrow(SyntaxError);
++    },
++  );
++
++  it('offers exact conversions on LosslessNumber', () => {
++    const big = new LosslessNumber('18446744073709551615');
++    expect(big.isInteger).toBe(true);
++    expect(big.toBigInt()).toBe(18446744073709551615n);
++    expect(JSON.stringify({ v: big })).toBe('{"v":"18446744073709551615"}');
++    expect(() => new LosslessNumber('0.10000000000000000555').toBigInt()).toThrow(RangeError);
++    expect(() => new LosslessNumber('abc')).toThrow(SyntaxError);
++  });
++});
++
++describe('precision through the REST transport', () => {
++  it.each(EXACT)('delivers %s inside a current-state value unchanged', async (text) => {
++    const body =
++      `{"gatewaySessionId":"gw","catalogRevision":"rev","items":[{"providerId":"p.x","entityId":"e-1",` +
++      `"signalId":"s.y","latest":${observationJson(text)},"freshness":"fresh",` +
++      `"evaluatedAt":"2026-01-01T10:00:01.0000000Z"}]}`;
++    const fake = new FakeFetch().respond(
++      () => new Response(body, { status: 200, headers: { 'Content-Type': 'application/json' } }),
++    );
++    const result = await client(fake).queryCurrentSignals([{ providerId: 'p.x', entityId: 'e-1', signalId: 's.y' }]);
++    const latest = result.items[0]?.latest as SignalObservation;
++    expect(isLosslessNumber(latest.value)).toBe(true);
++    expect(String(latest.value)).toBe(text);
++    expect(latest.ingestionSequence).toBe('9007199254740993');
++  });
++});
++
++describe('precision through the hub protocol', () => {
++  it.each(EXACT)('parses %s in a SignalBatch frame without rounding and the client accepts it', async (text) => {
++    const frame =
++      `{"type":1,"target":"SignalBatch","arguments":[{"gatewaySessionId":"gw","generation":"1",` +
++      `"subscriptionId":"sub-1","subscriptionRevision":1,"batchSequence":"18446744073709551615",` +
++      `"observations":[${observationJson(text)}]}]}\u001e{"type":6}\u001e`;
++    const messages = new LosslessJsonHubProtocol().parseMessages(frame, NullLogger.instance);
++    expect(messages.map((m) => m.type)).toEqual([MessageType.Invocation, MessageType.Ping]);
++    const payload = (messages[0] as InvocationMessage).arguments[0] as SignalBatch;
++    const value = payload.observations[0]?.value;
++    expect(isLosslessNumber(value)).toBe(true);
++    expect(String(value)).toBe(text);
++    expect(validateSignalBatch(payload)).toBe(payload);
++
++    // End to end through the client's routing: the exact value reaches the consumer.
++    const { factory, hubs } = hubFactory((hub) => {
++      hub.onInvoke = (_h, method, args) =>
++        method === 'Unsubscribe'
++          ? Promise.resolve(true)
++          : Promise.resolve(ack((args[0] as { subscriptionId: string }).subscriptionId));
++    });
++    const c = client(new FakeFetch().respond(json(systemInfo())), { hubConnectionFactory: factory });
++    await c.connect();
++    const handle = await c.subscribeSignals({ streams: [KEY], subscriptionId: 'sub-1', includeSnapshot: false });
++    (hubs[0] as FakeHub).emit('SignalBatch', payload);
++    const received: SignalBatch[] = [];
++    for await (const b of handle) {
++      received.push(b);
++      break;
++    }
++    expect(String(received[0]?.observations[0]?.value)).toBe(text);
++  });
++
++  it('rejects incomplete frames and frames without a numeric type', () => {
++    const protocol = new LosslessJsonHubProtocol();
++    expect(() => protocol.parseMessages('{"type":6}', NullLogger.instance)).toThrow('incomplete');
++    expect(() => protocol.parseMessages('{"target":"x"}\u001e', NullLogger.instance)).toThrow('Invalid payload');
++    expect(protocol.parseMessages('{"type":99}\u001e', NullLogger.instance)).toEqual([]);
++  });
++});
++
++describe('contract validation', () => {
++  const valid = observation(1, 5);
++
++  it.each<[string, Record<string, unknown>]>([
++    ['numeric ingestionSequence', { ingestionSequence: 9 }],
++    ['non-decimal ingestionSequence', { ingestionSequence: '1e3' }],
++    ['malformed timestamp', { receivedTimestamp: '2026-01-01 10:00:00' }],
++    ['unknown availability', { availability: 'maybe' }],
++    ['unknown validity', { validity: 'sortOf' }],
++    ['unknown flag', { flags: ['weird'] }],
++    ['non-array flags', { flags: 'duplicate' }],
++    ['present without value', { value: undefined }],
++    ['present with null', { value: null }],
++    ['null with a value', { availability: 'null' }],
++    ['absent with a value', { availability: 'absent' }],
++    ['missing signalId', { signalId: undefined }],
++  ])('rejects an observation with %s', (_name, patch) => {
++    const broken = Object.fromEntries(
++      Object.entries({ ...valid, ...patch }).filter(([key, value]) => !(key in patch && value === undefined)),
++    );
++    expect(() => validateSignalObservation(broken)).toThrow(MoavProtocolError);
++  });
++
++  it('accepts explicit null and absent observations', () => {
++    const { value: _omit, ...absent } = { ...valid, availability: 'absent' as const };
++    expect(_omit).toBe(5);
++    expect(validateSignalObservation(absent)).toBe(absent);
++    const explicitNull = { ...valid, availability: 'null' as const, value: null };
++    expect(validateSignalObservation(explicitNull)).toBe(explicitNull);
++  });
++
++  it('reports the JSON path and context', () => {
++    const error = (() => {
++      try {
++        validateSignalBatch({ ...batch('s', 1, 1), batchSequence: 2 });
++      } catch (e) {
++        return e as MoavProtocolError;
++      }
++      return undefined;
++    })();
++    expect(error).toBeInstanceOf(MoavProtocolError);
++    expect(error?.path).toBe('$.batchSequence');
++    expect(error?.context).toBe('SignalBatch');
++  });
++
++  it('validates acknowledgements', () => {
++    expect(() => validateSubscriptionAck({ ...ack('x'), generation: 1 })).toThrow(MoavProtocolError);
++    expect(() =>
++      validateSubscriptionAck({ ...ack('x'), effective: { delivery: 'sometimes', qualityPolicy: 'allObservations' } }),
++    ).toThrow(MoavProtocolError);
++    expect(validateSubscriptionAck(ack('x', false)).rejections).toHaveLength(1);
++  });
++
++  it('rejects malformed REST bodies with MoavProtocolError and does not retry', async () => {
++    const info = { ...systemInfo(), limits: { ...systemInfo().limits, maxBatchItems: '500' } };
++    const fake = new FakeFetch().respond(json(info));
++    const error = (await client(fake)
++      .getSystemInfo()
++      .catch((e: unknown) => e)) as MoavProtocolError;
++    expect(error).toBeInstanceOf(MoavProtocolError);
++    expect(error.path).toBe('$.limits.maxBatchItems');
++    expect(fake.requests).toHaveLength(1);
++  });
++
++  it('rejects invalid JSON bodies with MoavProtocolError', async () => {
++    const fake = new FakeFetch().respond(() => new Response('{"apiVersion":', { status: 200 }));
++    await expect(client(fake).getSystemInfo()).rejects.toBeInstanceOf(MoavProtocolError);
++  });
++
++  it('rejects a page whose hasMore lacks a cursor and a catalog with an unknown value type', async () => {
++    const fake = new FakeFetch().respond(
++      json({ items: [], hasMore: true, revision: 'r' }),
++      json({
++        apiVersion: '1.0',
++        revision: 'r',
++        adapterInstanceId: 'a',
++        sources: [],
++        entities: [],
++        reports: [],
++        signals: [
++          {
++            providerId: 'p.x',
++            id: 's.y',
++            reportId: 'r.z',
++            valuePath: '/v',
++            valueType: 'complex128',
++            displayName: 'S',
++            categoryPath: [],
++            tags: [],
++          },
++        ],
++      }),
++    );
++    const c = client(fake);
++    await expect(c.getSignals()).rejects.toMatchObject({ path: '$.nextCursor' });
++    await expect(c.getCatalog()).rejects.toMatchObject({ path: '$.signals[0].valueType' });
++  });
++
++  it('faults and releases a subscription that receives a malformed hub envelope', async () => {
++    const { factory, hubs } = hubFactory((hub) => {
++      hub.onInvoke = (_h, method, args) =>
++        method === 'Unsubscribe'
++          ? Promise.resolve(true)
++          : Promise.resolve(ack((args[0] as { subscriptionId: string }).subscriptionId));
++    });
++    const c = client(new FakeFetch().respond(json(systemInfo())), { hubConnectionFactory: factory });
++    await c.connect();
++    const handle = await c.subscribeSignals({ streams: [KEY], includeSnapshot: false });
++    const errors: Error[] = [];
++    handle.onError((e) => errors.push(e));
++    const hub = hubs[0] as FakeHub;
++    const bad = batch(handle.subscriptionId, 1, 1);
++    hub.emit('SignalBatch', { ...bad, observations: [{ ...bad.observations[0], availability: 'absent' }] });
++    expect(handle.state).toBe('faulted');
++    expect(errors[0]).toBeInstanceOf(MoavProtocolError);
++    await expect(handle.closed).resolves.toMatchObject({ state: 'faulted' });
++    await tick();
++    expect(hub.invocations.filter((i) => i.method === 'Unsubscribe').map((i) => i.args[0])).toEqual([
++      handle.subscriptionId,
++    ]);
++    expect(c.activeSubscriptionCount).toBe(0);
++  });
++
++  it('rejects a malformed invocation result with MoavProtocolError and releases an apparent acceptance', async () => {
++    let id = '';
++    const { factory, hubs } = hubFactory((hub) => {
++      hub.onInvoke = (_h, method, args) => {
++        if (method === 'Unsubscribe') {
++          return Promise.resolve(true);
++        }
++        id = (args[0] as { subscriptionId: string }).subscriptionId;
++        return Promise.resolve({ ...ack(id), revision: 'one' });
++      };
++    });
++    const c = client(new FakeFetch().respond(json(systemInfo())), { hubConnectionFactory: factory });
++    await c.connect();
++    await expect(c.subscribeSignals({ streams: [KEY] })).rejects.toBeInstanceOf(MoavProtocolError);
++    await tick();
++    expect((hubs[0] as FakeHub).invocations.filter((i) => i.method === 'Unsubscribe').map((i) => i.args[0])).toEqual([
++      id,
++    ]);
++  });
++});
 diff --git a/packages/client/test/rest.test.ts b/packages/client/test/rest.test.ts
 new file mode 100644
 index 0000000..ac1835e
@@ -3527,6 +4938,340 @@ index 0000000..ac1835e
 +    expect(error).toBeInstanceOf(MoavApiError);
 +    expect((error as MoavApiError).status).toBe(404);
 +    expect(hubs).toHaveLength(0);
++  });
++});
+diff --git a/packages/client/test/robustness.test.ts b/packages/client/test/robustness.test.ts
+new file mode 100644
+index 0000000..518cf44
+--- /dev/null
++++ b/packages/client/test/robustness.test.ts
+@@ -0,0 +1,328 @@
++// Regression tests for the T-09 review blockers: cancellation, release-once, connect/teardown races, callback order.
++import { afterEach, describe, expect, it } from 'vitest';
++import { CommunicationClient, MoavConnectionError, MoavDisposedError } from '../src/index.js';
++import type { CommunicationClientOptions, SubscriptionAck } from '../src/index.js';
++import { ack, batch, FakeFetch, hubFactory, json, KEY, systemInfo, tick } from './helpers/fakes.js';
++import type { FakeHub } from './helpers/fakes.js';
++
++const clients: CommunicationClient[] = [];
++
++function create(configure?: (hub: FakeHub) => void, options: Partial<CommunicationClientOptions> = {}) {
++  const fake = new FakeFetch().respond(json(systemInfo()));
++  const { factory, hubs } = hubFactory(configure);
++  const client = new CommunicationClient({
++    baseUrl: 'http://gateway.test',
++    fetch: fake.fetch,
++    hubConnectionFactory: factory,
++    ...options,
++  });
++  clients.push(client);
++  return { client, hubs };
++}
++
++async function connected(options: Partial<CommunicationClientOptions> = {}) {
++  const { client, hubs } = create(undefined, options);
++  await client.connect();
++  return { client, hub: hubs[0] as FakeHub };
++}
++
++afterEach(async () => {
++  await Promise.all(clients.splice(0).map((c) => c.dispose()));
++});
++
++const unsubscribes = (hub: FakeHub): unknown[] =>
++  hub.invocations.filter((i) => i.method === 'Unsubscribe').map((i) => i.args[0]);
++
++/** SubscribeSignals answers only when the test resolves it. */
++function deferSubscribe(hub: FakeHub) {
++  const state: { id: string; resolve: (ack: SubscriptionAck) => void } = { id: '', resolve: () => undefined };
++  hub.onInvoke = (_hub, method, args) => {
++    if (method === 'Unsubscribe') {
++      return Promise.resolve(true);
++    }
++    state.id = (args[0] as { subscriptionId: string }).subscriptionId;
++    return new Promise<SubscriptionAck>((resolve) => {
++      state.resolve = resolve;
++    });
++  };
++  return state;
++}
++
++describe('cancellation is decided by the signal (blocker 1)', () => {
++  it('rejects with a custom abort reason and releases a late acceptance once', async () => {
++    const { client, hub } = await connected();
++    const pending = deferSubscribe(hub);
++    const controller = new AbortController();
++    const reason = new Error('cancelled by the app');
++    const subscribing = client.subscribeSignals({ streams: [KEY], signal: controller.signal });
++    await tick();
++    controller.abort(reason);
++    await expect(subscribing).rejects.toBe(reason);
++    expect(client.activeSubscriptionCount).toBe(0);
++    pending.resolve(ack(pending.id));
++    await tick();
++    expect(unsubscribes(hub)).toEqual([pending.id]);
++  });
++
++  it('handles AbortSignal.timeout() and releases a late acceptance once', async () => {
++    const { client, hub } = await connected();
++    const pending = deferSubscribe(hub);
++    const subscribing = client.subscribeSignals({ streams: [KEY], signal: AbortSignal.timeout(20) });
++    const error = await subscribing.catch((e: unknown) => e);
++    expect((error as Error).name).toBe('TimeoutError');
++    pending.resolve(ack(pending.id));
++    await tick();
++    expect(unsubscribes(hub)).toEqual([pending.id]);
++  });
++
++  it('releases once when the abort follows a SubscriptionAck event but precedes the invocation result', async () => {
++    const { client, hub } = await connected();
++    const pending = deferSubscribe(hub);
++    const controller = new AbortController();
++    const subscribing = client.subscribeSignals({ streams: [KEY], signal: controller.signal });
++    await tick();
++    hub.emit('SubscriptionAck', ack(pending.id));
++    controller.abort(new Error('stop'));
++    await expect(subscribing).rejects.toThrow('stop');
++    pending.resolve(ack(pending.id));
++    await tick();
++    expect(unsubscribes(hub)).toEqual([pending.id]);
++  });
++
++  it('does not release a late rejection', async () => {
++    const { client, hub } = await connected();
++    const pending = deferSubscribe(hub);
++    const controller = new AbortController();
++    const subscribing = client.subscribeSignals({ streams: [KEY], signal: controller.signal });
++    await tick();
++    controller.abort();
++    await expect(subscribing).rejects.toMatchObject({ name: 'AbortError' });
++    pending.resolve(ack(pending.id, false));
++    await tick();
++    expect(unsubscribes(hub)).toEqual([]);
++  });
++});
++
++describe('every accepted, locally faulted subscription is released exactly once (blocker 2)', () => {
++  it('releases an acceptance that arrives after a pre-acknowledgement overflow', async () => {
++    const { client, hub } = await connected();
++    let id = '';
++    hub.onInvoke = (_hub, method, args) => {
++      if (method === 'Unsubscribe') {
++        return Promise.resolve(true);
++      }
++      id = (args[0] as { subscriptionId: string }).subscriptionId;
++      hub.emit('SignalBatch', batch(id, 1, 1));
++      hub.emit('SignalBatch', batch(id, 2, 2));
++      return Promise.resolve(ack(id));
++    };
++    await expect(
++      client.subscribeSignals({ streams: [KEY], includeSnapshot: false, bufferCapacity: 1, overflowPolicy: 'fault' }),
++    ).rejects.toMatchObject({ code: 'BUFFER_OVERFLOW' });
++    await tick();
++    expect(unsubscribes(hub)).toEqual([id]);
++    expect(client.activeSubscriptionCount).toBe(0);
++  });
++
++  it('releases once when the overflow follows the SubscriptionAck event but precedes the result', async () => {
++    const { client, hub } = await connected();
++    let id = '';
++    hub.onInvoke = (_hub, method, args) => {
++      if (method === 'Unsubscribe') {
++        return Promise.resolve(true);
++      }
++      id = (args[0] as { subscriptionId: string }).subscriptionId;
++      hub.emit('SubscriptionAck', ack(id));
++      hub.emit('SignalBatch', batch(id, 1, 1));
++      hub.emit('SignalBatch', batch(id, 2, 2));
++      return Promise.resolve(ack(id));
++    };
++    await expect(
++      client.subscribeSignals({ streams: [KEY], includeSnapshot: false, bufferCapacity: 1, overflowPolicy: 'fault' }),
++    ).rejects.toMatchObject({ code: 'BUFFER_OVERFLOW' });
++    await tick();
++    expect(unsubscribes(hub)).toEqual([id]);
++  });
++
++  it('releases once when onError disposes the handle synchronously after an acknowledged overflow', async () => {
++    const { client, hub } = await connected();
++    hub.onInvoke = (_hub, method, args) =>
++      method === 'Unsubscribe'
++        ? Promise.resolve(true)
++        : Promise.resolve(ack((args[0] as { subscriptionId: string }).subscriptionId));
++    const handle = await client.subscribeSignals({
++      streams: [KEY],
++      includeSnapshot: false,
++      bufferCapacity: 1,
++      overflowPolicy: 'fault',
++    });
++    let disposal: Promise<void> | undefined;
++    handle.onError(() => {
++      disposal = handle.dispose();
++    });
++    hub.emit('SignalBatch', batch(handle.subscriptionId, 1, 1));
++    hub.emit('SignalBatch', batch(handle.subscriptionId, 2, 2));
++    expect(handle.state).toBe('faulted');
++    expect(disposal).toBeDefined();
++    await disposal;
++    await handle.unsubscribe();
++    await tick();
++    expect(unsubscribes(hub)).toEqual([handle.subscriptionId]);
++  });
++});
++
++describe('teardown during connection startup (blocker 3)', () => {
++  function gated() {
++    let open!: () => void;
++    const gate = new Promise<void>((resolve) => {
++      open = resolve;
++    });
++    return { gate, open };
++  }
++
++  it('disconnect stops the starting transport, settles the attempt, and a later connect starts fresh', async () => {
++    const { gate } = gated();
++    const { client, hubs } = create((hub) => {
++      if (hubs.length === 0) {
++        hub.startGate = gate;
++      }
++    });
++    const connecting = client.connect();
++    await tick();
++    expect(client.connectionState).toBe('connecting');
++    expect(hubs).toHaveLength(1);
++    await client.disconnect();
++    await expect(connecting).rejects.toBeInstanceOf(MoavConnectionError);
++    expect(hubs[0]?.stopCount).toBeGreaterThanOrEqual(1);
++    expect(hubs[0]?.state).toBe('Disconnected');
++    expect(client.connectionState).toBe('disconnected');
++
++    await client.connect();
++    expect(hubs).toHaveLength(2);
++    expect(client.connectionState).toBe('connected');
++    expect(hubs[1]?.state).toBe('Connected');
++  });
++
++  it('dispose during startup stops the transport and rejects the attempt with MoavDisposedError', async () => {
++    const { gate, open } = gated();
++    const { client, hubs } = create((hub) => {
++      hub.startGate = gate;
++    });
++    const connecting = client.connect();
++    await tick();
++    await client.dispose();
++    await expect(connecting).rejects.toBeInstanceOf(MoavDisposedError);
++    open();
++    await tick();
++    expect(hubs[0]?.state).toBe('Disconnected');
++    expect(client.connectionState).toBe('disposed');
++  });
++
++  it('a connect() right after disconnect() does not share the invalidated attempt', async () => {
++    const { gate } = gated();
++    const { client, hubs } = create((hub) => {
++      if (hubs.length === 0) {
++        hub.startGate = gate;
++      }
++    });
++    const first = client.connect();
++    await tick();
++    const teardown = client.disconnect();
++    const second = client.connect();
++    await teardown;
++    await expect(first).rejects.toBeInstanceOf(MoavConnectionError);
++    await expect(second).resolves.toBeUndefined();
++    expect(client.connectionState).toBe('connected');
++  });
++
++  it('retries a failed transport start on the schedule within connectTimeoutMs', async () => {
++    const { client, hubs } = create(
++      (hub) => {
++        if (hubs.length === 0) {
++          hub.startError = new Error('negotiate failed');
++        }
++      },
++      { connectTimeoutMs: 5_000 },
++    );
++    await client.connect();
++    expect(hubs).toHaveLength(2);
++    expect(hubs[0]?.stopCount).toBeGreaterThanOrEqual(1);
++    expect(client.connectionState).toBe('connected');
++  });
++
++  it('gives up immediately with connectTimeoutMs: 0', async () => {
++    const { client, hubs } = create(
++      (hub) => {
++        hub.startError = new Error('negotiate failed');
++      },
++      { connectTimeoutMs: 0 },
++    );
++    await expect(client.connect()).rejects.toThrow('negotiate failed');
++    expect(hubs).toHaveLength(1);
++    expect(client.connectionState).toBe('disconnected');
++  });
++});
++
++describe('serialized callback delivery (blocker 4)', () => {
++  it('never lets a live batch overtake the backlog handed to the first callback', async () => {
++    const { client, hub } = await connected();
++    hub.onInvoke = (_hub, method, args) => {
++      if (method === 'Unsubscribe') {
++        return Promise.resolve(true);
++      }
++      const id = (args[0] as { subscriptionId: string }).subscriptionId;
++      hub.emit('SignalBatch', batch(id, 1, 1));
++      hub.emit('SignalBatch', batch(id, 2, 2));
++      return Promise.resolve(ack(id));
++    };
++    const handle = await client.subscribeSignals({ streams: [KEY], includeSnapshot: false });
++    const seen: string[] = [];
++    handle.onBatch((b) => seen.push(b.batchSequence));
++    // Arrives synchronously, before the backlog microtask runs.
++    hub.emit('SignalBatch', batch(handle.subscriptionId, 3, 3));
++    await tick();
++    hub.emit('SignalBatch', batch(handle.subscriptionId, 4, 4));
++    expect(seen).toEqual(['1', '2', '3', '4']);
++  });
++
++  it('keeps order when a callback triggers re-entrant delivery', async () => {
++    const { client, hub } = await connected();
++    hub.onInvoke = (_hub, method, args) =>
++      method === 'Unsubscribe'
++        ? Promise.resolve(true)
++        : Promise.resolve(ack((args[0] as { subscriptionId: string }).subscriptionId));
++    const handle = await client.subscribeSignals({ streams: [KEY], includeSnapshot: false });
++    const seen: string[] = [];
++    handle.onBatch((b) => {
++      seen.push(b.batchSequence);
++      if (b.batchSequence === '1') {
++        hub.emit('SignalBatch', batch(handle.subscriptionId, 2, 2));
++      }
++    });
++    handle.onBatch((b) => seen.push(`second:${b.batchSequence}`));
++    hub.emit('SignalBatch', batch(handle.subscriptionId, 1, 1));
++    expect(seen).toEqual(['1', 'second:1', '2', 'second:2']);
++  });
++
++  it('does not buffer or replay a batch to the next consumer when a callback removes itself', async () => {
++    const { client, hub } = await connected();
++    hub.onInvoke = (_hub, method, args) =>
++      method === 'Unsubscribe'
++        ? Promise.resolve(true)
++        : Promise.resolve(ack((args[0] as { subscriptionId: string }).subscriptionId));
++    const handle = await client.subscribeSignals({ streams: [KEY], includeSnapshot: false });
++    const first: string[] = [];
++    const off = handle.onBatch((b) => {
++      first.push(b.batchSequence);
++      off();
++    });
++    hub.emit('SignalBatch', batch(handle.subscriptionId, 1, 1));
++    expect(first).toEqual(['1']);
++    expect(handle.bufferedBatches).toBe(0);
++    const next: string[] = [];
++    handle.onBatch((b) => next.push(b.batchSequence));
++    await tick();
++    hub.emit('SignalBatch', batch(handle.subscriptionId, 2, 2));
++    expect(next).toEqual(['2']);
 +  });
 +});
 diff --git a/packages/client/test/subscription.test.ts b/packages/client/test/subscription.test.ts
@@ -4095,10 +5840,10 @@ index 0000000..5614c6a
 +});
 
 codex
-I’m using the repository’s code-review skill to check the diff against the binding decisions and SDK spec. I’ll keep the review read-only.
+I’m using the repository’s `code-review` skill to check the diff against the binding decisions and SDK contracts. I’ll keep the review read-only.
 exec
-"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command "Get-Content .agents/skills/code-review/SKILL.md; Select-String -Path C:/Workspaces/moav/.agents/GOAL.md,C:/Workspaces/moav/.agents/context/architecture.md -Pattern 'SDK|T-09|Orchestrator|TypeScript|npm|M1' | ForEach-Object {"'$_.Line}' in C:\Workspaces\wt-T-09
- succeeded in 297ms:
+"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command "Get-Content .agents/skills/code-review/SKILL.md; Select-String -Path C:/Workspaces/moav/.agents/GOAL.md,C:/Workspaces/moav/.agents/context/architecture.md -Pattern 'Orchestrator|T-09|TypeScript|SDK|client|int64|subscription'" in C:\Workspaces\wt-T-09
+ succeeded in 336ms:
 ---
 name: code-review
 description: "Review the changes since a fixed point (commit, branch, tag, or merge-base) along two axes: Standards (does the code follow this repo's documented coding standards?) and Spec (does the code match what the originating issue/spec asked for?). Runs both reviews in parallel sub-agents and reports them side by side. Use when the user wants to review a branch, a PR, work-in-progress changes, or asks to \"review since X\"."
@@ -4188,63 +5933,96 @@ A change can pass one axis and fail the other:
 - Code that does exactly what the issue asked but breaks the project's conventions �+' **Spec pass, Standards fail.**
 
 Reporting them separately stops one axis from masking the other.
-# Goal � Implement roadmap M0 (Foundation) and M1 (First working vertical slice)
-Source of truth: `docs/implementation/roadmap.md` (M0, M1), `docs/architecture/overview.md`,
-**M1 exit** � One generated observation from synthetic provider A reaches the C# SDK, the
-TypeScript SDK and the Vue visualization with matching providerId, entityId, timestamp and value.
-1. `global.json` pinning the .NET 10 SDK, `Moav.slnx`, `Directory.Build.props` (nullable,
-   `.editorconfig`, root `package.json` npm workspace with one lockfile, strict TypeScript,
-M1
-4. Minimal C# (`Moav.Client`) and TypeScript (`packages/client`, `@moav/client`) SDKs: discovery,
-- Gateway core, SDKs and consumers never branch on fixture names (`demo.uav-a`, `unit-a`, .).
-# Architecture context for M0 + M1
-Projects and packages required for M0 and M1 milestones, enforcing strict dependency direction (`docs/architecture/overview.md`).
-- **src/Moav.Domain**: M1 ordering, quality invariants, and snapshot models. References: `Moav.Contracts`.
-- **src/Moav.Provider.Abstractions**: M1 provider ports (`IMetadataProvider`, `IReportSource`, `IProviderLifecycle`). References: `Moav.Contracts`.
-- **src/Moav.Application**: M1 bounded channel, ordered processor, and in-memory snapshot store. References: `Moav.Domain`, `Moav.Contracts`, `Moav.Provider.Abstractions`.
-- **providers/Moav.Provider.SyntheticUavA**: M1 deterministic source A implementation. References: `Moav.Provider.Abstractions`, `Moav.Contracts`.
-- **src/Moav.Client**: C# NuGet SDK. References: `Moav.Contracts`.
-- **packages/client**: TypeScript npm package (`@moav/client`). References: None.
-Constraints for M0/M1 derived from `docs/decisions/README.md`.
-- **ADR-001**: Constrains M1. Single gateway process per deployment (`docs/architecture/overview.md`).
-- **ADR-002**: Constrains M1. Signal has one owning report and explicit `valuePath` (`docs/specification/contracts.md`).
-- **ADR-003**: Constrains M1. Use JSON Schema Draft 2020-12 for report validation (`docs/specification/contracts.md`).
-- **ADR-004**: Constrains M1. Uses exactly one provider (`demo.uav-a`) for the first slice.
-- **ADR-005**: Constrains M1. Bounded channels for backpressure/loss disclosure (`docs/specification/contracts.md`).
-- **ADR-006**: Constrains M1. Live publication may precede persistence (M1 is in-memory only).
-- **ADR-007**: Deferred to M3. M1 uses in-memory snapshot store.
-- **ADR-008**: Constrains M1. REST for queries/actions; SignalR for live events (`docs/specification/api.md`).
-- **ADR-009**: Deferred to M5. M1 excludes durable asynchronous requests.
-- **ADR-010**: Constrains M1. SDK behavioral parity between C# and TS (`docs/specification/sdk.md`).
-- **ADR-011**: Deferred to M6. M1 uses direct SDK-to-Gateway connection.
-- **ADR-013**: Constrains M0/M1. Synthetic-only data, no authentication (`docs/specification/README.md`).
-- **ADR-014**: Deferred to M4. M1 focuses on simple delivery without complex recovery.
-- **ADR-015**: Constrains M1. Generic JSON data only; no provider-supplied UI (`docs/specification/operations.md`).
-Exact M1 types and methods required for the first vertical slice (`docs/specification/contracts.md`, `docs/specification/api.md`).
-Standard repo environment and verification for M0/M1 (`docs/architecture/overview.md`, `docs/implementation/roadmap.md`).
-- **Runtime**: .NET 10 SDK (pinned in `global.json`), Node LTS (Node 20 compatibility floor).
-- **Workspaces**: npm workspaces with a single `package-lock.json`.
-- **Verification**: `dotnet build`, `dotnet test`, `npm test`, `scripts/verify.*` (fast verification script).
-M0/M1 verification requirements (`docs/implementation/roadmap.md`, `docs/specification/verification.md`).
-- **SDK Parity**: Verify C# and TS SDKs against the same gateway fixture and check for zero leaked subscriptions.
-- **E2E Smoke**: Full path (Source A -> Gateway -> SDK -> Vue) with matching values and timestamps.
-- **Persistence Gap**: `docs/specification/contracts.md` requires "restored provenance," but SQLite is M3. **Resolution**: M1 uses a mock/null persistence layer; state is volatile.
-- **API Availability**: `api.md` lists `/system/info`, but M0 roadmap says "expose only host probes" before a provider exists. **Resolution**: M0 implements `/health/live` and `/health/ready`; M1 adds catalog/info once Provider A is wired.
-- **Schema Dialect**: `contracts.md` proposes JSON Schema Draft 2020-12. **Risk**: Cross-language validator parity (C# vs TS). **Resolution**: M1 uses a strictly tested subset of Draft 2020-12 as specified in `VAL-01`.
-- **Versioning**: Roadmap mentions "catalog revisions" and "API versions." **Ambiguity**: Is the catalog revision a hash or a GUID? **Resolution**: M1 uses the fixture ID `demo-r1` as the revision string.
-## Orchestrator decisions (Claude, binding for all tasks)
-- **Corrections to the map above.** `IncomingReport` carries no gateway fields: the gateway stamps `receivedTimestamp`, `observationRef`, `ingestionSequence` and `gatewaySessionId` on admission and never trusts provider values (contracts.md "Processing order" 1). Provider supplies `providerId`, optional `entityId`, `reportId`, `schemaVersion`, optional `sourceSessionId`, optional `observationId`, optional `sourceTimestamp`, `data`. Signal observations carry `observationRef` (parent), `signalId`, stream key, logical `value`, `availability`, `validity`, `flags`, `sourceTimestamp?`, `receivedTimestamp`, `effectiveTimestamp`, `ingestionSequence` (decimal string). `/system/info` is added in M1 (T-07), not M0.
-- **Shared-file ownership (agent workflow only).** `Moav.slnx` and `Directory.Packages.props` are created by T-01 and afterwards edited ONLY by the orchestrator at merge time. A task adding a project builds/tests it by path; the orchestrator adds it to `Moav.slnx` in the merge commit. If a task needs a NuGet package not in `Directory.Packages.props`, it uses `VersionOverride` on its `PackageReference`; the orchestrator centralizes it on merge. `package.json` (root) workspaces are `packages/*` and `apps/*`, so npm tasks never edit the root file. This is a rule for concurrent agent tasks, not a repository convention: `docs/development.md` documents the permanent human workflow (add projects to `Moav.slnx`, versions to `Directory.Packages.props`) and must NOT mention agent ownership.
-- **Toolchain.** .NET SDK 10.0.405 is installed and pinned (`rollForward: latestFeature`). TFM `net10.0`. Node 24 LTS for development. The Node 20 compatibility floor applies to published/consumed packages (`@moav/client` declares `engines.node >= 20` and must avoid APIs newer than Node 20.0); the private root dev workspace may require newer Node for its tooling (`>= 20.19`, required by ESLint 9 dependencies). Testing on Node 20 is a separate matrix job scheduled for M9 (roadmap verification cadence) and is recorded as a known limit until then. Test framework: xUnit v3 + `Microsoft.Extensions.TimeProvider.Testing` (FakeTimeProvider). Packages shipped with the .NET 10 runtime/ASP.NET Core (Microsoft.AspNetCore.*, Microsoft.Extensions.* from dotnet/runtime) stay on 10.0.x. Packages from dotnet/extensions (Http.Resilience, ServiceDiscovery, TimeProvider.Testing, Diagnostics.Testing) use their own 10.N line, which targets net10.0. JSON Schema validation uses Corvus.Json.Validator (Apache-2.0, Draft 2020-12); JsonSchema.Net is excluded because of its OSMF EULA licence.
-- **Verification commands** (all tasks must leave these green): `dotnet build Moav.slnx -c Release`, `dotnet test Moav.slnx -c Release`, `dotnet format Moav.slnx --verify-no-changes`, `npm run lint`, `npm run format:check`, `npm test` - wrapped by `scripts/verify.sh` / `scripts/verify.ps1`.
-- **Fixture revision.** The a.overview fixture catalog revision is `demo-a-r1` (single-provider M1 fixture). `demo-r1` in the contracts.md example belongs to the future combined catalog; do not align them.
-- **Fixture names.** Only provider, fixture and test code may mention `demo.uav-a`, `unit-a`, `a.overview`. Gateway core, SDKs and the Vue app must discover them.
-- **Hosting decisions from T-02.** `/health/ready` returns 503 (provider entry Unhealthy, "no provider configured") until a provider is composed; T-07 turns it healthy once the catalog validates and the provider starts. Default dev URL is `http://127.0.0.1:5080` (launch profile only; Aspire/Compose set `ASPNETCORE_URLS`). `AllowedHosts` is limited to loopback names; Compose must override it. Known limit: Aspire 17 marks `Aspire.AppHost.Sdk` and `AddProject<T>` obsolete; the AppHost suppresses ASPIRE012/CS0618 locally. Migrating to `Aspire.Hosting.Dotnet`/`AddDotnetProject` is a follow-up, not M0/M1 scope.
-- **Subscription acknowledgement ordering.** After an accepted `SubscribeSignals`, the gateway first sends the `SubscriptionAck` event (HubNames.SubscriptionAck, same payload as the invocation result) to the caller, then `Snapshot`* and `SnapshotComplete` (when requested), then live `SignalBatch`es. The event stream therefore follows api.md exactly; the invocation result repeats the ack. SDKs drive state from the events and treat the invocation result as confirmation/rejection.
+
+C:\Workspaces\moav\.agents\GOAL.md:14:**M1 exit** � One generated observation from synthetic provider A reaches the C# 
+SDK, the
+C:\Workspaces\moav\.agents\GOAL.md:15:TypeScript SDK and the Vue visualization with matching providerId, entityId, 
+timestamp and value.
+C:\Workspaces\moav\.agents\GOAL.md:21:1. `global.json` pinning the .NET 10 SDK, `Moav.slnx`, `Directory.Build.props` 
+(nullable,
+C:\Workspaces\moav\.agents\GOAL.md:23:   `.editorconfig`, root `package.json` npm workspace with one lockfile, strict 
+TypeScript,
+C:\Workspaces\moav\.agents\GOAL.md:44:4. Minimal C# (`Moav.Client`) and TypeScript (`packages/client`, `@moav/client`) 
+SDKs: discovery,
+C:\Workspaces\moav\.agents\GOAL.md:46:   fixtures. Zero leaked subscriptions.
+C:\Workspaces\moav\.agents\GOAL.md:47:5. Vue 3 + Vite + TS app (`apps/demo`) consuming `@moav/client` through the 
+workspace only.
+C:\Workspaces\moav\.agents\GOAL.md:56:- Gateway core, SDKs and consumers never branch on fixture names (`demo.uav-a`, 
+`unit-a`, .).
+C:\Workspaces\moav\.agents\context\architecture.md:14:- **src/Moav.Client**: C# NuGet SDK. References: 
+`Moav.Contracts`.
+C:\Workspaces\moav\.agents\context\architecture.md:15:- **packages/client**: TypeScript npm package (`@moav/client`). 
+References: None.
+C:\Workspaces\moav\.agents\context\architecture.md:16:- **apps/demo**: Vue 3 reference application. References: 
+`@moav/client` (via workspace).
+C:\Workspaces\moav\.agents\context\architecture.md:31:- **ADR-010**: Constrains M1. SDK behavioral parity between C# 
+and TS (`docs/specification/sdk.md`).
+C:\Workspaces\moav\.agents\context\architecture.md:32:- **ADR-011**: Deferred to M6. M1 uses direct SDK-to-Gateway 
+connection.
+C:\Workspaces\moav\.agents\context\architecture.md:53:- **Runtime**: .NET 10 SDK (pinned in `global.json`), Node LTS 
+(Node 20 compatibility floor).
+C:\Workspaces\moav\.agents\context\architecture.md:65:- **SDK Parity**: Verify C# and TS SDKs against the same gateway 
+fixture and check for zero leaked subscriptions.
+C:\Workspaces\moav\.agents\context\architecture.md:67:- **E2E Smoke**: Full path (Source A -> Gateway -> SDK -> Vue) 
+with matching values and timestamps.
+C:\Workspaces\moav\.agents\context\architecture.md:75:## Orchestrator decisions (Claude, binding for all tasks)
+C:\Workspaces\moav\.agents\context\architecture.md:78:- **Shared-file ownership (agent workflow only).** `Moav.slnx` 
+and `Directory.Packages.props` are created by T-01 and afterwards edited ONLY by the orchestrator at merge time. A 
+task adding a project builds/tests it by path; the orchestrator adds it to `Moav.slnx` in the merge commit. If a task 
+needs a NuGet package not in `Directory.Packages.props`, it uses `VersionOverride` on its `PackageReference`; the 
+orchestrator centralizes it on merge. `package.json` (root) workspaces are `packages/*` and `apps/*`, so npm tasks 
+never edit the root file. This is a rule for concurrent agent tasks, not a repository convention: 
+`docs/development.md` documents the permanent human workflow (add projects to `Moav.slnx`, versions to 
+`Directory.Packages.props`) and must NOT mention agent ownership.
+C:\Workspaces\moav\.agents\context\architecture.md:79:- **Toolchain.** .NET SDK 10.0.405 is installed and pinned 
+(`rollForward: latestFeature`). TFM `net10.0`. Node 24 LTS for development. The Node 20 compatibility floor applies to 
+published/consumed packages (`@moav/client` declares `engines.node >= 20` and must avoid APIs newer than Node 20.0); 
+the private root dev workspace may require newer Node for its tooling (`>= 20.19`, required by ESLint 9 dependencies). 
+Testing on Node 20 is a separate matrix job scheduled for M9 (roadmap verification cadence) and is recorded as a known 
+limit until then. Test framework: xUnit v3 + `Microsoft.Extensions.TimeProvider.Testing` (FakeTimeProvider). Packages 
+shipped with the .NET 10 runtime/ASP.NET Core (Microsoft.AspNetCore.*, Microsoft.Extensions.* from dotnet/runtime) 
+stay on 10.0.x. Packages from dotnet/extensions (Http.Resilience, ServiceDiscovery, TimeProvider.Testing, 
+Diagnostics.Testing) use their own 10.N line, which targets net10.0. JSON Schema validation uses Corvus.Json.Validator 
+(Apache-2.0, Draft 2020-12); JsonSchema.Net is excluded because of its OSMF EULA licence.
+C:\Workspaces\moav\.agents\context\architecture.md:82:- **Fixture names.** Only provider, fixture and test code may 
+mention `demo.uav-a`, `unit-a`, `a.overview`. Gateway core, SDKs and the Vue app must discover them.
+C:\Workspaces\moav\.agents\context\architecture.md:83:- **Hosting decisions from T-02.** `/health/ready` returns 503 
+(provider entry Unhealthy, "no provider configured") until a provider is composed; T-07 turns it healthy once the 
+catalog validates and the provider starts. Default dev URL is `http://127.0.0.1:5080` (launch profile only; 
+Aspire/Compose set `ASPNETCORE_URLS`). `AllowedHosts` is limited to loopback names; Compose must override it. Known 
+limit: Aspire 17 marks `Aspire.AppHost.Sdk` and `AddProject<T>` obsolete; the AppHost suppresses ASPIRE012/CS0618 
+locally. Migrating to `Aspire.Hosting.Dotnet`/`AddDotnetProject` is a follow-up, not M0/M1 scope.
+C:\Workspaces\moav\.agents\context\architecture.md:89:- **Subscription acknowledgement ordering.** After an accepted 
+`SubscribeSignals`, the gateway first sends the `SubscriptionAck` event (HubNames.SubscriptionAck, same payload as the 
+invocation result) to the caller, then `Snapshot`* and `SnapshotComplete` (when requested), then live `SignalBatch`es. 
+The event stream therefore follows api.md exactly; the invocation result repeats the ack. SDKs drive state from the 
+events and treat the invocation result as confirmation/rejection.
+C:\Workspaces\moav\.agents\context\architecture.md:90:- **Loss is never silent.** When a subscription's bounded queue 
+loses observations (overflow, including during snapshot initialization), the gateway sends `DeliveryGap` (lost count, 
+last delivered batchSequence, reason `queueOverflow`, closed=true) and closes the subscription; the client must 
+resubscribe with a snapshot. Full in-place reinitialization is a later milestone.
+
+
 
 exec
-"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command "Get-Content docs/specification/sdk.md; Get-Content C:/Workspaces/moav/.agents/context/architecture.md | Select-String 'Orchestrator decisions' -Context 0,30 | ForEach-Object {"'$_.Context.PostContext} | Where-Object {$_ -notmatch '"'Toolchain|Shared-file|Hosting decisions|Corrections|Verification commands'}; Select-String -Path docs/decisions/README.md -Pattern '"'^#+ ADR-00[8]|''^#+ ADR-010'"' -Context 0,7; Select-String -Path docs/specification/contracts.md -Pattern '"'^#+ Value semantics'"' -Context 0,19" in C:\Workspaces\wt-T-09
- succeeded in 309ms:
+"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command "Get-Content C:/Workspaces/moav/.agents/context/architecture.md | Select-Object -Skip 83; Get-Content docs/specification/sdk.md; Select-String docs/decisions/README.md -Pattern '"'^#+ ADR-00?8|''^#+ ADR-010'"' -Context 0,9; Select-String docs/specification/contracts.md -Pattern '"'^#+ Value semantics'"' -Context 0,22; Get-Content tsconfig.base.json" in C:\Workspaces\wt-T-09
+ succeeded in 404ms:
+- **Test runner.** `dotnet test` runs in Microsoft.Testing.Platform mode (`global.json`). Use `dotnet test --project <csproj>` for one project and `dotnet test --solution Moav.slnx` for all. Test projects (name ends in `.Tests`) get xunit.v3 automatically; use `TestContext.Current.CancellationToken` and `FakeTimeProvider`.
+- **JSON Schema runtime compilation.** Corvus.Json.Validator compiles validators with Roslyn at runtime. Every entry project that loads catalogs through `Moav.Application` (Gateway, its test projects, any host) MUST set `<PreserveCompilationContext>true</PreserveCompilationContext>`; otherwise schema preparation fails with "type or namespace 'System' could not be found". Schema preparation is serialized and happens once per schema at catalog load (~0.5 s each).
+
+### Decisions after the T-05/T-06/T-07 Codex reviews (2026-12-20, binding)
+- **StreamKey wire name.** The third component of a signal stream key is `signalId` on the wire (api.md), C# property `Id`. Fixture `expected/extractions.json` uses `signalId`.
+- **Subscription acknowledgement ordering.** After an accepted `SubscribeSignals`, the gateway first sends the `SubscriptionAck` event (HubNames.SubscriptionAck, same payload as the invocation result) to the caller, then `Snapshot`* and `SnapshotComplete` (when requested), then live `SignalBatch`es. The event stream therefore follows api.md exactly; the invocation result repeats the ack. SDKs drive state from the events and treat the invocation result as confirmation/rejection.
+- **Loss is never silent.** When a subscription's bounded queue loses observations (overflow, including during snapshot initialization), the gateway sends `DeliveryGap` (lost count, last delivered batchSequence, reason `queueOverflow`, closed=true) and closes the subscription; the client must resubscribe with a snapshot. Full in-place reinitialization is a later milestone.
+- **No provider configured = host probes only** (as in M0): REST /api/v1 and the hub are not mapped; /health/live 200, /health/ready 503.
+- **Receipt time is stamped at admission** (when the pump takes a report from the provider), carried with the report through the bounded channel; the single processor assigns ingestion sequence and observationRef in channel order (= admission order with one pump per provider).
+- **Report value validation.** A report whose declared signal values contradict the descriptor's logical type (integer ranges, finite numbers, enum membership, boolean/string kinds) or whose declared per-signal timestamp is present but not a valid UTC timestamp is rejected atomically, before the duplicate window is touched.
+- **Freshness** uses the receipt time of the last eligible measurement (availability present or null); absences do not refresh it.
+- **Delivery modes.** `Latest` routes only observations that changed current state; `OnChange` delivers when value, availability, validity or quality flags (excluding duplicate) change per stream; `EveryObservation` delivers every eligible occurrence.
+- **Report state** (latest eligible occurrence per origin/entity/report) is maintained alongside signal state; REST exposure is a later milestone.
+- **--validate-config** is part of T-07: validates options and prepares the configured catalog, exits 0/1, never starts ingestion.
+- **Batching:** split by 500 items and 256 KiB serialized size; the 50 ms delay counts from the oldest pending eligible observation.
+- **Synthetic provider sessions** are unique per start (start time + random suffix) and excluded from determinism comparisons.
 # SDK and consumer contracts
 
 Distribute Moav.Contracts, Moav.Client, Moav.Provider.Abstractions and Moav.Provider.Testing as NuGet packages and @moav/client as an independent npm package. The client packages have no provider, storage, gateway host, UI or Aspire dependencies. Generate TS REST types from OpenAPI. Hand-design the public interfaces and test SignalR envelopes in both languages.
@@ -4272,25 +6050,6 @@ Retry safe REST calls up to three total attempts with jitter, Retry-After and ca
 - Compare up to 20 numeric streams across sources with original units, quality and timestamps. Support raw and aggregated investigation, state transitions, visible gaps, parent report drill-down and export. Application-owned live window defaults to five minutes, 20,000 observations per stream and 200,000 total. Disclose truncation. Persist only scoped, revalidated preferences. Release inactive interests. Keep health and active request tracking independent.
 - Reference ASP.NET Core BFF owns one long-lived SDK client per gateway instance. A reusable optional manager shares only equivalent selections and delivery, quality, snapshot and recovery semantics. Reference count independent consumers, isolate queues and release on last unsubscribe. Prove two consumers, local transformation, background collection, upstream health, recovery and separate frontend contracts. Persist application checkpoints only with corresponding local records.
 - Supply runnable C# and TypeScript examples for discovery, signal and report streaming, history and operations. Use public exports, deterministic cleanup and isolated package smoke tests. No hardcoded fixture IDs in the reference applications.
-
-- **Fixture revision.** The a.overview fixture catalog revision is `demo-a-r1` (single-provider M1 fixture). `demo-r1` in the contracts.md example belongs to the future combined catalog; do not align them.
-- **Fixture names.** Only provider, fixture and test code may mention `demo.uav-a`, `unit-a`, `a.overview`. Gateway core, SDKs and the Vue app must discover them.
-- **Test runner.** `dotnet test` runs in Microsoft.Testing.Platform mode (`global.json`). Use `dotnet test --project <csproj>` for one project and `dotnet test --solution Moav.slnx` for all. Test projects (name ends in `.Tests`) get xunit.v3 automatically; use `TestContext.Current.CancellationToken` and `FakeTimeProvider`.
-- **JSON Schema runtime compilation.** Corvus.Json.Validator compiles validators with Roslyn at runtime. Every entry project that loads catalogs through `Moav.Application` (Gateway, its test projects, any host) MUST set `<PreserveCompilationContext>true</PreserveCompilationContext>`; otherwise schema preparation fails with "type or namespace 'System' could not be found". Schema preparation is serialized and happens once per schema at catalog load (~0.5 s each).
-
-### Decisions after the T-05/T-06/T-07 Codex reviews (2026-12-20, binding)
-- **StreamKey wire name.** The third component of a signal stream key is `signalId` on the wire (api.md), C# property `Id`. Fixture `expected/extractions.json` uses `signalId`.
-- **Subscription acknowledgement ordering.** After an accepted `SubscribeSignals`, the gateway first sends the `SubscriptionAck` event (HubNames.SubscriptionAck, same payload as the invocation result) to the caller, then `Snapshot`* and `SnapshotComplete` (when requested), then live `SignalBatch`es. The event stream therefore follows api.md exactly; the invocation result repeats the ack. SDKs drive state from the events and treat the invocation result as confirmation/rejection.
-- **Loss is never silent.** When a subscription's bounded queue loses observations (overflow, including during snapshot initialization), the gateway sends `DeliveryGap` (lost count, last delivered batchSequence, reason `queueOverflow`, closed=true) and closes the subscription; the client must resubscribe with a snapshot. Full in-place reinitialization is a later milestone.
-- **No provider configured = host probes only** (as in M0): REST /api/v1 and the hub are not mapped; /health/live 200, /health/ready 503.
-- **Receipt time is stamped at admission** (when the pump takes a report from the provider), carried with the report through the bounded channel; the single processor assigns ingestion sequence and observationRef in channel order (= admission order with one pump per provider).
-- **Report value validation.** A report whose declared signal values contradict the descriptor's logical type (integer ranges, finite numbers, enum membership, boolean/string kinds) or whose declared per-signal timestamp is present but not a valid UTC timestamp is rejected atomically, before the duplicate window is touched.
-- **Freshness** uses the receipt time of the last eligible measurement (availability present or null); absences do not refresh it.
-- **Delivery modes.** `Latest` routes only observations that changed current state; `OnChange` delivers when value, availability, validity or quality flags (excluding duplicate) change per stream; `EveryObservation` delivers every eligible occurrence.
-- **Report state** (latest eligible occurrence per origin/entity/report) is maintained alongside signal state; REST exposure is a later milestone.
-- **--validate-config** is part of T-07: validates options and prepares the configured catalog, exits 0/1, never starts ingestion.
-- **Batching:** split by 500 items and 256 KiB serialized size; the 50 ms delay counts from the oldest pending eligible observation.
-- **Synthetic provider sessions** are unique per start (start time + random suffix) and excluded from determinism comparisons.
 
 > docs\specification\contracts.md:46:## Value semantics
   docs\specification\contracts.md:47:
@@ -4324,52 +6083,63 @@ reference and per-runtime monotonic ingestion sequence. Never trust these fields
   docs\specification\contracts.md:65:2. Consume a bounded channel with one ordered processor initially. Resolve the 
 prepared plan. Validate a complete snapshot atomically. Invalid reports update neither state nor normal history. 
 Retain bounded diagnostic context and metrics. Preserve permitted optional absences without inheriting fields.
+  docs\specification\contracts.md:66:3. Extract declared signal observations with parent observationRef and signal ID. 
+Prefer a declared per-signal timestamp when present, otherwise report time. Preserve source and receipt independently. 
+Mark missing source time. Use effective time for current ordering, with ingestion order breaking ties within a 
+runtime. Compare restored ties using durable order before newly admitted occurrences. Flag earlier times as out of 
+order. Do not compare clocks across origins.
+  docs\specification\contracts.md:67:4. Identify repeats within a bounded configurable window by origin, source 
+session, entity, report and nonempty provider observation ID. Identical values alone never imply duplication. An 
+identity conflict with changed content raises a diagnostic. Store each accepted occurrence distinctly. Duplicates 
+cannot refresh current state.
+  docs\specification\contracts.md:68:5. Update eligible report and signal state separately. A newer explicit null 
+makes the measurement unavailable while retaining the last valid value. Missing optional fields preserve last-known 
+timestamps and mark absence in the latest snapshot. A late report cannot roll back newer state. Publish coherent 
+snapshots at an ingestion boundary.
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "module": "ESNext",
+    "moduleResolution": "Bundler",
+    "lib": ["ES2022"],
+    "strict": true,
+    "noUncheckedIndexedAccess": true,
+    "exactOptionalPropertyTypes": true,
+    "noImplicitOverride": true,
+    "noFallthroughCasesInSwitch": true,
+    "useUnknownInCatchVariables": true,
+    "verbatimModuleSyntax": true,
+    "isolatedModules": true,
+    "forceConsistentCasingInFileNames": true,
+    "skipLibCheck": true,
+    "declaration": true,
+    "declarationMap": true,
+    "sourceMap": true
+  }
+}
 
 
 
 exec
-"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command "Get-Content C:/Workspaces/moav/.agents/GOAL.md; Select-String docs/decisions/README.md -Pattern 'ADR-008|ADR-010' -Context 0,4; Select-String package-lock.json -Pattern '\"packages/client\"|\"node_modules/@microsoft/signalr\"'" in C:\Workspaces\wt-T-09
- succeeded in 311ms:
-# Goal A� Implement roadmap M0 (Foundation) and M1 (First working vertical slice)
+"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command "Select-String docs/decisions/README.md -Pattern 'ADR-008|ADR-010' -Context 0,5; Get-Content C:/Workspaces/moav/.agents/GOAL.md | Select-Object -Skip 40; Get-Content C:/Workspaces/moav/.agents/context/architecture.md | Select-Object -Skip 75 -First 6" in C:\Workspaces\wt-T-09
+ succeeded in 406ms:
 
-Source of truth: `docs/implementation/roadmap.md` (M0, M1), `docs/architecture/overview.md`,
-`docs/specification/*.md`, `docs/decisions/README.md` (ADR-001�?�ADR-015), `GLOSSARY.md`.
-Where this file and the docs disagree, the docs win.
-
-## Done means
-
-**M0 exit** A� A clean checkout can restore, build deterministically, lint/format-check, start the
-Gateway natively and through the Aspire AppHost, inspect `/health/live` and `/health/ready`,
-observe a traced HTTP request, and shut down cleanly. Fast tests pass with no distributed
-infrastructure and no OTLP exporter configured.
-
-**M1 exit** A� One generated observation from synthetic provider A reaches the C# SDK, the
-TypeScript SDK and the Vue visualization with matching providerId, entityId, timestamp and value.
-One provider only (`demo.uav-a`). The three-source demo is M7�?"M8 and out of scope here.
-
-## Scope
-
-M0
-1. `global.json` pinning the .NET 10 SDK, `Moav.slnx`, `Directory.Build.props` (nullable,
-   deterministic, analyzers, warnings as errors), `Directory.Packages.props` (central versions),
-   `.editorconfig`, root `package.json` npm workspace with one lockfile, strict TypeScript,
-   ESLint, Prettier.
-2. `src/Moav.ServiceDefaults`, `src/Moav.Gateway`, `src/Moav.AppHost`: liveness, readiness,
-   structured logging, metrics, tracing, safe HTTP defaults. Before a provider exists the gateway
-   exposes only host probes and clearly reports data services as unavailable.
-3. Fast repository verification script (`scripts/verify.*`), project dependency-direction checks,
-   documented prerequisites and exact commands. No empty future projects.
-
-M1
-1. Shared JSON fixture (`synthetic/` or `contracts/fixtures/`) for `a.overview`: two fictional A
-   entities, two numeric measurements, one boolean, one enum. Failing schema, stream-identity,
-   snapshot and cancellation tests first. Test doubles use manually controlled time (TimeProvider).
-2. Minimal immutable contracts (`Moav.Contracts`), provider ports (`Moav.Provider.Abstractions`),
-   deterministic source A (`providers/Moav.Provider.SyntheticUavA`). Validate the catalog and
-   prepare JSON Pointer extraction paths. Atomic rejection of an invalid report; independent
-   current state per entity.
-3. Bounded channel, single ordered processor, snapshot store (`Moav.Domain`/`Moav.Application`).
-   REST: `/api/v1/system/info`, `/api/v1/catalog`, `/api/v1/signals`, `/api/v1/current/signals/query`.
+> docs\decisions\README.md:14:| ADR-008 | REST handles queries and actions, SignalR handles live events | Reconcile 
+notifications from authoritative state |
+  docs\decisions\README.md:15:| ADR-009 | Durable asynchronous acceptance resolves ambiguous submission retries | 
+Persist before 202 and avoid automatic reexecution |
+> docs\decisions\README.md:16:| ADR-010 | Framework-independent SDKs allow diverse consumers | Share wire fixtures and 
+enforce behavioral parity |
+  docs\decisions\README.md:17:| ADR-011 | Support direct applications and application-owned BFFs | Domain logic, 
+downstream sessions and long-term records belong to consumers |
+  docs\decisions\README.md:18:| ADR-012 | Aspire and OpenTelemetry standardize service development | Native and 
+Compose paths remain independent of AppHost |
+  docs\decisions\README.md:19:| ADR-013 | Synthetic-only, trusted development deployments | No production inputs or 
+network bridge. Shared clients have equal access |
+  docs\decisions\README.md:20:| ADR-014 | Recoverable delivery with explicit gaps keeps resources bounded | Durable 
+positions, coverage and idempotent backfill, without lossless guarantees |
+  docs\decisions\README.md:21:| ADR-015 | Separate data validation from presentation | Generic JSON operation inputs 
+and outputs. No provider UI or JSONForms |
    Thin SignalR hub `/hubs/v1/communication` (SubscribeSignals, Unsubscribe, Snapshot,
    SnapshotComplete, SignalBatch). Test: an observation arriving during snapshot initialization is
    neither lost nor applied twice.
@@ -4389,74 +6159,61 @@ M1
 - Dependency direction per `docs/architecture/overview.md` "Proposed repository" table.
 - Keep every increment runnable. Update `docs/implementation/requirements.md` / roadmap exit notes with actual evidence and known limits.
 
-> docs\decisions\README.md:14:| ADR-008 | REST handles queries and actions, SignalR handles live events | Reconcile 
-notifications from authoritative state |
-  docs\decisions\README.md:15:| ADR-009 | Durable asynchronous acceptance resolves ambiguous submission retries | 
-Persist before 202 and avoid automatic reexecution |
-> docs\decisions\README.md:16:| ADR-010 | Framework-independent SDKs allow diverse consumers | Share wire fixtures and 
-enforce behavioral parity |
-  docs\decisions\README.md:17:| ADR-011 | Support direct applications and application-owned BFFs | Domain logic, 
-downstream sessions and long-term records belong to consumers |
-  docs\decisions\README.md:18:| ADR-012 | Aspire and OpenTelemetry standardize service development | Native and 
-Compose paths remain independent of AppHost |
-  docs\decisions\README.md:19:| ADR-013 | Synthetic-only, trusted development deployments | No production inputs or 
-network bridge. Shared clients have equal access |
-  docs\decisions\README.md:20:| ADR-014 | Recoverable delivery with explicit gaps keeps resources bounded | Durable 
-positions, coverage and idempotent backfill, without lossless guarantees |
+- **Corrections to the map above.** `IncomingReport` carries no gateway fields: the gateway stamps `receivedTimestamp`, `observationRef`, `ingestionSequence` and `gatewaySessionId` on admission and never trusts provider values (contracts.md "Processing order" 1). Provider supplies `providerId`, optional `entityId`, `reportId`, `schemaVersion`, optional `sourceSessionId`, optional `observationId`, optional `sourceTimestamp`, `data`. Signal observations carry `observationRef` (parent), `signalId`, stream key, logical `value`, `availability`, `validity`, `flags`, `sourceTimestamp?`, `receivedTimestamp`, `effectiveTimestamp`, `ingestionSequence` (decimal string). `/system/info` is added in M1 (T-07), not M0.
+- **Shared-file ownership (agent workflow only).** `Moav.slnx` and `Directory.Packages.props` are created by T-01 and afterwards edited ONLY by the orchestrator at merge time. A task adding a project builds/tests it by path; the orchestrator adds it to `Moav.slnx` in the merge commit. If a task needs a NuGet package not in `Directory.Packages.props`, it uses `VersionOverride` on its `PackageReference`; the orchestrator centralizes it on merge. `package.json` (root) workspaces are `packages/*` and `apps/*`, so npm tasks never edit the root file. This is a rule for concurrent agent tasks, not a repository convention: `docs/development.md` documents the permanent human workflow (add projects to `Moav.slnx`, versions to `Directory.Packages.props`) and must NOT mention agent ownership.
+- **Toolchain.** .NET SDK 10.0.405 is installed and pinned (`rollForward: latestFeature`). TFM `net10.0`. Node 24 LTS for development. The Node 20 compatibility floor applies to published/consumed packages (`@moav/client` declares `engines.node >= 20` and must avoid APIs newer than Node 20.0); the private root dev workspace may require newer Node for its tooling (`>= 20.19`, required by ESLint 9 dependencies). Testing on Node 20 is a separate matrix job scheduled for M9 (roadmap verification cadence) and is recorded as a known limit until then. Test framework: xUnit v3 + `Microsoft.Extensions.TimeProvider.Testing` (FakeTimeProvider). Packages shipped with the .NET 10 runtime/ASP.NET Core (Microsoft.AspNetCore.*, Microsoft.Extensions.* from dotnet/runtime) stay on 10.0.x. Packages from dotnet/extensions (Http.Resilience, ServiceDiscovery, TimeProvider.Testing, Diagnostics.Testing) use their own 10.N line, which targets net10.0. JSON Schema validation uses Corvus.Json.Validator (Apache-2.0, Draft 2020-12); JsonSchema.Net is excluded because of its OSMF EULA licence.
+- **Verification commands** (all tasks must leave these green): `dotnet build Moav.slnx -c Release`, `dotnet test Moav.slnx -c Release`, `dotnet format Moav.slnx --verify-no-changes`, `npm run lint`, `npm run format:check`, `npm test` �?" wrapped by `scripts/verify.sh` / `scripts/verify.ps1`.
+- **Fixture revision.** The a.overview fixture catalog revision is `demo-a-r1` (single-provider M1 fixture). `demo-r1` in the contracts.md example belongs to the future combined catalog; do not align them.
+
+
+
+exec
+"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command "Select-String -Path package-lock.json -SimpleMatch -Pattern '\"packages/client\"', '\"node_modules/@microsoft/signalr\"', '\"node_modules/@moav/client\"'" in C:\Workspaces\wt-T-09
+ succeeded in 337ms:
+
 package-lock.json:249:    "node_modules/@microsoft/signalr": {
+package-lock.json:262:    "node_modules/@moav/client": {
 package-lock.json:263:      "resolved": "packages/client",
 package-lock.json:2940:    "packages/client": {
 
 
 
-exec
-"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command "git status --short -- package-lock.json; git ls-files package-lock.json; Select-String package-lock.json -Pattern '"'^    "packages/client":'"' -Context 0,15" in C:\Workspaces\wt-T-09
- succeeded in 496ms:
-package-lock.json
-
-> package-lock.json:2940:    "packages/client": {
-  package-lock.json:2941:      "name": "@moav/client",
-  package-lock.json:2942:      "version": "0.1.0",
-  package-lock.json:2943:      "license": "UNLICENSED",
-  package-lock.json:2944:      "dependencies": {
-  package-lock.json:2945:        "@microsoft/signalr": "~10.0.11"
-  package-lock.json:2946:      },
-  package-lock.json:2947:      "devDependencies": {
-  package-lock.json:2948:        "@types/node": "~20.19.43",
-  package-lock.json:2949:        "typescript": "^5.9.3",
-  package-lock.json:2950:        "vitest": "~4.1.12"
-  package-lock.json:2951:      },
-  package-lock.json:2952:      "engines": {
-  package-lock.json:2953:        "node": ">=20"
-  package-lock.json:2954:      }
-  package-lock.json:2955:    }
-
-
-
 codex
-- **Subscription leak on cancellation** — `packages/client/src/client.ts`, `subscribeSignals()`. Cleanup only runs when `isAbortError(error)` succeeds. Calling `controller.abort(new Error('cancelled'))` or using `AbortSignal.timeout()` bypasses cleanup, wraps the reason in a subscription error, and can leave a late-accepted subscription running on the gateway. Handle cancellation using the signal’s aborted state, preserve its reason, and test both custom reasons and timeouts with late acceptance.
-- **Subscription leak on buffer overflow** — `packages/client/src/subscription.ts`, `#enqueue()`, and `packages/client/src/client.ts`, `subscribeSignals()`. An overflow before acknowledgement faults the handle without releasing a subsequent acceptance. An acknowledged overflow can also skip release if an `onError` callback calls `dispose()` synchronously. Reserve cleanup before invoking callbacks and ensure every accepted, locally faulted subscription is released exactly once. Add regression tests for both cases.
-- **Disconnect and disposal race with connection startup** — `packages/client/src/client.ts`, `#connect()` and `#disconnect()`. The hub is stored only after `start()` resolves. Disconnect or disposal during startup can therefore finish while the transport is still starting. An immediate subsequent `connect()` also shares the invalidated attempt. Track and stop the pending transport, settle or cancel the outstanding attempt during teardown, and test disconnect, reconnect and disposal with a delayed `start()`.
-- **Out-of-order and duplicate callback delivery** — `packages/client/src/subscription.ts`, `onBatch()` and `#deliver()`. Deferred backlog delivery allows a newer synchronous batch to overtake queued batches. A callback that removes itself during delivery also causes that same batch to be buffered and replayed to the next consumer. Serialize backlog and live delivery, and determine buffering eligibility before invoking callbacks. Add tests covering both sequences.
-- **Missing runtime contract validation** — `packages/client/src/http.ts`, `packages/client/src/client.ts`, and `packages/client/src/types.ts`. REST bodies are cast directly from `JSON.parse`, and hub events are trusted without validation. This violates `docs/specification/sdk.md`’s default envelope and representation validation requirement. Malformed sequence numbers, inconsistent availability/value combinations and numeric precision-sensitive values can reach consumers unchecked. Validate incoming M1 envelopes and logical representations before exposing them, reject malformed payloads with typed errors, and test exact decimal and 64-bit signal values through the SDK transport.
+- **Subscription cancellation race** — `packages/client/src/client.ts`, `subscribeSignals()`. An abort between `raceAbort()` resolving and registration of the lifetime abort listener leaves an accepted subscription active indefinitely. Recheck `signal.aborted` before returning the handle, release any acceptance exactly once, and reject with the abort reason. Add a regression test that resolves the invocation and queues an abort in the next microtask.
+
+- **Accepted subscriptions can leak on invocation failure** — `packages/client/src/client.ts`, `subscribeSignals()`. If an accepted `SubscriptionAck` event arrives before an invocation rejection or malformed confirmation lacking `accepted: true`, the client forgets the handle without releasing the gateway registration. The binding orchestrator decision makes the acknowledgement event authoritative. Use `handle.isAcknowlednowledged` (the existing `isAcknowledged` getter) as evidence of acceptance on every failure path, and test both cases with the connection remaining open.
+
+- **Failed unsubscribe silently reports successful disposal** — `packages/client/src/client.ts`, `#release()`, and `packages/client/src/subscription.ts`, `#releaseOnce()`. The client removes routing before invoking `Unsubscribe`, swallows invocation failures, and permanently claims the release. A gateway subscription can consequently remain active on a healthy connection. Retain cleanup ownership until removal is confirmed, surface failures, and permit retry or close the connection to guarantee cleanup. Test a rejected `Unsubscribe` on a connected hub.
+
+- **Reconnect policy violates the SDK specification** — `packages/client/src/hub.ts`, `JitteredRetryPolicy`, and `packages/client/src/client.ts`, `#connect()`. Automatic reconnect stops after six delays, initial connection retries have a finite deadline, and jitter can exceed 30 seconds. `docs/specification/sdk.md` requires retries until explicitly stopped or permanently incompatible, capped at 30 seconds. Continue retrying at the capped interval and add deterministic tests covering exhaustion of the initial schedule and cancellation.
+
+- **Subscription routing does not enforce acknowledgement identity** — `packages/client/src/client.ts`, `#wire()` and `subscribeSignals()`, and `packages/client/src/subscription.ts`, `handleBatch()`. An invocation result with a different subscription ID is accepted, and events from another gateway session or generation can reach the handle. An obsolete `DeliveryGap` can even terminate a newer subscription. Validate confirmation against the requested ID and event acknowledgement, correlate subsequent envelopes with the acknowledged session, generation and revision, and test mismatched confirmations and stale events.
+
+- **Representation validation accepts invalid values** — `packages/client/src/validate.ts`, `Reader.int64()` and `Reader.timestamp()`. The integer regex accepts arbitrarily large decimal strings, and the timestamp regex accepts impossible dates and times such as `2026-02-30T25:61:00Z`. Enforce the applicable integer bounds and calendar, time and UTC constraints without converting the returned representations to `Number` or `Date`. Add boundary and malformed-value tests in `packages/client/test/protocol.test.ts`.
 
 ## Notes (non-blocking)
 
-- `packages/client/src/hub.ts` uses a finite reconnect schedule without jitter, and initial hub startup is attempted once. The full SDK retry policy remains outstanding, although complex recovery is deferred beyond M1.
-- `packages/client/src/types.ts` contains handwritten REST types. The SDK specification calls for OpenAPI generation. Track this alongside the OpenAPI contract work.
-- The inherited build configuration enables strict TypeScript, declarations and source maps. The integration test exercises the real gateway and compares live observations with REST state.
-- This was a read-only static review. I did not run lint, formatting checks, builds or tests, so their passing status remains unverified.
+- The inherited TypeScript configuration enables strict checking, declarations and source maps. The package declares the required runtime dependency and Node compatibility floor.
+- The integration suite exercises the real loopback gateway and correlates live observations with authoritative REST state.
+- Node 20 execution is explicitly deferred to M9 by the binding orchestrator decisions.
+- This was a read-only static review. I did not run lint, formatting or tests, so their passing status remains unverified.
 tokens used
-55,660
-- **Subscription leak on cancellation** — `packages/client/src/client.ts`, `subscribeSignals()`. Cleanup only runs when `isAbortError(error)` succeeds. Calling `controller.abort(new Error('cancelled'))` or using `AbortSignal.timeout()` bypasses cleanup, wraps the reason in a subscription error, and can leave a late-accepted subscription running on the gateway. Handle cancellation using the signal’s aborted state, preserve its reason, and test both custom reasons and timeouts with late acceptance.
-- **Subscription leak on buffer overflow** — `packages/client/src/subscription.ts`, `#enqueue()`, and `packages/client/src/client.ts`, `subscribeSignals()`. An overflow before acknowledgement faults the handle without releasing a subsequent acceptance. An acknowledged overflow can also skip release if an `onError` callback calls `dispose()` synchronously. Reserve cleanup before invoking callbacks and ensure every accepted, locally faulted subscription is released exactly once. Add regression tests for both cases.
-- **Disconnect and disposal race with connection startup** — `packages/client/src/client.ts`, `#connect()` and `#disconnect()`. The hub is stored only after `start()` resolves. Disconnect or disposal during startup can therefore finish while the transport is still starting. An immediate subsequent `connect()` also shares the invalidated attempt. Track and stop the pending transport, settle or cancel the outstanding attempt during teardown, and test disconnect, reconnect and disposal with a delayed `start()`.
-- **Out-of-order and duplicate callback delivery** — `packages/client/src/subscription.ts`, `onBatch()` and `#deliver()`. Deferred backlog delivery allows a newer synchronous batch to overtake queued batches. A callback that removes itself during delivery also causes that same batch to be buffered and replayed to the next consumer. Serialize backlog and live delivery, and determine buffering eligibility before invoking callbacks. Add tests covering both sequences.
-- **Missing runtime contract validation** — `packages/client/src/http.ts`, `packages/client/src/client.ts`, and `packages/client/src/types.ts`. REST bodies are cast directly from `JSON.parse`, and hub events are trusted without validation. This violates `docs/specification/sdk.md`’s default envelope and representation validation requirement. Malformed sequence numbers, inconsistent availability/value combinations and numeric precision-sensitive values can reach consumers unchecked. Validate incoming M1 envelopes and logical representations before exposing them, reject malformed payloads with typed errors, and test exact decimal and 64-bit signal values through the SDK transport.
+73,609
+- **Subscription cancellation race** — `packages/client/src/client.ts`, `subscribeSignals()`. An abort between `raceAbort()` resolving and registration of the lifetime abort listener leaves an accepted subscription active indefinitely. Recheck `signal.aborted` before returning the handle, release any acceptance exactly once, and reject with the abort reason. Add a regression test that resolves the invocation and queues an abort in the next microtask.
+
+- **Accepted subscriptions can leak on invocation failure** — `packages/client/src/client.ts`, `subscribeSignals()`. If an accepted `SubscriptionAck` event arrives before an invocation rejection or malformed confirmation lacking `accepted: true`, the client forgets the handle without releasing the gateway registration. The binding orchestrator decision makes the acknowledgement event authoritative. Use `handle.isAcknowlednowledged` (the existing `isAcknowledged` getter) as evidence of acceptance on every failure path, and test both cases with the connection remaining open.
+
+- **Failed unsubscribe silently reports successful disposal** — `packages/client/src/client.ts`, `#release()`, and `packages/client/src/subscription.ts`, `#releaseOnce()`. The client removes routing before invoking `Unsubscribe`, swallows invocation failures, and permanently claims the release. A gateway subscription can consequently remain active on a healthy connection. Retain cleanup ownership until removal is confirmed, surface failures, and permit retry or close the connection to guarantee cleanup. Test a rejected `Unsubscribe` on a connected hub.
+
+- **Reconnect policy violates the SDK specification** — `packages/client/src/hub.ts`, `JitteredRetryPolicy`, and `packages/client/src/client.ts`, `#connect()`. Automatic reconnect stops after six delays, initial connection retries have a finite deadline, and jitter can exceed 30 seconds. `docs/specification/sdk.md` requires retries until explicitly stopped or permanently incompatible, capped at 30 seconds. Continue retrying at the capped interval and add deterministic tests covering exhaustion of the initial schedule and cancellation.
+
+- **Subscription routing does not enforce acknowledgement identity** — `packages/client/src/client.ts`, `#wire()` and `subscribeSignals()`, and `packages/client/src/subscription.ts`, `handleBatch()`. An invocation result with a different subscription ID is accepted, and events from another gateway session or generation can reach the handle. An obsolete `DeliveryGap` can even terminate a newer subscription. Validate confirmation against the requested ID and event acknowledgement, correlate subsequent envelopes with the acknowledged session, generation and revision, and test mismatched confirmations and stale events.
+
+- **Representation validation accepts invalid values** — `packages/client/src/validate.ts`, `Reader.int64()` and `Reader.timestamp()`. The integer regex accepts arbitrarily large decimal strings, and the timestamp regex accepts impossible dates and times such as `2026-02-30T25:61:00Z`. Enforce the applicable integer bounds and calendar, time and UTC constraints without converting the returned representations to `Number` or `Date`. Add boundary and malformed-value tests in `packages/client/test/protocol.test.ts`.
 
 ## Notes (non-blocking)
 
-- `packages/client/src/hub.ts` uses a finite reconnect schedule without jitter, and initial hub startup is attempted once. The full SDK retry policy remains outstanding, although complex recovery is deferred beyond M1.
-- `packages/client/src/types.ts` contains handwritten REST types. The SDK specification calls for OpenAPI generation. Track this alongside the OpenAPI contract work.
-- The inherited build configuration enables strict TypeScript, declarations and source maps. The integration test exercises the real gateway and compares live observations with REST state.
-- This was a read-only static review. I did not run lint, formatting checks, builds or tests, so their passing status remains unverified.
+- The inherited TypeScript configuration enables strict checking, declarations and source maps. The package declares the required runtime dependency and Node compatibility floor.
+- The integration suite exercises the real loopback gateway and correlates live observations with authoritative REST state.
+- Node 20 execution is explicitly deferred to M9 by the binding orchestrator decisions.
+- This was a read-only static review. I did not run lint, formatting or tests, so their passing status remains unverified.

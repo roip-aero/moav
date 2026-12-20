@@ -1,6 +1,7 @@
 using System.Threading.Channels;
 using Moav.Contracts.Identity;
 using Moav.Contracts.Observations;
+using Moav.Contracts.Quality;
 using Moav.Contracts.Subscriptions;
 
 namespace Moav.Application.Live;
@@ -12,7 +13,10 @@ public sealed record DrainedBatch(IReadOnlyList<SignalObservation> Observations,
 
 /// <summary>
 /// Isolated, bounded outbound queue of one subscription. <see cref="DeliveryMode.Latest"/> coalesces per stream;
-/// other modes keep every routed observation. Overflow drops the oldest item and counts it as lost (never silently).
+/// <see cref="DeliveryMode.OnChange"/> keeps an observation only when its value, availability, validity or quality flags
+/// (excluding duplicate) differ from the last one accepted for that stream, seeded by the snapshot;
+/// <see cref="DeliveryMode.EveryObservation"/> keeps every routed observation. Overflow drops the oldest item and counts
+/// it as lost (never silently).
 /// </summary>
 internal sealed class SubscriptionQueue
 {
@@ -21,6 +25,7 @@ internal sealed class SubscriptionQueue
     private readonly DeliveryMode mode;
     private readonly LinkedList<SignalObservation> fifo = new();
     private readonly Dictionary<StreamKey, LinkedListNode<SignalObservation>> latestByStream = [];
+    private readonly Dictionary<StreamKey, SignalObservation> lastAccepted = [];
     private readonly Channel<byte> signal = Channel.CreateBounded<byte>(new BoundedChannelOptions(1) { FullMode = BoundedChannelFullMode.DropWrite });
     private long lost;
     private bool completed;
@@ -51,6 +56,16 @@ internal sealed class SubscriptionQueue
                 return;
             }
 
+            if (mode == DeliveryMode.OnChange)
+            {
+                if (lastAccepted.TryGetValue(stream, out var previous) && !Differs(previous, observation))
+                {
+                    return;
+                }
+
+                lastAccepted[stream] = observation;
+            }
+
             if (mode == DeliveryMode.Latest && latestByStream.TryGetValue(stream, out var existing))
             {
                 // Coalesce: keep the newest eligible state, at its newest position. Not a loss.
@@ -76,6 +91,23 @@ internal sealed class SubscriptionQueue
         }
 
         signal.Writer.TryWrite(0);
+    }
+
+    /// <summary>Seeds the <see cref="DeliveryMode.OnChange"/> comparison baseline with the states sent in the snapshot.</summary>
+    public void SeedBaseline(IEnumerable<(StreamKey Stream, SignalObservation Observation)> states)
+    {
+        if (mode != DeliveryMode.OnChange)
+        {
+            return;
+        }
+
+        lock (sync)
+        {
+            foreach (var (stream, observation) in states)
+            {
+                lastAccepted[stream] = observation;
+            }
+        }
     }
 
     public DrainedBatch Drain(int maxItems)
@@ -127,10 +159,17 @@ internal sealed class SubscriptionQueue
             completed = true;
             fifo.Clear();
             latestByStream.Clear();
+            lastAccepted.Clear();
         }
 
         signal.Writer.TryComplete();
     }
+
+    private static bool Differs(SignalObservation previous, SignalObservation next) =>
+        previous.Availability != next.Availability ||
+        previous.Validity != next.Validity ||
+        (previous.Flags & ~ObservationFlags.Duplicate) != (next.Flags & ~ObservationFlags.Duplicate) ||
+        !string.Equals(previous.Value?.GetRawText(), next.Value?.GetRawText(), StringComparison.Ordinal);
 
     private static StreamKey Key(SignalObservation o) => new(o.ProviderId, o.EntityId, o.SignalId);
 }

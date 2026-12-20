@@ -11,11 +11,11 @@ public class PipelineTests
     public async Task Full_channel_applies_backpressure_instead_of_dropping()
     {
         var channel = new IngestionChannel(new IngestionOptions { ChannelCapacity = 2 });
-        Assert.True(channel.Writer.TryWrite(TestFixture.Make("unit-a", 1, TestFixture.Start)));
-        Assert.True(channel.Writer.TryWrite(TestFixture.Make("unit-a", 2, TestFixture.Start)));
-        Assert.False(channel.Writer.TryWrite(TestFixture.Make("unit-a", 3, TestFixture.Start)));
+        Assert.True(channel.Writer.TryWrite(Admit(TestFixture.Make("unit-a", 1, TestFixture.Start))));
+        Assert.True(channel.Writer.TryWrite(Admit(TestFixture.Make("unit-a", 2, TestFixture.Start))));
+        Assert.False(channel.Writer.TryWrite(Admit(TestFixture.Make("unit-a", 3, TestFixture.Start))));
 
-        var blocked = channel.Writer.WriteAsync(TestFixture.Make("unit-a", 3, TestFixture.Start), TestContext.Current.CancellationToken).AsTask();
+        var blocked = channel.Writer.WriteAsync(Admit(TestFixture.Make("unit-a", 3, TestFixture.Start)), TestContext.Current.CancellationToken).AsTask();
         Assert.False(blocked.IsCompleted);
         Assert.Equal(2, channel.Depth);
 
@@ -32,7 +32,7 @@ public class PipelineTests
         var source = new ListSource([.. Enumerable.Range(1, 50).Select(i => TestFixture.Make("unit-a", i, TestFixture.Start.AddSeconds(i)))]);
 
         var processing = f.Processor.RunAsync(channel.Reader, TestContext.Current.CancellationToken);
-        await ReportPump.RunAsync(source, channel.Writer, TestContext.Current.CancellationToken);
+        await ReportPump.RunAsync(source, channel.Writer, f.Time, TestContext.Current.CancellationToken);
         channel.Writer.Complete();
         await processing.WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
 
@@ -47,7 +47,7 @@ public class PipelineTests
         using var cts = new CancellationTokenSource();
         var source = new ListSource([TestFixture.Make("unit-a", 1, TestFixture.Start), TestFixture.Make("unit-a", 2, TestFixture.Start)]);
 
-        var pump = ReportPump.RunAsync(source, channel.Writer, cts.Token);
+        var pump = ReportPump.RunAsync(source, channel.Writer, TimeProvider.System, cts.Token);
 
         // Wait (bounded) until the first report fills the channel so the pump is blocked on the second write.
         var deadline = DateTime.UtcNow.AddSeconds(5);
@@ -62,6 +62,8 @@ public class PipelineTests
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => pump.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken));
         Assert.Equal(1, channel.Depth);
     }
+
+    private static AdmittedReport Admit(IncomingReport report) => new(report, TestFixture.Start);
 
     private sealed class ListSource(IReadOnlyList<IncomingReport> reports) : IReportSource
     {

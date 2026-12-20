@@ -19,17 +19,20 @@ public sealed class CompiledCatalog
     private readonly FrozenDictionary<(string ProviderId, string ReportId), ReportPlan> reports;
     private readonly FrozenDictionary<(string ProviderId, string SignalId), SignalPlan> signals;
     private readonly FrozenSet<(string ProviderId, string EntityId)> entities;
+    private readonly FrozenSet<string> sources;
 
     internal CompiledCatalog(
         CatalogManifest manifest,
         IEnumerable<ReportPlan> reports,
-        IEnumerable<(string ProviderId, string EntityId)> entities)
+        IEnumerable<(string ProviderId, string EntityId)> entities,
+        IEnumerable<string> sources)
     {
         Manifest = manifest;
         var reportList = reports.ToList();
         this.reports = reportList.ToFrozenDictionary(r => (r.Descriptor.ProviderId, r.Descriptor.Id));
         signals = reportList.SelectMany(r => r.Signals).ToFrozenDictionary(s => (s.Descriptor.ProviderId, s.Descriptor.Id));
         this.entities = entities.ToFrozenSet();
+        this.sources = sources.ToFrozenSet(StringComparer.Ordinal);
     }
 
     /// <summary>The published manifest, including schemas.</summary>
@@ -45,6 +48,9 @@ public sealed class CompiledCatalog
     /// <summary>Finds a signal of an origin.</summary>
     public bool TryGetSignal(string providerId, string signalId, out SignalPlan plan) =>
         signals.TryGetValue((providerId, signalId), out plan!);
+
+    /// <summary>True when <paramref name="providerId"/> is a source declared by the catalog.</summary>
+    public bool HasSource(string providerId) => sources.Contains(providerId);
 
     /// <summary>True when <paramref name="entityId"/> is declared by <paramref name="providerId"/>.</summary>
     public bool HasEntity(string providerId, string entityId) => entities.Contains((providerId, entityId));

@@ -74,4 +74,19 @@ public class SignalStateCellTests
         Assert.Equal(StateUpdate.IgnoredDuplicate, cell.Offer(Obs(2, T0.AddSeconds(1), 1, flags: ObservationFlags.Duplicate)));
         Assert.Equal(1, cell.Latest!.IngestionSequence);
     }
+
+    [Fact]
+    public void Only_present_or_null_measurements_refresh_the_measurement_receipt()
+    {
+        var cell = new SignalStateCell();
+        Assert.Null(cell.LastMeasurementReceived);
+        cell.Offer(Obs(1, T0, null, Availability.Absent));
+        Assert.Null(cell.LastMeasurementReceived);
+        cell.Offer(Obs(2, T0.AddSeconds(1), 7));
+        Assert.Equal(T0.AddSeconds(1), cell.LastMeasurementReceived);
+        cell.Offer(Obs(3, T0.AddSeconds(2), null, Availability.Absent));
+        Assert.Equal(T0.AddSeconds(1), cell.LastMeasurementReceived);
+        cell.Offer(Obs(4, T0.AddSeconds(3), null, Availability.Null));
+        Assert.Equal(T0.AddSeconds(3), cell.LastMeasurementReceived);
+    }
 }

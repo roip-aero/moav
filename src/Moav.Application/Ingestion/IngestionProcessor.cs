@@ -23,10 +23,11 @@ namespace Moav.Application.Ingestion;
 public sealed record ProcessResult(bool Accepted, ReportObservation? Report, IReadOnlyList<SignalObservation> Signals, string? RejectionCode);
 
 /// <summary>
-/// The single ordered processor (contracts.md "Processing order"). Stamps receipt time, occurrence reference and a
-/// per-runtime monotonic ingestion sequence; validates atomically; detects duplicates; extracts declared signals by JSON
-/// Pointer; and commits to <see cref="LiveState"/>. Invalid reports change no state. Not thread-safe by design:
-/// exactly one caller drives <see cref="Process"/> (normally <see cref="RunAsync"/>).
+/// The single ordered processor (contracts.md "Processing order"). Uses the receipt time stamped at admission and assigns
+/// the occurrence reference and a per-runtime monotonic ingestion sequence in channel order; validates atomically
+/// (schema, logical value types, declared timestamps); detects duplicates; extracts declared signals by JSON Pointer; and
+/// commits report and signal state to <see cref="LiveState"/>. Invalid reports change no state. Not thread-safe by design:
+/// exactly one caller drives <see cref="Process(AdmittedReport)"/> (normally <see cref="RunAsync"/>).
 /// </summary>
 public sealed class IngestionProcessor
 {
@@ -77,23 +78,32 @@ public sealed class IngestionProcessor
         Interlocked.Read(ref outOfOrder),
         duplicates.Evicted);
 
-    /// <summary>Processes reports from <paramref name="reader"/> in order until it completes or cancellation.</summary>
-    public async Task RunAsync(ChannelReader<IncomingReport> reader, CancellationToken cancellationToken)
+    /// <summary>Processes admitted reports from <paramref name="reader"/> in order until it completes or cancellation.</summary>
+    public async Task RunAsync(ChannelReader<AdmittedReport> reader, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(reader);
-        await foreach (var report in reader.ReadAllAsync(cancellationToken).ConfigureAwait(false))
+        await foreach (var admitted in reader.ReadAllAsync(cancellationToken).ConfigureAwait(false))
         {
-            Process(report);
+            Process(admitted);
         }
     }
 
-    /// <summary>Processes one report. Exposed for deterministic tests; production uses <see cref="RunAsync"/>.</summary>
+    /// <summary>Stamps <paramref name="report"/> with the current time and processes it. Convenience for tests.</summary>
     public ProcessResult Process(IncomingReport report)
     {
         ArgumentNullException.ThrowIfNull(report);
+        return Process(new AdmittedReport(report, time.GetUtcNow()));
+    }
 
-        // Step 1: stamp. Gateway fields are never taken from providers.
-        var receivedAt = time.GetUtcNow();
+    /// <summary>Processes one admitted report. Exposed for deterministic tests; production uses <see cref="RunAsync"/>.</summary>
+    public ProcessResult Process(AdmittedReport admitted)
+    {
+        ArgumentNullException.ThrowIfNull(admitted);
+        var report = admitted.Report;
+
+        // Step 1: receipt time was stamped at admission; sequence and reference follow channel (= admission) order.
+        // Gateway fields are never taken from providers.
+        var receivedAt = admitted.ReceivedAt;
         var ingestionSequence = ++sequence;
         var observationRef = string.Create(CultureInfo.InvariantCulture, $"occ-{GatewaySessionId}-{ingestionSequence}");
 
@@ -132,6 +142,34 @@ public sealed class IngestionProcessor
             return Reject(report, receivedAt, IngestionCodes.SchemaViolation, violation);
         }
 
+        // Declared values must match their logical types and declared timestamps must be valid, before the duplicate
+        // window is touched: a rejected report never poisons duplicate detection.
+        var resolved = new ResolvedSignal[plan.Signals.Count];
+        for (var i = 0; i < plan.Signals.Count; i++)
+        {
+            var signal = plan.Signals[i];
+            var resolution = signal.ValuePointer.Resolve(report.Data, out var element);
+            if (resolution == PointerResolution.Present && !SignalValueValidator.IsValid(signal.Descriptor, element))
+            {
+                return Reject(report, receivedAt, IngestionCodes.InvalidValue,
+                    $"Signal '{signal.Descriptor.Id}' value does not match logical type {signal.Descriptor.ValueType}.");
+            }
+
+            DateTimeOffset? signalTime = null;
+            if (signal.TimestampPointer is { } tsPointer && tsPointer.Resolve(report.Data, out var tsElement) == PointerResolution.Present)
+            {
+                if (tsElement.ValueKind != JsonValueKind.String || !UtcTimestamp.TryParse(tsElement.GetString(), out var parsed))
+                {
+                    return Reject(report, receivedAt, IngestionCodes.InvalidTimestamp,
+                        $"Signal '{signal.Descriptor.Id}' timestamp is not a valid UTC timestamp.");
+                }
+
+                signalTime = parsed;
+            }
+
+            resolved[i] = new ResolvedSignal(signal, resolution, element, signalTime);
+        }
+
         // Step 4: duplicate identity within the bounded window. Identical values alone never imply duplication.
         var flags = report.SourceTimestamp is null ? ObservationFlags.SourceTimeUnavailable : ObservationFlags.None;
         if (!string.IsNullOrEmpty(report.ObservationId))
@@ -151,10 +189,11 @@ public sealed class IngestionProcessor
             }
         }
 
+        var label = MetricLabel(report.ProviderId);
         if (flags.HasFlag(ObservationFlags.Duplicate))
         {
             Interlocked.Increment(ref duplicateCount);
-            metrics?.Duplicate(report.ProviderId);
+            metrics?.Duplicate(label);
         }
 
         var occurrence = new ReportObservation(
@@ -163,48 +202,41 @@ public sealed class IngestionProcessor
             report.Data, Validity.Valid, flags);
 
         // Step 3: extract declared signals only.
-        var extracted = new List<SignalObservation>(plan.Signals.Count);
-        foreach (var signal in plan.Signals)
+        var extracted = new List<SignalObservation>(resolved.Length);
+        foreach (var signal in resolved)
         {
             extracted.Add(Extract(signal, report, occurrence, flags));
         }
 
-        // Step 5: commit to current state and live routing at the ingestion boundary.
-        var committed = live.Commit(ingestionSequence, extracted);
-        var late = committed.Count(o => o.Flags.HasFlag(ObservationFlags.OutOfOrder));
+        // Step 5: commit report and signal state together at the ingestion boundary, and route live.
+        var committed = live.Commit(occurrence, extracted);
+        var late = committed.Signals.Count(o => o.Flags.HasFlag(ObservationFlags.OutOfOrder));
         if (late > 0)
         {
             Interlocked.Add(ref outOfOrder, late);
-            metrics?.OutOfOrder(report.ProviderId, late);
+            metrics?.OutOfOrder(label, late);
         }
 
         Interlocked.Increment(ref accepted);
-        metrics?.Accepted(report.ProviderId);
-        return new ProcessResult(true, occurrence, committed, null);
+        metrics?.Accepted(label);
+        return new ProcessResult(true, committed.Report, committed.Signals, null);
     }
 
-    private static SignalObservation Extract(SignalPlan signal, IncomingReport report, ReportObservation occurrence, ObservationFlags reportFlags)
+    private static SignalObservation Extract(ResolvedSignal resolved, IncomingReport report, ReportObservation occurrence, ObservationFlags reportFlags)
     {
-        var descriptor = signal.Descriptor;
-        var resolution = signal.ValuePointer.Resolve(report.Data, out var element);
-        var availability = resolution switch
+        var descriptor = resolved.Plan.Descriptor;
+        var element = resolved.Element;
+        var availability = resolved.Resolution switch
         {
             PointerResolution.Present => Availability.Present,
             PointerResolution.Null => Availability.Null,
             _ => Availability.Absent,
         };
 
-        // Prefer a declared per-signal timestamp, otherwise report time; preserve source and receipt independently.
+        // Prefer a declared (already validated) per-signal timestamp, otherwise report time; preserve source and
+        // receipt independently.
         var flags = reportFlags & ObservationFlags.Duplicate;
-        var sourceTime = report.SourceTimestamp;
-        if (signal.TimestampPointer is { } tsPointer &&
-            tsPointer.Resolve(report.Data, out var tsElement) == PointerResolution.Present &&
-            tsElement.ValueKind == JsonValueKind.String &&
-            UtcTimestamp.TryParse(tsElement.GetString(), out var signalTime))
-        {
-            sourceTime = signalTime;
-        }
-
+        var sourceTime = resolved.SignalTime ?? report.SourceTimestamp;
         if (sourceTime is null)
         {
             flags |= ObservationFlags.SourceTimeUnavailable;
@@ -251,11 +283,16 @@ public sealed class IngestionProcessor
         _ => depth,
     };
 
+    /// <summary>Metric label for an origin: undeclared provider IDs collapse to one value to bound cardinality.</summary>
+    private string MetricLabel(string providerId) => catalog.HasSource(providerId) ? providerId : IngestionMetrics.UnknownProvider;
+
     private ProcessResult Reject(IncomingReport report, DateTimeOffset at, string code, string detail)
     {
         Interlocked.Increment(ref rejected);
-        metrics?.Rejected(report.ProviderId, code);
+        metrics?.Rejected(MetricLabel(report.ProviderId), code);
         diagnostics.Record(new IngestionDiagnostic(at, code, report.ProviderId, report.ReportId, report.EntityId, report.ObservationId, detail));
         return new ProcessResult(false, null, [], code);
     }
+
+    private readonly record struct ResolvedSignal(SignalPlan Plan, PointerResolution Resolution, JsonElement Element, DateTimeOffset? SignalTime);
 }

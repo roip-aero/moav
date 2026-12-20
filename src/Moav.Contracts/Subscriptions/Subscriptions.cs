@@ -51,6 +51,15 @@ public static class HubNames
 
     /// <summary>Server-to-client: batch of signal observations.</summary>
     public const string SignalBatch = "SignalBatch";
+
+    /// <summary>
+    /// Server-to-client: acknowledgement of an accepted subscription, sent before any <see cref="Snapshot"/> or
+    /// <see cref="SignalBatch"/> of that subscription. The invocation result carries the same acknowledgement.
+    /// </summary>
+    public const string SubscriptionAck = "SubscriptionAck";
+
+    /// <summary>Server-to-client: observations of a subscription were lost; the subscription is closed (see <see cref="Subscriptions.DeliveryGap"/>).</summary>
+    public const string DeliveryGap = "DeliveryGap";
 }
 
 /// <summary>Request to subscribe to an explicit list of signal streams. Executable filters are never accepted.</summary>
@@ -134,3 +143,26 @@ public sealed record SignalBatch(
     /// <summary>Immutable snapshot.</summary>
     public IReadOnlyList<SignalObservation> Observations { get; init => field = Snapshot.List(value); } = Snapshot.List(Observations);
 }
+
+/// <summary>
+/// Reports that observations of a subscription were lost (for example its bounded outbound queue overflowed). No batch
+/// covers the lost observations. In API v1.0 the gateway then closes the subscription: the client must subscribe again,
+/// normally with a snapshot, to reinitialize. Loss is never silent.
+/// </summary>
+/// <param name="GatewaySessionId">Gateway runtime session.</param>
+/// <param name="Generation">Connection generation.</param>
+/// <param name="SubscriptionId">Affected subscription.</param>
+/// <param name="SubscriptionRevision">Subscription revision.</param>
+/// <param name="AfterBatchSequence">Last batch sequence delivered before the gap (0 when none).</param>
+/// <param name="Lost">Number of observations known to be lost.</param>
+/// <param name="Reason">Stable reason, e.g. <c>queueOverflow</c>.</param>
+/// <param name="Closed">True when the gateway closed the subscription because of the gap.</param>
+public sealed record DeliveryGap(
+    string GatewaySessionId,
+    [property: JsonConverter(typeof(Int64StringJsonConverter))] long Generation,
+    string SubscriptionId,
+    int SubscriptionRevision,
+    [property: JsonConverter(typeof(Int64StringJsonConverter))] long AfterBatchSequence,
+    [property: JsonConverter(typeof(Int64StringJsonConverter))] long Lost,
+    string Reason,
+    bool Closed);

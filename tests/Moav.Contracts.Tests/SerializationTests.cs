@@ -84,10 +84,10 @@ public class SerializationTests
     public void Stream_keys_serialize_exactly_their_three_components()
     {
         using var doc = JsonDocument.Parse(JsonSerializer.Serialize(new Identity.StreamKey("example.source", "unit-1", "example.level"), MoavJson.Options));
-        Assert.Equal(["providerId", "entityId", "id"], doc.RootElement.EnumerateObject().Select(p => p.Name));
+        Assert.Equal(["providerId", "entityId", "signalId"], doc.RootElement.EnumerateObject().Select(p => p.Name));
 
         using var noEntity = JsonDocument.Parse(JsonSerializer.Serialize(new Identity.StreamKey("example.source", null, "example.level"), MoavJson.Options));
-        Assert.Equal(["providerId", "id"], noEntity.RootElement.EnumerateObject().Select(p => p.Name));
+        Assert.Equal(["providerId", "signalId"], noEntity.RootElement.EnumerateObject().Select(p => p.Name));
     }
 
     [Fact]
@@ -190,11 +190,25 @@ public class SerializationTests
     [Fact]
     public void Subscription_request_round_trips_with_defaults()
     {
-        const string json = """{"subscriptionId":"s1","streams":[{"providerId":"demo.uav-a","entityId":"unit-a","id":"a.level"}]}""";
+        const string json = """{"subscriptionId":"s1","streams":[{"providerId":"demo.uav-a","entityId":"unit-a","signalId":"a.level"}]}""";
         var request = JsonSerializer.Deserialize<SubscribeSignalsRequest>(json, MoavJson.Options)!;
         Assert.Equal(DeliveryMode.Latest, request.Delivery);
         Assert.True(request.IncludeSnapshot);
         Assert.Equal(new Identity.StreamKey("demo.uav-a", "unit-a", "a.level"), Assert.Single(request.Streams));
+    }
+
+    [Fact]
+    public void Subscription_acknowledgement_and_delivery_gap_use_the_wire_conventions()
+    {
+        var gap = new DeliveryGap("gw-1", 9_007_199_254_740_993, "s1", 1, 4, 12, "queueOverflow", Closed: true);
+        using var doc = JsonDocument.Parse(JsonSerializer.Serialize(gap, MoavJson.Options));
+        Assert.Equal("9007199254740993", doc.RootElement.GetProperty("generation").GetString());
+        Assert.Equal("4", doc.RootElement.GetProperty("afterBatchSequence").GetString());
+        Assert.Equal("12", doc.RootElement.GetProperty("lost").GetString());
+        Assert.True(doc.RootElement.GetProperty("closed").GetBoolean());
+        Assert.Equal(gap, JsonSerializer.Deserialize<DeliveryGap>(doc.RootElement.GetRawText(), MoavJson.Options));
+        Assert.Equal("SubscriptionAck", HubNames.SubscriptionAck);
+        Assert.Equal("DeliveryGap", HubNames.DeliveryGap);
     }
 
     private static SignalObservation Observation(long sequence) => new(

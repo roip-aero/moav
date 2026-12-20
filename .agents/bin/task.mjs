@@ -46,7 +46,7 @@ Review task ${t.id}: ${t.title}, in the Moav repository (current directory is th
 Check it against ${R}/.agents/GOAL.md and ${R}/.agents/context/architecture.md (absolute paths in the main checkout; "Orchestrator decisions" are binding and newer than any copy in the worktree) and the ADR/spec references: ${t.adr_refs.join(', ')}.
 Acceptance criteria:
 ${bullets(t.acceptance_criteria)}
-The full diff against the base branch is provided on stdin / below.
+The full diff against the base branch is provided on stdin / below and is complete: review primarily from it. Read at most a few additional files (for example a spec section or an interface the diff uses), never whole directories, to stay within API rate limits.
 Output ONLY Markdown. If there are blockers, output a bulleted list of blockers (bugs, edge cases, ADR/spec violations, unmet acceptance criteria, missing tests), each with file path and a concrete fix. Do not list style nits or optional suggestions as blockers; put non-blocking notes under a final "Notes (non-blocking)" heading.
 If there are ZERO blockers, the first line of your output must be exactly: APPROVED`);
     }

@@ -1,8 +1,22 @@
 <Project Sdk="Microsoft.NET.Sdk.Web">
 
-  <!-- REST/SignalR entry point and composition root. M0: host probes only, no provider yet. -->
+  <!-- REST/SignalR entry point and composition root. -->
+  <PropertyGroup>
+    <!-- Corvus.Json.Validator compiles catalog schema validators with Roslyn at runtime and needs the compile context. -->
+    <PreserveCompilationContext>true</PreserveCompilationContext>
+  </PropertyGroup>
+
   <ItemGroup>
     <ProjectReference Include="..\Moav.ServiceDefaults\Moav.ServiceDefaults.csproj" />
+    <ProjectReference Include="..\Moav.Contracts\Moav.Contracts.csproj" />
+    <ProjectReference Include="..\Moav.Application\Moav.Application.csproj" />
+    <ProjectReference Include="..\Moav.Provider.Abstractions\Moav.Provider.Abstractions.csproj" />
+    <!-- Provider adapters are referenced only by the composition switch (Composition/ProviderComposition.cs). -->
+    <ProjectReference Include="..\..\providers\Moav.Provider.SyntheticUavA\Moav.Provider.SyntheticUavA.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="Moav.Gateway.Tests" />
   </ItemGroup>
 
 </Project>

@@ -1,17 +1,16 @@
-using Moav.Gateway.Health;
+using Moav.Contracts.Subscriptions;
+using Moav.Gateway.Api;
+using Moav.Gateway.Composition;
+using Moav.Gateway.Hubs;
 using Moav.ServiceDefaults;
 
 var builder = WebApplication.CreateBuilder(args);
 
 builder.AddServiceDefaults();
-
-// Safe HTTP defaults: RFC 9457 problem details for errors and status codes, never stack traces.
-builder.Services.AddProblemDetails();
 builder.WebHost.ConfigureKestrel(kestrel => kestrel.AddServerHeader = false);
 
-// No provider is composed before M1, so data services are reported as unavailable.
-builder.Services.AddHealthChecks()
-    .AddCheck<NoProviderHealthCheck>(NoProviderHealthCheck.Name, tags: [HealthEndpoints.ReadyTag]);
+// Options, the provider runtime (composed from Provider:Type), REST and hub serialization, problem details and readiness.
+builder.Services.AddGatewayCore();
 
 var app = builder.Build();
 
@@ -21,6 +20,8 @@ app.UseExceptionHandler();
 app.UseStatusCodePages();
 
 app.MapDefaultEndpoints();
+app.MapGatewayApi();
+app.MapHub<CommunicationHub>(HubNames.Route);
 
 app.Run();
 

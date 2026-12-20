@@ -1,0 +1,130 @@
+using Microsoft.Net.Http.Headers;
+using Moav.Contracts.Catalog;
+using Moav.Contracts.Errors;
+using Moav.Gateway.Runtime;
+
+namespace Moav.Gateway.Api;
+
+/// <summary>Catalog manifest and paged, source-filtered descriptor collections.</summary>
+internal static class CatalogEndpoints
+{
+    private const string ManifestView = "manifest";
+    private const string FullView = "full";
+
+    public static void Map(RouteGroupBuilder api)
+    {
+        api.MapGet("/catalog", GetCatalog);
+        api.MapGet("/reports", (HttpContext context, GatewayRuntime runtime, string? providerId, int? limit, string? cursor) =>
+            List(context, runtime, catalog => catalog.Reports, report => report.ProviderId, providerId, limit, cursor));
+        api.MapGet("/signals", (HttpContext context, GatewayRuntime runtime, string? providerId, int? limit, string? cursor) =>
+            List(context, runtime, catalog => catalog.Signals, signal => signal.ProviderId, providerId, limit, cursor));
+        api.MapGet("/entities", (HttpContext context, GatewayRuntime runtime, string? providerId, int? limit, string? cursor) =>
+            List(context, runtime, catalog => catalog.Entities, entity => entity.ProviderId, providerId, limit, cursor));
+        api.MapGet("/reports/{id}", (HttpContext context, GatewayRuntime runtime, string id, string? providerId) =>
+            Get(context, runtime, "Report", catalog => catalog.Reports, report => report.ProviderId, report => report.Id, id, providerId));
+        api.MapGet("/signals/{id}", (HttpContext context, GatewayRuntime runtime, string id, string? providerId) =>
+            Get(context, runtime, "Signal", catalog => catalog.Signals, signal => signal.ProviderId, signal => signal.Id, id, providerId));
+        api.MapGet("/entities/{id}", GetEntity);
+    }
+
+    private static IResult GetCatalog(HttpContext context, GatewayRuntime runtime, string? view)
+    {
+        if (runtime.Data is not { } data)
+        {
+            return ApiProblems.ProviderUnavailable(context);
+        }
+
+        var full = view switch
+        {
+            null or ManifestView => false,
+            FullView => true,
+            _ => (bool?)null,
+        };
+        if (full is null)
+        {
+            return ApiProblems.Validation(context, $"view must be '{ManifestView}' or '{FullView}'.");
+        }
+
+        // The manifest omits schemas; the full view includes them. Each view has its own validator.
+        var revision = data.Catalog.Revision;
+        var etag = new EntityTagHeaderValue(full.Value ? $"\"{revision}+full\"" : $"\"{revision}\"");
+        var headers = context.Response.GetTypedHeaders();
+        headers.ETag = etag;
+        headers.CacheControl = new CacheControlHeaderValue { NoCache = true };
+
+        var ifNoneMatch = context.Request.GetTypedHeaders().IfNoneMatch;
+        if (ifNoneMatch.Any(tag => tag.Equals(EntityTagHeaderValue.Any) || tag.Compare(etag, useStrongComparison: false)))
+        {
+            return TypedResults.StatusCode(StatusCodes.Status304NotModified);
+        }
+
+        var manifest = full.Value ? data.Catalog.Manifest : data.Catalog.Manifest with { Schemas = null };
+        return TypedResults.Ok(manifest);
+    }
+
+    private static IResult GetEntity(HttpContext context, GatewayRuntime runtime, string id, string? providerId)
+    {
+        if (runtime.Data is null)
+        {
+            return ApiProblems.ProviderUnavailable(context);
+        }
+
+        // Entity IDs are local to their provider, so the provider is always required.
+        if (string.IsNullOrEmpty(providerId))
+        {
+            return ApiProblems.Validation(context, "providerId is required for local entity IDs.", ErrorCodes.AmbiguousTarget);
+        }
+
+        return Get(context, runtime, "Entity", catalog => catalog.Entities, entity => entity.ProviderId, entity => entity.Id, id, providerId);
+    }
+
+    private static IResult List<T>(
+        HttpContext context,
+        GatewayRuntime runtime,
+        Func<CatalogManifest, IReadOnlyList<T>> select,
+        Func<T, string> provider,
+        string? providerId,
+        int? limit,
+        string? cursor)
+    {
+        if (runtime.Data is not { } data)
+        {
+            return ApiProblems.ProviderUnavailable(context);
+        }
+
+        var all = select(data.Catalog.Manifest);
+        IReadOnlyList<T> items = providerId is null ? all : [.. all.Where(item => string.Equals(provider(item), providerId, StringComparison.Ordinal))];
+        var (page, error) = PageCursor.Build(items, data.Catalog.Revision, limit, cursor);
+        return page is null ? ApiProblems.Validation(context, error!) : TypedResults.Ok(page);
+    }
+
+    private static IResult Get<T>(
+        HttpContext context,
+        GatewayRuntime runtime,
+        string kind,
+        Func<CatalogManifest, IReadOnlyList<T>> select,
+        Func<T, string> provider,
+        Func<T, string> identity,
+        string id,
+        string? providerId)
+    {
+        if (runtime.Data is not { } data)
+        {
+            return ApiProblems.ProviderUnavailable(context);
+        }
+
+        var matches = select(data.Catalog.Manifest)
+            .Where(item => string.Equals(identity(item), id, StringComparison.Ordinal) &&
+                (providerId is null || string.Equals(provider(item), providerId, StringComparison.Ordinal)))
+            .Take(2)
+            .ToList();
+        return matches.Count switch
+        {
+            0 => ApiProblems.NotFound(context, providerId is null
+                ? $"{kind} '{id}' is not in the catalog."
+                : $"{kind} '{id}' of '{providerId}' is not in the catalog."),
+            1 => TypedResults.Ok(matches[0]),
+            _ => ApiProblems.Validation(context, $"{kind} '{id}' is declared by more than one source; specify providerId.", ErrorCodes.AmbiguousTarget),
+        };
+    }
+}

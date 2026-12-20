@@ -1,0 +1,262 @@
+using System.Diagnostics.Metrics;
+using Microsoft.Extensions.Options;
+using Moav.Application;
+using Moav.Application.Catalog;
+using Moav.Application.Ingestion;
+using Moav.Application.Live;
+using Moav.Gateway.Composition;
+using Moav.Gateway.Hubs;
+
+namespace Moav.Gateway.Runtime;
+
+/// <summary>
+/// Composes the configured provider and runs the ingestion path (operations.md "Configuration and startup").
+/// </summary>
+/// <remarks>
+/// <para>Startup runs in the background so host startup never waits on a provider: initialize the provider, load and compile
+/// its catalog (a <see cref="CatalogValidationException"/> is fatal: readiness reports "catalog invalid" and ingestion never
+/// starts), create current state, the bounded channel and the ordered processor, start the processor and pump loops, start the
+/// provider, then mark ready.</para>
+/// <para>Shutdown, within the host deadline: mark stopping, stop the provider, let the pump drain what the provider already
+/// produced, complete the channel, let the processor drain it, release the provider and close every subscription.</para>
+/// </remarks>
+internal sealed partial class ProviderHostedService(
+    GatewayRuntime runtime,
+    SubscriptionDispatcher dispatcher,
+    IOptions<ProviderOptions> providerOptions,
+    IOptions<IngestionOptions> ingestionOptions,
+    TimeProvider time,
+    IMeterFactory meterFactory,
+    ILogger<ProviderHostedService> logger) : IHostedService, IDisposable
+{
+    private readonly CancellationTokenSource startupCts = new();
+    private readonly CancellationTokenSource pumpCts = new();
+    private readonly CancellationTokenSource processorCts = new();
+    private Task startup = Task.CompletedTask;
+    private Task pump = Task.CompletedTask;
+    private Task processor = Task.CompletedTask;
+    private ComposedProvider? provider;
+    private IngestionChannel? channel;
+    private IngestionMetrics? ingestionMetrics;
+    private volatile bool providerStarted;
+    private volatile bool stopping;
+
+    public Task StartAsync(CancellationToken cancellationToken)
+    {
+        if (!runtime.IsConfigured)
+        {
+            LogNoProvider(logger);
+            return Task.CompletedTask;
+        }
+
+        // Never block host startup on the provider; readiness reports progress instead.
+        startup = Task.Run(() => StartCoreAsync(startupCts.Token), CancellationToken.None);
+        return Task.CompletedTask;
+    }
+
+    public async Task StopAsync(CancellationToken cancellationToken)
+    {
+        if (!runtime.IsConfigured)
+        {
+            await dispatcher.CloseAllAsync(cancellationToken).ConfigureAwait(false);
+            return;
+        }
+
+        stopping = true;
+        runtime.MarkStopping();
+        await startupCts.CancelAsync().ConfigureAwait(false);
+        await WaitBoundedAsync(startup, cancellationToken).ConfigureAwait(false);
+
+        var released = false;
+        if (provider is { } composed)
+        {
+            await StopProviderAsync(composed, cancellationToken).ConfigureAwait(false);
+
+            // The pump completes once the provider's stopped session has been drained. A provider that never started
+            // never ends its stream, so cancel the pump instead of waiting for it.
+            if (!providerStarted || !await WaitBoundedAsync(pump, cancellationToken).ConfigureAwait(false))
+            {
+                await pumpCts.CancelAsync().ConfigureAwait(false);
+                await WaitBoundedAsync(pump, cancellationToken).ConfigureAwait(false);
+            }
+
+            channel?.Writer.TryComplete();
+            if (!await WaitBoundedAsync(processor, cancellationToken).ConfigureAwait(false))
+            {
+                LogDrainIncomplete(logger, channel?.Depth ?? 0);
+                await processorCts.CancelAsync().ConfigureAwait(false);
+            }
+
+            released = await ReleaseProviderAsync(composed, cancellationToken).ConfigureAwait(false);
+        }
+
+        await dispatcher.CloseAllAsync(cancellationToken).ConfigureAwait(false);
+        ingestionMetrics?.Dispose();
+        runtime.MarkStopped(released);
+        LogStopped(logger, runtime.Data?.Processor.Counters.Accepted ?? 0);
+    }
+
+    public void Dispose()
+    {
+        startupCts.Dispose();
+        pumpCts.Dispose();
+        processorCts.Dispose();
+    }
+
+    private static async Task<bool> WaitBoundedAsync(Task task, CancellationToken cancellationToken)
+    {
+        try
+        {
+            await task.WaitAsync(cancellationToken).ConfigureAwait(false);
+            return true;
+        }
+        catch (OperationCanceledException)
+        {
+            return task.IsCompleted;
+        }
+    }
+
+    private async Task StartCoreAsync(CancellationToken cancellationToken)
+    {
+        try
+        {
+            var ingestion = ingestionOptions.Value;
+            var composed = ProviderComposition.Create(providerOptions.Value, time)
+                ?? throw new InvalidOperationException("No provider is configured.");
+            provider = composed;
+
+            await composed.Lifecycle.InitializeAsync(cancellationToken).ConfigureAwait(false);
+            var providerCatalog = await composed.Metadata.LoadCatalogAsync(cancellationToken).ConfigureAwait(false);
+
+            CompiledCatalog catalog;
+            try
+            {
+                catalog = CatalogCompiler.Compile(providerCatalog, runtime.AdapterInstanceId!, ingestion.MaxDepth);
+            }
+            catch (CatalogValidationException ex)
+            {
+                foreach (var error in ex.Errors)
+                {
+                    LogCatalogError(logger, error);
+                }
+
+                runtime.MarkCatalogInvalid();
+                return;
+            }
+
+            cancellationToken.ThrowIfCancellationRequested();
+            var live = new LiveState(catalog, time, ingestion);
+            var ingestionChannel = new IngestionChannel(ingestion);
+            channel = ingestionChannel;
+            ingestionMetrics = new IngestionMetrics(meterFactory, () => ingestionChannel.Depth);
+            var ordered = new IngestionProcessor(
+                catalog,
+                live,
+                time,
+                ingestion,
+                new IngestionDiagnostics(ingestion.DiagnosticCapacity),
+                runtime.GatewaySessionId,
+                ingestionMetrics);
+            runtime.Publish(new RuntimeData(catalog, live, ordered));
+
+            processor = RunLoopAsync("processor", () => ordered.RunAsync(ingestionChannel.Reader, processorCts.Token));
+            pump = RunLoopAsync("pump", () => ReportPump.RunAsync(composed.Reports, ingestionChannel.Writer, pumpCts.Token));
+
+            await composed.Lifecycle.StartAsync(cancellationToken).ConfigureAwait(false);
+            providerStarted = true;
+            runtime.MarkReady($"catalog {catalog.Revision} validated; provider started");
+            LogReady(logger, runtime.AdapterInstanceId!, catalog.Revision, runtime.GatewaySessionId);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            // Shutdown began during startup.
+        }
+        catch (Exception ex)
+        {
+            LogStartupFailed(logger, ex);
+            runtime.MarkFaulted("provider startup failed");
+        }
+    }
+
+    private async Task RunLoopAsync(string name, Func<Task> loop)
+    {
+        try
+        {
+            await Task.Run(loop, CancellationToken.None).ConfigureAwait(false);
+            if (!stopping)
+            {
+                LogLoopEnded(logger, name);
+                runtime.MarkFaulted($"ingestion {name} ended unexpectedly");
+            }
+        }
+        catch (OperationCanceledException) when (stopping)
+        {
+            // Cancelled by shutdown.
+        }
+        catch (Exception ex)
+        {
+            LogLoopFailed(logger, name, ex);
+            runtime.MarkFaulted($"ingestion {name} failed");
+
+            // A failed processor can no longer drain the channel; stop the pump rather than block it forever.
+            await pumpCts.CancelAsync().ConfigureAwait(false);
+        }
+    }
+
+    private async Task StopProviderAsync(ComposedProvider composed, CancellationToken cancellationToken)
+    {
+        try
+        {
+            await composed.Lifecycle.StopAsync(cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            LogProviderStopFailed(logger, ex);
+        }
+    }
+
+    private async Task<bool> ReleaseProviderAsync(ComposedProvider composed, CancellationToken cancellationToken)
+    {
+        try
+        {
+            await composed.Lifecycle.ReleaseAsync(cancellationToken).ConfigureAwait(false);
+            return true;
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            LogProviderReleaseFailed(logger, ex);
+            await composed.Lifecycle.DisposeAsync().ConfigureAwait(false);
+            return false;
+        }
+    }
+
+    [LoggerMessage(Level = LogLevel.Information, Message = "No provider configured; serving host probes only")]
+    private static partial void LogNoProvider(ILogger logger);
+
+    [LoggerMessage(Level = LogLevel.Information, Message = "Provider {AdapterInstanceId} ready with catalog {CatalogRevision}; gateway session {GatewaySessionId}")]
+    private static partial void LogReady(ILogger logger, string adapterInstanceId, string catalogRevision, string gatewaySessionId);
+
+    [LoggerMessage(Level = LogLevel.Critical, Message = "Catalog validation error: {Error}")]
+    private static partial void LogCatalogError(ILogger logger, string error);
+
+    [LoggerMessage(Level = LogLevel.Critical, Message = "Provider startup failed")]
+    private static partial void LogStartupFailed(ILogger logger, Exception exception);
+
+    [LoggerMessage(Level = LogLevel.Error, Message = "Ingestion {Loop} ended unexpectedly")]
+    private static partial void LogLoopEnded(ILogger logger, string loop);
+
+    [LoggerMessage(Level = LogLevel.Error, Message = "Ingestion {Loop} failed")]
+    private static partial void LogLoopFailed(ILogger logger, string loop, Exception exception);
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "Provider stop failed")]
+    private static partial void LogProviderStopFailed(ILogger logger, Exception exception);
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "Provider release failed")]
+    private static partial void LogProviderReleaseFailed(ILogger logger, Exception exception);
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "Shutdown deadline reached with {Remaining} reports still queued")]
+    private static partial void LogDrainIncomplete(ILogger logger, int remaining);
+
+    [LoggerMessage(Level = LogLevel.Information, Message = "Ingestion stopped after {Accepted} accepted reports")]
+    private static partial void LogStopped(ILogger logger, long accepted);
+}

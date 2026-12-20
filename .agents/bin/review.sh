@@ -9,7 +9,9 @@ REVIEWER="$($T get "$ID" reviewer)"; BASE="$(node -p "JSON.parse(require('fs').r
 OUT="$ROOT/.agents/reviews/$ID-findings.md"; mkdir -p "$ROOT/.agents/reviews"
 DIFFFILE="$(mktemp)"; PROMPTFILE="$(mktemp)"
 git -C "$WT" add -A -N . >/dev/null 2>&1 || true
-git -C "$WT" diff "$(git -C "$WT" merge-base "$BASE" HEAD)" -- . ':(exclude)package-lock.json' > "$DIFFFILE"
+# Review only the task's owned paths, so merged-in dependencies from unmerged branches are not re-reviewed.
+mapfile -t SPECS < <(node -e 'for (const f of JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")).tasks.find(t=>t.id===process.argv[2]).files) if (f!=="package-lock.json") console.log(":(glob)"+f)' "$ROOT/.agents/TASKS.json" "$ID")
+git -C "$WT" diff "$(git -C "$WT" merge-base "$BASE" HEAD)" -- "${SPECS[@]}" > "$DIFFFILE"
 $T prompt "$ID" review > "$PROMPTFILE"
 echo "[review] $ID by $REVIEWER, diff $(wc -l < "$DIFFFILE") lines"
 if [ "$REVIEWER" = "codex" ]; then

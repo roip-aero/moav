@@ -1,0 +1,6 @@
+- **`providers/Moav.Provider.SyntheticUavA/ProductionSession.cs` — Timer registration can strand a due report.** `WaitUntilAsync` limits rearming to three attempts and never checks the clock after the final `timer.Change()`. If fake time advances during that last registration, the timer can be scheduled beyond the intended deadline. A reader then waits indefinitely if the clock stops at the deadline, violating deterministic scheduling. Recheck the clock after every registration and ensure a stale relative delay cannot strand a due slot. Add a regression test in `tests/Moav.Provider.SyntheticUavA.Tests/TimerPrecisionTests.cs` that advances fake time during `CreateTimer` and all three `Change` calls, then verifies both reports arrive at the deadline without another advance.
+
+## Notes (non-blocking)
+
+- The provider references, embedded catalog, independent seeded generators, session identity and synthetic-only data align with the stated M1 scope and binding orchestrator decisions.
+- Review was static and read-only. No files were modified or tests executed.

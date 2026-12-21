@@ -2186,3 +2186,314 @@ Reporting them separately stops one axis from masking the other.
 ### Decisions after the T-05/T-06/T-07 Codex reviews (2026-12-20, binding)
 - **Synthetic provider sessions** are unique per start (start time + random suffix) and excluded from determinism comparisons.
 
+exec
+"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command "Get-Content -Encoding UTF8 C:/Workspaces/moav/.agents/GOAL.md; Get-Content -Encoding UTF8 C:/Workspaces/moav/.agents/context/architecture.md | Select-Object -Last 14; Get-Content -Encoding UTF8 docs/specification/simulation.md; Select-String -Path docs/decisions/README.md -Pattern '"'^#+ .*ADR-0(04|13)'"' -Context 0,9" in C:\Workspaces\wt-T-05
+ succeeded in 298ms:
+# Goal � Implement roadmap M0 (Foundation) and M1 (First working vertical slice)
+
+Source of truth: `docs/implementation/roadmap.md` (M0, M1), `docs/architecture/overview.md`,
+`docs/specification/*.md`, `docs/decisions/README.md` (ADR-001.ADR-015), `GLOSSARY.md`.
+Where this file and the docs disagree, the docs win.
+
+## Done means
+
+**M0 exit** � A clean checkout can restore, build deterministically, lint/format-check, start the
+Gateway natively and through the Aspire AppHost, inspect `/health/live` and `/health/ready`,
+observe a traced HTTP request, and shut down cleanly. Fast tests pass with no distributed
+infrastructure and no OTLP exporter configured.
+
+**M1 exit** � One generated observation from synthetic provider A reaches the C# SDK, the
+TypeScript SDK and the Vue visualization with matching providerId, entityId, timestamp and value.
+One provider only (`demo.uav-a`). The three-source demo is M7-M8 and out of scope here.
+
+## Scope
+
+M0
+1. `global.json` pinning the .NET 10 SDK, `Moav.slnx`, `Directory.Build.props` (nullable,
+   deterministic, analyzers, warnings as errors), `Directory.Packages.props` (central versions),
+   `.editorconfig`, root `package.json` npm workspace with one lockfile, strict TypeScript,
+   ESLint, Prettier.
+2. `src/Moav.ServiceDefaults`, `src/Moav.Gateway`, `src/Moav.AppHost`: liveness, readiness,
+   structured logging, metrics, tracing, safe HTTP defaults. Before a provider exists the gateway
+   exposes only host probes and clearly reports data services as unavailable.
+3. Fast repository verification script (`scripts/verify.*`), project dependency-direction checks,
+   documented prerequisites and exact commands. No empty future projects.
+
+M1
+1. Shared JSON fixture (`synthetic/` or `contracts/fixtures/`) for `a.overview`: two fictional A
+   entities, two numeric measurements, one boolean, one enum. Failing schema, stream-identity,
+   snapshot and cancellation tests first. Test doubles use manually controlled time (TimeProvider).
+2. Minimal immutable contracts (`Moav.Contracts`), provider ports (`Moav.Provider.Abstractions`),
+   deterministic source A (`providers/Moav.Provider.SyntheticUavA`). Validate the catalog and
+   prepare JSON Pointer extraction paths. Atomic rejection of an invalid report; independent
+   current state per entity.
+3. Bounded channel, single ordered processor, snapshot store (`Moav.Domain`/`Moav.Application`).
+   REST: `/api/v1/system/info`, `/api/v1/catalog`, `/api/v1/signals`, `/api/v1/current/signals/query`.
+   Thin SignalR hub `/hubs/v1/communication` (SubscribeSignals, Unsubscribe, Snapshot,
+   SnapshotComplete, SignalBatch). Test: an observation arriving during snapshot initialization is
+   neither lost nor applied twice.
+4. Minimal C# (`Moav.Client`) and TypeScript (`packages/client`, `@moav/client`) SDKs: discovery,
+   connect, subscribe, unsubscribe, dispose. Both run against a real local gateway with the same
+   fixtures. Zero leaked subscriptions.
+5. Vue 3 + Vite + TS app (`apps/demo`) consuming `@moav/client` through the workspace only.
+   Discover a numeric stream, show live values. Browser automation (Playwright) verifies a changed
+   descriptor is discoverable and disconnect is visible.
+6. Startup instructions, trace evidence, end-to-end smoke test. No history, operations, scenarios
+   or station controls.
+
+## Constraints
+
+- All data invented. No restricted ICDs, real logs, production addresses or network bridges (spec README "Scope and trust").
+- Gateway core, SDKs and consumers never branch on fixture names (`demo.uav-a`, `unit-a`, .).
+- Dependency direction per `docs/architecture/overview.md` "Proposed repository" table.
+- Keep every increment runnable. Update `docs/implementation/requirements.md` / roadmap exit notes with actual evidence and known limits.
+
+### Decisions after the T-05/T-06/T-07 Codex reviews (2026-12-20, binding)
+- **StreamKey wire name.** The third component of a signal stream key is `signalId` on the wire (api.md), C# property `Id`. Fixture `expected/extractions.json` uses `signalId`.
+- **Subscription acknowledgement ordering.** After an accepted `SubscribeSignals`, the gateway first sends the `SubscriptionAck` event (HubNames.SubscriptionAck, same payload as the invocation result) to the caller, then `Snapshot`* and `SnapshotComplete` (when requested), then live `SignalBatch`es. The event stream therefore follows api.md exactly; the invocation result repeats the ack. SDKs drive state from the events and treat the invocation result as confirmation/rejection.
+- **Loss is never silent.** When a subscription's bounded queue loses observations (overflow, including during snapshot initialization), the gateway sends `DeliveryGap` (lost count, last delivered batchSequence, reason `queueOverflow`, closed=true) and closes the subscription; the client must resubscribe with a snapshot. Full in-place reinitialization is a later milestone.
+- **No provider configured = host probes only** (as in M0): REST /api/v1 and the hub are not mapped; /health/live 200, /health/ready 503.
+- **Receipt time is stamped at admission** (when the pump takes a report from the provider), carried with the report through the bounded channel; the single processor assigns ingestion sequence and observationRef in channel order (= admission order with one pump per provider).
+- **Report value validation.** A report whose declared signal values contradict the descriptor's logical type (integer ranges, finite numbers, enum membership, boolean/string kinds) or whose declared per-signal timestamp is present but not a valid UTC timestamp is rejected atomically, before the duplicate window is touched.
+- **Freshness** uses the receipt time of the last eligible measurement (availability present or null); absences do not refresh it.
+- **Delivery modes.** `Latest` routes only observations that changed current state; `OnChange` delivers when value, availability, validity or quality flags (excluding duplicate) change per stream; `EveryObservation` delivers every eligible occurrence.
+- **Report state** (latest eligible occurrence per origin/entity/report) is maintained alongside signal state; REST exposure is a later milestone.
+- **--validate-config** is part of T-07: validates options and prepares the configured catalog, exits 0/1, never starts ingestion.
+- **Batching:** split by 500 items and 256 KiB serialized size; the 50 ms delay counts from the oldest pending eligible observation.
+- **Synthetic provider sessions** are unique per start (start time + random suffix) and excluded from determinism comparisons.
+# Synthetic demonstration
+
+## Three independently discoverable sources
+
+The default full demo registers one adapter named demo.combined. It composes exactly two independently implemented UAV providers and one synthetic ground station. Each supplies one entity by default. These are fictional datasets with dimensionless values and arbitrary test clocks. The examples define fixtures only. Gateway core, SDKs and consumer code must never branch on these names.
+
+| Source providerId | Entity | Report and sample fields | Independent behavior |
+| --- | --- | --- | --- |
+| demo.uav-a | unit-a | a.overview with sampleLevel, available, phase and nested readings | Declarative periodic generator with seeded random walk |
+| demo.uav-b | unit-b | b.inspection with summary.score, labels and samples[] | Independent C# event generator and programmatic catalog, no dependency on A's engine |
+| demo.station | desk-1 | station.activity with openViews, sessionState, queueDepth and counters[] | Local scripted activity, independent of both UAV streams |
+
+The station is the third source, not a BFF or relay. It neither controls nor routes data to the UAVs. Include one comparable scalar with the same fictional unit in all three catalogs. For example, assign the respective paths /sampleLevel, /summary/score and /queueDepth distinct signal IDs and unit "count" for a comparison fixture. Other fields test enums, explicit nulls, booleans, nested data and arrays independently.
+
+## Composition rules
+
+1. The composition root selects Demo, SyntheticUavA, SyntheticUavB, GroundStation or Benchmark at startup. Combined mode is a fixed synthetic adapter. No runtime plug-in discovery or arbitrary aggregation.
+2. Publish one validated immutable catalog. Preserve source providerId and source revision for every descriptor and occurrence. Use globally unique namespaced descriptor IDs in the combined catalog. Reject collisions, dangling references, ambiguous targets and missing mandatory source catalogs before readiness. Never silently rename or overwrite definitions.
+3. Distinguish configured adapter instance ID from originating providerId. Retain origin when a source runs alone. Partition state, duplicate detection, storage, request routing, filtering and diagnostics by origin. Each source has independent time, seed, session, queue and health. Scope local entity names to origin.
+4. Merge bounded source queues fairly, preserving per-source arrival order. Assign the gateway sequence on admission. Backpressure the corresponding synthetic producer. One blocked or paused source must not stall the other two. Report per-source status and aggregate degradation. Recover only the interrupted source when possible.
+5. Route each operation to its registered owner. Validate target membership before admission. A scenario changes the selected source for all its consumers. Never silently broadcast to other sources. A test timeline may coordinate independent source changes explicitly. A disconnected source cannot receive work. Local simulator recovery controls may remain available when declared independently of data production.
+6. Run the same applicable provider contract tests standalone and combined. Reconfigure by restart with unchanged SDKs, gateway logic and applications. Scope preferences by deployment, adapter and source. Preserve old historical provenance.
+
+## Repeatability
+
+Use schema-validated JSON definitions under synthetic/ for datasets, entities, generator settings, scenario profiles and benchmark definitions where applicable. Allow only registered generator types. Support constant, uniform, bounded walk, periodic, ramp, counter, toggle, weighted enum, fixed sequence, timestamp, array, object and permitted nulls. Keep correlated synthetic state in explicit provider code. No executable expressions.
+
+Record dataset revision, engine version, per-source seed, start time, ordered inputs and scenario revision. Derive independent random streams using stable generator IDs. Use injected TimeProvider and controllable scheduling for real, accelerated and manual time. Equal inputs reproduce logical events and source times. Wall-clock receipt and network timing may differ. A reset or restart creates a new simulation session, resets generation and preserves history. Separate session identity from deterministic fixture content. A reset must allow new current values even if synthetic time rewinds. Fence previous-session late arrivals from replacing current state.
+
+Expose supported pause, resume, reset, step, speed, scenario choice, sample generation and statistics through registered harmless operations. Discover scenario choices from operation schemas and semantic capabilities. Changes are observable in request history and activity events. Keep control execution available while production is paused. No arbitrary scripts or runtime scenario authoring.
+
+## Anomaly tests
+
+Apply bounded, composable behaviors before emission. Configure source, entity, report and generator selection. Validate behavior order, probability, duration, limits and finite or repeating timelines. Support immediate activation, explicit stop and return to normal. Use fixed ordering and fixtures to assert exact counts.
+
+| Injection | Required observable outcome |
+| --- | --- |
+| Suppress optional field, report or all production | Absence and freshness changes, independently of connection status |
+| Repeat origin session and observation ID | Two occurrences, one duplicate flag, unchanged current freshness |
+| Delay an older observation | Preserved late occurrence, no current rollback |
+| Invalid type or required field missing | Atomic rejection and bounded diagnostic |
+| Schema-permitted null or unexpected range | Unavailable measurement or flagged valid measurement |
+| Omit source time | Explicit fallback flag |
+| Interrupt one source | Only its health and consumers degrade |
+| Burst and slow consumer | Bounded queues, coalescing or visible gap |
+| Pause vs silence | Intentional activity state distinct from unexpected silence |
+
+Expose attempted, suppressed, emitted, duplicate, delayed and malformed counts through synthetic diagnostics. The gateway classifies observations independently. Gateway process interruption belongs in test infrastructure.
+
+## Three-source acceptance walkthrough
+
+Discover three origins without preconfigured report IDs. Subscribe to a comparable signal from each through one SDK client, then add a report subscription. Verify parent references resolve to the right source even when local occurrence IDs coincide. Interrupt B while A and the station continue. Inspect B's last eligible state, freshness and gaps. Restore B, reconcile snapshots and history, and verify no duplicate current updates. Change the station scenario and verify neither UAV generator changes. Repeat through the BFF with two downstream consumers, then restart in each standalone configuration.
+
+M10 may add an isolated synthetic publisher and adapter using a wholly invented format. Keep it disabled by default, independent of gateway contracts and unnecessary for all core tests. No real addresses, wire definitions or platform behavior enter this project.
+
+exec
+"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command "Select-String -Path docs/decisions/README.md -Pattern '004|013' -Context 0,6; Select-String -Path C:/Workspaces/moav/.agents/context/architecture.md -Pattern 'solution|slnx|project|lifecycle'; git ls-files '*IncomingReport.cs'" in C:\Workspaces\wt-T-05
+ succeeded in 347ms:
+
+> docs\decisions\README.md:3:Accepted V1 design decisions. The composition strategy in ADR-004 implements the final 
+demonstration requirement and should be checked during the first integration test. These records describe design 
+consequences, not completed code.
+  docs\decisions\README.md:4:
+  docs\decisions\README.md:5:| ID | Decision and reason | Consequence |
+  docs\decisions\README.md:6:| --- | --- | --- |
+  docs\decisions\README.md:7:| ADR-001 | Modular monolith with ports and adapters keeps deployment local | Single 
+gateway writer and process per deployment |
+  docs\decisions\README.md:8:| ADR-002 | Reports preserve observation context. Stable signals support independent 
+consumers | Each signal has one owning report and an explicit path |
+  docs\decisions\README.md:9:| ADR-003 | JSON Schema supports unknown payloads without consumer rebuilds | Validate 
+dynamic boundaries and preserve old schemas |
+> docs\decisions\README.md:10:| ADR-004 | Fixed synthetic composition brings two UAVs and a station into one catalog | 
+Keep one configured adapter and SDK connection. Preserve origin, fairness, independent failures and standalone 
+startup. General multi-provider routing stays deferred |
+  docs\decisions\README.md:11:| ADR-005 | Bounded channels contain resource use | Backpressure controllable inputs and 
+disclose uncontrollable loss |
+  docs\decisions\README.md:12:| ADR-006 | Independent live publication limits database-induced delay | Recent data may 
+be uncommitted or lost |
+  docs\decisions\README.md:13:| ADR-007 | SQLite minimizes deployment requirements | Individual rows and indexes 
+require an early measured feasibility gate |
+  docs\decisions\README.md:14:| ADR-008 | REST handles queries and actions, SignalR handles live events | Reconcile 
+notifications from authoritative state |
+  docs\decisions\README.md:15:| ADR-009 | Durable asynchronous acceptance resolves ambiguous submission retries | 
+Persist before 202 and avoid automatic reexecution |
+  docs\decisions\README.md:16:| ADR-010 | Framework-independent SDKs allow diverse consumers | Share wire fixtures and 
+enforce behavioral parity |
+> docs\decisions\README.md:19:| ADR-013 | Synthetic-only, trusted development deployments | No production inputs or 
+network bridge. Shared clients have equal access |
+  docs\decisions\README.md:20:| ADR-014 | Recoverable delivery with explicit gaps keeps resources bounded | Durable 
+positions, coverage and idempotent backfill, without lossless guarantees |
+  docs\decisions\README.md:21:| ADR-015 | Separate data validation from presentation | Generic JSON operation inputs 
+and outputs. No provider UI or JSONForms |
+C:\Workspaces\moav\.agents\context\architecture.md:4:Projects and packages required for M0 and M1 milestones, 
+enforcing strict dependency direction (`docs/architecture/overview.md`).
+C:\Workspaces\moav\.agents\context\architecture.md:9:- **src/Moav.Provider.Abstractions**: M1 provider ports 
+(`IMetadataProvider`, `IReportSource`, `IProviderLifecycle`). References: `Moav.Contracts`.
+C:\Workspaces\moav\.agents\context\architecture.md:70:- **Persistence Gap**: `docs/specification/contracts.md` 
+requires "restored provenance," but SQLite is M3. **Resolution**: M1 uses a mock/null persistence layer; state is 
+volatile.
+C:\Workspaces\moav\.agents\context\architecture.md:71:- **API Availability**: `api.md` lists `/system/info`, but M0 
+roadmap says "expose only host probes" before a provider exists. **Resolution**: M0 implements `/health/live` and 
+`/health/ready`; M1 adds catalog/info once Provider A is wired.
+C:\Workspaces\moav\.agents\context\architecture.md:72:- **Schema Dialect**: `contracts.md` proposes JSON Schema Draft 
+2020-12. **Risk**: Cross-language validator parity (C# vs TS). **Resolution**: M1 uses a strictly tested subset of 
+Draft 2020-12 as specified in `VAL-01`.
+C:\Workspaces\moav\.agents\context\architecture.md:73:- **Versioning**: Roadmap mentions "catalog revisions" and "API 
+versions." **Ambiguity**: Is the catalog revision a hash or a GUID? **Resolution**: M1 uses the fixture ID `demo-r1` 
+as the revision string.
+C:\Workspaces\moav\.agents\context\architecture.md:78:- **Shared-file ownership (agent workflow only).** `Moav.slnx` 
+and `Directory.Packages.props` are created by T-01 and afterwards edited ONLY by the orchestrator at merge time. A 
+task adding a project builds/tests it by path; the orchestrator adds it to `Moav.slnx` in the merge commit. If a task 
+needs a NuGet package not in `Directory.Packages.props`, it uses `VersionOverride` on its `PackageReference`; the 
+orchestrator centralizes it on merge. `package.json` (root) workspaces are `packages/*` and `apps/*`, so npm tasks 
+never edit the root file. This is a rule for concurrent agent tasks, not a repository convention: 
+`docs/development.md` documents the permanent human workflow (add projects to `Moav.slnx`, versions to 
+`Directory.Packages.props`) and must NOT mention agent ownership.
+C:\Workspaces\moav\.agents\context\architecture.md:80:- **Verification commands** (all tasks must leave these green): 
+`dotnet build Moav.slnx -c Release`, `dotnet test Moav.slnx -c Release`, `dotnet format Moav.slnx 
+--verify-no-changes`, `npm run lint`, `npm run format:check`, `npm test` - wrapped by `scripts/verify.sh` / 
+`scripts/verify.ps1`.
+C:\Workspaces\moav\.agents\context\architecture.md:83:- **Hosting decisions from T-02.** `/health/ready` returns 503 
+(provider entry Unhealthy, "no provider configured") until a provider is composed; T-07 turns it healthy once the 
+catalog validates and the provider starts. Default dev URL is `http://127.0.0.1:5080` (launch profile only; 
+Aspire/Compose set `ASPNETCORE_URLS`). `AllowedHosts` is limited to loopback names; Compose must override it. Known 
+limit: Aspire 17 marks `Aspire.AppHost.Sdk` and `AddProject<T>` obsolete; the AppHost suppresses ASPIRE012/CS0618 
+locally. Migrating to `Aspire.Hosting.Dotnet`/`AddDotnetProject` is a follow-up, not M0/M1 scope.
+C:\Workspaces\moav\.agents\context\architecture.md:84:- **Test runner.** `dotnet test` runs in 
+Microsoft.Testing.Platform mode (`global.json`). Use `dotnet test --project <csproj>` for one project and `dotnet test 
+--solution Moav.slnx` for all. Test projects (name ends in `.Tests`) get xunit.v3 automatically; use 
+`TestContext.Current.CancellationToken` and `FakeTimeProvider`.
+C:\Workspaces\moav\.agents\context\architecture.md:85:- **JSON Schema runtime compilation.** Corvus.Json.Validator 
+compiles validators with Roslyn at runtime. Every entry project that loads catalogs through `Moav.Application` 
+(Gateway, its test projects, any host) MUST set `<PreserveCompilationContext>true</PreserveCompilationContext>`; 
+otherwise schema preparation fails with "type or namespace 'System' could not be found". Schema preparation is 
+serialized and happens once per schema at catalog load (~0.5 s each).
+src/Moav.Provider.Abstractions/IncomingReport.cs
+
+
+
+exec
+"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command "Get-Content src/Moav.Provider.Abstractions/IncomingReport.cs; Select-String -Path Directory.Build.props,tests/Directory.Build.props -Pattern 'PreserveCompilation' -ErrorAction SilentlyContinue" in C:\Workspaces\wt-T-05
+ exited 1 in 343ms:
+using System.Text.Json;
+
+namespace Moav.Provider.Abstractions;
+
+/// <summary>
+/// An immutable report produced by a provider and offered to the gateway. It deliberately has no receipt time, occurrence
+/// reference, ingestion sequence or gateway session: the gateway stamps those on admission and never trusts providers for them.
+/// </summary>
+public sealed record IncomingReport
+{
+    /// <summary>Creates a report. <paramref name="data"/> is cloned so the report owns its payload independently of the source document.</summary>
+    /// <param name="providerId">Originating source providerId.</param>
+    /// <param name="entityId">Entity, required for entity-scoped reports.</param>
+    /// <param name="reportId">Report definition ID.</param>
+    /// <param name="schemaVersion">Schema version the payload claims to conform to.</param>
+    /// <param name="data">Report payload. Must be a JSON object.</param>
+    /// <param name="sourceTimestamp">Source time, if the source supplies one.</param>
+    /// <param name="sourceSessionId">Source session, if the source supplies one.</param>
+    /// <param name="observationId">Provider observation ID used for duplicate detection, if any.</param>
+    public IncomingReport(
+        string providerId,
+        string? entityId,
+        string reportId,
+        int schemaVersion,
+        JsonElement data,
+        DateTimeOffset? sourceTimestamp = null,
+        string? sourceSessionId = null,
+        string? observationId = null)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(providerId);
+        ArgumentException.ThrowIfNullOrEmpty(reportId);
+        if (data.ValueKind != JsonValueKind.Object)
+        {
+            throw new ArgumentException("Report data must be a JSON object.", nameof(data));
+        }
+
+        ProviderId = providerId;
+        EntityId = entityId;
+        ReportId = reportId;
+        SchemaVersion = schemaVersion;
+        Data = data.Clone();
+        SourceTimestamp = sourceTimestamp;
+        SourceSessionId = sourceSessionId;
+        ObservationId = observationId;
+    }
+
+    /// <summary>Originating source providerId.</summary>
+    public string ProviderId { get; }
+
+    /// <summary>Entity, or null for source-level reports.</summary>
+    public string? EntityId { get; }
+
+    /// <summary>Report definition ID.</summary>
+    public string ReportId { get; }
+
+    /// <summary>Claimed schema version.</summary>
+    public int SchemaVersion { get; }
+
+    /// <summary>Owned, immutable payload.</summary>
+    public JsonElement Data { get; }
+
+    /// <summary>Source time, or null when the source supplies none.</summary>
+    public DateTimeOffset? SourceTimestamp { get; }
+
+    /// <summary>Source session, or null.</summary>
+    public string? SourceSessionId { get; }
+
+    /// <summary>Provider observation ID, or null.</summary>
+    public string? ObservationId { get; }
+}
+Select-String : Cannot find path 'C:\Workspaces\wt-T-05\tests\Directory.Build.props' because it does not exist.
+At line:2 char:63
++ ... gReport.cs; Select-String -Path Directory.Build.props,tests/Directory ...
++                 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : ObjectNotFound: (C:\Workspaces\w...ory.Build.props:String) [Select-String], ItemNotFound 
+   Exception
+    + FullyQualifiedErrorId : PathNotFound,Microsoft.PowerShell.Commands.SelectStringCommand
+ 
+
+codex
+- **`providers/Moav.Provider.SyntheticUavA/ProductionSession.cs` — Timer registration can strand a due report.** `WaitUntilAsync` limits rearming to three attempts and never checks the clock after the final `timer.Change()`. If fake time advances during that last registration, the timer can be scheduled beyond the intended deadline. A reader then waits indefinitely if the clock stops at the deadline, violating deterministic scheduling. Recheck the clock after every registration and ensure a stale relative delay cannot strand a due slot. Add a regression test in `tests/Moav.Provider.SyntheticUavA.Tests/TimerPrecisionTests.cs` that advances fake time during `CreateTimer` and all three `Change` calls, then verifies both reports arrive at the deadline without another advance.
+
+## Notes (non-blocking)
+
+- The provider references, embedded catalog, independent seeded generators, session identity and synthetic-only data align with the stated M1 scope and binding orchestrator decisions.
+- Review was static and read-only. No files were modified or tests executed.
+tokens used
+35,051
+- **`providers/Moav.Provider.SyntheticUavA/ProductionSession.cs` — Timer registration can strand a due report.** `WaitUntilAsync` limits rearming to three attempts and never checks the clock after the final `timer.Change()`. If fake time advances during that last registration, the timer can be scheduled beyond the intended deadline. A reader then waits indefinitely if the clock stops at the deadline, violating deterministic scheduling. Recheck the clock after every registration and ensure a stale relative delay cannot strand a due slot. Add a regression test in `tests/Moav.Provider.SyntheticUavA.Tests/TimerPrecisionTests.cs` that advances fake time during `CreateTimer` and all three `Change` calls, then verifies both reports arrive at the deadline without another advance.
+
+## Notes (non-blocking)
+
+- The provider references, embedded catalog, independent seeded generators, session identity and synthetic-only data align with the stated M1 scope and binding orchestrator decisions.
+- Review was static and read-only. No files were modified or tests executed.

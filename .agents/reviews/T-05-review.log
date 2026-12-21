@@ -11,7 +11,7 @@ approval: on-request
 sandbox: read-only
 reasoning effort: medium
 reasoning summaries: none
-session id: 01a29778-2d68-76c1-820b-bb0715810d1a
+session id: 01a2977e-10cc-7b61-bace-5d3b3538fb00
 --------
 user
 REVIEW ONLY - DO NOT EDIT ANY FILES.
@@ -233,10 +233,10 @@ index 0000000..060c76b
 +</Project>
 diff --git a/providers/Moav.Provider.SyntheticUavA/ProductionSession.cs b/providers/Moav.Provider.SyntheticUavA/ProductionSession.cs
 new file mode 100644
-index 0000000..724942a
+index 0000000..899b480
 --- /dev/null
 +++ b/providers/Moav.Provider.SyntheticUavA/ProductionSession.cs
-@@ -0,0 +1,230 @@
+@@ -0,0 +1,260 @@
 +using System.Diagnostics;
 +using System.Threading.Channels;
 +using Moav.Provider.Abstractions;
@@ -259,6 +259,7 @@ index 0000000..724942a
 +internal sealed class ProductionSession : IDisposable
 +{
 +    private readonly TimeProvider time;
++    private readonly bool systemClock;
 +    private readonly DateTimeOffset start;
 +    private readonly TimeSpan period;
 +    private readonly EntityGenerator[] generators;
@@ -283,6 +284,7 @@ index 0000000..724942a
 +        this.onFault = onFault;
 +        Id = id;
 +        this.time = time;
++        systemClock = ReferenceEquals(time, TimeProvider.System);
 +        this.period = period;
 +        this.generators = [.. generators];
 +        this.counters = counters;
@@ -375,8 +377,23 @@ index 0000000..724942a
 +            reports.Writer.TryComplete(exception);
 +
 +            // Reported off the production thread so the provider's lock is never taken inside a timer callback.
-+            ThreadPool.QueueUserWorkItem(static s => s.onFault(s), this, preferLocal: false);
++            ThreadPool.QueueUserWorkItem(static s => s.NotifyFault(), this, preferLocal: false);
 +        }
++    }
++
++    // Runs on the thread pool: nothing may escape it, or the host process would terminate (ADR-004 failure isolation).
++    // The channel is already completed with the fault, so the reader still observes it even if notification fails.
++    private void NotifyFault()
++    {
++        try
++        {
++            onFault(this);
++        }
++#pragma warning disable CA1031 // Deliberately broad: an escaping exception here would crash the host.
++        catch (Exception)
++        {
++        }
++#pragma warning restore CA1031
 +    }
 +
 +    /// <summary>Completes once the clock has reached <paramref name="deadline"/>; completes synchronously if it already has.</summary>
@@ -390,12 +407,14 @@ index 0000000..724942a
 +    /// reading it and registering arms the timer late by that movement. The clock is therefore read again after every
 +    /// registration, including every re-arm: a passed deadline completes the wait at once; an unchanged clock means the
 +    /// timer is due exactly at the deadline; a clock that moved re-arms from the fresh reading. This is not bounded by a
-+    /// count, so a manually advanced clock converges as soon as it stops moving during a registration. One exception keeps a
-+    /// running clock from re-arming until the deadline: movement no larger than the real time the registration took
-+    /// (measured with <see cref="Stopwatch"/>) is the clock simply running, and leaves the timer late by at most that one
-+    /// registration's duration, microseconds and far below timer resolution, after which a running clock reaches it anyway.
-+    /// A manually advanced clock only gets that leeway for an advance smaller than that duration made during the
-+    /// registration itself.</para>
++    /// count, so a manually advanced clock converges as soon as one registration happens with the clock unchanged. Any
++    /// movement, even a single tick, re-arms: scheduling never depends on real execution speed.</para>
++    /// <para>The only exception is <see cref="TimeProvider.System"/> (checked by reference), which always moves a little and
++    /// would otherwise re-arm until the deadline: there, movement no larger than the real time the registration took
++    /// (measured with <see cref="Stopwatch"/>) is the clock simply running. Its timer is then late by at most that one
++    /// registration's duration, microseconds and far below timer resolution, and the running clock reaches it anyway. Every
++    /// other <see cref="TimeProvider"/> is treated as manually controlled; a real-time wrapper should pass
++    /// <see cref="TimeProvider.System"/> instead, or it may re-arm repeatedly until the deadline.</para>
 +    /// <para>A timer armed for less than a millisecond that fires before the deadline (real timers round such dues down to
 +    /// zero) is re-armed for the remainder rounded up to a whole millisecond, so the wait never busy-loops. Other early fires
 +    /// re-arm with the exact remainder.</para>
@@ -428,9 +447,9 @@ index 0000000..724942a
 +                    break;
 +                }
 +
-+                if (armedAt - now <= Stopwatch.GetElapsedTime(registering))
++                if (armedAt == now || (systemClock && armedAt - now <= Stopwatch.GetElapsedTime(registering)))
 +                {
-+                    break; // Unchanged (exact), or a running clock (late by at most this registration's duration).
++                    break; // Unchanged (exact), or the system clock running (late by at most this registration's duration).
 +                }
 +
 +                registering = Stopwatch.GetTimestamp();
@@ -455,17 +474,28 @@ index 0000000..724942a
 +        (value.Ticks + TimeSpan.TicksPerMillisecond - 1) / TimeSpan.TicksPerMillisecond * TimeSpan.TicksPerMillisecond);
 +}
 +
-+/// <summary>Thread-safe production counters shared by all sessions of a provider.</summary>
++/// <summary>Thread-safe production and diagnostic counters shared by all sessions of a provider.</summary>
 +internal sealed class ProductionCounters
 +{
 +    private long emitted;
 +    private long waits;
++    private long healthHandlerFailures;
++    private Exception? lastHealthHandlerFailure;
++
++    public Exception? LastHealthHandlerFailure => Volatile.Read(ref lastHealthHandlerFailure);
 +
 +    public void Emitted() => Interlocked.Increment(ref emitted);
 +
 +    public void Waited() => Interlocked.Increment(ref waits);
 +
-+    public SyntheticUavAStatistics Snapshot() => new(Interlocked.Read(ref emitted), Interlocked.Read(ref waits));
++    public void HealthHandlerFailed(Exception exception)
++    {
++        Volatile.Write(ref lastHealthHandlerFailure, exception);
++        Interlocked.Increment(ref healthHandlerFailures);
++    }
++
++    public SyntheticUavAStatistics Snapshot() =>
++        new(Interlocked.Read(ref emitted), Interlocked.Read(ref waits), Interlocked.Read(ref healthHandlerFailures));
 +}
 diff --git a/providers/Moav.Provider.SyntheticUavA/StableRandom.cs b/providers/Moav.Provider.SyntheticUavA/StableRandom.cs
 new file mode 100644
@@ -562,10 +592,10 @@ index 0000000..27963b8
 +}
 diff --git a/providers/Moav.Provider.SyntheticUavA/SyntheticUavAProvider.cs b/providers/Moav.Provider.SyntheticUavA/SyntheticUavAProvider.cs
 new file mode 100644
-index 0000000..92cdc9d
+index 0000000..41aa1b2
 --- /dev/null
 +++ b/providers/Moav.Provider.SyntheticUavA/SyntheticUavAProvider.cs
-@@ -0,0 +1,361 @@
+@@ -0,0 +1,391 @@
 +using System.Globalization;
 +using System.Runtime.CompilerServices;
 +using System.Security.Cryptography;
@@ -589,7 +619,11 @@ index 0000000..92cdc9d
 +/// cryptographically random suffix, so it differs across starts, provider instances and process restarts, while observation
 +/// IDs, source timestamps and payloads depend only on the seed and the slot.</para>
 +/// <para><see cref="HealthChanged"/> is raised after the transition is complete, outside the provider's lock, in transition
-+/// order. A handler may call lifecycle methods; transitions it causes are delivered after it returns, never nested.</para>
++/// order. A handler may call lifecycle methods; transitions it causes are delivered after it returns, never nested. Each
++/// subscriber is called separately and its exceptions are contained (counted in
++/// <see cref="SyntheticUavAStatistics.HealthHandlerFailures"/>, latest kept in <see cref="LastHealthHandlerFailure"/>), so a
++/// throwing subscriber can neither stop later subscribers nor escape to a lifecycle caller or a thread-pool callback; the
++/// recorded <see cref="Current"/> health is unaffected.</para>
 +/// <para><see cref="ReadAsync"/> supports a single reader. It attaches to the running session (waiting for the next start if
 +/// none runs), yields its reports in production order and completes when that session stops (after draining reports already
 +/// buffered). Release ends it immediately, without yielding further reports, whether its session is running or stopped and
@@ -667,8 +701,11 @@ index 0000000..92cdc9d
 +        }
 +    }
 +
-+    /// <summary>Production counters across all sessions.</summary>
++    /// <summary>Production and diagnostic counters across all sessions.</summary>
 +    public SyntheticUavAStatistics Statistics => counters.Snapshot();
++
++    /// <summary>The latest exception thrown by a <see cref="HealthChanged"/> subscriber (contained, not rethrown), or null.</summary>
++    public Exception? LastHealthHandlerFailure => counters.LastHealthHandlerFailure;
 +
 +    /// <inheritdoc />
 +    public ProviderHealthSnapshot Current => current;
@@ -676,7 +713,8 @@ index 0000000..92cdc9d
 +    /// <inheritdoc />
 +    /// <remarks>
 +    /// Raised outside the provider's lock once the transition is complete, in transition order and never nested. Handlers may
-+    /// call lifecycle methods.
++    /// call lifecycle methods. Each subscriber is called separately; an exception it throws is contained and counted, and the
++    /// remaining subscribers still receive the transition.
 +    /// </remarks>
 +    public event EventHandler<ProviderHealthSnapshot>? HealthChanged;
 +
@@ -893,7 +931,8 @@ index 0000000..92cdc9d
 +    // Delivers queued transitions outside the gate, one at a time and in order. A handler that calls a lifecycle method
 +    // (reentrancy) or a concurrent caller only queues its transitions; the thread already publishing delivers them after the
 +    // current handler returns, so handlers never run nested and never see the provider mid-transition. Handlers must not
-+    // block (IProviderHealth contract). A throwing handler propagates to the caller; later snapshots go out on the next call.
++    // block (IProviderHealth contract). Subscriber exceptions never propagate (see NotifyHealthSubscribers): this also runs on
++    // the thread pool for a production fault, where an escaping exception would terminate the host process.
 +    private void PublishHealth()
 +    {
 +        while (true)
@@ -912,7 +951,7 @@ index 0000000..92cdc9d
 +
 +            try
 +            {
-+                HealthChanged?.Invoke(this, next);
++                NotifyHealthSubscribers(next);
 +            }
 +            finally
 +            {
@@ -924,25 +963,50 @@ index 0000000..92cdc9d
 +        }
 +    }
 +
++    // Calls each subscriber separately so one that throws cannot stop the others; its exception is contained and recorded.
++    private void NotifyHealthSubscribers(ProviderHealthSnapshot snapshot)
++    {
++        if (HealthChanged is not { } handlers)
++        {
++            return;
++        }
++
++        foreach (var handler in handlers.GetInvocationList())
++        {
++            try
++            {
++                ((EventHandler<ProviderHealthSnapshot>)handler)(this, snapshot);
++            }
++            catch (Exception exception)
++            {
++                counters.HealthHandlerFailed(exception);
++            }
++        }
++    }
++
 +    private ProviderHealthSnapshot Health(SourceConnectivity connectivity, SourceActivity activity, string? reasonCode) =>
 +        new([new SourceHealth(catalog.Source.ProviderId, connectivity, activity, reasonCode, time.GetUtcNow())]);
 +}
 diff --git a/providers/Moav.Provider.SyntheticUavA/SyntheticUavAStatistics.cs b/providers/Moav.Provider.SyntheticUavA/SyntheticUavAStatistics.cs
 new file mode 100644
-index 0000000..7283bc1
+index 0000000..431a6a5
 --- /dev/null
 +++ b/providers/Moav.Provider.SyntheticUavA/SyntheticUavAStatistics.cs
-@@ -0,0 +1,10 @@
+@@ -0,0 +1,14 @@
 +namespace Moav.Provider.SyntheticUavA;
 +
-+/// <summary>Synthetic production counters across all sessions of one provider instance.</summary>
++/// <summary>Synthetic production and diagnostic counters across all sessions of one provider instance.</summary>
 +/// <remarks>
 +/// Diagnostics only. Report content is deterministic, but how far production has progressed at a given moment, and how often
 +/// it had to wait, depend on how fast the reader consumes.
 +/// </remarks>
 +/// <param name="Emitted">Reports generated and buffered for the reader. None of them is ever skipped or discarded while running.</param>
 +/// <param name="BackpressureWaits">Times production found the buffer full and waited for the reader to make room.</param>
-+public sealed record SyntheticUavAStatistics(long Emitted, long BackpressureWaits);
++/// <param name="HealthHandlerFailures">
++/// Exceptions thrown by <see cref="SyntheticUavAProvider.HealthChanged"/> subscribers. They are contained, never rethrown;
++/// the latest is <see cref="SyntheticUavAProvider.LastHealthHandlerFailure"/>.
++/// </param>
++public sealed record SyntheticUavAStatistics(long Emitted, long BackpressureWaits, long HealthHandlerFailures);
 diff --git a/tests/Moav.Provider.SyntheticUavA.Tests/CatalogTests.cs b/tests/Moav.Provider.SyntheticUavA.Tests/CatalogTests.cs
 new file mode 100644
 index 0000000..4d28b58
@@ -1422,9 +1486,103 @@ index 0000000..a44db06
 +        }
 +    }
 +}
+diff --git a/tests/Moav.Provider.SyntheticUavA.Tests/HealthIsolationTests.cs b/tests/Moav.Provider.SyntheticUavA.Tests/HealthIsolationTests.cs
+new file mode 100644
+index 0000000..684e228
+--- /dev/null
++++ b/tests/Moav.Provider.SyntheticUavA.Tests/HealthIsolationTests.cs
+@@ -0,0 +1,88 @@
++using Microsoft.Extensions.Time.Testing;
++using Moav.Provider.Abstractions;
++
++namespace Moav.Provider.SyntheticUavA.Tests;
++
++/// <summary>A throwing <see cref="IProviderHealth.HealthChanged"/> subscriber is contained on every notification path.</summary>
++public sealed class HealthIsolationTests
++{
++    [Fact]
++    public async Task A_subscriber_throwing_on_the_fault_transition_cannot_stop_others_or_escape_the_thread_pool()
++    {
++        // The fault is real: production fails when it arms the timer for slot 2, and the provider is notified from a
++        // thread-pool work item. An exception escaping that work item would terminate the test host process.
++        var clock = new FailingTimerTimeProvider(new FakeTimeProvider(Harness.Epoch));
++        await using var provider = new SyntheticUavAProvider(new SyntheticUavAOptions { Seed = 7 }, clock);
++        await provider.InitializeAsync(Harness.Token);
++        await provider.StartAsync(Harness.Token);
++
++        var thrown = new InvalidOperationException("Subscriber failure.");
++        var secondReceived = new TaskCompletionSource<SourceHealth>(TaskCreationOptions.RunContinuationsAsynchronously);
++        provider.HealthChanged += (_, snapshot) =>
++        {
++            if (Assert.Single(snapshot.Sources).Connectivity == SourceConnectivity.Faulted)
++            {
++                throw thrown;
++            }
++        };
++        provider.HealthChanged += (_, snapshot) =>
++        {
++            var health = Assert.Single(snapshot.Sources);
++            if (health.Connectivity == SourceConnectivity.Faulted)
++            {
++                secondReceived.TrySetResult(health);
++            }
++        };
++
++        clock.FailTimerCreation = true;
++        clock.Inner.Advance(TimeSpan.FromSeconds(1)); // Slot 1 is produced; arming slot 2 throws and faults the session.
++
++        var received = await secondReceived.Task.WaitAsync(Harness.Guard, Harness.Token);
++        Assert.Equal((SourceConnectivity.Faulted, "generator-fault"), (received.Connectivity, received.ReasonCode));
++        var current = Assert.Single(provider.Current.Sources);
++        Assert.Equal((SourceConnectivity.Faulted, "generator-fault"), (current.Connectivity, current.ReasonCode));
++        Assert.Equal(1, provider.Statistics.HealthHandlerFailures);
++        Assert.Same(thrown, provider.LastHealthHandlerFailure);
++
++        // The provider stays usable: a restart produces again.
++        clock.FailTimerCreation = false;
++        await provider.StartAsync(Harness.Token);
++        clock.Inner.Advance(TimeSpan.FromSeconds(1));
++        Assert.Equal(4, provider.Statistics.Emitted);
++        Assert.Equal(SourceConnectivity.Connected, Assert.Single(provider.Current.Sources).Connectivity);
++    }
++
++    [Fact]
++    public async Task A_subscriber_throwing_on_a_lifecycle_transition_does_not_fail_the_lifecycle_call()
++    {
++        await using var harness = new Harness();
++        var provider = harness.Provider;
++        await provider.InitializeAsync(Harness.Token);
++        var received = new List<string?>();
++        provider.HealthChanged += (_, _) => throw new InvalidOperationException("Subscriber failure.");
++        provider.HealthChanged += (_, snapshot) => received.Add(Assert.Single(snapshot.Sources).ReasonCode);
++
++        await provider.StartAsync(Harness.Token);
++        await provider.StopAsync(Harness.Token);
++        await provider.StartAsync(Harness.Token);
++
++        Assert.Equal(["started", "stopped", "started"], received);
++        Assert.Equal(3, provider.Statistics.HealthHandlerFailures);
++        Assert.NotNull(provider.CurrentSessionId);
++    }
++
++    /// <summary>Delegates to <see cref="Inner"/>; <c>CreateTimer</c> throws while <see cref="FailTimerCreation"/> is set.</summary>
++    private sealed class FailingTimerTimeProvider(FakeTimeProvider inner) : TimeProvider
++    {
++        public FakeTimeProvider Inner { get; } = inner;
++
++        public bool FailTimerCreation { get; set; }
++
++        public override DateTimeOffset GetUtcNow() => Inner.GetUtcNow();
++
++        public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period) =>
++            FailTimerCreation
++                ? throw new InvalidOperationException("Timer creation failed.")
++                : Inner.CreateTimer(callback, state, dueTime, period);
++    }
++}
 diff --git a/tests/Moav.Provider.SyntheticUavA.Tests/LifecycleTests.cs b/tests/Moav.Provider.SyntheticUavA.Tests/LifecycleTests.cs
 new file mode 100644
-index 0000000..e4506c2
+index 0000000..9f836a5
 --- /dev/null
 +++ b/tests/Moav.Provider.SyntheticUavA.Tests/LifecycleTests.cs
 @@ -0,0 +1,428 @@
@@ -1737,7 +1895,7 @@ index 0000000..e4506c2
 +            harness.Clock.Advance(TimeSpan.FromSeconds(1));
 +        }
 +
-+        Assert.Equal(new SyntheticUavAStatistics(Emitted: 5, BackpressureWaits: 1), harness.Provider.Statistics);
++        Assert.Equal(new SyntheticUavAStatistics(Emitted: 5, BackpressureWaits: 1, HealthHandlerFailures: 0), harness.Provider.Statistics);
 +
 +        // Reading frees room; production catches up slot by slot (source time lagging the clock) until every due slot is read.
 +        var caughtUp = await harness.TakeAsync(40);
@@ -1853,7 +2011,7 @@ index 0000000..e4506c2
 +        Assert.Equal("demo.uav-a", provider.ProviderId);
 +        Assert.Equal(TimeSpan.FromSeconds(1), provider.Period);
 +        Assert.Equal(SourceConnectivity.Initializing, Single(provider.Current).Connectivity);
-+        Assert.Equal(new SyntheticUavAStatistics(0, 0), provider.Statistics);
++        Assert.Equal(new SyntheticUavAStatistics(0, 0, 0), provider.Statistics);
 +    }
 +}
 diff --git a/tests/Moav.Provider.SyntheticUavA.Tests/Moav.Provider.SyntheticUavA.Tests.csproj b/tests/Moav.Provider.SyntheticUavA.Tests/Moav.Provider.SyntheticUavA.Tests.csproj
@@ -1967,10 +2125,10 @@ index 0000000..8a7d01b
 +}
 diff --git a/tests/Moav.Provider.SyntheticUavA.Tests/TimerPrecisionTests.cs b/tests/Moav.Provider.SyntheticUavA.Tests/TimerPrecisionTests.cs
 new file mode 100644
-index 0000000..0e28f4c
+index 0000000..07382c5
 --- /dev/null
 +++ b/tests/Moav.Provider.SyntheticUavA.Tests/TimerPrecisionTests.cs
-@@ -0,0 +1,188 @@
+@@ -0,0 +1,207 @@
 +using Microsoft.Extensions.Time.Testing;
 +using Moav.Provider.Abstractions;
 +
@@ -2062,6 +2220,25 @@ index 0000000..0e28f4c
 +        clock.Inner.Advance(deadline - clock.GetUtcNow() - TimeSpan.FromTicks(1));
 +        Assert.Equal(0, provider.Statistics.Emitted);
 +        clock.Inner.Advance(TimeSpan.FromTicks(1)); // Exactly at the deadline, and the clock stops here.
++        Assert.Equal(2, provider.Statistics.Emitted);
++
++        Assert.Equal(Harness.SlotOrder(1, 1), (await ReadAsync(provider, 2)).Select(Harness.Slot));
++    }
++
++    [Fact]
++    public async Task A_single_tick_of_clock_movement_during_registration_still_delivers_at_the_deadline()
++    {
++        // One tick is far less than the real time a registration takes, so a real-time tolerance would accept it and leave
++        // the timer one tick past the deadline. A manually controlled clock gets no tolerance: any movement re-arms.
++        var clock = new MovingOnRegistrationTimeProvider(new FakeTimeProvider(Harness.Epoch));
++        await using var provider = new SyntheticUavAProvider(new SyntheticUavAOptions { Seed = 7 }, clock);
++        await provider.InitializeAsync(Harness.Token);
++        clock.NextRegistrationAdvance = TimeSpan.FromTicks(1);
++
++        await provider.StartAsync(Harness.Token);
++        Assert.Equal(Harness.Epoch.AddTicks(1), clock.GetUtcNow());
++
++        clock.Inner.Advance(Harness.Epoch.AddSeconds(1) - clock.GetUtcNow()); // Exactly to the deadline; the clock stops here.
 +        Assert.Equal(2, provider.Statistics.Emitted);
 +
 +        Assert.Equal(Harness.SlotOrder(1, 1), (await ReadAsync(provider, 2)).Select(Harness.Slot));
@@ -2161,10 +2338,10 @@ index 0000000..0e28f4c
 +}
 
 codex
-I’m using the code-review skill to check the diff against the main checkout’s decisions and the cited specs. I’ll keep this read-only.
+I’ll use the repository’s code-review skill to check the diff against the binding decisions and simulation requirements. I’ll keep the review read-only.
 exec
 "C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command 'Get-Content .agents/skills/code-review/SKILL.md' in C:\Workspaces\wt-T-05
- succeeded in 203ms:
+ succeeded in 339ms:
 ---
 name: code-review
 description: "Review the changes since a fixed point (commit, branch, tag, or merge-base) along two axes: Standards (does the code follow this repo's documented coding standards?) and Spec (does the code match what the originating issue/spec asked for?). Runs both reviews in parallel sub-agents and reports them side by side. Use when the user wants to review a branch, a PR, work-in-progress changes, or asks to \"review since X\"."
@@ -2256,10 +2433,10 @@ A change can pass one axis and fail the other:
 Reporting them separately stops one axis from masking the other.
 
 exec
-"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command "Select-String -Path C:/Workspaces/moav/.agents/GOAL.md,C:/Workspaces/moav/.agents/context/architecture.md -Pattern '"'^#|T-05|synthetic|TimeProvider|sessionId|provider lifecycle'"' | ForEach-Object {"'$_.Line}
-Get-Content docs/specification/simulation.md
-Select-String docs/decisions/README.md -Pattern '"'"'^#+ .*ADR-0(04|13)'"' -Context 0,10" in C:\Workspaces\wt-T-05
- succeeded in 335ms:
+"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command "Select-String -Path C:/Workspaces/moav/.agents/GOAL.md,C:/Workspaces/moav/.agents/context/architecture.md -Pattern '"'^#|T-05|synthetic|TimeProvider|simulation|provider A'"' | ForEach-Object {"'$_.Line}
+Select-String docs/decisions/README.md -Pattern '"'"'^#+ .*ADR-0(04|13)'"' -Context 0,8
+Get-Content docs/specification/simulation.md -Encoding utf8" in C:\Workspaces\wt-T-05
+ succeeded in 416ms:
 # Goal � Implement roadmap M0 (Foundation) and M1 (First working vertical slice)
 ## Done means
 **M1 exit** � One generated observation from synthetic provider A reaches the C# SDK, the
@@ -2275,17 +2452,17 @@ Select-String docs/decisions/README.md -Pattern '"'"'^#+ .*ADR-0(04|13)'"' -Cont
 ## ADR map
 - **ADR-013**: Constrains M0/M1. Synthetic-only data, no authentication (`docs/specification/README.md`).
 ## Contracts in scope
-- **IncomingReport**: `providerId`, `entityId?`, `schemaVersion`, `sourceSessionId?`, `observationId`, `sourceTimestamp`, `receivedTimestamp`, `data` (JSON object).
 ## Toolchain and commands
 ## Test obligations
 - **Controlled Time**: All time-dependent logic (stale-after, source vs receipt) must use `TimeProvider` fakes.
 ## Conflicts, ambiguities and risks
+- **API Availability**: `api.md` lists `/system/info`, but M0 roadmap says "expose only host probes" before a provider exists. **Resolution**: M0 implements `/health/live` and `/health/ready`; M1 adds catalog/info once Provider A is wired.
 ## Orchestrator decisions (Claude, binding for all tasks)
-- **Corrections to the map above.** `IncomingReport` carries no gateway fields: the gateway stamps `receivedTimestamp`, `observationRef`, `ingestionSequence` and `gatewaySessionId` on admission and never trusts provider values (contracts.md "Processing order" 1). Provider supplies `providerId`, optional `entityId`, `reportId`, `schemaVersion`, optional `sourceSessionId`, optional `observationId`, optional `sourceTimestamp`, `data`. Signal observations carry `observationRef` (parent), `signalId`, stream key, logical `value`, `availability`, `validity`, `flags`, `sourceTimestamp?`, `receivedTimestamp`, `effectiveTimestamp`, `ingestionSequence` (decimal string). `/system/info` is added in M1 (T-07), not M0.
 - **Toolchain.** .NET SDK 10.0.405 is installed and pinned (`rollForward: latestFeature`). TFM `net10.0`. Node 24 LTS for development. The Node 20 compatibility floor applies to published/consumed packages (`@moav/client` declares `engines.node >= 20` and must avoid APIs newer than Node 20.0); the private root dev workspace may require newer Node for its tooling (`>= 20.19`, required by ESLint 9 dependencies). Testing on Node 20 is a separate matrix job scheduled for M9 (roadmap verification cadence) and is recorded as a known limit until then. Test framework: xUnit v3 + `Microsoft.Extensions.TimeProvider.Testing` (FakeTimeProvider). Packages shipped with the .NET 10 runtime/ASP.NET Core (Microsoft.AspNetCore.*, Microsoft.Extensions.* from dotnet/runtime) stay on 10.0.x. Packages from dotnet/extensions (Http.Resilience, ServiceDiscovery, TimeProvider.Testing, Diagnostics.Testing) use their own 10.N line, which targets net10.0. JSON Schema validation uses Corvus.Json.Validator (Apache-2.0, Draft 2020-12); JsonSchema.Net is excluded because of its OSMF EULA licence.
 - **Test runner.** `dotnet test` runs in Microsoft.Testing.Platform mode (`global.json`). Use `dotnet test --project <csproj>` for one project and `dotnet test --solution Moav.slnx` for all. Test projects (name ends in `.Tests`) get xunit.v3 automatically; use `TestContext.Current.CancellationToken` and `FakeTimeProvider`.
 ### Decisions after the T-05/T-06/T-07 Codex reviews (2026-12-20, binding)
 - **Synthetic provider sessions** are unique per start (start time + random suffix) and excluded from determinism comparisons.
+### Decision after the T-09 round-3 review: OpenAPI-generated TS REST types are deferred
 # Synthetic demonstration
 
 ## Three independently discoverable sources
@@ -2298,7 +2475,7 @@ The default full demo registers one adapter named demo.combined. It composes exa
 | demo.uav-b | unit-b | b.inspection with summary.score, labels and samples[] | Independent C# event generator and programmatic catalog, no dependency on A's engine |
 | demo.station | desk-1 | station.activity with openViews, sessionState, queueDepth and counters[] | Local scripted activity, independent of both UAV streams |
 
-The station is the third source, not a BFF or relay. It neither controls nor routes data to the UAVs. Include one comparable scalar with the same fictional unit in all three catalogs. For example, assign the respective paths /sampleLevel, /summary/score and /queueDepth distinct signal IDs and unit �?ocount�?? for a comparison fixture. Other fields test enums, explicit nulls, booleans, nested data and arrays independently.
+The station is the third source, not a BFF or relay. It neither controls nor routes data to the UAVs. Include one comparable scalar with the same fictional unit in all three catalogs. For example, assign the respective paths /sampleLevel, /summary/score and /queueDepth distinct signal IDs and unit "count" for a comparison fixture. Other fields test enums, explicit nulls, booleans, nested data and arrays independently.
 
 ## Composition rules
 
@@ -2342,10 +2519,10 @@ Discover three origins without preconfigured report IDs. Subscribe to a comparab
 M10 may add an isolated synthetic publisher and adapter using a wholly invented format. Keep it disabled by default, independent of gateway contracts and unnecessary for all core tests. No real addresses, wire definitions or platform behavior enter this project.
 
 exec
-"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command "Get-Content C:/Workspaces/moav/.agents/GOAL.md -Encoding utf8
-Select-String C:/Workspaces/moav/.agents/context/architecture.md -Pattern 'Orchestrator decisions' -Context 0,40 -Encoding utf8 | ForEach-Object {"'$_.Context.PostContext}
-Select-String docs/decisions/README.md -Pattern '"'004|013' -Context 0,5 -Encoding utf8" in C:\Workspaces\wt-T-05
- succeeded in 326ms:
+"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command 'Get-Content C:/Workspaces/moav/.agents/GOAL.md -Encoding utf8
+Get-Content C:/Workspaces/moav/.agents/context/architecture.md -Encoding utf8 | Select-Object -SkipWhile {$_ -notmatch '"'Orchestrator decisions'}
+Select-String docs/decisions/README.md -Pattern 'ADR-004|ADR-013' -Context 0,5" in C:\Workspaces\wt-T-05
+ succeeded in 404ms:
 # Goal � Implement roadmap M0 (Foundation) and M1 (First working vertical slice)
 
 Source of truth: `docs/implementation/roadmap.md` (M0, M1), `docs/architecture/overview.md`,
@@ -2404,30 +2581,13 @@ M1
 - Gateway core, SDKs and consumers never branch on fixture names (`demo.uav-a`, `unit-a`, .).
 - Dependency direction per `docs/architecture/overview.md` "Proposed repository" table.
 - Keep every increment runnable. Update `docs/implementation/requirements.md` / roadmap exit notes with actual evidence and known limits.
-
-- **Corrections to the map above.** `IncomingReport` carries no gateway fields: the gateway stamps `receivedTimestamp`, `observationRef`, `ingestionSequence` and `gatewaySessionId` on admission and never trusts provider values (contracts.md "Processing order" 1). Provider supplies `providerId`, optional `entityId`, `reportId`, `schemaVersion`, optional `sourceSessionId`, optional `observationId`, optional `sourceTimestamp`, `data`. Signal observations carry `observationRef` (parent), `signalId`, stream key, logical `value`, `availability`, `validity`, `flags`, `sourceTimestamp?`, `receivedTimestamp`, `effectiveTimestamp`, `ingestionSequence` (decimal string). `/system/info` is added in M1 (T-07), not M0.
-- **Shared-file ownership (agent workflow only).** `Moav.slnx` and `Directory.Packages.props` are created by T-01 and afterwards edited ONLY by the orchestrator at merge time. A task adding a project builds/tests it by path; the orchestrator adds it to `Moav.slnx` in the merge commit. If a task needs a NuGet package not in `Directory.Packages.props`, it uses `VersionOverride` on its `PackageReference`; the orchestrator centralizes it on merge. `package.json` (root) workspaces are `packages/*` and `apps/*`, so npm tasks never edit the root file. This is a rule for concurrent agent tasks, not a repository convention: `docs/development.md` documents the permanent human workflow (add projects to `Moav.slnx`, versions to `Directory.Packages.props`) and must NOT mention agent ownership.
-- **Toolchain.** .NET SDK 10.0.405 is installed and pinned (`rollForward: latestFeature`). TFM `net10.0`. Node 24 LTS for development. The Node 20 compatibility floor applies to published/consumed packages (`@moav/client` declares `engines.node >= 20` and must avoid APIs newer than Node 20.0); the private root dev workspace may require newer Node for its tooling (`>= 20.19`, required by ESLint 9 dependencies). Testing on Node 20 is a separate matrix job scheduled for M9 (roadmap verification cadence) and is recorded as a known limit until then. Test framework: xUnit v3 + `Microsoft.Extensions.TimeProvider.Testing` (FakeTimeProvider). Packages shipped with the .NET 10 runtime/ASP.NET Core (Microsoft.AspNetCore.*, Microsoft.Extensions.* from dotnet/runtime) stay on 10.0.x. Packages from dotnet/extensions (Http.Resilience, ServiceDiscovery, TimeProvider.Testing, Diagnostics.Testing) use their own 10.N line, which targets net10.0. JSON Schema validation uses Corvus.Json.Validator (Apache-2.0, Draft 2020-12); JsonSchema.Net is excluded because of its OSMF EULA licence.
-- **Verification commands** (all tasks must leave these green): `dotnet build Moav.slnx -c Release`, `dotnet test Moav.slnx -c Release`, `dotnet format Moav.slnx --verify-no-changes`, `npm run lint`, `npm run format:check`, `npm test` - wrapped by `scripts/verify.sh` / `scripts/verify.ps1`.
-- **Fixture revision.** The a.overview fixture catalog revision is `demo-a-r1` (single-provider M1 fixture). `demo-r1` in the contracts.md example belongs to the future combined catalog; do not align them.
-- **Fixture names.** Only provider, fixture and test code may mention `demo.uav-a`, `unit-a`, `a.overview`. Gateway core, SDKs and the Vue app must discover them.
-- **Hosting decisions from T-02.** `/health/ready` returns 503 (provider entry Unhealthy, "no provider configured") until a provider is composed; T-07 turns it healthy once the catalog validates and the provider starts. Default dev URL is `http://127.0.0.1:5080` (launch profile only; Aspire/Compose set `ASPNETCORE_URLS`). `AllowedHosts` is limited to loopback names; Compose must override it. Known limit: Aspire 17 marks `Aspire.AppHost.Sdk` and `AddProject<T>` obsolete; the AppHost suppresses ASPIRE012/CS0618 locally. Migrating to `Aspire.Hosting.Dotnet`/`AddDotnetProject` is a follow-up, not M0/M1 scope.
-- **Test runner.** `dotnet test` runs in Microsoft.Testing.Platform mode (`global.json`). Use `dotnet test --project <csproj>` for one project and `dotnet test --solution Moav.slnx` for all. Test projects (name ends in `.Tests`) get xunit.v3 automatically; use `TestContext.Current.CancellationToken` and `FakeTimeProvider`.
-- **JSON Schema runtime compilation.** Corvus.Json.Validator compiles validators with Roslyn at runtime. Every entry project that loads catalogs through `Moav.Application` (Gateway, its test projects, any host) MUST set `<PreserveCompilationContext>true</PreserveCompilationContext>`; otherwise schema preparation fails with "type or namespace 'System' could not be found". Schema preparation is serialized and happens once per schema at catalog load (~0.5 s each).
-
-### Decisions after the T-05/T-06/T-07 Codex reviews (2026-12-20, binding)
-- **StreamKey wire name.** The third component of a signal stream key is `signalId` on the wire (api.md), C# property `Id`. Fixture `expected/extractions.json` uses `signalId`.
-- **Subscription acknowledgement ordering.** After an accepted `SubscribeSignals`, the gateway first sends the `SubscriptionAck` event (HubNames.SubscriptionAck, same payload as the invocation result) to the caller, then `Snapshot`* and `SnapshotComplete` (when requested), then live `SignalBatch`es. The event stream therefore follows api.md exactly; the invocation result repeats the ack. SDKs drive state from the events and treat the invocation result as confirmation/rejection.
-- **Loss is never silent.** When a subscription's bounded queue loses observations (overflow, including during snapshot initialization), the gateway sends `DeliveryGap` (lost count, last delivered batchSequence, reason `queueOverflow`, closed=true) and closes the subscription; the client must resubscribe with a snapshot. Full in-place reinitialization is a later milestone.
-- **No provider configured = host probes only** (as in M0): REST /api/v1 and the hub are not mapped; /health/live 200, /health/ready 503.
-- **Receipt time is stamped at admission** (when the pump takes a report from the provider), carried with the report through the bounded channel; the single processor assigns ingestion sequence and observationRef in channel order (= admission order with one pump per provider).
-- **Report value validation.** A report whose declared signal values contradict the descriptor's logical type (integer ranges, finite numbers, enum membership, boolean/string kinds) or whose declared per-signal timestamp is present but not a valid UTC timestamp is rejected atomically, before the duplicate window is touched.
-- **Freshness** uses the receipt time of the last eligible measurement (availability present or null); absences do not refresh it.
-- **Delivery modes.** `Latest` routes only observations that changed current state; `OnChange` delivers when value, availability, validity or quality flags (excluding duplicate) change per stream; `EveryObservation` delivers every eligible occurrence.
-- **Report state** (latest eligible occurrence per origin/entity/report) is maintained alongside signal state; REST exposure is a later milestone.
-- **--validate-config** is part of T-07: validates options and prepares the configured catalog, exits 0/1, never starts ingestion.
-- **Batching:** split by 500 items and 256 KiB serialized size; the 50 ms delay counts from the oldest pending eligible observation.
-- **Synthetic provider sessions** are unique per start (start time + random suffix) and excluded from determinism comparisons.
+Select-Object : A parameter cannot be found that matches parameter name 'SkipWhile'.
+At line:3 char:95
++ ... ext/architecture.md -Encoding utf8 | Select-Object -SkipWhile {$_ -no ...
++                                                        ~~~~~~~~~~
+    + CategoryInfo          : InvalidArgument: (:) [Select-Object], ParameterBindingException
+    + FullyQualifiedErrorId : NamedParameterNotFound,Microsoft.PowerShell.Commands.SelectObjectCommand
+ 
 
 > docs\decisions\README.md:3:Accepted V1 design decisions. The composition strategy in ADR-004 implements the final 
 demonstration requirement and should be checked during the first integration test. These records describe design 
@@ -2462,69 +2622,84 @@ and outputs. No provider UI or JSONForms |
 
 
 exec
-"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command "Get-Content src/Moav.Provider.Abstractions/IProviderHealth.cs,src/Moav.Provider.Abstractions/IProviderLifecycle.cs
-Select-String -Path Directory.Build.props,tests/Directory.Build.props -Pattern 'PreserveCompilationContext|xunit'" in C:\Workspaces\wt-T-05
- exited 1 in 377ms:
-Get-Content : Cannot find path 'C:\Workspaces\wt-T-05\src\Moav.Provider.Abstractions\IProviderHealth.cs' because it 
-does not exist.
-At line:2 char:1
-+ Get-Content src/Moav.Provider.Abstractions/IProviderHealth.cs,src/Moa ...
-+ ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-    + CategoryInfo          : ObjectNotFound: (C:\Workspaces\w...oviderHealth.cs:String) [Get-Content], ItemNotFoundEx 
-   ception
-    + FullyQualifiedErrorId : PathNotFound,Microsoft.PowerShell.Commands.GetContentCommand
- 
+"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command 'Get-Content C:/Workspaces/moav/.agents/context/architecture.md -Encoding utf8 | Select-Object -Last 24
+Get-Content src/Moav.Provider.Abstractions/IProviderLifecycle.cs' in C:\Workspaces\wt-T-05
+ exited 1 in 401ms:
+- **Verification commands** (all tasks must leave these green): `dotnet build Moav.slnx -c Release`, `dotnet test Moav.slnx -c Release`, `dotnet format Moav.slnx --verify-no-changes`, `npm run lint`, `npm run format:check`, `npm test` - wrapped by `scripts/verify.sh` / `scripts/verify.ps1`.
+- **Fixture revision.** The a.overview fixture catalog revision is `demo-a-r1` (single-provider M1 fixture). `demo-r1` in the contracts.md example belongs to the future combined catalog; do not align them.
+- **Fixture names.** Only provider, fixture and test code may mention `demo.uav-a`, `unit-a`, `a.overview`. Gateway core, SDKs and the Vue app must discover them.
+- **Hosting decisions from T-02.** `/health/ready` returns 503 (provider entry Unhealthy, "no provider configured") until a provider is composed; T-07 turns it healthy once the catalog validates and the provider starts. Default dev URL is `http://127.0.0.1:5080` (launch profile only; Aspire/Compose set `ASPNETCORE_URLS`). `AllowedHosts` is limited to loopback names; Compose must override it. Known limit: Aspire 17 marks `Aspire.AppHost.Sdk` and `AddProject<T>` obsolete; the AppHost suppresses ASPIRE012/CS0618 locally. Migrating to `Aspire.Hosting.Dotnet`/`AddDotnetProject` is a follow-up, not M0/M1 scope.
+- **Test runner.** `dotnet test` runs in Microsoft.Testing.Platform mode (`global.json`). Use `dotnet test --project <csproj>` for one project and `dotnet test --solution Moav.slnx` for all. Test projects (name ends in `.Tests`) get xunit.v3 automatically; use `TestContext.Current.CancellationToken` and `FakeTimeProvider`.
+- **JSON Schema runtime compilation.** Corvus.Json.Validator compiles validators with Roslyn at runtime. Every entry project that loads catalogs through `Moav.Application` (Gateway, its test projects, any host) MUST set `<PreserveCompilationContext>true</PreserveCompilationContext>`; otherwise schema preparation fails with "type or namespace 'System' could not be found". Schema preparation is serialized and happens once per schema at catalog load (~0.5 s each).
+
+### Decisions after the T-05/T-06/T-07 Codex reviews (2026-12-20, binding)
+- **StreamKey wire name.** The third component of a signal stream key is `signalId` on the wire (api.md), C# property `Id`. Fixture `expected/extractions.json` uses `signalId`.
+- **Subscription acknowledgement ordering.** After an accepted `SubscribeSignals`, the gateway first sends the `SubscriptionAck` event (HubNames.SubscriptionAck, same payload as the invocation result) to the caller, then `Snapshot`* and `SnapshotComplete` (when requested), then live `SignalBatch`es. The event stream therefore follows api.md exactly; the invocation result repeats the ack. SDKs drive state from the events and treat the invocation result as confirmation/rejection.
+- **Loss is never silent.** When a subscription's bounded queue loses observations (overflow, including during snapshot initialization), the gateway sends `DeliveryGap` (lost count, last delivered batchSequence, reason `queueOverflow`, closed=true) and closes the subscription; the client must resubscribe with a snapshot. Full in-place reinitialization is a later milestone.
+- **No provider configured = host probes only** (as in M0): REST /api/v1 and the hub are not mapped; /health/live 200, /health/ready 503.
+- **Receipt time is stamped at admission** (when the pump takes a report from the provider), carried with the report through the bounded channel; the single processor assigns ingestion sequence and observationRef in channel order (= admission order with one pump per provider).
+- **Report value validation.** A report whose declared signal values contradict the descriptor's logical type (integer ranges, finite numbers, enum membership, boolean/string kinds) or whose declared per-signal timestamp is present but not a valid UTC timestamp is rejected atomically, before the duplicate window is touched.
+- **Freshness** uses the receipt time of the last eligible measurement (availability present or null); absences do not refresh it.
+- **Delivery modes.** `Latest` routes only observations that changed current state; `OnChange` delivers when value, availability, validity or quality flags (excluding duplicate) change per stream; `EveryObservation` delivers every eligible occurrence.
+- **Report state** (latest eligible occurrence per origin/entity/report) is maintained alongside signal state; REST exposure is a later milestone.
+- **--validate-config** is part of T-07: validates options and prepares the configured catalog, exits 0/1, never starts ingestion.
+- **Batching:** split by 500 items and 256 KiB serialized size; the 50 ms delay counts from the oldest pending eligible observation.
+- **Synthetic provider sessions** are unique per start (start time + random suffix) and excluded from determinism comparisons.
+
+### Decision after the T-09 round-3 review: OpenAPI-generated TS REST types are deferred
+- `sdk.md` asks for TypeScript REST types generated from OpenAPI, but M1 has no OpenAPI document: the gateway does not publish one, and no M0/M1 task owns one. For M1, `@moav/client` keeps hand-written REST wire types, backed by the runtime validation in `validate.ts`.
+- Follow-up after M1: the gateway publishes an OpenAPI document (Microsoft.AspNetCore.OpenApi, with a checked-in `contracts/openapi/v1.json` and a drift test), and the TS SDK generates its REST wire types from it, with a drift-check script. Reviewers must not block M1 tasks on this.
 Get-Content : Cannot find path 'C:\Workspaces\wt-T-05\src\Moav.Provider.Abstractions\IProviderLifecycle.cs' because it 
 does not exist.
-At line:2 char:1
-+ Get-Content src/Moav.Provider.Abstractions/IProviderHealth.cs,src/Moa ...
-+ ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+At line:3 char:1
++ Get-Content src/Moav.Provider.Abstractions/IProviderLifecycle.cs
++ ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
     + CategoryInfo          : ObjectNotFound: (C:\Workspaces\w...derLifecycle.cs:String) [Get-Content], ItemNotFoundEx 
    ception
     + FullyQualifiedErrorId : PathNotFound,Microsoft.PowerShell.Commands.GetContentCommand
  
-Select-String : Cannot find path 'C:\Workspaces\wt-T-05\tests\Directory.Build.props' because it does not exist.
-At line:3 char:1
-+ Select-String -Path Directory.Build.props,tests/Directory.Build.props ...
-+ ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-    + CategoryInfo          : ObjectNotFound: (C:\Workspaces\w...ory.Build.props:String) [Select-String], ItemNotFound 
-   Exception
-    + FullyQualifiedErrorId : PathNotFound,Microsoft.PowerShell.Commands.SelectStringCommand
- 
 
 exec
-"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command "git grep -n -B 7 -A 9 'interface IProviderHealth' -- src/Moav.Provider.Abstractions" in C:\Workspaces\wt-T-05
- succeeded in 270ms:
-src/Moav.Provider.Abstractions/Ports.cs-39-    /// implementation must abandon remaining graceful work, release what it can synchronously and complete promptly,
-src/Moav.Provider.Abstractions/Ports.cs-40-    /// throwing <see cref="OperationCanceledException"/> if graceful release was cut short.
-src/Moav.Provider.Abstractions/Ports.cs-41-    /// </summary>
-src/Moav.Provider.Abstractions/Ports.cs-42-    Task ReleaseAsync(CancellationToken cancellationToken);
-src/Moav.Provider.Abstractions/Ports.cs-43-}
-src/Moav.Provider.Abstractions/Ports.cs-44-
-src/Moav.Provider.Abstractions/Ports.cs-45-/// <summary>Exposes per-source connectivity, activity, reason codes and transitions.</summary>
-src/Moav.Provider.Abstractions/Ports.cs:46:public interface IProviderHealth
-src/Moav.Provider.Abstractions/Ports.cs-47-{
-src/Moav.Provider.Abstractions/Ports.cs-48-    /// <summary>Current health of every source exposed by the provider.</summary>
-src/Moav.Provider.Abstractions/Ports.cs-49-    ProviderHealthSnapshot Current { get; }
-src/Moav.Provider.Abstractions/Ports.cs-50-
-src/Moav.Provider.Abstractions/Ports.cs-51-    /// <summary>Raised after any source transition. Handlers must not block.</summary>
-src/Moav.Provider.Abstractions/Ports.cs-52-    event EventHandler<ProviderHealthSnapshot>? HealthChanged;
-src/Moav.Provider.Abstractions/Ports.cs-53-}
+"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command "Select-String -Path Moav.slnx,Directory.Build.props -Pattern 'Synthetic|CompilationContext|Tests|glob'" in C:\Workspaces\wt-T-05
+ succeeded in 327ms:
+
+Moav.slnx:5:    <File Path="global.json" />
+Moav.slnx:14:  <Folder Name="/tests/">
+Moav.slnx:15:    <Project Path="tests/Moav.Architecture.Tests/Moav.Architecture.Tests.csproj" />
+Moav.slnx:16:    <Project Path="tests/Moav.Contracts.Tests/Moav.Contracts.Tests.csproj" />
+Moav.slnx:17:    <Project Path="tests/Moav.Gateway.Tests/Moav.Gateway.Tests.csproj" />
+Directory.Build.props:25:  <!-- Test projects: anything under tests/ or named *.Tests. -->
+Directory.Build.props:26:  <PropertyGroup Condition="$(MSBuildProjectName.EndsWith('.Tests'))">
+Directory.Build.props:32:  <ItemGroup Condition="$(MSBuildProjectName.EndsWith('.Tests'))">
+Directory.Build.props:33:    <!-- xunit.v3 4.x runs on Microsoft.Testing.Platform (enabled for dotnet test in 
+global.json). -->
+
+
+
+exec
+"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command "Select-String C:/Workspaces/moav/.agents/context/architecture.md -Pattern 'slnx|orchestrator|shared files|integration' | ForEach-Object {"'$_.Line}' in C:\Workspaces\wt-T-05
+ succeeded in 271ms:
+## Orchestrator decisions (Claude, binding for all tasks)
+- **Shared-file ownership (agent workflow only).** `Moav.slnx` and `Directory.Packages.props` are created by T-01 and afterwards edited ONLY by the orchestrator at merge time. A task adding a project builds/tests it by path; the orchestrator adds it to `Moav.slnx` in the merge commit. If a task needs a NuGet package not in `Directory.Packages.props`, it uses `VersionOverride` on its `PackageReference`; the orchestrator centralizes it on merge. `package.json` (root) workspaces are `packages/*` and `apps/*`, so npm tasks never edit the root file. This is a rule for concurrent agent tasks, not a repository convention: `docs/development.md` documents the permanent human workflow (add projects to `Moav.slnx`, versions to `Directory.Packages.props`) and must NOT mention agent ownership.
+- **Verification commands** (all tasks must leave these green): `dotnet build Moav.slnx -c Release`, `dotnet test Moav.slnx -c Release`, `dotnet format Moav.slnx --verify-no-changes`, `npm run lint`, `npm run format:check`, `npm test` - wrapped by `scripts/verify.sh` / `scripts/verify.ps1`.
+- **Test runner.** `dotnet test` runs in Microsoft.Testing.Platform mode (`global.json`). Use `dotnet test --project <csproj>` for one project and `dotnet test --solution Moav.slnx` for all. Test projects (name ends in `.Tests`) get xunit.v3 automatically; use `TestContext.Current.CancellationToken` and `FakeTimeProvider`.
 
 codex
-- **Fake-time determinism** — `providers/Moav.Provider.SyntheticUavA/ProductionSession.cs`, `WaitUntilAsync`. The `Stopwatch.GetElapsedTime` comparison allows real execution speed to affect scheduling. If the fake clock advances one tick during timer registration, the timer can remain scheduled one tick beyond the deadline. Advancing exactly to the deadline then leaves both reports pending indefinitely. Restrict the real-time tolerance to the system clock and re-arm manually controlled timers whenever their clock advances during registration. Add a one-tick regression test in `tests/Moav.Provider.SyntheticUavA.Tests/TimerPrecisionTests.cs`.
-- **Unhandled health notification exception** — `providers/Moav.Provider.SyntheticUavA/ProductionSession.cs` and `providers/Moav.Provider.SyntheticUavA/SyntheticUavAProvider.cs`. A throwing `HealthChanged` subscriber during `OnSessionFaulted` propagates out of the raw thread-pool callback and can terminate the gateway process, defeating ADR-004 failure isolation. Contain subscriber exceptions during asynchronous fault notification, preserve the faulted health snapshot, and test that a throwing subscriber cannot prevent other subscribers from receiving the transition.
+- **Injected clocks can block startup and shutdown.** `providers/Moav.Provider.SyntheticUavA/ProductionSession.cs` (`WaitUntilAsync`) and `providers/Moav.Provider.SyntheticUavA/SyntheticUavAProvider.cs` (`StartAsync`) — A continuously advancing `TimeProvider` wrapper can cause repeated timer re-registration until each deadline. Production can then continue synchronously until the buffer fills, holding `gate` and blocking readers, stop and disposal. Make registration retries asynchronous and cancellation-aware while preserving manual-clock precision. Add a regression test using a continuously advancing injected clock.
+- **A production fault can cause an immediate restart to silently fail.** `providers/Moav.Provider.SyntheticUavA/ProductionSession.cs` (`RunAsync`) and `providers/Moav.Provider.SyntheticUavA/SyntheticUavAProvider.cs` (`OnSessionFaulted`) — The channel exposes the exception before the queued fault callback clears `State.Running`. A caller catching the read failure can immediately call `StartAsync`, receive success, and subsequently be left stopped by the delayed callback. Commit the fault state before exposing the exception, keeping health subscriber invocation outside the lock. Add a regression test that restarts immediately after catching the read failure without waiting for a health event.
 
 ## Notes (non-blocking)
 
-- The embedded fixture, independent seeded generators, bounded backpressure, dependency direction and randomized session identity align with the M1 scope and binding orchestrator decisions.
-- Static review only. No files were edited or tests executed.
+- The random session suffix and exclusion of session identity from deterministic comparisons comply with the binding orchestrator decisions.
+- The missing solution entries are expected under the orchestrator’s merge-time ownership rule.
+- Static review only. No files were edited, and tests were not executed.
 tokens used
-36,814
-- **Fake-time determinism** — `providers/Moav.Provider.SyntheticUavA/ProductionSession.cs`, `WaitUntilAsync`. The `Stopwatch.GetElapsedTime` comparison allows real execution speed to affect scheduling. If the fake clock advances one tick during timer registration, the timer can remain scheduled one tick beyond the deadline. Advancing exactly to the deadline then leaves both reports pending indefinitely. Restrict the real-time tolerance to the system clock and re-arm manually controlled timers whenever their clock advances during registration. Add a one-tick regression test in `tests/Moav.Provider.SyntheticUavA.Tests/TimerPrecisionTests.cs`.
-- **Unhandled health notification exception** — `providers/Moav.Provider.SyntheticUavA/ProductionSession.cs` and `providers/Moav.Provider.SyntheticUavA/SyntheticUavAProvider.cs`. A throwing `HealthChanged` subscriber during `OnSessionFaulted` propagates out of the raw thread-pool callback and can terminate the gateway process, defeating ADR-004 failure isolation. Contain subscriber exceptions during asynchronous fault notification, preserve the faulted health snapshot, and test that a throwing subscriber cannot prevent other subscribers from receiving the transition.
+38,383
+- **Injected clocks can block startup and shutdown.** `providers/Moav.Provider.SyntheticUavA/ProductionSession.cs` (`WaitUntilAsync`) and `providers/Moav.Provider.SyntheticUavA/SyntheticUavAProvider.cs` (`StartAsync`) — A continuously advancing `TimeProvider` wrapper can cause repeated timer re-registration until each deadline. Production can then continue synchronously until the buffer fills, holding `gate` and blocking readers, stop and disposal. Make registration retries asynchronous and cancellation-aware while preserving manual-clock precision. Add a regression test using a continuously advancing injected clock.
+- **A production fault can cause an immediate restart to silently fail.** `providers/Moav.Provider.SyntheticUavA/ProductionSession.cs` (`RunAsync`) and `providers/Moav.Provider.SyntheticUavA/SyntheticUavAProvider.cs` (`OnSessionFaulted`) — The channel exposes the exception before the queued fault callback clears `State.Running`. A caller catching the read failure can immediately call `StartAsync`, receive success, and subsequently be left stopped by the delayed callback. Commit the fault state before exposing the exception, keeping health subscriber invocation outside the lock. Add a regression test that restarts immediately after catching the read failure without waiting for a health event.
 
 ## Notes (non-blocking)
 
-- The embedded fixture, independent seeded generators, bounded backpressure, dependency direction and randomized session identity align with the M1 scope and binding orchestrator decisions.
-- Static review only. No files were edited or tests executed.
+- The random session suffix and exclusion of session identity from deterministic comparisons comply with the binding orchestrator decisions.
+- The missing solution entries are expected under the orchestrator’s merge-time ownership rule.
+- Static review only. No files were edited, and tests were not executed.

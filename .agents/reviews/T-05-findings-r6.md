@@ -1,0 +1,8 @@
+- **Injected clocks can block startup and shutdown.** `providers/Moav.Provider.SyntheticUavA/ProductionSession.cs` (`WaitUntilAsync`) and `providers/Moav.Provider.SyntheticUavA/SyntheticUavAProvider.cs` (`StartAsync`) — A continuously advancing `TimeProvider` wrapper can cause repeated timer re-registration until each deadline. Production can then continue synchronously until the buffer fills, holding `gate` and blocking readers, stop and disposal. Make registration retries asynchronous and cancellation-aware while preserving manual-clock precision. Add a regression test using a continuously advancing injected clock.
+- **A production fault can cause an immediate restart to silently fail.** `providers/Moav.Provider.SyntheticUavA/ProductionSession.cs` (`RunAsync`) and `providers/Moav.Provider.SyntheticUavA/SyntheticUavAProvider.cs` (`OnSessionFaulted`) — The channel exposes the exception before the queued fault callback clears `State.Running`. A caller catching the read failure can immediately call `StartAsync`, receive success, and subsequently be left stopped by the delayed callback. Commit the fault state before exposing the exception, keeping health subscriber invocation outside the lock. Add a regression test that restarts immediately after catching the read failure without waiting for a health event.
+
+## Notes (non-blocking)
+
+- The random session suffix and exclusion of session identity from deterministic comparisons comply with the binding orchestrator decisions.
+- The missing solution entries are expected under the orchestrator’s merge-time ownership rule.
+- Static review only. No files were edited, and tests were not executed.

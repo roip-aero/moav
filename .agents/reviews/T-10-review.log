@@ -11,7 +11,7 @@ approval: on-request
 sandbox: read-only
 reasoning effort: medium
 reasoning summaries: none
-session id: 01a29777-d6dc-70f3-a760-3335edd97f80
+session id: 01a2977f-556b-78f3-9ec8-f7466c4682c6
 --------
 user
 REVIEW ONLY - DO NOT EDIT ANY FILES.
@@ -30,7 +30,7 @@ If there are ZERO blockers, the first line of your output must be exactly: APPRO
 ----- DIFF -----
 diff --git a/apps/demo/README.md b/apps/demo/README.md
 new file mode 100644
-index 0000000..4ec017c
+index 0000000..88bf805
 --- /dev/null
 +++ b/apps/demo/README.md
 @@ -0,0 +1,72 @@
@@ -76,8 +76,10 @@ index 0000000..4ec017c
 +  subscription error, is shown with a Resubscribe button.
 +- The connection chip shows `connecting`, `connected`, `interrupted` (the SDK is reconnecting; M1 subscriptions are not
 +  recovered) or `disconnected`. Subscription errors update it at once. The SDK has no connection-state event, so the
-+  store also reads `connectionState` every 500 ms. After a reconnect the store revalidates the catalog and subscribes
-+  again.
++  store also reads `connectionState` every 500 ms. After a reconnect the store first revalidates the catalog and reconciles
++  the selection, and only then subscribes again, so new values never show the previous catalog's metadata. If the
++  stream is gone from the catalog, the panel says so. If the revalidation fails, the panel shows the error with Retry
++  and does not subscribe.
 +
 +## Checks
 +
@@ -91,39 +93,36 @@ index 0000000..4ec017c
 +or `@microsoft/signalr` directly, or hardcodes an identity from the shared fixture catalog.
 +
 +`test:e2e` builds `@moav/client` and the application. Playwright then starts the real gateway (`dotnet run`, synthetic
-+provider A, ephemeral loopback port) and `vite preview` proxying to it. It checks three things:
++provider A, ephemeral loopback port) and `vite preview` proxying to it. Two tests run against it:
 +
-+- the `a.level` descriptor's display name and unit from `GET /api/v1/catalog` appear in the signal select;
-+- live values update: at least two distinct finite numeric values and two distinct deliveries appear, always with the
-+  matching provider, entity and signal IDs;
-+- killing the gateway shows `interrupted` or `disconnected` within 15 s.
++- The published descriptor: the `a.level` display name and unit from `GET /api/v1/catalog` appear in the signal select,
++  and live values update. At least two distinct finite numeric values and two distinct deliveries appear, always with
++  the matching provider, entity and signal IDs and the unit.
++- A changed descriptor: `page.route` fetches the real catalog response and changes the signal's display name and unit.
++  Everything else stays real. The select shows the changed label, and live values from the gateway's hub keep updating
++  with the changed unit. Then the test kills the gateway, and the connection chip must be visible with `interrupted` or
++  `disconnected` within 15 s.
 +
-+Set `MOAV_E2E_SERVER=dev` to run the same test against the Vite dev server instead of `vite preview`. The test kills
-+the process trees it started. It needs the .NET SDK and uses the installed Microsoft Edge
++Set `MOAV_E2E_SERVER=dev` to run the same tests against the Vite dev server instead of `vite preview`. The test kills
++the process trees they started. They need the .NET SDK and uses the installed Microsoft Edge
 +(`channel: 'msedge'`), so no Playwright browser download is needed.
-+
-+Not covered by e2e yet: discovery of a changed descriptor against a real gateway. The synthetic provider embeds the
-+fixture catalog at build time and the gateway has no option to load a different catalog, so a test cannot start it with
-+modified metadata. A unit test covers the application side: after a reconnect the store revalidates the catalog and the
-+picker shows the changed display name and unit.
 diff --git a/apps/demo/e2e/live-signal.spec.ts b/apps/demo/e2e/live-signal.spec.ts
 new file mode 100644
-index 0000000..e38713d
+index 0000000..8e61157
 --- /dev/null
 +++ b/apps/demo/e2e/live-signal.spec.ts
-@@ -0,0 +1,122 @@
+@@ -0,0 +1,171 @@
 +import { expect, test } from '@playwright/test';
 +import type { Page } from '@playwright/test';
 +import { startGateway, startAppServer } from './processes';
 +import type { OwnedProcess } from './processes';
 +
-+// The test may use fixture knowledge to decide what to look for; the application itself discovers everything.
++// The tests may use fixture knowledge to decide what to look for; the application itself discovers everything.
 +const LEVEL_SIGNAL_ID = 'a.level';
 +
 +interface CatalogSignal {
 +  readonly providerId: string;
 +  readonly id: string;
-+  readonly reportId: string;
 +  readonly displayName: string;
 +  readonly unit?: string;
 +}
@@ -134,19 +133,51 @@ index 0000000..e38713d
 +  readonly signals: readonly CatalogSignal[];
 +}
 +
++interface Target {
++  readonly source: string;
++  readonly entity: { readonly id: string; readonly displayName: string };
++  readonly signal: CatalogSignal;
++}
++
 +let gateway: OwnedProcess | undefined;
 +let app: OwnedProcess | undefined;
++let target: Target | undefined;
++
++test.describe.configure({ mode: 'serial' });
 +
 +test.beforeAll(async () => {
 +  test.setTimeout(240_000);
 +  gateway = await startGateway();
 +  app = await startAppServer(gateway.url);
++
++  // The descriptor as the real gateway publishes it.
++  const response = await fetch(`${gateway.url}/api/v1/catalog`);
++  expect(response.status).toBe(200);
++  const catalog = (await response.json()) as Catalog;
++  const signal = catalog.signals.find((s) => s.id === LEVEL_SIGNAL_ID);
++  const entity = catalog.entities.find((e) => e.providerId === signal?.providerId);
++  const source = catalog.sources.find((s) => s.providerId === signal?.providerId);
++  if (!signal?.unit || !entity || !source) {
++    throw new Error('The catalog lacks the level signal with a unit, its entity or its source.');
++  }
++  target = { source: source.displayName, entity, signal };
 +});
 +
 +test.afterAll(async () => {
 +  await app?.stop();
 +  await gateway?.stop();
 +});
++
++function setup(): { gateway: OwnedProcess; app: OwnedProcess; target: Target } {
++  if (!gateway || !app || !target) {
++    throw new Error('setup failed');
++  }
++  return { gateway, app, target };
++}
++
++function labelOf(signal: CatalogSignal): string {
++  return `${signal.displayName} (${signal.unit ?? ''})`;
++}
 +
 +async function pick(page: Page, testId: string, option: string): Promise<void> {
 +  await page.getByTestId(testId).click();
@@ -156,82 +187,100 @@ index 0000000..e38713d
 +  await expect(page.getByRole('listbox')).toBeHidden();
 +}
 +
-+test('discovers a numeric stream, shows live values and makes a gateway stop visible', async ({ page }) => {
-+  if (!gateway || !app) {
-+    throw new Error('setup failed');
-+  }
++/** Opens the app, waits for the connection and selects the target stream by the label the picker must show. */
++async function selectStream(page: Page, url: string, t: Target, label: string): Promise<void> {
++  await page.goto(url);
++  await expect(page.getByTestId('connection-state').filter({ hasText: /^\s*connected\s*$/ })).toBeVisible({
++    timeout: 30_000,
++  });
++  await pick(page, 'source-select', t.source);
++  await pick(page, 'entity-select', t.entity.displayName);
++  await page.getByTestId('signal-select').click();
++  await expect(page.getByRole('option', { name: label, exact: true })).toBeVisible();
++  await page.getByRole('option', { name: label, exact: true }).click();
++  await expect(page.getByTestId('signal-select')).toContainText(label);
++}
 +
-+  // The descriptor as the gateway publishes it.
-+  const response = await fetch(`${gateway.url}/api/v1/catalog`);
-+  expect(response.status).toBe(200);
-+  const catalog = (await response.json()) as Catalog;
-+  const level = catalog.signals.find((s) => s.id === LEVEL_SIGNAL_ID);
-+  expect(level, 'catalog contains the level signal').toBeDefined();
-+  if (!level) {
-+    return;
-+  }
-+  expect(level.unit).toBeTruthy();
-+  const label = `${level.displayName} (${level.unit ?? ''})`;
-+  const entity = catalog.entities.find((e) => e.providerId === level.providerId);
-+  const source = catalog.sources.find((s) => s.providerId === level.providerId);
-+  expect(entity).toBeDefined();
-+  expect(source).toBeDefined();
-+  if (!entity || !source) {
-+    return;
-+  }
++/**
++ * Samples the live row until at least two distinct finite numeric values and two distinct deliveries have been shown.
++ * Every sample must belong to the selected stream and carry `unit`.
++ */
++async function expectLiveValues(page: Page, t: Target, unit: string): Promise<void> {
++  await expect(page.getByTestId('stream-status')).toHaveText('live');
++  const unitSuffix = ` ${unit}`;
++  const deliveries = new Set<string>();
++  const values = new Set<number>();
++  await expect
++    .poll(
++      async () => {
++        const text = async (id: string): Promise<string> => (await page.getByTestId(id).textContent()) ?? '';
++        const [provider, entityId, signalId, value, received, sequence] = await Promise.all([
++          text('provider-id'),
++          text('entity-id'),
++          text('signal-id'),
++          text('value'),
++          text('received-timestamp'),
++          text('ingestion-sequence'),
++        ]);
++        expect([provider, entityId, signalId]).toEqual([t.signal.providerId, t.entity.id, t.signal.id]);
++        expect(value.endsWith(unitSuffix), `value '${value}' ends with '${unitSuffix}'`).toBe(true);
++        const numeric = Number(value.slice(0, -unitSuffix.length));
++        expect(Number.isFinite(numeric), `value '${value}' is a finite number`).toBe(true);
++        values.add(numeric);
++        deliveries.add(`${received}#${sequence}`);
++        return Math.min(values.size, deliveries.size);
++      },
++      { timeout: 20_000, intervals: [200] },
++    )
++    .toBeGreaterThanOrEqual(2);
++  await expect(page.getByTestId('received-timestamp')).toHaveText(/^\d{4}-\d{2}-\d{2}T/);
++}
 +
-+  await page.goto(app.url);
-+  await expect(page.getByTestId('connection-state')).toHaveText('connected', { timeout: 30_000 });
++test('discovers the published descriptor and shows live values', async ({ page }) => {
++  const { app: server, target: t } = setup();
++  await selectStream(page, server.url, t, labelOf(t.signal));
++  await expectLiveValues(page, t, t.signal.unit ?? '');
++});
 +
-+  await test.step('(a) the numeric stream is discoverable by its descriptor', async () => {
-+    await pick(page, 'source-select', source.displayName);
-+    await pick(page, 'entity-select', entity.displayName);
-+    await page.getByTestId('signal-select').click();
-+    await expect(page.getByRole('option', { name: label, exact: true })).toBeVisible();
-+    await page.getByRole('option', { name: label, exact: true }).click();
-+    await expect(page.getByTestId('signal-select')).toContainText(label);
++test('discovers a changed descriptor, keeps the live stream and makes a gateway stop visible', async ({ page }) => {
++  const { app: server, gateway: gw, target: t } = setup();
++  const changed: CatalogSignal = {
++    ...t.signal,
++    displayName: `${t.signal.displayName} (revised)`,
++    unit: `e2e-${t.signal.unit ?? ''}`,
++  };
++
++  // Only the catalog response is changed: the real gateway answers it, and live data still comes from its hub.
++  let rewritten = 0;
++  await page.route(/\/api\/v1\/catalog(?:\?.*)?$/, async (route) => {
++    const response = await route.fetch();
++    if (response.status() !== 200) {
++      await route.fulfill({ response });
++      return;
++    }
++    const body = (await response.json()) as Catalog;
++    const signals = body.signals.map((s) =>
++      s.providerId === t.signal.providerId && s.id === t.signal.id
++        ? { ...s, displayName: changed.displayName, unit: changed.unit }
++        : s,
++    );
++    rewritten++;
++    await route.fulfill({ response, json: { ...body, signals } });
 +  });
 +
-+  await test.step('(b) live values update for the selected stream', async () => {
-+    await expect(page.getByTestId('provider-id')).toHaveText(level.providerId);
-+    await expect(page.getByTestId('entity-id')).toHaveText(entity.id);
-+    await expect(page.getByTestId('signal-id')).toHaveText(level.id);
-+    await expect(page.getByTestId('value')).toContainText(level.unit ?? '');
-+    await expect(page.getByTestId('stream-status')).toHaveText('live');
-+
-+    // Sample the displayed row; every sample must belong to the selected stream and carry a finite number.
-+    const unitSuffix = ` ${level.unit ?? ''}`;
-+    const deliveries = new Set<string>();
-+    const values = new Set<number>();
-+    await expect
-+      .poll(
-+        async () => {
-+          const text = async (id: string): Promise<string> => (await page.getByTestId(id).textContent()) ?? '';
-+          const [provider, entityId, signalId, value, received, sequence] = await Promise.all([
-+            text('provider-id'),
-+            text('entity-id'),
-+            text('signal-id'),
-+            text('value'),
-+            text('received-timestamp'),
-+            text('ingestion-sequence'),
-+          ]);
-+          expect([provider, entityId, signalId]).toEqual([level.providerId, entity.id, level.id]);
-+          expect(value.endsWith(unitSuffix), `value '${value}' ends with the unit`).toBe(true);
-+          const numeric = Number(value.slice(0, -unitSuffix.length));
-+          expect(Number.isFinite(numeric), `value '${value}' is a finite number`).toBe(true);
-+          values.add(numeric);
-+          deliveries.add(`${received}#${sequence}`);
-+          return Math.min(values.size, deliveries.size);
-+        },
-+        { timeout: 20_000, intervals: [200] },
-+      )
-+      .toBeGreaterThanOrEqual(2);
-+    await expect(page.getByTestId('received-timestamp')).toHaveText(/^\d{4}-\d{2}-\d{2}T/);
++  await test.step('the picker shows the changed display name and unit', async () => {
++    await selectStream(page, server.url, t, labelOf(changed));
++    expect(rewritten).toBeGreaterThan(0);
 +  });
 +
-+  await test.step('(c) killing the gateway is visible within 15 s', async () => {
-+    await gateway?.stop();
-+    await expect(page.getByTestId('connection-state')).toHaveText(/interrupted|disconnected/, { timeout: 15_000 });
++  await test.step('live values from the real gateway keep updating with the changed unit', async () => {
++    await expectLiveValues(page, t, changed.unit ?? '');
++  });
++
++  await test.step('killing the gateway shows a visible interrupted or disconnected state within 15 s', async () => {
++    await gw.stop();
++    const down = page.getByTestId('connection-state').filter({ hasText: /^\s*(interrupted|disconnected)\s*$/ });
++    await expect(down).toBeVisible({ timeout: 15_000 });
 +  });
 +});
 diff --git a/apps/demo/e2e/processes.ts b/apps/demo/e2e/processes.ts
@@ -734,10 +783,10 @@ index 0000000..e65c03a
 +</template>
 diff --git a/apps/demo/src/components/LiveSignal.vue b/apps/demo/src/components/LiveSignal.vue
 new file mode 100644
-index 0000000..c7fdc2b
+index 0000000..d140731
 --- /dev/null
 +++ b/apps/demo/src/components/LiveSignal.vue
-@@ -0,0 +1,106 @@
+@@ -0,0 +1,120 @@
 +<script setup lang="ts">
 +import { streamKeyToString } from '@moav/client';
 +import { computed, onBeforeUnmount, watch } from 'vue';
@@ -814,6 +863,20 @@ index 0000000..c7fdc2b
 +      <v-alert v-if="store.notice" type="info" variant="tonal" class="mb-3" data-testid="stream-notice">
 +        {{ store.notice }}
 +      </v-alert>
++      <v-alert
++        v-if="store.streamStatus === 'waitingForCatalog'"
++        type="warning"
++        variant="tonal"
++        class="mb-3"
++        data-testid="catalog-pending"
++      >
++        Waiting for the catalog to be revalidated before subscribing again{{
++          store.catalogError ? `: ${store.catalogError}` : '.'
++        }}
++        <template #append>
++          <v-btn variant="text" @click="store.retryCatalog()">Retry</v-btn>
++        </template>
++      </v-alert>
 +      <v-alert v-if="store.streamError" type="error" variant="tonal" class="mb-3" data-testid="stream-error">
 +        {{ store.streamError }}
 +        <template #append>
@@ -846,7 +909,7 @@ index 0000000..c7fdc2b
 +</template>
 diff --git a/apps/demo/src/components/StreamPicker.vue b/apps/demo/src/components/StreamPicker.vue
 new file mode 100644
-index 0000000..5d1654e
+index 0000000..1a15960
 --- /dev/null
 +++ b/apps/demo/src/components/StreamPicker.vue
 @@ -0,0 +1,68 @@
@@ -872,7 +935,7 @@ index 0000000..5d1654e
 +      <v-alert v-if="store.catalogError" type="error" variant="tonal" class="mb-3" data-testid="catalog-error">
 +        Catalog unavailable: {{ store.catalogError }}
 +        <template #append>
-+          <v-btn variant="text" @click="store.loadCatalog()">Retry</v-btn>
++          <v-btn variant="text" @click="store.retryCatalog()">Retry</v-btn>
 +        </template>
 +      </v-alert>
 +      <v-alert v-if="store.connectionError" type="warning" variant="tonal" class="mb-3" data-testid="connection-error">
@@ -1128,11 +1191,17 @@ index 0000000..723fe37
 +});
 diff --git a/apps/demo/src/stores/moav.ts b/apps/demo/src/stores/moav.ts
 new file mode 100644
-index 0000000..980bab7
+index 0000000..506ca2d
 --- /dev/null
 +++ b/apps/demo/src/stores/moav.ts
-@@ -0,0 +1,517 @@
-+import { CommunicationClient, MoavConnectionError, MoavDeliveryGapError, sameStream } from '@moav/client';
+@@ -0,0 +1,592 @@
++import {
++  CommunicationClient,
++  MoavConnectionError,
++  MoavDeliveryGapError,
++  sameStream,
++  streamKeyToString,
++} from '@moav/client';
 +import type {
 +  CatalogManifest,
 +  ConnectionState,
@@ -1163,7 +1232,8 @@ index 0000000..980bab7
 +export type LinkStatus = 'connecting' | 'connected' | 'interrupted' | 'disconnected';
 +
 +/** State of the live stream panel: the SDK handle state, plus states owned by the application. */
-+export type StreamStatus = 'idle' | 'waitingForConnection' | 'resubscribing' | 'failed' | SubscriptionState;
++export type StreamStatus =
++  'idle' | 'waitingForConnection' | 'waitingForCatalog' | 'resubscribing' | 'failed' | SubscriptionState;
 +
 +/**
 + * The SDK has no connection-state event, so the store reads `connectionState` on this interval. Handle events
@@ -1209,7 +1279,11 @@ index 0000000..980bab7
 +  let desired: StreamKey | undefined;
 +  let epoch = 0;
 +  let gapResubscribes = 0;
-+  let hasConnected = false;
++  /** True while `catalog` is known to match the connected gateway. Cleared whenever the connection drops. */
++  let catalogCurrent = false;
++  /** Incremented whenever the catalog may be outdated; a load started before that never marks it current. */
++  let catalogEpoch = 0;
++  let catalogLoading: { readonly epoch: number; readonly promise: Promise<boolean> } | undefined;
 +  let stopping: Promise<void> | undefined;
 +  let lastOptions: StartOptions | undefined;
 +
@@ -1313,7 +1387,7 @@ index 0000000..980bab7
 +    const current = client;
 +    client = undefined;
 +    started.value = false;
-+    hasConnected = false;
++    invalidateCatalog();
 +    if (poll !== undefined) {
 +      clearInterval(poll);
 +      poll = undefined;
@@ -1328,18 +1402,56 @@ index 0000000..980bab7
 +    clearData();
 +  }
 +
-+  async function loadCatalog(): Promise<void> {
-+    if (!client) {
-+      return;
++  /**
++   * Loads (or revalidates, with the SDK's ETag cache) the catalog and reconciles the selection. Concurrent calls share
++   * one request. Resolves to whether the catalog is now current.
++   */
++  function loadCatalog(): Promise<boolean> {
++    const owner = client;
++    if (!owner) {
++      return Promise.resolve(false);
 +    }
-+    try {
-+      const manifest = await client.getCatalog();
-+      catalog.value = manifest;
-+      catalogError.value = null;
-+      selection.value = reconcileSelection(manifest, selection.value);
-+    } catch (error) {
-+      catalogError.value = describeError(error);
++    if (catalogLoading?.epoch === catalogEpoch) {
++      return catalogLoading.promise;
 +    }
++    const epochAtStart = catalogEpoch;
++    const promise = (async (): Promise<boolean> => {
++      try {
++        const manifest = await owner.getCatalog();
++        if (client !== owner) {
++          return false;
++        }
++        catalog.value = manifest;
++        catalogError.value = null;
++        selection.value = reconcileSelection(manifest, selection.value);
++        if (epochAtStart !== catalogEpoch) {
++          return false;
++        }
++        catalogCurrent = true;
++        return true;
++      } catch (error) {
++        if (client === owner) {
++          catalogError.value = describeError(error);
++        }
++        return false;
++      }
++    })().finally(() => {
++      if (catalogLoading?.promise === promise) {
++        catalogLoading = undefined;
++      }
++    });
++    catalogLoading = { epoch: epochAtStart, promise };
++    return promise;
++  }
++
++  function invalidateCatalog(): void {
++    catalogCurrent = false;
++    catalogEpoch++;
++  }
++
++  /** Retry button for the catalog: loads it and resumes the selected stream once it is current. */
++  async function retryCatalog(): Promise<void> {
++    resumeStream(await loadCatalog());
 +  }
 +
 +  /** Opens the real-time connection (again). Subscribes the selected stream once connected. */
@@ -1367,7 +1479,8 @@ index 0000000..980bab7
 +      await resume();
 +      return;
 +    }
-+    await Promise.all([catalog.value ? Promise.resolve() : loadCatalog(), connect()]);
++    // Shares one catalog request with the revalidation that onConnected awaits.
++    await Promise.all([catalogCurrent ? Promise.resolve(true) : loadCatalog(), connect()]);
 +  }
 +
 +  function refreshConnectionState(): void {
@@ -1377,20 +1490,44 @@ index 0000000..980bab7
 +    const previous = connectionState.value;
 +    const state = client.connectionState;
 +    connectionState.value = state;
++    if (previous === 'connected' && state !== 'connected') {
++      // The gateway may come back as a new session with another catalog revision.
++      invalidateCatalog();
++    }
 +    if (state === 'connected' && previous !== 'connected') {
-+      onConnected();
++      void onConnected();
 +    }
 +  }
 +
-+  function onConnected(): void {
-+    if (hasConnected) {
-+      // Reconnected: the gateway may have restarted with a new catalog revision; revalidate it (ETag).
-+      void loadCatalog();
++  /**
++   * After a (re)connect: revalidate the catalog first, then resume the selected stream with current metadata. Never
++   * subscribes with a catalog that may belong to a previous gateway session.
++   */
++  async function onConnected(): Promise<void> {
++    resumeStream(catalogCurrent ? true : await loadCatalog());
++  }
++
++  /** Subscribes the wanted stream again if it has no subscription, the connection is up and the catalog is current. */
++  function resumeStream(catalogOk: boolean): void {
++    if (!client || client.connectionState !== 'connected' || !desired || active) {
++      return;
 +    }
-+    hasConnected = true;
-+    if (desired && !active) {
-+      void resubscribe();
++    if (!catalogOk || !catalogCurrent || !catalog.value) {
++      streamStatus.value = 'waitingForCatalog';
++      return;
 +    }
++    const wanted = desired;
++    const resolved = resolveStream(catalog.value, {
++      providerId: wanted.providerId,
++      entityId: wanted.entityId ?? null,
++      signalId: wanted.signalId,
++    });
++    if (!resolved || !sameStream(resolved, wanted)) {
++      watchStream(null);
++      notice.value = `${streamKeyToString(wanted)} is no longer a numeric stream in the catalog`;
++      return;
++    }
++    void resubscribe();
 +  }
 +
 +  // ---- Selection ----------------------------------------------------------------------------------------------------
@@ -1426,7 +1563,7 @@ index 0000000..980bab7
 +   * subscription (selection cleared or the view unmounted).
 +   */
 +  function watchStream(key: StreamKey | null): void {
-+    if (key && desired && sameStream(key, desired)) {
++    if (key ? desired && sameStream(key, desired) : !desired) {
 +      return;
 +    }
 +    desired = key ?? undefined;
@@ -1459,9 +1596,9 @@ index 0000000..980bab7
 +      streamStatus.value = 'idle';
 +      return;
 +    }
-+    if (!client || client.connectionState !== 'connected') {
-+      // onConnected subscribes once the connection is (re)established.
-+      streamStatus.value = 'waitingForConnection';
++    if (!client || client.connectionState !== 'connected' || !catalogCurrent) {
++      // onConnected / retryCatalog subscribe once the connection is up and the catalog revalidated.
++      streamStatus.value = client?.connectionState === 'connected' ? 'waitingForCatalog' : 'waitingForConnection';
 +      return;
 +    }
 +    await subscribe(client, mine, key);
@@ -1639,6 +1776,7 @@ index 0000000..980bab7
 +    resume,
 +    stop,
 +    loadCatalog,
++    retryCatalog,
 +    connect,
 +    reconnect,
 +    refreshConnectionState,
@@ -2003,10 +2141,10 @@ index 0000000..baace4d
 +});
 diff --git a/apps/demo/test/store.test.ts b/apps/demo/test/store.test.ts
 new file mode 100644
-index 0000000..9b962fa
+index 0000000..277cf13
 --- /dev/null
 +++ b/apps/demo/test/store.test.ts
-@@ -0,0 +1,462 @@
+@@ -0,0 +1,538 @@
 +import { MoavConnectionError, MoavDeliveryGapError, MoavSubscriptionError } from '@moav/client';
 +import type {
 +  CatalogManifest,
@@ -2461,6 +2599,82 @@ index 0000000..9b962fa
 +    expect(store.linkStatus).toBe('connected');
 +  });
 +
++  it('revalidates the catalog before subscribing again after a reconnect', async () => {
++    const { store, client } = await started();
++    store.watchStream(DEPTH_E1);
++    await settle();
++    client.connectionState = 'reconnecting';
++    lastHandle(client).fail('interrupted', new MoavConnectionError('interrupted'));
++
++    let resolveCatalog!: (catalog: CatalogManifest) => void;
++    client.getCatalog.mockImplementationOnce(() => new Promise((resolve) => (resolveCatalog = resolve)));
++    client.connectionState = 'connected';
++    await vi.advanceTimersByTimeAsync(CONNECTION_POLL_MS * 4);
++    await settle();
++    // Connected again, but no subscription until the catalog revalidation has finished.
++    expect(store.linkStatus).toBe('connected');
++    expect(client.getCatalog).toHaveBeenCalledTimes(2);
++    expect(client.subscribeSignals).toHaveBeenCalledTimes(1);
++    // A selection or retry in the meantime does not bypass the revalidation either.
++    store.retryStream();
++    await settle();
++    expect(client.subscribeSignals).toHaveBeenCalledTimes(1);
++    expect(store.streamStatus).toBe('waitingForCatalog');
++
++    resolveCatalog({
++      ...CATALOG,
++      revision: 'test-r2',
++      signals: CATALOG.signals.map((s) => (s.id === 'depth' ? { ...s, unit: 'ft' } : s)),
++    });
++    await settle();
++    expect(client.subscribeSignals).toHaveBeenCalledTimes(2);
++    expect(store.catalog?.revision).toBe('test-r2');
++    expect(store.streamSignal?.unit).toBe('ft');
++  });
++
++  it('does not resubscribe when the catalog revalidation fails, and shows the error with Retry', async () => {
++    const { store, client } = await started();
++    store.watchStream(DEPTH_E1);
++    await settle();
++    lastHandle(client).emit([observation(DEPTH_E1, '4')]);
++    client.connectionState = 'reconnecting';
++    lastHandle(client).fail('interrupted', new MoavConnectionError('interrupted'));
++
++    client.getCatalog.mockRejectedValueOnce(new Error('catalog unavailable'));
++    client.connectionState = 'connected';
++    await vi.advanceTimersByTimeAsync(CONNECTION_POLL_MS);
++    await settle();
++    expect(client.subscribeSignals).toHaveBeenCalledTimes(1);
++    expect(store.catalogError).toBe('catalog unavailable');
++    expect(store.streamStatus).toBe('waitingForCatalog');
++    expect(store.stale).toBe(true);
++
++    await store.retryCatalog();
++    await settle();
++    expect(store.catalogError).toBeNull();
++    expect(client.subscribeSignals).toHaveBeenCalledTimes(2);
++    expect(store.latest).toBeNull();
++  });
++
++  it('drops the stream instead of resubscribing when the revalidated catalog no longer has it', async () => {
++    const { store, client } = await started();
++    store.selectSource('p.one');
++    store.selectEntity('e1');
++    store.selectSignal('depth');
++    store.watchStream(DEPTH_E1);
++    await settle();
++    client.connectionState = 'reconnecting';
++    lastHandle(client).fail('interrupted', new MoavConnectionError('interrupted'));
++    client.catalog = { ...CATALOG, signals: CATALOG.signals.filter((s) => s.id !== 'depth') };
++    client.connectionState = 'connected';
++    await vi.advanceTimersByTimeAsync(CONNECTION_POLL_MS);
++    await settle();
++    expect(client.subscribeSignals).toHaveBeenCalledTimes(1);
++    expect(store.selection.signalId).toBeNull();
++    expect(store.stream).toBeNull();
++    expect(store.notice).toMatch(/no longer/);
++  });
++
 +  it('maps SDK connection states to the displayed status', () => {
 +    expect(linkStatusOf('connecting')).toBe('connecting');
 +    expect(linkStatusOf('connected')).toBe('connected');
@@ -2548,10 +2762,10 @@ index 0000000..9e75ccc
 +});
 
 codex
-I’m using the repository’s code-review skill to check the diff against the binding decisions and specs. I’ll keep the review read-only.
+I’m using the code-review skill to check the diff against the main checkout’s decisions and the cited specs. I’ll keep the review read-only.
 exec
-"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command "Get-Content .agents/skills/code-review/SKILL.md -TotalCount 80; Select-String -Path C:/Workspaces/moav/.agents/GOAL.md,C:/Workspaces/moav/.agents/context/architecture.md -Pattern 'Vue|Playwright|demo|npm|T-10|Orchestrator decisions|reference app' | ForEach-Object {"'$_.Line}; Get-Content package.json; Select-String -Path package-lock.json -Pattern '"'\"apps/demo\"|@moav/demo' | Select-Object -First 4" in C:\Workspaces\wt-T-10
- succeeded in 446ms:
+"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command "Get-Content .agents/skills/code-review/SKILL.md; Select-String -Path C:/Workspaces/moav/.agents/GOAL.md,C:/Workspaces/moav/.agents/context/architecture.md -Pattern 'T-10|Vue|npm|Playwright|reference app|Orchestrator decisions|demo'" in C:\Workspaces\wt-T-10
+ succeeded in 343ms:
 ---
 name: code-review
 description: "Review the changes since a fixed point (commit, branch, tag, or merge-base) along two axes: Standards (does the code follow this repo's documented coding standards?) and Spec (does the code match what the originating issue/spec asked for?). Runs both reviews in parallel sub-agents and reports them side by side. Use when the user wants to review a branch, a PR, work-in-progress changes, or asks to \"review since X\"."
@@ -2632,25 +2846,130 @@ If the spec is missing, skip the Spec sub-agent and note this in the final repor
 Present the two reports under `## Standards` and `## Spec` headings, verbatim or lightly cleaned. Do **not** merge or rerank findings, because the two axes are deliberately separate (see _Why two axes_).
 
 End with a one-line summary: total findings per axis, and the worst issue _within each axis_ (if any). Don't pick a single winner across axes: that's the reranking the separation exists to prevent.
-TypeScript SDK and the Vue visualization with matching providerId, entityId, timestamp and value.
-One provider only (`demo.uav-a`). The three-source demo is M7-M8 and out of scope here.
-   `.editorconfig`, root `package.json` npm workspace with one lockfile, strict TypeScript,
-5. Vue 3 + Vite + TS app (`apps/demo`) consuming `@moav/client` through the workspace only.
-   Discover a numeric stream, show live values. Browser automation (Playwright) verifies a changed
-- Gateway core, SDKs and consumers never branch on fixture names (`demo.uav-a`, `unit-a`, .).
-- **packages/client**: TypeScript npm package (`@moav/client`). References: None.
-- **apps/demo**: Vue 3 reference application. References: `@moav/client` (via workspace).
-- **ADR-004**: Constrains M1. Uses exactly one provider (`demo.uav-a`) for the first slice.
-- **Workspaces**: npm workspaces with a single `package-lock.json`.
-- **Verification**: `dotnet build`, `dotnet test`, `npm test`, `scripts/verify.*` (fast verification script).
-- **Playwright**: Browser automation must verify descriptor discovery and live value updates in the Vue app.
-- **E2E Smoke**: Full path (Source A -> Gateway -> SDK -> Vue) with matching values and timestamps.
-- **Versioning**: Roadmap mentions "catalog revisions" and "API versions." **Ambiguity**: Is the catalog revision a hash or a GUID? **Resolution**: M1 uses the fixture ID `demo-r1` as the revision string.
+
+## Why two axes
+
+A change can pass one axis and fail the other:
+
+- Code that follows every standard but implements the wrong thing �+' **Standards pass, Spec fail.**
+- Code that does exactly what the issue asked but breaks the project's conventions �+' **Spec pass, Standards fail.**
+
+Reporting them separately stops one axis from masking the other.
+
+C:\Workspaces\moav\.agents\GOAL.md:15:TypeScript SDK and the Vue visualization with matching providerId, entityId, 
+timestamp and value.
+C:\Workspaces\moav\.agents\GOAL.md:16:One provider only (`demo.uav-a`). The three-source demo is M7-M8 and out of 
+scope here.
+C:\Workspaces\moav\.agents\GOAL.md:23:   `.editorconfig`, root `package.json` npm workspace with one lockfile, strict 
+TypeScript,
+C:\Workspaces\moav\.agents\GOAL.md:47:5. Vue 3 + Vite + TS app (`apps/demo`) consuming `@moav/client` through the 
+workspace only.
+C:\Workspaces\moav\.agents\GOAL.md:48:   Discover a numeric stream, show live values. Browser automation (Playwright) 
+verifies a changed
+C:\Workspaces\moav\.agents\GOAL.md:56:- Gateway core, SDKs and consumers never branch on fixture names (`demo.uav-a`, 
+`unit-a`, .).
+C:\Workspaces\moav\.agents\context\architecture.md:15:- **packages/client**: TypeScript npm package (`@moav/client`). 
+References: None.
+C:\Workspaces\moav\.agents\context\architecture.md:16:- **apps/demo**: Vue 3 reference application. References: 
+`@moav/client` (via workspace).
+C:\Workspaces\moav\.agents\context\architecture.md:25:- **ADR-004**: Constrains M1. Uses exactly one provider 
+(`demo.uav-a`) for the first slice.
+C:\Workspaces\moav\.agents\context\architecture.md:55:- **Workspaces**: npm workspaces with a single 
+`package-lock.json`.
+C:\Workspaces\moav\.agents\context\architecture.md:57:- **Verification**: `dotnet build`, `dotnet test`, `npm test`, 
+`scripts/verify.*` (fast verification script).
+C:\Workspaces\moav\.agents\context\architecture.md:66:- **Playwright**: Browser automation must verify descriptor 
+discovery and live value updates in the Vue app.
+C:\Workspaces\moav\.agents\context\architecture.md:67:- **E2E Smoke**: Full path (Source A -> Gateway -> SDK -> Vue) 
+with matching values and timestamps.
+C:\Workspaces\moav\.agents\context\architecture.md:73:- **Versioning**: Roadmap mentions "catalog revisions" and "API 
+versions." **Ambiguity**: Is the catalog revision a hash or a GUID? **Resolution**: M1 uses the fixture ID `demo-r1` 
+as the revision string.
+C:\Workspaces\moav\.agents\context\architecture.md:75:## Orchestrator decisions (Claude, binding for all tasks)
+C:\Workspaces\moav\.agents\context\architecture.md:78:- **Shared-file ownership (agent workflow only).** `Moav.slnx` 
+and `Directory.Packages.props` are created by T-01 and afterwards edited ONLY by the orchestrator at merge time. A 
+task adding a project builds/tests it by path; the orchestrator adds it to `Moav.slnx` in the merge commit. If a task 
+needs a NuGet package not in `Directory.Packages.props`, it uses `VersionOverride` on its `PackageReference`; the 
+orchestrator centralizes it on merge. `package.json` (root) workspaces are `packages/*` and `apps/*`, so npm tasks 
+never edit the root file. This is a rule for concurrent agent tasks, not a repository convention: 
+`docs/development.md` documents the permanent human workflow (add projects to `Moav.slnx`, versions to 
+`Directory.Packages.props`) and must NOT mention agent ownership.
+C:\Workspaces\moav\.agents\context\architecture.md:80:- **Verification commands** (all tasks must leave these green): 
+`dotnet build Moav.slnx -c Release`, `dotnet test Moav.slnx -c Release`, `dotnet format Moav.slnx 
+--verify-no-changes`, `npm run lint`, `npm run format:check`, `npm test` - wrapped by `scripts/verify.sh` / 
+`scripts/verify.ps1`.
+C:\Workspaces\moav\.agents\context\architecture.md:81:- **Fixture revision.** The a.overview fixture catalog revision 
+is `demo-a-r1` (single-provider M1 fixture). `demo-r1` in the contracts.md example belongs to the future combined 
+catalog; do not align them.
+C:\Workspaces\moav\.agents\context\architecture.md:82:- **Fixture names.** Only provider, fixture and test code may 
+mention `demo.uav-a`, `unit-a`, `a.overview`. Gateway core, SDKs and the Vue app must discover them.
+
+
+
+exec
+"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command "Get-Content C:/Workspaces/moav/.agents/context/architecture.md | Select-Object -Skip 74; Get-Content C:/Workspaces/moav/.agents/GOAL.md | Select-Object -Skip 46; Select-String -Path docs/decisions/README.md -Pattern '"'^#+ ADR-01[05]'"' -Context 0,10; Select-String -Path docs/specification/sdk.md -Pattern '"'^#+ Reference consumers'"' -Context 0,18; Get-Content package.json; Select-String -Path package-lock.json -Pattern '\"apps/demo\"|\"node_modules/@moav/demo\"|\"node_modules/vuetify\"'" in C:\Workspaces\wt-T-10
+ succeeded in 407ms:
 ## Orchestrator decisions (Claude, binding for all tasks)
+
+- **Corrections to the map above.** `IncomingReport` carries no gateway fields: the gateway stamps `receivedTimestamp`, `observationRef`, `ingestionSequence` and `gatewaySessionId` on admission and never trusts provider values (contracts.md "Processing order" 1). Provider supplies `providerId`, optional `entityId`, `reportId`, `schemaVersion`, optional `sourceSessionId`, optional `observationId`, optional `sourceTimestamp`, `data`. Signal observations carry `observationRef` (parent), `signalId`, stream key, logical `value`, `availability`, `validity`, `flags`, `sourceTimestamp?`, `receivedTimestamp`, `effectiveTimestamp`, `ingestionSequence` (decimal string). `/system/info` is added in M1 (T-07), not M0.
 - **Shared-file ownership (agent workflow only).** `Moav.slnx` and `Directory.Packages.props` are created by T-01 and afterwards edited ONLY by the orchestrator at merge time. A task adding a project builds/tests it by path; the orchestrator adds it to `Moav.slnx` in the merge commit. If a task needs a NuGet package not in `Directory.Packages.props`, it uses `VersionOverride` on its `PackageReference`; the orchestrator centralizes it on merge. `package.json` (root) workspaces are `packages/*` and `apps/*`, so npm tasks never edit the root file. This is a rule for concurrent agent tasks, not a repository convention: `docs/development.md` documents the permanent human workflow (add projects to `Moav.slnx`, versions to `Directory.Packages.props`) and must NOT mention agent ownership.
-- **Verification commands** (all tasks must leave these green): `dotnet build Moav.slnx -c Release`, `dotnet test Moav.slnx -c Release`, `dotnet format Moav.slnx --verify-no-changes`, `npm run lint`, `npm run format:check`, `npm test` - wrapped by `scripts/verify.sh` / `scripts/verify.ps1`.
+- **Toolchain.** .NET SDK 10.0.405 is installed and pinned (`rollForward: latestFeature`). TFM `net10.0`. Node 24 LTS for development. The Node 20 compatibility floor applies to published/consumed packages (`@moav/client` declares `engines.node >= 20` and must avoid APIs newer than Node 20.0); the private root dev workspace may require newer Node for its tooling (`>= 20.19`, required by ESLint 9 dependencies). Testing on Node 20 is a separate matrix job scheduled for M9 (roadmap verification cadence) and is recorded as a known limit until then. Test framework: xUnit v3 + `Microsoft.Extensions.TimeProvider.Testing` (FakeTimeProvider). Packages shipped with the .NET 10 runtime/ASP.NET Core (Microsoft.AspNetCore.*, Microsoft.Extensions.* from dotnet/runtime) stay on 10.0.x. Packages from dotnet/extensions (Http.Resilience, ServiceDiscovery, TimeProvider.Testing, Diagnostics.Testing) use their own 10.N line, which targets net10.0. JSON Schema validation uses Corvus.Json.Validator (Apache-2.0, Draft 2020-12); JsonSchema.Net is excluded because of its OSMF EULA licence.
+- **Verification commands** (all tasks must leave these green): `dotnet build Moav.slnx -c Release`, `dotnet test Moav.slnx -c Release`, `dotnet format Moav.slnx --verify-no-changes`, `npm run lint`, `npm run format:check`, `npm test` �?" wrapped by `scripts/verify.sh` / `scripts/verify.ps1`.
 - **Fixture revision.** The a.overview fixture catalog revision is `demo-a-r1` (single-provider M1 fixture). `demo-r1` in the contracts.md example belongs to the future combined catalog; do not align them.
 - **Fixture names.** Only provider, fixture and test code may mention `demo.uav-a`, `unit-a`, `a.overview`. Gateway core, SDKs and the Vue app must discover them.
+- **Hosting decisions from T-02.** `/health/ready` returns 503 (provider entry Unhealthy, "no provider configured") until a provider is composed; T-07 turns it healthy once the catalog validates and the provider starts. Default dev URL is `http://127.0.0.1:5080` (launch profile only; Aspire/Compose set `ASPNETCORE_URLS`). `AllowedHosts` is limited to loopback names; Compose must override it. Known limit: Aspire 17 marks `Aspire.AppHost.Sdk` and `AddProject<T>` obsolete; the AppHost suppresses ASPIRE012/CS0618 locally. Migrating to `Aspire.Hosting.Dotnet`/`AddDotnetProject` is a follow-up, not M0/M1 scope.
+- **Test runner.** `dotnet test` runs in Microsoft.Testing.Platform mode (`global.json`). Use `dotnet test --project <csproj>` for one project and `dotnet test --solution Moav.slnx` for all. Test projects (name ends in `.Tests`) get xunit.v3 automatically; use `TestContext.Current.CancellationToken` and `FakeTimeProvider`.
+- **JSON Schema runtime compilation.** Corvus.Json.Validator compiles validators with Roslyn at runtime. Every entry project that loads catalogs through `Moav.Application` (Gateway, its test projects, any host) MUST set `<PreserveCompilationContext>true</PreserveCompilationContext>`; otherwise schema preparation fails with "type or namespace 'System' could not be found". Schema preparation is serialized and happens once per schema at catalog load (~0.5 s each).
+
+### Decisions after the T-05/T-06/T-07 Codex reviews (2026-12-20, binding)
+- **StreamKey wire name.** The third component of a signal stream key is `signalId` on the wire (api.md), C# property `Id`. Fixture `expected/extractions.json` uses `signalId`.
+- **Subscription acknowledgement ordering.** After an accepted `SubscribeSignals`, the gateway first sends the `SubscriptionAck` event (HubNames.SubscriptionAck, same payload as the invocation result) to the caller, then `Snapshot`* and `SnapshotComplete` (when requested), then live `SignalBatch`es. The event stream therefore follows api.md exactly; the invocation result repeats the ack. SDKs drive state from the events and treat the invocation result as confirmation/rejection.
+- **Loss is never silent.** When a subscription's bounded queue loses observations (overflow, including during snapshot initialization), the gateway sends `DeliveryGap` (lost count, last delivered batchSequence, reason `queueOverflow`, closed=true) and closes the subscription; the client must resubscribe with a snapshot. Full in-place reinitialization is a later milestone.
+- **No provider configured = host probes only** (as in M0): REST /api/v1 and the hub are not mapped; /health/live 200, /health/ready 503.
+- **Receipt time is stamped at admission** (when the pump takes a report from the provider), carried with the report through the bounded channel; the single processor assigns ingestion sequence and observationRef in channel order (= admission order with one pump per provider).
+- **Report value validation.** A report whose declared signal values contradict the descriptor's logical type (integer ranges, finite numbers, enum membership, boolean/string kinds) or whose declared per-signal timestamp is present but not a valid UTC timestamp is rejected atomically, before the duplicate window is touched.
+- **Freshness** uses the receipt time of the last eligible measurement (availability present or null); absences do not refresh it.
+- **Delivery modes.** `Latest` routes only observations that changed current state; `OnChange` delivers when value, availability, validity or quality flags (excluding duplicate) change per stream; `EveryObservation` delivers every eligible occurrence.
+- **Report state** (latest eligible occurrence per origin/entity/report) is maintained alongside signal state; REST exposure is a later milestone.
+- **--validate-config** is part of T-07: validates options and prepares the configured catalog, exits 0/1, never starts ingestion.
+- **Batching:** split by 500 items and 256 KiB serialized size; the 50 ms delay counts from the oldest pending eligible observation.
+- **Synthetic provider sessions** are unique per start (start time + random suffix) and excluded from determinism comparisons.
+
+### Decision after the T-09 round-3 review: OpenAPI-generated TS REST types are deferred
+- `sdk.md` asks for TypeScript REST types generated from OpenAPI, but M1 has no OpenAPI document: the gateway does not publish one, and no M0/M1 task owns one. For M1, `@moav/client` keeps hand-written REST wire types, backed by the runtime validation in `validate.ts`.
+- Follow-up after M1: the gateway publishes an OpenAPI document (Microsoft.AspNetCore.OpenApi, with a checked-in `contracts/openapi/v1.json` and a drift test), and the TS SDK generates its REST wire types from it, with a drift-check script. Reviewers must not block M1 tasks on this.
+5. Vue 3 + Vite + TS app (`apps/demo`) consuming `@moav/client` through the workspace only.
+   Discover a numeric stream, show live values. Browser automation (Playwright) verifies a changed
+   descriptor is discoverable and disconnect is visible.
+6. Startup instructions, trace evidence, end-to-end smoke test. No history, operations, scenarios
+   or station controls.
+
+## Constraints
+
+- All data invented. No restricted ICDs, real logs, production addresses or network bridges (spec README "Scope and trust").
+- Gateway core, SDKs and consumers never branch on fixture names (`demo.uav-a`, `unit-a`, �?�).
+- Dependency direction per `docs/architecture/overview.md` "Proposed repository" table.
+- Keep every increment runnable. Update `docs/implementation/requirements.md` / roadmap exit notes with actual evidence and known limits.
+
+> docs\specification\sdk.md:22:## Reference consumers
+  docs\specification\sdk.md:23:
+  docs\specification\sdk.md:24:- Vue 3, Vite, TypeScript, Vuetify 3 and Pinia use one shared SDK client. No direct 
+endpoint access anywhere. Discover all sources, entities, signals, nested reports and operations. Resolve scenarios by 
+capability. Accept schema-aware structured JSON input. Inspect lifecycle, results and cancellation. No JSONForms or 
+provider presentation metadata.
+  docs\specification\sdk.md:25:- Compare up to 20 numeric streams across sources with original units, quality and 
+timestamps. Support raw and aggregated investigation, state transitions, visible gaps, parent report drill-down and 
+export. Application-owned live window defaults to five minutes, 20,000 observations per stream and 200,000 total. 
+Disclose truncation. Persist only scoped, revalidated preferences. Release inactive interests. Keep health and active 
+request tracking independent.
+  docs\specification\sdk.md:26:- Reference ASP.NET Core BFF owns one long-lived SDK client per gateway instance. A 
+reusable optional manager shares only equivalent selections and delivery, quality, snapshot and recovery semantics. 
+Reference count independent consumers, isolate queues and release on last unsubscribe. Prove two consumers, local 
+transformation, background collection, upstream health, recovery and separate frontend contracts. Persist application 
+checkpoints only with corresponding local records.
+  docs\specification\sdk.md:27:- Supply runnable C# and TypeScript examples for discovery, signal and report 
+streaming, history and operations. Use public exports, deterministic cleanup and isolated package smoke tests. No 
+hardcoded fixture IDs in the reference applications.
 {
   "name": "moav",
   "private": true,
@@ -2680,183 +2999,16 @@ One provider only (`demo.uav-a`). The three-source demo is M7-M8 and out of scop
     "typescript-eslint": "^8.76.0"
   }
 }
-
 package-lock.json:25:    "apps/demo": {
-package-lock.json:26:      "name": "@moav/demo",
 package-lock.json:331:    "node_modules/@moav/demo": {
 package-lock.json:332:      "resolved": "apps/demo",
+package-lock.json:3398:    "node_modules/vuetify": {
 
 
 
 exec
-"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command "Get-Content C:/Workspaces/moav/.agents/GOAL.md; Get-Content C:/Workspaces/moav/.agents/context/architecture.md | Select-String 'Orchestrator decisions' -Context 0,28; Select-String -Path docs/decisions/README.md -Pattern '"'^#+ ADR-01(0|5)'"' -Context 0,10; Select-String -Path docs/specification/sdk.md -Pattern '"'^#+ Reference consumers'"' -Context 0,20; git ls-files package-lock.json; git status --short -- package-lock.json" in C:\Workspaces\wt-T-10
- succeeded in 547ms:
-# Goal A� Implement roadmap M0 (Foundation) and M1 (First working vertical slice)
-
-Source of truth: `docs/implementation/roadmap.md` (M0, M1), `docs/architecture/overview.md`,
-`docs/specification/*.md`, `docs/decisions/README.md` (ADR-001�?�ADR-015), `GLOSSARY.md`.
-Where this file and the docs disagree, the docs win.
-
-## Done means
-
-**M0 exit** A� A clean checkout can restore, build deterministically, lint/format-check, start the
-Gateway natively and through the Aspire AppHost, inspect `/health/live` and `/health/ready`,
-observe a traced HTTP request, and shut down cleanly. Fast tests pass with no distributed
-infrastructure and no OTLP exporter configured.
-
-**M1 exit** A� One generated observation from synthetic provider A reaches the C# SDK, the
-TypeScript SDK and the Vue visualization with matching providerId, entityId, timestamp and value.
-One provider only (`demo.uav-a`). The three-source demo is M7�?"M8 and out of scope here.
-
-## Scope
-
-M0
-1. `global.json` pinning the .NET 10 SDK, `Moav.slnx`, `Directory.Build.props` (nullable,
-   deterministic, analyzers, warnings as errors), `Directory.Packages.props` (central versions),
-   `.editorconfig`, root `package.json` npm workspace with one lockfile, strict TypeScript,
-   ESLint, Prettier.
-2. `src/Moav.ServiceDefaults`, `src/Moav.Gateway`, `src/Moav.AppHost`: liveness, readiness,
-   structured logging, metrics, tracing, safe HTTP defaults. Before a provider exists the gateway
-   exposes only host probes and clearly reports data services as unavailable.
-3. Fast repository verification script (`scripts/verify.*`), project dependency-direction checks,
-   documented prerequisites and exact commands. No empty future projects.
-
-M1
-1. Shared JSON fixture (`synthetic/` or `contracts/fixtures/`) for `a.overview`: two fictional A
-   entities, two numeric measurements, one boolean, one enum. Failing schema, stream-identity,
-   snapshot and cancellation tests first. Test doubles use manually controlled time (TimeProvider).
-2. Minimal immutable contracts (`Moav.Contracts`), provider ports (`Moav.Provider.Abstractions`),
-   deterministic source A (`providers/Moav.Provider.SyntheticUavA`). Validate the catalog and
-   prepare JSON Pointer extraction paths. Atomic rejection of an invalid report; independent
-   current state per entity.
-3. Bounded channel, single ordered processor, snapshot store (`Moav.Domain`/`Moav.Application`).
-   REST: `/api/v1/system/info`, `/api/v1/catalog`, `/api/v1/signals`, `/api/v1/current/signals/query`.
-   Thin SignalR hub `/hubs/v1/communication` (SubscribeSignals, Unsubscribe, Snapshot,
-   SnapshotComplete, SignalBatch). Test: an observation arriving during snapshot initialization is
-   neither lost nor applied twice.
-4. Minimal C# (`Moav.Client`) and TypeScript (`packages/client`, `@moav/client`) SDKs: discovery,
-   connect, subscribe, unsubscribe, dispose. Both run against a real local gateway with the same
-   fixtures. Zero leaked subscriptions.
-5. Vue 3 + Vite + TS app (`apps/demo`) consuming `@moav/client` through the workspace only.
-   Discover a numeric stream, show live values. Browser automation (Playwright) verifies a changed
-   descriptor is discoverable and disconnect is visible.
-6. Startup instructions, trace evidence, end-to-end smoke test. No history, operations, scenarios
-   or station controls.
-
-## Constraints
-
-- All data invented. No restricted ICDs, real logs, production addresses or network bridges (spec README "Scope and trust").
-- Gateway core, SDKs and consumers never branch on fixture names (`demo.uav-a`, `unit-a`, �?�).
-- Dependency direction per `docs/architecture/overview.md` "Proposed repository" table.
-- Keep every increment runnable. Update `docs/implementation/requirements.md` / roadmap exit notes with actual evidence and known limits.
-
-> ## Orchestrator decisions (Claude, binding for all tasks)
-  
-  - **Corrections to the map above.** `IncomingReport` carries no gateway fields: the gateway stamps 
-`receivedTimestamp`, `observationRef`, `ingestionSequence` and `gatewaySessionId` on admission and never trusts 
-provider values (contracts.md "Processing order" 1). Provider supplies `providerId`, optional `entityId`, `reportId`, 
-`schemaVersion`, optional `sourceSessionId`, optional `observationId`, optional `sourceTimestamp`, `data`. Signal 
-observations carry `observationRef` (parent), `signalId`, stream key, logical `value`, `availability`, `validity`, 
-`flags`, `sourceTimestamp?`, `receivedTimestamp`, `effectiveTimestamp`, `ingestionSequence` (decimal string). 
-`/system/info` is added in M1 (T-07), not M0.
-  - **Shared-file ownership (agent workflow only).** `Moav.slnx` and `Directory.Packages.props` are created by T-01 
-and afterwards edited ONLY by the orchestrator at merge time. A task adding a project builds/tests it by path; the 
-orchestrator adds it to `Moav.slnx` in the merge commit. If a task needs a NuGet package not in 
-`Directory.Packages.props`, it uses `VersionOverride` on its `PackageReference`; the orchestrator centralizes it on 
-merge. `package.json` (root) workspaces are `packages/*` and `apps/*`, so npm tasks never edit the root file. This is 
-a rule for concurrent agent tasks, not a repository convention: `docs/development.md` documents the permanent human 
-workflow (add projects to `Moav.slnx`, versions to `Directory.Packages.props`) and must NOT mention agent ownership.
-  - **Toolchain.** .NET SDK 10.0.405 is installed and pinned (`rollForward: latestFeature`). TFM `net10.0`. Node 24 
-LTS for development. The Node 20 compatibility floor applies to published/consumed packages (`@moav/client` declares 
-`engines.node >= 20` and must avoid APIs newer than Node 20.0); the private root dev workspace may require newer Node 
-for its tooling (`>= 20.19`, required by ESLint 9 dependencies). Testing on Node 20 is a separate matrix job scheduled 
-for M9 (roadmap verification cadence) and is recorded as a known limit until then. Test framework: xUnit v3 + 
-`Microsoft.Extensions.TimeProvider.Testing` (FakeTimeProvider). Packages shipped with the .NET 10 runtime/ASP.NET Core 
-(Microsoft.AspNetCore.*, Microsoft.Extensions.* from dotnet/runtime) stay on 10.0.x. Packages from dotnet/extensions 
-(Http.Resilience, ServiceDiscovery, TimeProvider.Testing, Diagnostics.Testing) use their own 10.N line, which targets 
-net10.0. JSON Schema validation uses Corvus.Json.Validator (Apache-2.0, Draft 2020-12); JsonSchema.Net is excluded 
-because of its OSMF EULA licence.
-  - **Verification commands** (all tasks must leave these green): `dotnet build Moav.slnx -c Release`, `dotnet test 
-Moav.slnx -c Release`, `dotnet format Moav.slnx --verify-no-changes`, `npm run lint`, `npm run format:check`, `npm 
-test` �?" wrapped by `scripts/verify.sh` / `scripts/verify.ps1`.
-  - **Fixture revision.** The a.overview fixture catalog revision is `demo-a-r1` (single-provider M1 fixture). 
-`demo-r1` in the contracts.md example belongs to the future combined catalog; do not align them.
-  - **Fixture names.** Only provider, fixture and test code may mention `demo.uav-a`, `unit-a`, `a.overview`. Gateway 
-core, SDKs and the Vue app must discover them.
-  - **Hosting decisions from T-02.** `/health/ready` returns 503 (provider entry Unhealthy, "no provider configured") 
-until a provider is composed; T-07 turns it healthy once the catalog validates and the provider starts. Default dev 
-URL is `http://127.0.0.1:5080` (launch profile only; Aspire/Compose set `ASPNETCORE_URLS`). `AllowedHosts` is limited 
-to loopback names; Compose must override it. Known limit: Aspire 17 marks `Aspire.AppHost.Sdk` and `AddProject<T>` 
-obsolete; the AppHost suppresses ASPIRE012/CS0618 locally. Migrating to `Aspire.Hosting.Dotnet`/`AddDotnetProject` is 
-a follow-up, not M0/M1 scope.
-  - **Test runner.** `dotnet test` runs in Microsoft.Testing.Platform mode (`global.json`). Use `dotnet test --project 
-<csproj>` for one project and `dotnet test --solution Moav.slnx` for all. Test projects (name ends in `.Tests`) get 
-xunit.v3 automatically; use `TestContext.Current.CancellationToken` and `FakeTimeProvider`.
-  - **JSON Schema runtime compilation.** Corvus.Json.Validator compiles validators with Roslyn at runtime. Every entry 
-project that loads catalogs through `Moav.Application` (Gateway, its test projects, any host) MUST set 
-`<PreserveCompilationContext>true</PreserveCompilationContext>`; otherwise schema preparation fails with "type or 
-namespace 'System' could not be found". Schema preparation is serialized and happens once per schema at catalog load 
-(~0.5 s each).
-  
-  ### Decisions after the T-05/T-06/T-07 Codex reviews (2026-12-20, binding)
-  - **StreamKey wire name.** The third component of a signal stream key is `signalId` on the wire (api.md), C# 
-property `Id`. Fixture `expected/extractions.json` uses `signalId`.
-  - **Subscription acknowledgement ordering.** After an accepted `SubscribeSignals`, the gateway first sends the 
-`SubscriptionAck` event (HubNames.SubscriptionAck, same payload as the invocation result) to the caller, then 
-`Snapshot`* and `SnapshotComplete` (when requested), then live `SignalBatch`es. The event stream therefore follows 
-api.md exactly; the invocation result repeats the ack. SDKs drive state from the events and treat the invocation 
-result as confirmation/rejection.
-  - **Loss is never silent.** When a subscription's bounded queue loses observations (overflow, including during 
-snapshot initialization), the gateway sends `DeliveryGap` (lost count, last delivered batchSequence, reason 
-`queueOverflow`, closed=true) and closes the subscription; the client must resubscribe with a snapshot. Full in-place 
-reinitialization is a later milestone.
-  - **No provider configured = host probes only** (as in M0): REST /api/v1 and the hub are not mapped; /health/live 
-200, /health/ready 503.
-  - **Receipt time is stamped at admission** (when the pump takes a report from the provider), carried with the report 
-through the bounded channel; the single processor assigns ingestion sequence and observationRef in channel order (= 
-admission order with one pump per provider).
-  - **Report value validation.** A report whose declared signal values contradict the descriptor's logical type 
-(integer ranges, finite numbers, enum membership, boolean/string kinds) or whose declared per-signal timestamp is 
-present but not a valid UTC timestamp is rejected atomically, before the duplicate window is touched.
-  - **Freshness** uses the receipt time of the last eligible measurement (availability present or null); absences do 
-not refresh it.
-  - **Delivery modes.** `Latest` routes only observations that changed current state; `OnChange` delivers when value, 
-availability, validity or quality flags (excluding duplicate) change per stream; `EveryObservation` delivers every 
-eligible occurrence.
-  - **Report state** (latest eligible occurrence per origin/entity/report) is maintained alongside signal state; REST 
-exposure is a later milestone.
-  - **--validate-config** is part of T-07: validates options and prepares the configured catalog, exits 0/1, never 
-starts ingestion.
-  - **Batching:** split by 500 items and 256 KiB serialized size; the 50 ms delay counts from the oldest pending 
-eligible observation.
-  - **Synthetic provider sessions** are unique per start (start time + random suffix) and excluded from determinism 
-comparisons.
-> docs\specification\sdk.md:22:## Reference consumers
-  docs\specification\sdk.md:23:
-  docs\specification\sdk.md:24:- Vue 3, Vite, TypeScript, Vuetify 3 and Pinia use one shared SDK client. No direct 
-endpoint access anywhere. Discover all sources, entities, signals, nested reports and operations. Resolve scenarios by 
-capability. Accept schema-aware structured JSON input. Inspect lifecycle, results and cancellation. No JSONForms or 
-provider presentation metadata.
-  docs\specification\sdk.md:25:- Compare up to 20 numeric streams across sources with original units, quality and 
-timestamps. Support raw and aggregated investigation, state transitions, visible gaps, parent report drill-down and 
-export. Application-owned live window defaults to five minutes, 20,000 observations per stream and 200,000 total. 
-Disclose truncation. Persist only scoped, revalidated preferences. Release inactive interests. Keep health and active 
-request tracking independent.
-  docs\specification\sdk.md:26:- Reference ASP.NET Core BFF owns one long-lived SDK client per gateway instance. A 
-reusable optional manager shares only equivalent selections and delivery, quality, snapshot and recovery semantics. 
-Reference count independent consumers, isolate queues and release on last unsubscribe. Prove two consumers, local 
-transformation, background collection, upstream health, recovery and separate frontend contracts. Persist application 
-checkpoints only with corresponding local records.
-  docs\specification\sdk.md:27:- Supply runnable C# and TypeScript examples for discovery, signal and report 
-streaming, history and operations. Use public exports, deterministic cleanup and isolated package smoke tests. No 
-hardcoded fixture IDs in the reference applications.
-package-lock.json
-
-
-
-exec
-"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command "Select-String -Path docs/decisions/README.md -Pattern 'ADR-010|ADR-015' -Context 0,3; Get-Content C:/Workspaces/moav/.agents/context/architecture.md -Tail 6; git log -2 --oneline -- package-lock.json" in C:\Workspaces\wt-T-10
- succeeded in 339ms:
+"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command "Select-String -Path docs/decisions/README.md -Pattern 'ADR-010|ADR-015' -Context 0,3; git status --short -- package-lock.json; git log -2 --oneline -- package-lock.json; git show HEAD:package-lock.json | Select-String 'apps/demo|node_modules/vuetify'; Get-Content package-lock.json | Select-Object -Skip 24 -First 23" in C:\Workspaces\wt-T-10
+ succeeded in 496ms:
 
 > docs\decisions\README.md:16:| ADR-010 | Framework-independent SDKs allow diverse consumers | Share wire fixtures and 
 enforce behavioral parity |
@@ -2868,33 +3020,53 @@ Compose paths remain independent of AppHost |
 network bridge. Shared clients have equal access |
 > docs\decisions\README.md:21:| ADR-015 | Separate data validation from presentation | Generic JSON operation inputs 
 and outputs. No provider UI or JSONForms |
-- **Freshness** uses the receipt time of the last eligible measurement (availability present or null); absences do not refresh it.
-- **Delivery modes.** `Latest` routes only observations that changed current state; `OnChange` delivers when value, availability, validity or quality flags (excluding duplicate) change per stream; `EveryObservation` delivers every eligible occurrence.
-- **Report state** (latest eligible occurrence per origin/entity/report) is maintained alongside signal state; REST exposure is a later milestone.
-- **--validate-config** is part of T-07: validates options and prepares the configured catalog, exits 0/1, never starts ingestion.
-- **Batching:** split by 500 items and 256 KiB serialized size; the 50 ms delay counts from the oldest pending eligible observation.
-- **Synthetic provider sessions** are unique per start (start time + random suffix) and excluded from determinism comparisons.
 58a9bad T-10: Vue reference app with Playwright e2e (pending review)
 8aac86c T-09: TypeScript SDK @moav/client (pending review)
+    "apps/demo": {
+      "resolved": "apps/demo",
+    "node_modules/vuetify": {
+    "apps/demo": {
+      "name": "@moav/demo",
+      "version": "0.1.0",
+      "license": "UNLICENSED",
+      "dependencies": {
+        "@moav/client": "*",
+        "pinia": "~3.0.4",
+        "vue": "~3.5.48",
+        "vuetify": "~3.13.8"
+      },
+      "devDependencies": {
+        "@playwright/test": "~1.66.1",
+        "@types/node": "~20.19.43",
+        "@vitejs/plugin-vue": "~6.1.2",
+        "typescript": "^5.9.3",
+        "vite": "~8.4.4",
+        "vitest": "~4.1.12",
+        "vue-tsc": "~3.4.4"
+      }
+    },
+    "node_modules/@babel/helper-string-parser": {
+      "version": "7.29.20",
+      "resolved": "https://registry.npmjs.org/@babel/helper-string-parser/-/helper-string-parser-7.29.20.tgz",
 
 
 
 codex
-- **Missing changed-descriptor browser test** — `apps/demo/e2e/live-signal.spec.ts`. The binding M1 goal requires Playwright to verify discovery of a *changed* descriptor. The current test only checks the unchanged fixture, and the mocked store test does not satisfy that requirement. Intercept the real gateway’s catalog response in Playwright, change the signal’s display name and unit, and verify the picker and live display reflect both changes while retaining the real gateway stream.
-- **Incorrect units after reconnect** — `apps/demo/src/stores/moav.ts`, `onConnected()`. Catalog revalidation and resubscription run concurrently. New observations can therefore appear with the previous catalog’s unit, indefinitely if revalidation fails. Await successful revalidation and reconcile the selection before resubscribing, or suppress mismatched metadata until the observation’s catalog revision matches. Add delayed and failed revalidation tests.
-- **Disconnect visibility is not asserted** — `apps/demo/e2e/live-signal.spec.ts`. `toHaveText()` passes even when the connection chip is hidden. Assert that the chip displaying `interrupted` or `disconnected` is visible within the required timeout.
+- **`apps/demo/src/stores/moav.ts` — Stale catalog responses can overwrite current metadata.** `loadCatalog()` updates `catalog` and `selection` before checking `catalogEpoch`. A delayed response from an earlier connection can overwrite a newer catalog and display live values with incorrect units. Check both client ownership and epoch before applying successful responses or errors. Add a regression test that resolves overlapping catalog requests in reverse order.
+- **`apps/demo/src/catalog.ts`, `apps/demo/src/components/LiveSignal.vue` — Reconnection can silently switch the selected stream.** When the selected entity disappears and only one other entity remains, `reconcileSelection()` automatically selects the replacement while retaining the signal. The Vue watcher can then replace `desired` before `resumeStream()` validates the original stream. Clear the signal when an existing stream becomes invalid, preserve the missing-stream notice, and require explicit reselection. Add a regression test with the Vue watcher active.
 
 ## Notes (non-blocking)
 
-- The application respects the workspace SDK boundary and the reviewed ADR-010 and ADR-015 constraints.
-- Lint, formatting, tests and build were not executed during this read-only review. Their passing status remains unverified.
+- The application follows the required framework stack, workspace SDK boundary and descriptor-driven discovery. Playwright covers changed descriptors, live updates and visible gateway disconnection.
+- The committed root lockfile contains the demo workspace and its dependencies, despite its omission from the supplied diff.
+- Review was read-only. The npm checks and Playwright suite were not independently executed.
 tokens used
-37,270
-- **Missing changed-descriptor browser test** — `apps/demo/e2e/live-signal.spec.ts`. The binding M1 goal requires Playwright to verify discovery of a *changed* descriptor. The current test only checks the unchanged fixture, and the mocked store test does not satisfy that requirement. Intercept the real gateway’s catalog response in Playwright, change the signal’s display name and unit, and verify the picker and live display reflect both changes while retaining the real gateway stream.
-- **Incorrect units after reconnect** — `apps/demo/src/stores/moav.ts`, `onConnected()`. Catalog revalidation and resubscription run concurrently. New observations can therefore appear with the previous catalog’s unit, indefinitely if revalidation fails. Await successful revalidation and reconcile the selection before resubscribing, or suppress mismatched metadata until the observation’s catalog revision matches. Add delayed and failed revalidation tests.
-- **Disconnect visibility is not asserted** — `apps/demo/e2e/live-signal.spec.ts`. `toHaveText()` passes even when the connection chip is hidden. Assert that the chip displaying `interrupted` or `disconnected` is visible within the required timeout.
+39,551
+- **`apps/demo/src/stores/moav.ts` — Stale catalog responses can overwrite current metadata.** `loadCatalog()` updates `catalog` and `selection` before checking `catalogEpoch`. A delayed response from an earlier connection can overwrite a newer catalog and display live values with incorrect units. Check both client ownership and epoch before applying successful responses or errors. Add a regression test that resolves overlapping catalog requests in reverse order.
+- **`apps/demo/src/catalog.ts`, `apps/demo/src/components/LiveSignal.vue` — Reconnection can silently switch the selected stream.** When the selected entity disappears and only one other entity remains, `reconcileSelection()` automatically selects the replacement while retaining the signal. The Vue watcher can then replace `desired` before `resumeStream()` validates the original stream. Clear the signal when an existing stream becomes invalid, preserve the missing-stream notice, and require explicit reselection. Add a regression test with the Vue watcher active.
 
 ## Notes (non-blocking)
 
-- The application respects the workspace SDK boundary and the reviewed ADR-010 and ADR-015 constraints.
-- Lint, formatting, tests and build were not executed during this read-only review. Their passing status remains unverified.
+- The application follows the required framework stack, workspace SDK boundary and descriptor-driven discovery. Playwright covers changed descriptors, live updates and visible gateway disconnection.
+- The committed root lockfile contains the demo workspace and its dependencies, despite its omission from the supplied diff.
+- Review was read-only. The npm checks and Playwright suite were not independently executed.

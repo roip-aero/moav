@@ -1,0 +1,17 @@
+- **Reconnect can lose valid subscriptions.** `packages/client/src/client.ts` — `onreconnected` sets `connected` before refreshing the gateway session and checking compatibility. After a gateway restart, subscriptions can reject valid acknowledgements or silently discard snapshot events. Keep the client in `reconnecting` until verification succeeds, make concurrent `connect()` calls share that wait, and ignore superseded verification responses. Add regression tests for delayed and failed session refreshes.
+
+- **Cancellation can leave an accepted subscription running indefinitely.** `packages/client/src/client.ts`, `packages/client/src/subscription.ts` — When cancellation precedes an accepted `SubscriptionAck` event, `handleAckEvent()` records acceptance on the terminal handle but cleanup waits for the invocation result. If that result never settles, the gateway registration remains active. Initiate release immediately upon receiving the late accepted event, retain the existing exactly-once guard, and test with an unresolved invocation.
+
+- **Stale pre-acknowledgement events can corrupt subscription state.** `packages/client/src/subscription.ts` — Before acknowledgement, `#accepts()` checks only the gateway session. A stale `SnapshotComplete` can resolve the wrong snapshot, and a stale closing `DeliveryGap` can terminate the new handle and suppress its eventual release. Defer processing these events until their generation and revision can be checked against the acknowledgement. Add regression tests for both cases.
+
+- **Disposal can finish before transport shutdown.** `packages/client/src/client.ts` — `#disconnect()` clears the connection reference before awaiting `stop()`. A concurrent `dispose()` can therefore resolve while the previous connection still owns subscriptions. Additionally, `stopQuietly()` suppresses shutdown failures even when the transport remains connected. Track outstanding shutdown promises, await them during disposal, and report unconfirmed shutdown. Test concurrent disconnect/dispose with delayed and rejected transport stops.
+
+- **Fault-triggered unsubscribe failures are swallowed.** `packages/client/src/subscription.ts` — `fault()` stores the promise returned by `.catch(() => undefined)` in `#releasing`. Consequently, `unsubscribe()` and `dispose()` falsely report success when automatic release fails after overflow or a protocol violation. Store the original release promise and attach a separate rejection observer. Test failed release from an `onError` callback and repeated disposal.
+
+- **REST types are hand-written despite the SDK specification.** `packages/client/src/types.ts` — `docs/specification/sdk.md` explicitly requires TypeScript REST types generated from OpenAPI. Generate the REST wire types from the gateway contract and retain hand-designed public interfaces and SignalR envelopes. Add a reproducible generation or drift-check command.
+
+## Notes (non-blocking)
+
+- The inherited TypeScript configuration enables strict checking, declarations and source maps. The package declares the required Node floor and sole runtime dependency.
+- The integration suite exercises the real loopback gateway and compares live observations against REST current state.
+- This was a read-only review. I did not run lint, formatting checks, builds or tests, so their passing status remains unverified.

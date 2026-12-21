@@ -11,7 +11,7 @@ approval: on-request
 sandbox: read-only
 reasoning effort: medium
 reasoning summaries: none
-session id: 01a29505-2cdb-7660-a71f-409f3e137a04
+session id: 01a29777-d6dc-70f3-a760-3335edd97f80
 --------
 user
 REVIEW ONLY - DO NOT EDIT ANY FILES.
@@ -30,15 +30,15 @@ If there are ZERO blockers, the first line of your output must be exactly: APPRO
 ----- DIFF -----
 diff --git a/apps/demo/README.md b/apps/demo/README.md
 new file mode 100644
-index 0000000..417555f
+index 0000000..4ec017c
 --- /dev/null
 +++ b/apps/demo/README.md
-@@ -0,0 +1,61 @@
+@@ -0,0 +1,72 @@
 +# @moav/demo
 +
 +Vue reference application for the Moav gateway (roadmap M1). Vue 3, Vite, TypeScript, Vuetify 3 and Pinia. It reaches
 +the gateway only through the workspace package `@moav/client`. It discovers sources, entities and numeric signals
-+(`int32`, `int64`, `uint32`, `uint64`, `float64`) from the catalog and shows live values of the selected stream with
++(`int32`, `uint32`, `int64`, `uint64`, `float32`, `float64`, `decimal`) from the catalog and shows live values of the selected stream with
 +their identity, timestamps, quality and unit. It also shows the real-time connection state.
 +
 +## Run against a local gateway
@@ -63,10 +63,15 @@ index 0000000..417555f
 +## Behaviour
 +
 +- One shared `CommunicationClient` lives in the Pinia store (`src/stores/moav.ts`). It is created on start-up and
-+  disposed on `pagehide`.
++  disposed on `pagehide`. When the browser restores the page from its back/forward cache (`pageshow` with
++  `persisted`), the store waits for that teardown, then creates a new client and subscribes the selected stream again.
 +- The live panel subscribes to the selected stream with a snapshot. It releases the subscription when the selection
 +  changes or the panel unmounts.
-+- Timestamps are shown exactly as the SDK delivers them. A local-time rendering appears next to them.
++- Timestamps are shown exactly as the SDK delivers them. A local-time rendering appears next to them. Values are shown
++  as exact text: 64-bit integers and decimals are decimal strings and are never converted to `number`.
++- When a subscription ends (interruption, delivery gap, failure), the last value stays visible but is marked stale.
++  Every new subscription clears it first, so nothing from a previous subscription or gateway session appears live; the
++  new snapshot and batches fill it again.
 +- A `DeliveryGap` shows "Delivery gap …, resubscribing" and subscribes once more. A repeated gap, or any other
 +  subscription error, is shown with a Resubscribe button.
 +- The connection chip shows `connecting`, `connected`, `interrupted` (the SDK is reconnecting; M1 subscriptions are not
@@ -77,7 +82,7 @@ index 0000000..417555f
 +## Checks
 +
 +```sh
-+npm test --workspace @moav/demo       # unit tests (Vitest, SDK mocked at the module boundary) and source rules
++npm test --workspace @moav/demo       # builds @moav/client, then unit tests (SDK mocked at the module boundary)
 +npm run build --workspace @moav/demo  # vue-tsc type check and vite build (build @moav/client first)
 +npm run test:e2e --workspace @moav/demo
 +```
@@ -89,18 +94,24 @@ index 0000000..417555f
 +provider A, ephemeral loopback port) and `vite preview` proxying to it. It checks three things:
 +
 +- the `a.level` descriptor's display name and unit from `GET /api/v1/catalog` appear in the signal select;
-+- live values update with the matching provider, entity and signal IDs;
++- live values update: at least two distinct finite numeric values and two distinct deliveries appear, always with the
++  matching provider, entity and signal IDs;
 +- killing the gateway shows `interrupted` or `disconnected` within 15 s.
 +
 +Set `MOAV_E2E_SERVER=dev` to run the same test against the Vite dev server instead of `vite preview`. The test kills
 +the process trees it started. It needs the .NET SDK and uses the installed Microsoft Edge
 +(`channel: 'msedge'`), so no Playwright browser download is needed.
++
++Not covered by e2e yet: discovery of a changed descriptor against a real gateway. The synthetic provider embeds the
++fixture catalog at build time and the gateway has no option to load a different catalog, so a test cannot start it with
++modified metadata. A unit test covers the application side: after a reconnect the store revalidates the catalog and the
++picker shows the changed display name and unit.
 diff --git a/apps/demo/e2e/live-signal.spec.ts b/apps/demo/e2e/live-signal.spec.ts
 new file mode 100644
-index 0000000..6b961e8
+index 0000000..e38713d
 --- /dev/null
 +++ b/apps/demo/e2e/live-signal.spec.ts
-@@ -0,0 +1,107 @@
+@@ -0,0 +1,122 @@
 +import { expect, test } from '@playwright/test';
 +import type { Page } from '@playwright/test';
 +import { startGateway, startAppServer } from './processes';
@@ -188,16 +199,31 @@ index 0000000..6b961e8
 +    await expect(page.getByTestId('value')).toContainText(level.unit ?? '');
 +    await expect(page.getByTestId('stream-status')).toHaveText('live');
 +
-+    const seen = new Set<string>();
++    // Sample the displayed row; every sample must belong to the selected stream and carry a finite number.
++    const unitSuffix = ` ${level.unit ?? ''}`;
++    const deliveries = new Set<string>();
++    const values = new Set<number>();
 +    await expect
 +      .poll(
 +        async () => {
-+          const received = await page.getByTestId('received-timestamp').textContent();
-+          const sequence = await page.getByTestId('ingestion-sequence').textContent();
-+          seen.add(`${received ?? ''}#${sequence ?? ''}`);
-+          return seen.size;
++          const text = async (id: string): Promise<string> => (await page.getByTestId(id).textContent()) ?? '';
++          const [provider, entityId, signalId, value, received, sequence] = await Promise.all([
++            text('provider-id'),
++            text('entity-id'),
++            text('signal-id'),
++            text('value'),
++            text('received-timestamp'),
++            text('ingestion-sequence'),
++          ]);
++          expect([provider, entityId, signalId]).toEqual([level.providerId, entity.id, level.id]);
++          expect(value.endsWith(unitSuffix), `value '${value}' ends with the unit`).toBe(true);
++          const numeric = Number(value.slice(0, -unitSuffix.length));
++          expect(Number.isFinite(numeric), `value '${value}' is a finite number`).toBe(true);
++          values.add(numeric);
++          deliveries.add(`${received}#${sequence}`);
++          return Math.min(values.size, deliveries.size);
 +        },
-+        { timeout: 15_000, intervals: [200] },
++        { timeout: 20_000, intervals: [200] },
 +      )
 +      .toBeGreaterThanOrEqual(2);
 +    await expect(page.getByTestId('received-timestamp')).toHaveText(/^\d{4}-\d{2}-\d{2}T/);
@@ -438,7 +464,7 @@ index 0000000..cd04fbc
 +</html>
 diff --git a/apps/demo/package.json b/apps/demo/package.json
 new file mode 100644
-index 0000000..63bc761
+index 0000000..c48fd04
 --- /dev/null
 +++ b/apps/demo/package.json
 @@ -0,0 +1,30 @@
@@ -453,7 +479,7 @@ index 0000000..63bc761
 +    "dev": "vite",
 +    "build": "vue-tsc -p tsconfig.json --noEmit && vue-tsc -p tsconfig.node.json --noEmit && vite build",
 +    "preview": "vite preview",
-+    "test": "vitest run",
++    "test": "npm run build --workspace @moav/client && vitest run",
 +    "test:e2e": "npm run build --workspace @moav/client && vite build && playwright test"
 +  },
 +  "dependencies": {
@@ -526,14 +552,25 @@ index 0000000..9d9354a
 +</template>
 diff --git a/apps/demo/src/catalog.ts b/apps/demo/src/catalog.ts
 new file mode 100644
-index 0000000..f1bbe4c
+index 0000000..8fed274
 --- /dev/null
 +++ b/apps/demo/src/catalog.ts
-@@ -0,0 +1,120 @@
+@@ -0,0 +1,131 @@
 +import type { CatalogManifest, LogicalValueType, SignalDescriptor, StreamKey } from '@moav/client';
 +
-+/** Logical value types the application treats as numeric streams. */
-+export const NUMERIC_VALUE_TYPES: readonly LogicalValueType[] = ['int32', 'int64', 'uint32', 'uint64', 'float64'];
++/**
++ * Logical value types the application treats as numeric streams (contracts.md "Value semantics"). 64-bit integers and
++ * `decimal` arrive as exact decimal strings and are displayed without conversion to `number`.
++ */
++export const NUMERIC_VALUE_TYPES: readonly LogicalValueType[] = [
++  'int32',
++  'uint32',
++  'int64',
++  'uint64',
++  'float32',
++  'float64',
++  'decimal',
++];
 +
 +/** A select option: `title` is shown, `value` is the identifier. */
 +export interface Option {
@@ -652,7 +689,7 @@ index 0000000..f1bbe4c
 +}
 diff --git a/apps/demo/src/components/ConnectionStatus.vue b/apps/demo/src/components/ConnectionStatus.vue
 new file mode 100644
-index 0000000..55d260a
+index 0000000..e65c03a
 --- /dev/null
 +++ b/apps/demo/src/components/ConnectionStatus.vue
 @@ -0,0 +1,39 @@
@@ -685,7 +722,7 @@ index 0000000..55d260a
 +      {{ store.linkStatus }}
 +    </v-chip>
 +    <v-btn
-+      v-if="store.started && store.linkStatus === 'disconnected'"
++      v-if="store.baseUrl !== null && store.linkStatus === 'disconnected'"
 +      variant="outlined"
 +      size="small"
 +      data-testid="reconnect"
@@ -697,10 +734,10 @@ index 0000000..55d260a
 +</template>
 diff --git a/apps/demo/src/components/LiveSignal.vue b/apps/demo/src/components/LiveSignal.vue
 new file mode 100644
-index 0000000..24c5208
+index 0000000..c7fdc2b
 --- /dev/null
 +++ b/apps/demo/src/components/LiveSignal.vue
-@@ -0,0 +1,103 @@
+@@ -0,0 +1,106 @@
 +<script setup lang="ts">
 +import { streamKeyToString } from '@moav/client';
 +import { computed, onBeforeUnmount, watch } from 'vue';
@@ -766,6 +803,9 @@ index 0000000..24c5208
 +    <v-card-title class="d-flex align-center ga-2">
 +      Live value
 +      <v-chip size="small" data-testid="stream-status">{{ store.streamStatus }}</v-chip>
++      <v-chip v-if="store.stale" size="small" color="warning" data-testid="stale">
++        stale: last value before the subscription ended
++      </v-chip>
 +      <span v-if="store.stream" class="text-body-2 text-medium-emphasis ml-auto" data-testid="stream-key">
 +        {{ streamKeyToString(store.stream) }}
 +      </span>
@@ -914,16 +954,39 @@ index 0000000..4a3a470
 +}
 diff --git a/apps/demo/src/format.ts b/apps/demo/src/format.ts
 new file mode 100644
-index 0000000..aad3b47
+index 0000000..24c07ae
 --- /dev/null
 +++ b/apps/demo/src/format.ts
-@@ -0,0 +1,47 @@
+@@ -0,0 +1,70 @@
 +import { MoavApiError, MoavSubscriptionError, observationValue } from '@moav/client';
 +import type { SignalObservation } from '@moav/client';
 +
 +/**
-+ * Displays an observation's value exactly as received (64-bit integers stay decimal strings), keeping an explicit
-+ * `null` apart from a missing value.
++ * Exact text of a JSON value, never converted through `number`: strings (int64, uint64 and decimal values are exact
++ * decimal strings) are shown as they are; a lossless-number object (`{ isLosslessNumber: true, value: '…' }`, as
++ * produced by lossless JSON parsers) shows its digits; anything else is shown as JSON.
++ */
++export function exactText(value: unknown): string {
++  if (typeof value === 'string') {
++    return value;
++  }
++  if (isLosslessNumber(value)) {
++    return value.value;
++  }
++  return JSON.stringify(value);
++}
++
++function isLosslessNumber(value: unknown): value is { readonly isLosslessNumber: true; readonly value: string } {
++  return (
++    typeof value === 'object' &&
++    value !== null &&
++    (value as { isLosslessNumber?: unknown }).isLosslessNumber === true &&
++    typeof (value as { value?: unknown }).value === 'string'
++  );
++}
++
++/**
++ * Displays an observation's value exactly as received, keeping an explicit `null` apart from a missing value.
 + */
 +export function formatValue(observation: SignalObservation, unit: string | undefined): string {
 +  const value = observationValue(observation);
@@ -933,7 +996,7 @@ index 0000000..aad3b47
 +    case 'null':
 +      return 'null';
 +    case 'present': {
-+      const text = typeof value.value === 'string' ? value.value : JSON.stringify(value.value);
++      const text = exactText(value.value);
 +      return unit ? `${text} ${unit}` : text;
 +    }
 +  }
@@ -965,9 +1028,43 @@ index 0000000..aad3b47
 +  }
 +  return String(error);
 +}
+diff --git a/apps/demo/src/lifecycle.ts b/apps/demo/src/lifecycle.ts
+new file mode 100644
+index 0000000..dc965ba
+--- /dev/null
++++ b/apps/demo/src/lifecycle.ts
+@@ -0,0 +1,28 @@
++import type { StartOptions } from './stores/moav';
++
++/** What the page lifecycle needs from the store. */
++export interface LifecycleStore {
++  stop(): Promise<void>;
++  resume(options: StartOptions): Promise<void>;
++}
++
++/** The window events used here (a structural subset of `Window`, so tests can pass an `EventTarget`). */
++export interface LifecycleTarget {
++  addEventListener(type: 'pagehide' | 'pageshow', listener: (event: Event) => void): void;
++}
++
++/**
++ * Releases the subscription and disposes the client when the page is hidden (`pagehide`), and starts both again when
++ * the browser restores the page from its back/forward cache (`pageshow` with `persisted`). The restart waits for the
++ * pending teardown.
++ */
++export function installPageLifecycle(target: LifecycleTarget, store: LifecycleStore, options: StartOptions): void {
++  target.addEventListener('pagehide', () => {
++    void store.stop();
++  });
++  target.addEventListener('pageshow', (event) => {
++    if ((event as PageTransitionEvent).persisted) {
++      void store.resume(options);
++    }
++  });
++}
 diff --git a/apps/demo/src/main.ts b/apps/demo/src/main.ts
 new file mode 100644
-index 0000000..d97c539
+index 0000000..bdd31b5
 --- /dev/null
 +++ b/apps/demo/src/main.ts
 @@ -0,0 +1,17 @@
@@ -975,6 +1072,7 @@ index 0000000..d97c539
 +import { createApp } from 'vue';
 +import App from './App.vue';
 +import { resolveBaseUrl } from './config';
++import { installPageLifecycle } from './lifecycle';
 +import { vuetify } from './plugins/vuetify';
 +import { useMoavStore } from './stores/moav';
 +
@@ -984,10 +1082,9 @@ index 0000000..d97c539
 +app.mount('#app');
 +
 +const store = useMoavStore();
-+void store.start({ baseUrl: resolveBaseUrl(import.meta.env.VITE_MOAV_BASE_URL, window.location.origin) });
-+window.addEventListener('pagehide', () => {
-+  void store.stop();
-+});
++const options = { baseUrl: resolveBaseUrl(import.meta.env.VITE_MOAV_BASE_URL, window.location.origin) };
++void store.start(options);
++installPageLifecycle(window, store, options);
 diff --git a/apps/demo/src/plugins/vuetify.ts b/apps/demo/src/plugins/vuetify.ts
 new file mode 100644
 index 0000000..723fe37
@@ -1031,10 +1128,10 @@ index 0000000..723fe37
 +});
 diff --git a/apps/demo/src/stores/moav.ts b/apps/demo/src/stores/moav.ts
 new file mode 100644
-index 0000000..c25f8b3
+index 0000000..980bab7
 --- /dev/null
 +++ b/apps/demo/src/stores/moav.ts
-@@ -0,0 +1,453 @@
+@@ -0,0 +1,517 @@
 +import { CommunicationClient, MoavConnectionError, MoavDeliveryGapError, sameStream } from '@moav/client';
 +import type {
 +  CatalogManifest,
@@ -1113,6 +1210,8 @@ index 0000000..c25f8b3
 +  let epoch = 0;
 +  let gapResubscribes = 0;
 +  let hasConnected = false;
++  let stopping: Promise<void> | undefined;
++  let lastOptions: StartOptions | undefined;
 +
 +  const baseUrl = ref<string | null>(null);
 +  const started = ref(false);
@@ -1128,6 +1227,8 @@ index 0000000..c25f8b3
 +  const latest = shallowRef<SignalObservation | null>(null);
 +  const snapshotState = shallowRef<CurrentSignalState | null>(null);
 +  const updates = ref(0);
++  /** True while the shown observation belongs to a subscription that has ended (interrupted, gap or failure). */
++  const stale = ref(false);
 +
 +  const linkStatus = computed<LinkStatus>(() => linkStatusOf(connectionState.value));
 +  const sources = computed(() => (catalog.value ? sourceOptions(catalog.value) : []));
@@ -1151,8 +1252,15 @@ index 0000000..c25f8b3
 +
 +  // ---- Lifecycle ----------------------------------------------------------------------------------------------------
 +
-+  /** Creates the shared client, loads the catalog and opens the real-time connection. Idempotent. */
++  /**
++   * Creates the shared client, loads the catalog and opens the real-time connection. Idempotent. Waits for a pending
++   * `stop()` first, so a restart never reuses a client that is being disposed.
++   */
 +  async function start(options: StartOptions): Promise<void> {
++    lastOptions = options;
++    if (stopping) {
++      await stopping;
++    }
 +    if (client) {
 +      return;
 +    }
@@ -1166,25 +1274,58 @@ index 0000000..c25f8b3
 +    await Promise.all([loadCatalog(), connect()]);
 +  }
 +
-+  /** Releases the subscription and disposes the client. */
-+  async function stop(): Promise<void> {
++  /**
++   * Starts again after `stop()` (for example when the page is restored from the back/forward cache): waits for the
++   * pending teardown, recreates the client and subscribes the selected stream again.
++   */
++  async function resume(options?: StartOptions): Promise<void> {
++    const startOptions = options ?? lastOptions;
++    if (!startOptions) {
++      return;
++    }
++    if (stopping) {
++      await stopping;
++    }
++    const key = selectedStream.value;
++    const starting = start(startOptions);
++    if (key) {
++      watchStream(key);
++    }
++    await starting;
++  }
++
++  /** Releases the subscription and disposes the client. Concurrent calls share one teardown. */
++  function stop(): Promise<void> {
++    if (!stopping) {
++      const teardown = teardownClient().finally(() => {
++        if (stopping === teardown) {
++          stopping = undefined;
++        }
++      });
++      stopping = teardown;
++    }
++    return stopping;
++  }
++
++  async function teardownClient(): Promise<void> {
 +    epoch++;
 +    desired = undefined;
-+    await release();
-+    if (poll !== undefined) {
-+      clearInterval(poll);
-+      poll = undefined;
-+    }
 +    const current = client;
 +    client = undefined;
 +    started.value = false;
 +    hasConnected = false;
++    if (poll !== undefined) {
++      clearInterval(poll);
++      poll = undefined;
++    }
++    await release();
 +    if (current) {
 +      await current.dispose();
 +    }
 +    connectionState.value = 'disconnected';
 +    stream.value = null;
 +    streamStatus.value = 'idle';
++    clearData();
 +  }
 +
 +  async function loadCatalog(): Promise<void> {
@@ -1217,8 +1358,15 @@ index 0000000..c25f8b3
 +    refreshConnectionState();
 +  }
 +
-+  /** Reconnect button: reloads a missing catalog and reopens the connection. */
++  /**
++   * Reconnect button: reloads a missing catalog and reopens the connection. After `stop()` (page hidden, then
++   * restored) it starts the client again with the last options.
++   */
 +  async function reconnect(): Promise<void> {
++    if (!client) {
++      await resume();
++      return;
++    }
 +    await Promise.all([catalog.value ? Promise.resolve() : loadCatalog(), connect()]);
 +  }
 +
@@ -1285,10 +1433,16 @@ index 0000000..c25f8b3
 +    gapResubscribes = 0;
 +    notice.value = null;
 +    streamError.value = null;
++    clearData();
++    void resubscribe();
++  }
++
++  /** Forgets the shown observation; a new subscription delivers current state through its snapshot. */
++  function clearData(): void {
 +    latest.value = null;
 +    snapshotState.value = null;
 +    updates.value = 0;
-+    void resubscribe();
++    stale.value = false;
 +  }
 +
 +  async function resubscribe(): Promise<void> {
@@ -1299,6 +1453,8 @@ index 0000000..c25f8b3
 +    }
 +    const key = desired;
 +    stream.value = key ?? null;
++    // Nothing from a previous subscription (or gateway session) may be shown as live under the new one.
++    clearData();
 +    if (!key) {
 +      streamStatus.value = 'idle';
 +      return;
@@ -1388,6 +1544,7 @@ index 0000000..c25f8b3
 +      if (current()) {
 +        active = undefined;
 +        streamStatus.value = info.state;
++        stale.value = latest.value !== null;
 +      }
 +    });
 +    streamStatus.value = handle.state;
@@ -1406,6 +1563,7 @@ index 0000000..c25f8b3
 +      return;
 +    }
 +    latest.value = observation;
++    stale.value = false;
 +    updates.value++;
 +  }
 +
@@ -1413,6 +1571,7 @@ index 0000000..c25f8b3
 +    if (active?.handle === handle) {
 +      active = undefined;
 +    }
++    stale.value = latest.value !== null;
 +    if (error instanceof MoavDeliveryGapError) {
 +      if (gapResubscribes < GAP_RESUBSCRIBE_LIMIT) {
 +        gapResubscribes++;
@@ -1467,6 +1626,7 @@ index 0000000..c25f8b3
 +    latest,
 +    snapshotState,
 +    updates,
++    stale,
 +    linkStatus,
 +    sources,
 +    entities,
@@ -1476,6 +1636,7 @@ index 0000000..c25f8b3
 +    entityRequired,
 +    selectedStream,
 +    start,
++    resume,
 +    stop,
 +    loadCatalog,
 +    connect,
@@ -1490,10 +1651,10 @@ index 0000000..c25f8b3
 +});
 diff --git a/apps/demo/test/catalog-fixture.ts b/apps/demo/test/catalog-fixture.ts
 new file mode 100644
-index 0000000..4721067
+index 0000000..ebbabb2
 --- /dev/null
 +++ b/apps/demo/test/catalog-fixture.ts
-@@ -0,0 +1,89 @@
+@@ -0,0 +1,91 @@
 +import type { CatalogManifest, SignalDescriptor, SignalObservation, StreamKey } from '@moav/client';
 +
 +/** Invented catalog for unit tests: two sources, one with entity-scoped reports and one without entities. */
@@ -1557,6 +1718,8 @@ index 0000000..4721067
 +    signal('p.one', 'mode', 'enum', { displayName: 'Mode', enumValues: ['a', 'b'] }),
 +    signal('p.one', 'ok', 'boolean', { displayName: 'OK' }),
 +    signal('p.one', 'small', 'float32', { displayName: 'Small' }),
++    signal('p.one', 'price', 'decimal', { displayName: 'Price', unit: 'credits' }),
++    signal('p.one', 'label', 'string', { displayName: 'Label' }),
 +    signal('p.two', 'speed', 'float64', { displayName: 'Speed', unit: 'm/s' }),
 +  ],
 +};
@@ -1585,10 +1748,10 @@ index 0000000..4721067
 +}
 diff --git a/apps/demo/test/catalog.test.ts b/apps/demo/test/catalog.test.ts
 new file mode 100644
-index 0000000..23dc979
+index 0000000..2fe582a
 --- /dev/null
 +++ b/apps/demo/test/catalog.test.ts
-@@ -0,0 +1,94 @@
+@@ -0,0 +1,96 @@
 +import { describe, expect, it } from 'vitest';
 +import {
 +  compareSequence,
@@ -1604,12 +1767,12 @@ index 0000000..23dc979
 +import { CATALOG, signal } from './catalog-fixture';
 +
 +describe('catalog selection logic', () => {
-+  it('treats exactly the integer and float64 logical types as numeric', () => {
-+    const numeric = ['int32', 'int64', 'uint32', 'uint64', 'float64'] as const;
++  it('treats exactly the integer, float and decimal logical types as numeric', () => {
++    const numeric = ['int32', 'int64', 'uint32', 'uint64', 'float32', 'float64', 'decimal'] as const;
 +    for (const type of numeric) {
 +      expect(isNumericSignal(signal('p', 'x', type))).toBe(true);
 +    }
-+    for (const type of ['float32', 'decimal', 'boolean', 'string', 'enum', 'timestamp', 'array', 'object'] as const) {
++    for (const type of ['boolean', 'string', 'enum', 'timestamp', 'array', 'object'] as const) {
 +      expect(isNumericSignal(signal('p', 'x', type))).toBe(false);
 +    }
 +  });
@@ -1631,6 +1794,8 @@ index 0000000..23dc979
 +      { title: 'Depth (m)', value: 'depth' },
 +      { title: 'Ratio', value: 'ratio' },
 +      { title: 'Counter (events)', value: 'counter' },
++      { title: 'Small', value: 'small' },
++      { title: 'Price (credits)', value: 'price' },
 +    ]);
 +    expect(signalOptions(CATALOG, 'p.two')).toEqual([{ title: 'Speed (m/s)', value: 'speed' }]);
 +  });
@@ -1685,14 +1850,14 @@ index 0000000..23dc979
 +});
 diff --git a/apps/demo/test/format.test.ts b/apps/demo/test/format.test.ts
 new file mode 100644
-index 0000000..b8e1347
+index 0000000..5428f11
 --- /dev/null
 +++ b/apps/demo/test/format.test.ts
-@@ -0,0 +1,32 @@
+@@ -0,0 +1,44 @@
 +import { MoavSubscriptionError } from '@moav/client';
 +import type { SignalObservation } from '@moav/client';
 +import { describe, expect, it } from 'vitest';
-+import { describeError, formatLocalTime, formatValue } from '../src/format';
++import { describeError, exactText, formatLocalTime, formatValue } from '../src/format';
 +import { observation } from './catalog-fixture';
 +
 +const KEY = { providerId: 'p.one', entityId: 'e1', signalId: 'depth' };
@@ -1705,6 +1870,18 @@ index 0000000..b8e1347
 +    const absent: Record<string, unknown> = { ...observation(KEY, '1', { availability: 'absent' }) };
 +    delete absent['value'];
 +    expect(formatValue(absent as unknown as SignalObservation, 'm')).toBe('(absent)');
++  });
++
++  it('shows decimal values with every digit and never through number', () => {
++    const digits = '12345678901234567890.123456789012345678';
++    expect(formatValue(observation(KEY, '1', { value: digits }), 'credits')).toBe(`${digits} credits`);
++    expect(formatValue(observation(KEY, '1', { value: '0.10' }), undefined)).toBe('0.10');
++    // A lossless-number object (lossless JSON parsers) shows its exact digits.
++    expect(exactText({ isLosslessNumber: true, value: '9007199254740993.000000000001' })).toBe(
++      '9007199254740993.000000000001',
++    );
++    expect(exactText(1.5)).toBe('1.5');
++    expect(exactText({ a: 1 })).toBe('{"a":1}');
 +  });
 +
 +  it('renders a local time without touching invalid input', () => {
@@ -1826,10 +2003,10 @@ index 0000000..baace4d
 +});
 diff --git a/apps/demo/test/store.test.ts b/apps/demo/test/store.test.ts
 new file mode 100644
-index 0000000..b5d544f
+index 0000000..9b962fa
 --- /dev/null
 +++ b/apps/demo/test/store.test.ts
-@@ -0,0 +1,360 @@
+@@ -0,0 +1,462 @@
 +import { MoavConnectionError, MoavDeliveryGapError, MoavSubscriptionError } from '@moav/client';
 +import type {
 +  CatalogManifest,
@@ -1845,6 +2022,7 @@ index 0000000..b5d544f
 +import type * as Sdk from '@moav/client';
 +import { createPinia, setActivePinia } from 'pinia';
 +import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
++import { installPageLifecycle } from '../src/lifecycle';
 +import { CONNECTION_POLL_MS, linkStatusOf, useMoavStore } from '../src/stores/moav';
 +import { CATALOG, observation } from './catalog-fixture';
 +
@@ -2024,7 +2202,13 @@ index 0000000..b5d544f
 +    const { store } = await started();
 +    expect(store.sources.map((o) => o.value)).toEqual(['p.one', 'p.two']);
 +    store.selectSource('p.one');
-+    expect(store.signals.map((o) => o.title)).toEqual(['Depth (m)', 'Ratio', 'Counter (events)']);
++    expect(store.signals.map((o) => o.title)).toEqual([
++      'Depth (m)',
++      'Ratio',
++      'Counter (events)',
++      'Small',
++      'Price (credits)',
++    ]);
 +    store.selectSignal('depth');
 +    expect(store.selectedStream).toBeNull();
 +    store.selectEntity('e1');
@@ -2182,6 +2366,101 @@ index 0000000..b5d544f
 +    expect(store.linkStatus).toBe('disconnected');
 +  });
 +
++  it('never shows the previous session as live after a reconnect with an empty snapshot', async () => {
++    const { store, client } = await started();
++    store.watchStream(DEPTH_E1);
++    await settle();
++    lastHandle(client).resolveSnapshot([]);
++    lastHandle(client).emit([observation(DEPTH_E1, '7')]);
++    expect(store.latest?.ingestionSequence).toBe('7');
++    expect(store.stale).toBe(false);
++
++    client.connectionState = 'reconnecting';
++    lastHandle(client).fail('interrupted', new MoavConnectionError('interrupted'));
++    // The last value stays visible, marked stale, while the connection is down.
++    expect(store.latest?.ingestionSequence).toBe('7');
++    expect(store.stale).toBe(true);
++
++    // The gateway restarted: a new session whose snapshot has no state for the stream yet.
++    client.connectionState = 'connected';
++    await vi.advanceTimersByTimeAsync(CONNECTION_POLL_MS);
++    await settle();
++    expect(client.subscribeSignals).toHaveBeenCalledTimes(2);
++    expect(store.latest).toBeNull();
++    expect(store.stale).toBe(false);
++    lastHandle(client).resolveSnapshot([]);
++    await settle();
++    expect(store.latest).toBeNull();
++    expect(store.snapshotState).toBeNull();
++    expect(store.updates).toBe(0);
++    expect(store.streamStatus).toBe('live');
++
++    lastHandle(client).emit([observation(DEPTH_E1, '1', { gatewaySessionId: 'session-2' })]);
++    expect(store.latest?.gatewaySessionId).toBe('session-2');
++  });
++
++  it('shows changed descriptor metadata after the catalog is revalidated on reconnect', async () => {
++    const { store, client } = await started();
++    store.selectSource('p.one');
++    expect(store.signals.find((o) => o.value === 'depth')?.title).toBe('Depth (m)');
++    client.catalog = {
++      ...CATALOG,
++      revision: 'test-r2',
++      signals: CATALOG.signals.map((s) => (s.id === 'depth' ? { ...s, displayName: 'Water depth', unit: 'ft' } : s)),
++    };
++    client.connectionState = 'reconnecting';
++    await vi.advanceTimersByTimeAsync(CONNECTION_POLL_MS);
++    client.connectionState = 'connected';
++    await vi.advanceTimersByTimeAsync(CONNECTION_POLL_MS);
++    await settle();
++    expect(store.catalog?.revision).toBe('test-r2');
++    expect(store.signals.find((o) => o.value === 'depth')?.title).toBe('Water depth (ft)');
++  });
++
++  it('restarts the client and the selected subscription when the page is restored from the bfcache', async () => {
++    const { store, client } = await started();
++    store.selectSource('p.one');
++    store.selectEntity('e1');
++    store.selectSignal('depth');
++    store.watchStream(store.selectedStream);
++    await settle();
++    const first = lastHandle(client);
++
++    const page = new EventTarget();
++    installPageLifecycle(page, store, { baseUrl: 'http://gateway.test' });
++    page.dispatchEvent(new Event('pagehide'));
++    // Restored while the teardown is still pending.
++    const restored = Object.assign(new Event('pageshow'), { persisted: true });
++    page.dispatchEvent(restored);
++    await settle();
++    await settle();
++
++    expect(first.unsubscribe).toHaveBeenCalled();
++    expect(client.dispose).toHaveBeenCalled();
++    expect(fakes.FakeClient.instances).toHaveLength(2);
++    const second = fakes.FakeClient.instances[1] as FakeClient;
++    expect(second.connect).toHaveBeenCalledTimes(1);
++    expect(store.linkStatus).toBe('connected');
++    expect(lastHandle(second).options.streams).toEqual([DEPTH_E1]);
++    expect(store.stream).toEqual(DEPTH_E1);
++
++    // A pageshow that is not a bfcache restore does nothing.
++    page.dispatchEvent(new Event('pageshow'));
++    await settle();
++    expect(fakes.FakeClient.instances).toHaveLength(2);
++  });
++
++  it('keeps Reconnect usable after the client was stopped', async () => {
++    const { store } = await started();
++    await store.stop();
++    expect(store.linkStatus).toBe('disconnected');
++    expect(store.baseUrl).toBe('http://gateway.test');
++    await store.reconnect();
++    await settle();
++    expect(fakes.FakeClient.instances).toHaveLength(2);
++    expect(store.linkStatus).toBe('connected');
++  });
++
 +  it('maps SDK connection states to the displayed status', () => {
 +    expect(linkStatusOf('connecting')).toBe('connecting');
 +    expect(linkStatusOf('connected')).toBe('connected');
@@ -2254,21 +2533,14 @@ index 0000000..9a81e94
 +});
 diff --git a/apps/demo/vitest.config.ts b/apps/demo/vitest.config.ts
 new file mode 100644
-index 0000000..20ee5ed
+index 0000000..9e75ccc
 --- /dev/null
 +++ b/apps/demo/vitest.config.ts
-@@ -0,0 +1,16 @@
-+import { fileURLToPath } from 'node:url';
+@@ -0,0 +1,9 @@
 +import { defineConfig } from 'vitest/config';
 +
++// `@moav/client` resolves through the npm workspace to its built package; the `test` script builds it first.
 +export default defineConfig({
-+  resolve: {
-+    alias: {
-+      // Unit tests run without a prior `npm run build` (root `npm test` does not build), so they resolve the workspace
-+      // SDK from its sources instead of `dist/`. The application itself always imports the built package.
-+      '@moav/client': fileURLToPath(new URL('../../packages/client/src/index.ts', import.meta.url)),
-+    },
-+  },
 +  test: {
 +    include: ['test/**/*.test.ts'],
 +    environment: 'node',
@@ -2276,10 +2548,10 @@ index 0000000..20ee5ed
 +});
 
 codex
-I’ll use the code-review skill to check the diff against the binding decisions and referenced specs. I’ll keep the review read-only.
+I’m using the repository’s code-review skill to check the diff against the binding decisions and specs. I’ll keep the review read-only.
 exec
-"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command "Get-Content .agents/skills/code-review/SKILL.md; Select-String -Path C:/Workspaces/moav/.agents/GOAL.md,C:/Workspaces/moav/.agents/context/architecture.md -Pattern '"'^#|T-10|Vue|numeric|Playwright|npm|float32'"' | ForEach-Object { "'$_.Line }' in C:\Workspaces\wt-T-10
- succeeded in 305ms:
+"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command "Get-Content .agents/skills/code-review/SKILL.md -TotalCount 80; Select-String -Path C:/Workspaces/moav/.agents/GOAL.md,C:/Workspaces/moav/.agents/context/architecture.md -Pattern 'Vue|Playwright|demo|npm|T-10|Orchestrator decisions|reference app' | ForEach-Object {"'$_.Line}; Get-Content package.json; Select-String -Path package-lock.json -Pattern '"'\"apps/demo\"|@moav/demo' | Select-Object -First 4" in C:\Workspaces\wt-T-10
+ succeeded in 446ms:
 ---
 name: code-review
 description: "Review the changes since a fixed point (commit, branch, tag, or merge-base) along two axes: Standards (does the code follow this repo's documented coding standards?) and Spec (does the code match what the originating issue/spec asked for?). Runs both reviews in parallel sub-agents and reports them side by side. Use when the user wants to review a branch, a PR, work-in-progress changes, or asks to \"review since X\"."
@@ -2360,62 +2632,81 @@ If the spec is missing, skip the Spec sub-agent and note this in the final repor
 Present the two reports under `## Standards` and `## Spec` headings, verbatim or lightly cleaned. Do **not** merge or rerank findings, because the two axes are deliberately separate (see _Why two axes_).
 
 End with a one-line summary: total findings per axis, and the worst issue _within each axis_ (if any). Don't pick a single winner across axes: that's the reranking the separation exists to prevent.
-
-## Why two axes
-
-A change can pass one axis and fail the other:
-
-- Code that follows every standard but implements the wrong thing �+' **Standards pass, Spec fail.**
-- Code that does exactly what the issue asked but breaks the project's conventions �+' **Spec pass, Standards fail.**
-
-Reporting them separately stops one axis from masking the other.
-# Goal � Implement roadmap M0 (Foundation) and M1 (First working vertical slice)
-## Done means
 TypeScript SDK and the Vue visualization with matching providerId, entityId, timestamp and value.
-## Scope
+One provider only (`demo.uav-a`). The three-source demo is M7-M8 and out of scope here.
    `.editorconfig`, root `package.json` npm workspace with one lockfile, strict TypeScript,
-   entities, two numeric measurements, one boolean, one enum. Failing schema, stream-identity,
 5. Vue 3 + Vite + TS app (`apps/demo`) consuming `@moav/client` through the workspace only.
    Discover a numeric stream, show live values. Browser automation (Playwright) verifies a changed
-## Constraints
-# Architecture context for M0 + M1
-## Target layout
+- Gateway core, SDKs and consumers never branch on fixture names (`demo.uav-a`, `unit-a`, .).
 - **packages/client**: TypeScript npm package (`@moav/client`). References: None.
 - **apps/demo**: Vue 3 reference application. References: `@moav/client` (via workspace).
-## ADR map
-## Contracts in scope
-## Toolchain and commands
+- **ADR-004**: Constrains M1. Uses exactly one provider (`demo.uav-a`) for the first slice.
 - **Workspaces**: npm workspaces with a single `package-lock.json`.
 - **Verification**: `dotnet build`, `dotnet test`, `npm test`, `scripts/verify.*` (fast verification script).
-## Test obligations
 - **Playwright**: Browser automation must verify descriptor discovery and live value updates in the Vue app.
 - **E2E Smoke**: Full path (Source A -> Gateway -> SDK -> Vue) with matching values and timestamps.
-## Conflicts, ambiguities and risks
+- **Versioning**: Roadmap mentions "catalog revisions" and "API versions." **Ambiguity**: Is the catalog revision a hash or a GUID? **Resolution**: M1 uses the fixture ID `demo-r1` as the revision string.
 ## Orchestrator decisions (Claude, binding for all tasks)
 - **Shared-file ownership (agent workflow only).** `Moav.slnx` and `Directory.Packages.props` are created by T-01 and afterwards edited ONLY by the orchestrator at merge time. A task adding a project builds/tests it by path; the orchestrator adds it to `Moav.slnx` in the merge commit. If a task needs a NuGet package not in `Directory.Packages.props`, it uses `VersionOverride` on its `PackageReference`; the orchestrator centralizes it on merge. `package.json` (root) workspaces are `packages/*` and `apps/*`, so npm tasks never edit the root file. This is a rule for concurrent agent tasks, not a repository convention: `docs/development.md` documents the permanent human workflow (add projects to `Moav.slnx`, versions to `Directory.Packages.props`) and must NOT mention agent ownership.
 - **Verification commands** (all tasks must leave these green): `dotnet build Moav.slnx -c Release`, `dotnet test Moav.slnx -c Release`, `dotnet format Moav.slnx --verify-no-changes`, `npm run lint`, `npm run format:check`, `npm test` - wrapped by `scripts/verify.sh` / `scripts/verify.ps1`.
+- **Fixture revision.** The a.overview fixture catalog revision is `demo-a-r1` (single-provider M1 fixture). `demo-r1` in the contracts.md example belongs to the future combined catalog; do not align them.
 - **Fixture names.** Only provider, fixture and test code may mention `demo.uav-a`, `unit-a`, `a.overview`. Gateway core, SDKs and the Vue app must discover them.
-### Decisions after the T-05/T-06/T-07 Codex reviews (2026-12-20, binding)
+{
+  "name": "moav",
+  "private": true,
+  "description": "Moav npm workspace: TypeScript SDK and Vue reference application",
+  "license": "UNLICENSED",
+  "type": "module",
+  "engines": {
+    "node": ">=20.19"
+  },
+  "workspaces": [
+    "packages/*",
+    "apps/*"
+  ],
+  "scripts": {
+    "build": "node scripts/workspaces.mjs build",
+    "test": "node scripts/workspaces.mjs test",
+    "lint": "eslint . --no-error-on-unmatched-pattern",
+    "format": "prettier --write . --ignore-unknown",
+    "format:check": "prettier --check . --ignore-unknown"
+  },
+  "devDependencies": {
+    "@eslint/js": "^9.39.5",
+    "eslint": "^9.39.5",
+    "eslint-config-prettier": "^10.2.0",
+    "prettier": "^3.10.3",
+    "typescript": "^5.9.3",
+    "typescript-eslint": "^8.76.0"
+  }
+}
+
+package-lock.json:25:    "apps/demo": {
+package-lock.json:26:      "name": "@moav/demo",
+package-lock.json:331:    "node_modules/@moav/demo": {
+package-lock.json:332:      "resolved": "apps/demo",
+
+
 
 exec
-"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command 'Get-Content -Encoding UTF8 C:/Workspaces/moav/.agents/GOAL.md; Get-Content -Encoding UTF8 C:/Workspaces/moav/.agents/context/architecture.md | Select-Object -SkipWhile {$_ -notmatch '"'"'^## Orchestrator'"'}; Select-String -Path docs/decisions/README.md,docs/specification/sdk.md -Pattern '"'^#+ .*ADR-01[05]|''^#+ Reference consumers|float32|numeric'"' -Context 0,7" in C:\Workspaces\wt-T-10
- succeeded in 361ms:
-# Goal � Implement roadmap M0 (Foundation) and M1 (First working vertical slice)
+"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command "Get-Content C:/Workspaces/moav/.agents/GOAL.md; Get-Content C:/Workspaces/moav/.agents/context/architecture.md | Select-String 'Orchestrator decisions' -Context 0,28; Select-String -Path docs/decisions/README.md -Pattern '"'^#+ ADR-01(0|5)'"' -Context 0,10; Select-String -Path docs/specification/sdk.md -Pattern '"'^#+ Reference consumers'"' -Context 0,20; git ls-files package-lock.json; git status --short -- package-lock.json" in C:\Workspaces\wt-T-10
+ succeeded in 547ms:
+# Goal A� Implement roadmap M0 (Foundation) and M1 (First working vertical slice)
 
 Source of truth: `docs/implementation/roadmap.md` (M0, M1), `docs/architecture/overview.md`,
-`docs/specification/*.md`, `docs/decisions/README.md` (ADR-001.ADR-015), `GLOSSARY.md`.
+`docs/specification/*.md`, `docs/decisions/README.md` (ADR-001�?�ADR-015), `GLOSSARY.md`.
 Where this file and the docs disagree, the docs win.
 
 ## Done means
 
-**M0 exit** � A clean checkout can restore, build deterministically, lint/format-check, start the
+**M0 exit** A� A clean checkout can restore, build deterministically, lint/format-check, start the
 Gateway natively and through the Aspire AppHost, inspect `/health/live` and `/health/ready`,
 observe a traced HTTP request, and shut down cleanly. Fast tests pass with no distributed
 infrastructure and no OTLP exporter configured.
 
-**M1 exit** � One generated observation from synthetic provider A reaches the C# SDK, the
+**M1 exit** A� One generated observation from synthetic provider A reaches the C# SDK, the
 TypeScript SDK and the Vue visualization with matching providerId, entityId, timestamp and value.
-One provider only (`demo.uav-a`). The three-source demo is M7-M8 and out of scope here.
+One provider only (`demo.uav-a`). The three-source demo is M7�?"M8 and out of scope here.
 
 ## Scope
 
@@ -2455,36 +2746,98 @@ M1
 ## Constraints
 
 - All data invented. No restricted ICDs, real logs, production addresses or network bridges (spec README "Scope and trust").
-- Gateway core, SDKs and consumers never branch on fixture names (`demo.uav-a`, `unit-a`, .).
+- Gateway core, SDKs and consumers never branch on fixture names (`demo.uav-a`, `unit-a`, �?�).
 - Dependency direction per `docs/architecture/overview.md` "Proposed repository" table.
 - Keep every increment runnable. Update `docs/implementation/requirements.md` / roadmap exit notes with actual evidence and known limits.
-Select-Object : A parameter cannot be found that matches parameter name 'SkipWhile'.
-At line:2 char:158
-+ ... av/.agents/context/architecture.md | Select-Object -SkipWhile {$_ -no ...
-+                                                        ~~~~~~~~~~
-    + CategoryInfo          : InvalidArgument: (:) [Select-Object], ParameterBindingException
-    + FullyQualifiedErrorId : NamedParameterNotFound,Microsoft.PowerShell.Commands.SelectObjectCommand
- 
 
-> docs\specification\sdk.md:18:Keep dynamic payloads safe with logical value kinds and checked accessors. Validate 
-envelopes and representations by default. Offer strict full schema validation. Typed subscriptions require verified 
-schema version and runtime validation before exposing T. TypeScript uses unknown and discriminated outcomes. Preserve 
-exact numeric and timestamp representations. Distinguish connection, validation, compatibility, resource and 
-subscription exceptions from terminal operation outcomes.
-  docs\specification\sdk.md:19:
-  docs\specification\sdk.md:20:Retry safe REST calls up to three total attempts with jitter, Retry-After and caller 
-deadline. Retry submissions only with the same key. Use a single retry owner. Retry initial and interrupted real-time 
-connections immediately, then after 1, 2, 5, 10 and 30 seconds with jitter, capped at 30 seconds until stopped or 
-permanently incompatible. Follow [recovery rules](api.md). Handle states are pending, initializing, live, interrupted, 
-recovering, closed and faulted. Report stale cache provenance on disconnect.
-  docs\specification\sdk.md:21:
+> ## Orchestrator decisions (Claude, binding for all tasks)
+  
+  - **Corrections to the map above.** `IncomingReport` carries no gateway fields: the gateway stamps 
+`receivedTimestamp`, `observationRef`, `ingestionSequence` and `gatewaySessionId` on admission and never trusts 
+provider values (contracts.md "Processing order" 1). Provider supplies `providerId`, optional `entityId`, `reportId`, 
+`schemaVersion`, optional `sourceSessionId`, optional `observationId`, optional `sourceTimestamp`, `data`. Signal 
+observations carry `observationRef` (parent), `signalId`, stream key, logical `value`, `availability`, `validity`, 
+`flags`, `sourceTimestamp?`, `receivedTimestamp`, `effectiveTimestamp`, `ingestionSequence` (decimal string). 
+`/system/info` is added in M1 (T-07), not M0.
+  - **Shared-file ownership (agent workflow only).** `Moav.slnx` and `Directory.Packages.props` are created by T-01 
+and afterwards edited ONLY by the orchestrator at merge time. A task adding a project builds/tests it by path; the 
+orchestrator adds it to `Moav.slnx` in the merge commit. If a task needs a NuGet package not in 
+`Directory.Packages.props`, it uses `VersionOverride` on its `PackageReference`; the orchestrator centralizes it on 
+merge. `package.json` (root) workspaces are `packages/*` and `apps/*`, so npm tasks never edit the root file. This is 
+a rule for concurrent agent tasks, not a repository convention: `docs/development.md` documents the permanent human 
+workflow (add projects to `Moav.slnx`, versions to `Directory.Packages.props`) and must NOT mention agent ownership.
+  - **Toolchain.** .NET SDK 10.0.405 is installed and pinned (`rollForward: latestFeature`). TFM `net10.0`. Node 24 
+LTS for development. The Node 20 compatibility floor applies to published/consumed packages (`@moav/client` declares 
+`engines.node >= 20` and must avoid APIs newer than Node 20.0); the private root dev workspace may require newer Node 
+for its tooling (`>= 20.19`, required by ESLint 9 dependencies). Testing on Node 20 is a separate matrix job scheduled 
+for M9 (roadmap verification cadence) and is recorded as a known limit until then. Test framework: xUnit v3 + 
+`Microsoft.Extensions.TimeProvider.Testing` (FakeTimeProvider). Packages shipped with the .NET 10 runtime/ASP.NET Core 
+(Microsoft.AspNetCore.*, Microsoft.Extensions.* from dotnet/runtime) stay on 10.0.x. Packages from dotnet/extensions 
+(Http.Resilience, ServiceDiscovery, TimeProvider.Testing, Diagnostics.Testing) use their own 10.N line, which targets 
+net10.0. JSON Schema validation uses Corvus.Json.Validator (Apache-2.0, Draft 2020-12); JsonSchema.Net is excluded 
+because of its OSMF EULA licence.
+  - **Verification commands** (all tasks must leave these green): `dotnet build Moav.slnx -c Release`, `dotnet test 
+Moav.slnx -c Release`, `dotnet format Moav.slnx --verify-no-changes`, `npm run lint`, `npm run format:check`, `npm 
+test` �?" wrapped by `scripts/verify.sh` / `scripts/verify.ps1`.
+  - **Fixture revision.** The a.overview fixture catalog revision is `demo-a-r1` (single-provider M1 fixture). 
+`demo-r1` in the contracts.md example belongs to the future combined catalog; do not align them.
+  - **Fixture names.** Only provider, fixture and test code may mention `demo.uav-a`, `unit-a`, `a.overview`. Gateway 
+core, SDKs and the Vue app must discover them.
+  - **Hosting decisions from T-02.** `/health/ready` returns 503 (provider entry Unhealthy, "no provider configured") 
+until a provider is composed; T-07 turns it healthy once the catalog validates and the provider starts. Default dev 
+URL is `http://127.0.0.1:5080` (launch profile only; Aspire/Compose set `ASPNETCORE_URLS`). `AllowedHosts` is limited 
+to loopback names; Compose must override it. Known limit: Aspire 17 marks `Aspire.AppHost.Sdk` and `AddProject<T>` 
+obsolete; the AppHost suppresses ASPIRE012/CS0618 locally. Migrating to `Aspire.Hosting.Dotnet`/`AddDotnetProject` is 
+a follow-up, not M0/M1 scope.
+  - **Test runner.** `dotnet test` runs in Microsoft.Testing.Platform mode (`global.json`). Use `dotnet test --project 
+<csproj>` for one project and `dotnet test --solution Moav.slnx` for all. Test projects (name ends in `.Tests`) get 
+xunit.v3 automatically; use `TestContext.Current.CancellationToken` and `FakeTimeProvider`.
+  - **JSON Schema runtime compilation.** Corvus.Json.Validator compiles validators with Roslyn at runtime. Every entry 
+project that loads catalogs through `Moav.Application` (Gateway, its test projects, any host) MUST set 
+`<PreserveCompilationContext>true</PreserveCompilationContext>`; otherwise schema preparation fails with "type or 
+namespace 'System' could not be found". Schema preparation is serialized and happens once per schema at catalog load 
+(~0.5 s each).
+  
+  ### Decisions after the T-05/T-06/T-07 Codex reviews (2026-12-20, binding)
+  - **StreamKey wire name.** The third component of a signal stream key is `signalId` on the wire (api.md), C# 
+property `Id`. Fixture `expected/extractions.json` uses `signalId`.
+  - **Subscription acknowledgement ordering.** After an accepted `SubscribeSignals`, the gateway first sends the 
+`SubscriptionAck` event (HubNames.SubscriptionAck, same payload as the invocation result) to the caller, then 
+`Snapshot`* and `SnapshotComplete` (when requested), then live `SignalBatch`es. The event stream therefore follows 
+api.md exactly; the invocation result repeats the ack. SDKs drive state from the events and treat the invocation 
+result as confirmation/rejection.
+  - **Loss is never silent.** When a subscription's bounded queue loses observations (overflow, including during 
+snapshot initialization), the gateway sends `DeliveryGap` (lost count, last delivered batchSequence, reason 
+`queueOverflow`, closed=true) and closes the subscription; the client must resubscribe with a snapshot. Full in-place 
+reinitialization is a later milestone.
+  - **No provider configured = host probes only** (as in M0): REST /api/v1 and the hub are not mapped; /health/live 
+200, /health/ready 503.
+  - **Receipt time is stamped at admission** (when the pump takes a report from the provider), carried with the report 
+through the bounded channel; the single processor assigns ingestion sequence and observationRef in channel order (= 
+admission order with one pump per provider).
+  - **Report value validation.** A report whose declared signal values contradict the descriptor's logical type 
+(integer ranges, finite numbers, enum membership, boolean/string kinds) or whose declared per-signal timestamp is 
+present but not a valid UTC timestamp is rejected atomically, before the duplicate window is touched.
+  - **Freshness** uses the receipt time of the last eligible measurement (availability present or null); absences do 
+not refresh it.
+  - **Delivery modes.** `Latest` routes only observations that changed current state; `OnChange` delivers when value, 
+availability, validity or quality flags (excluding duplicate) change per stream; `EveryObservation` delivers every 
+eligible occurrence.
+  - **Report state** (latest eligible occurrence per origin/entity/report) is maintained alongside signal state; REST 
+exposure is a later milestone.
+  - **--validate-config** is part of T-07: validates options and prepares the configured catalog, exits 0/1, never 
+starts ingestion.
+  - **Batching:** split by 500 items and 256 KiB serialized size; the 50 ms delay counts from the oldest pending 
+eligible observation.
+  - **Synthetic provider sessions** are unique per start (start time + random suffix) and excluded from determinism 
+comparisons.
 > docs\specification\sdk.md:22:## Reference consumers
   docs\specification\sdk.md:23:
   docs\specification\sdk.md:24:- Vue 3, Vite, TypeScript, Vuetify 3 and Pinia use one shared SDK client. No direct 
 endpoint access anywhere. Discover all sources, entities, signals, nested reports and operations. Resolve scenarios by 
 capability. Accept schema-aware structured JSON input. Inspect lifecycle, results and cancellation. No JSONForms or 
 provider presentation metadata.
-> docs\specification\sdk.md:25:- Compare up to 20 numeric streams across sources with original units, quality and 
+  docs\specification\sdk.md:25:- Compare up to 20 numeric streams across sources with original units, quality and 
 timestamps. Support raw and aggregated investigation, state transitions, visible gaps, parent report drill-down and 
 export. Application-owned live window defaults to five minutes, 20,000 observations per stream and 200,000 total. 
 Disclose truncation. Persist only scoped, revalidated preferences. Release inactive interests. Keep health and active 
@@ -2497,38 +2850,13 @@ checkpoints only with corresponding local records.
   docs\specification\sdk.md:27:- Supply runnable C# and TypeScript examples for discovery, signal and report 
 streaming, history and operations. Use public exports, deterministic cleanup and isolated package smoke tests. No 
 hardcoded fixture IDs in the reference applications.
+package-lock.json
 
 
 
 exec
-"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command "(Get-Content -Raw C:/Workspaces/moav/.agents/context/architecture.md) -split '## Orchestrator decisions' | Select-Object -Last 1; Select-String docs/decisions/README.md -Pattern 'ADR-010|ADR-015' -Context 0,3; Get-Content package.json; Select-String package-lock.json -Pattern '\"apps/demo\"|node_modules/@moav/demo'" in C:\Workspaces\wt-T-10
- succeeded in 346ms:
- (Claude, binding for all tasks)
-
-- **Corrections to the map above.** `IncomingReport` carries no gateway fields: the gateway stamps `receivedTimestamp`, `observationRef`, `ingestionSequence` and `gatewaySessionId` on admission and never trusts provider values (contracts.md "Processing order" 1). Provider supplies `providerId`, optional `entityId`, `reportId`, `schemaVersion`, optional `sourceSessionId`, optional `observationId`, optional `sourceTimestamp`, `data`. Signal observations carry `observationRef` (parent), `signalId`, stream key, logical `value`, `availability`, `validity`, `flags`, `sourceTimestamp?`, `receivedTimestamp`, `effectiveTimestamp`, `ingestionSequence` (decimal string). `/system/info` is added in M1 (T-07), not M0.
-- **Shared-file ownership (agent workflow only).** `Moav.slnx` and `Directory.Packages.props` are created by T-01 and afterwards edited ONLY by the orchestrator at merge time. A task adding a project builds/tests it by path; the orchestrator adds it to `Moav.slnx` in the merge commit. If a task needs a NuGet package not in `Directory.Packages.props`, it uses `VersionOverride` on its `PackageReference`; the orchestrator centralizes it on merge. `package.json` (root) workspaces are `packages/*` and `apps/*`, so npm tasks never edit the root file. This is a rule for concurrent agent tasks, not a repository convention: `docs/development.md` documents the permanent human workflow (add projects to `Moav.slnx`, versions to `Directory.Packages.props`) and must NOT mention agent ownership.
-- **Toolchain.** .NET SDK 10.0.405 is installed and pinned (`rollForward: latestFeature`). TFM `net10.0`. Node 24 LTS for development. The Node 20 compatibility floor applies to published/consumed packages (`@moav/client` declares `engines.node >= 20` and must avoid APIs newer than Node 20.0); the private root dev workspace may require newer Node for its tooling (`>= 20.19`, required by ESLint 9 dependencies). Testing on Node 20 is a separate matrix job scheduled for M9 (roadmap verification cadence) and is recorded as a known limit until then. Test framework: xUnit v3 + `Microsoft.Extensions.TimeProvider.Testing` (FakeTimeProvider). Packages shipped with the .NET 10 runtime/ASP.NET Core (Microsoft.AspNetCore.*, Microsoft.Extensions.* from dotnet/runtime) stay on 10.0.x. Packages from dotnet/extensions (Http.Resilience, ServiceDiscovery, TimeProvider.Testing, Diagnostics.Testing) use their own 10.N line, which targets net10.0. JSON Schema validation uses Corvus.Json.Validator (Apache-2.0, Draft 2020-12); JsonSchema.Net is excluded because of its OSMF EULA licence.
-- **Verification commands** (all tasks must leave these green): `dotnet build Moav.slnx -c Release`, `dotnet test Moav.slnx -c Release`, `dotnet format Moav.slnx --verify-no-changes`, `npm run lint`, `npm run format:check`, `npm test` �?" wrapped by `scripts/verify.sh` / `scripts/verify.ps1`.
-- **Fixture revision.** The a.overview fixture catalog revision is `demo-a-r1` (single-provider M1 fixture). `demo-r1` in the contracts.md example belongs to the future combined catalog; do not align them.
-- **Fixture names.** Only provider, fixture and test code may mention `demo.uav-a`, `unit-a`, `a.overview`. Gateway core, SDKs and the Vue app must discover them.
-- **Hosting decisions from T-02.** `/health/ready` returns 503 (provider entry Unhealthy, "no provider configured") until a provider is composed; T-07 turns it healthy once the catalog validates and the provider starts. Default dev URL is `http://127.0.0.1:5080` (launch profile only; Aspire/Compose set `ASPNETCORE_URLS`). `AllowedHosts` is limited to loopback names; Compose must override it. Known limit: Aspire 17 marks `Aspire.AppHost.Sdk` and `AddProject<T>` obsolete; the AppHost suppresses ASPIRE012/CS0618 locally. Migrating to `Aspire.Hosting.Dotnet`/`AddDotnetProject` is a follow-up, not M0/M1 scope.
-- **Test runner.** `dotnet test` runs in Microsoft.Testing.Platform mode (`global.json`). Use `dotnet test --project <csproj>` for one project and `dotnet test --solution Moav.slnx` for all. Test projects (name ends in `.Tests`) get xunit.v3 automatically; use `TestContext.Current.CancellationToken` and `FakeTimeProvider`.
-- **JSON Schema runtime compilation.** Corvus.Json.Validator compiles validators with Roslyn at runtime. Every entry project that loads catalogs through `Moav.Application` (Gateway, its test projects, any host) MUST set `<PreserveCompilationContext>true</PreserveCompilationContext>`; otherwise schema preparation fails with "type or namespace 'System' could not be found". Schema preparation is serialized and happens once per schema at catalog load (~0.5 s each).
-
-### Decisions after the T-05/T-06/T-07 Codex reviews (2026-12-20, binding)
-- **StreamKey wire name.** The third component of a signal stream key is `signalId` on the wire (api.md), C# property `Id`. Fixture `expected/extractions.json` uses `signalId`.
-- **Subscription acknowledgement ordering.** After an accepted `SubscribeSignals`, the gateway first sends the `SubscriptionAck` event (HubNames.SubscriptionAck, same payload as the invocation result) to the caller, then `Snapshot`* and `SnapshotComplete` (when requested), then live `SignalBatch`es. The event stream therefore follows api.md exactly; the invocation result repeats the ack. SDKs drive state from the events and treat the invocation result as confirmation/rejection.
-- **Loss is never silent.** When a subscription's bounded queue loses observations (overflow, including during snapshot initialization), the gateway sends `DeliveryGap` (lost count, last delivered batchSequence, reason `queueOverflow`, closed=true) and closes the subscription; the client must resubscribe with a snapshot. Full in-place reinitialization is a later milestone.
-- **No provider configured = host probes only** (as in M0): REST /api/v1 and the hub are not mapped; /health/live 200, /health/ready 503.
-- **Receipt time is stamped at admission** (when the pump takes a report from the provider), carried with the report through the bounded channel; the single processor assigns ingestion sequence and observationRef in channel order (= admission order with one pump per provider).
-- **Report value validation.** A report whose declared signal values contradict the descriptor's logical type (integer ranges, finite numbers, enum membership, boolean/string kinds) or whose declared per-signal timestamp is present but not a valid UTC timestamp is rejected atomically, before the duplicate window is touched.
-- **Freshness** uses the receipt time of the last eligible measurement (availability present or null); absences do not refresh it.
-- **Delivery modes.** `Latest` routes only observations that changed current state; `OnChange` delivers when value, availability, validity or quality flags (excluding duplicate) change per stream; `EveryObservation` delivers every eligible occurrence.
-- **Report state** (latest eligible occurrence per origin/entity/report) is maintained alongside signal state; REST exposure is a later milestone.
-- **--validate-config** is part of T-07: validates options and prepares the configured catalog, exits 0/1, never starts ingestion.
-- **Batching:** split by 500 items and 256 KiB serialized size; the 50 ms delay counts from the oldest pending eligible observation.
-- **Synthetic provider sessions** are unique per start (start time + random suffix) and excluded from determinism comparisons.
-
+"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command "Select-String -Path docs/decisions/README.md -Pattern 'ADR-010|ADR-015' -Context 0,3; Get-Content C:/Workspaces/moav/.agents/context/architecture.md -Tail 6; git log -2 --oneline -- package-lock.json" in C:\Workspaces\wt-T-10
+ succeeded in 339ms:
 
 > docs\decisions\README.md:16:| ADR-010 | Framework-independent SDKs allow diverse consumers | Share wire fixtures and 
 enforce behavioral parity |
@@ -2540,131 +2868,33 @@ Compose paths remain independent of AppHost |
 network bridge. Shared clients have equal access |
 > docs\decisions\README.md:21:| ADR-015 | Separate data validation from presentation | Generic JSON operation inputs 
 and outputs. No provider UI or JSONForms |
-{
-  "name": "moav",
-  "private": true,
-  "description": "Moav npm workspace: TypeScript SDK and Vue reference application",
-  "license": "UNLICENSED",
-  "type": "module",
-  "engines": {
-    "node": ">=20.19"
-  },
-  "workspaces": [
-    "packages/*",
-    "apps/*"
-  ],
-  "scripts": {
-    "build": "node scripts/workspaces.mjs build",
-    "test": "node scripts/workspaces.mjs test",
-    "lint": "eslint . --no-error-on-unmatched-pattern",
-    "format": "prettier --write . --ignore-unknown",
-    "format:check": "prettier --check . --ignore-unknown"
-  },
-  "devDependencies": {
-    "@eslint/js": "^9.39.5",
-    "eslint": "^9.39.5",
-    "eslint-config-prettier": "^10.2.0",
-    "prettier": "^3.10.3",
-    "typescript": "^5.9.3",
-    "typescript-eslint": "^8.76.0"
-  }
-}
-package-lock.json:25:    "apps/demo": {
-package-lock.json:331:    "node_modules/@moav/demo": {
-package-lock.json:332:      "resolved": "apps/demo",
-
-
-
-exec
-"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command "git diff HEAD --stat -- package-lock.json; git show HEAD:package-lock.json | Select-String '\"apps/demo\"|node_modules/@moav/demo'; Select-String docs/specification/contracts.md -Pattern 'float32|decimal' | ForEach-Object {"'$_.Line}' in C:\Workspaces\wt-T-10
- succeeded in 415ms:
-
-    "apps/demo": {
-    "node_modules/@moav/demo": {
-      "resolved": "apps/demo",
-| Int32, UInt32, finite Float32 and Float64 | Range-checked JSON number |
-| Int64, UInt64, exact decimal | Invariant decimal string, checked for range and precision |
-
-
-
-exec
-"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command "git log -3 --oneline; Get-Content package-lock.json -TotalCount 49; Select-String docs/specification/contracts.md -Pattern 'numeric'" in C:\Workspaces\wt-T-10
- succeeded in 338ms:
+- **Freshness** uses the receipt time of the last eligible measurement (availability present or null); absences do not refresh it.
+- **Delivery modes.** `Latest` routes only observations that changed current state; `OnChange` delivers when value, availability, validity or quality flags (excluding duplicate) change per stream; `EveryObservation` delivers every eligible occurrence.
+- **Report state** (latest eligible occurrence per origin/entity/report) is maintained alongside signal state; REST exposure is a later milestone.
+- **--validate-config** is part of T-07: validates options and prepares the configured catalog, exits 0/1, never starts ingestion.
+- **Batching:** split by 500 items and 256 KiB serialized size; the 50 ms delay counts from the oldest pending eligible observation.
+- **Synthetic provider sessions** are unique per start (start time + random suffix) and excluded from determinism comparisons.
 58a9bad T-10: Vue reference app with Playwright e2e (pending review)
 8aac86c T-09: TypeScript SDK @moav/client (pending review)
-b3ad1f9 Merge branch 'main' into agent/T-09-ts-sdk
-{
-  "name": "moav",
-  "lockfileVersion": 3,
-  "requires": true,
-  "packages": {
-    "": {
-      "name": "moav",
-      "license": "UNLICENSED",
-      "workspaces": [
-        "packages/*",
-        "apps/*"
-      ],
-      "devDependencies": {
-        "@eslint/js": "^9.39.5",
-        "eslint": "^9.39.5",
-        "eslint-config-prettier": "^10.2.0",
-        "prettier": "^3.10.3",
-        "typescript": "^5.9.3",
-        "typescript-eslint": "^8.76.0"
-      },
-      "engines": {
-        "node": ">=20.19"
-      }
-    },
-    "apps/demo": {
-      "name": "@moav/demo",
-      "version": "0.1.0",
-      "license": "UNLICENSED",
-      "dependencies": {
-        "@moav/client": "*",
-        "pinia": "~3.0.4",
-        "vue": "~3.5.48",
-        "vuetify": "~3.13.8"
-      },
-      "devDependencies": {
-        "@playwright/test": "~1.66.1",
-        "@types/node": "~20.19.43",
-        "@vitejs/plugin-vue": "~6.1.2",
-        "typescript": "^5.9.3",
-        "vite": "~8.4.4",
-        "vitest": "~4.1.12",
-        "vue-tsc": "~3.4.4"
-      }
-    },
-    "node_modules/@babel/helper-string-parser": {
-      "version": "7.29.20",
-      "resolved": "https://registry.npmjs.org/@babel/helper-string-parser/-/helper-string-parser-7.29.20.tgz",
-      "integrity": "sha512-sPRQqeKNPZPktD7DhGmytVyH0Ay2SSAMww5db18ElaHSYjeQAJU6sDteBQSNRK9lJyOMPReVD5AzsFDAE2vhew==",
-      "license": "MIT",
+
+
 
 codex
-- **Incomplete numeric signal discovery — `apps/demo/src/catalog.ts`, `apps/demo/test/catalog.test.ts`.** The numeric allowlist explicitly excludes `float32` and `decimal`, both numeric types defined in `docs/specification/contracts.md`. Include both types, preserve decimal string precision, and update the tests to verify their discoverability.
-- **Workspace boundary violation — `apps/demo/vitest.config.ts`.** The Vitest alias resolves `@moav/client` directly to `packages/client/src/index.ts`, bypassing workspace package resolution and public exports. Remove the alias and build the SDK before running demo tests so they consume the workspace package.
-- **Live-value verification is incomplete — `apps/demo/e2e/live-signal.spec.ts`.** The Playwright test checks changing timestamps and ingestion sequences, but a frozen displayed numeric value would still pass. Assert that the selected synthetic stream displays at least two distinct finite numeric values.
-- **Changed-descriptor discovery is untested — `apps/demo/e2e/live-signal.spec.ts`.** The test reads the existing descriptor and checks its label. It never exercises a changed descriptor as required by `GOAL.md` M1 item 5. Run the gateway with a modified synthetic descriptor and verify the application discovers and displays the changed metadata.
-- **Stale observations can appear live after reconnect — `apps/demo/src/stores/moav.ts`.** Resubscription retains `latest` and `snapshotState`. If a restarted gateway returns an empty snapshot, the previous session’s value can remain visible under a live status. Clear stale observation and snapshot state before resubscribing, or explicitly mark retained data as stale until new data arrives. Add a reconnect test covering an empty snapshot.
-- **Back/forward navigation can permanently disconnect the app — `apps/demo/src/main.ts`.** `pagehide` disposes the client, but restoring the page from the browser’s back/forward cache does not restart it. The reconnect button is also hidden because `started` is false. Handle persisted `pageshow` events, await pending teardown, and restart the client and selected subscription.
+- **Missing changed-descriptor browser test** — `apps/demo/e2e/live-signal.spec.ts`. The binding M1 goal requires Playwright to verify discovery of a *changed* descriptor. The current test only checks the unchanged fixture, and the mocked store test does not satisfy that requirement. Intercept the real gateway’s catalog response in Playwright, change the signal’s display name and unit, and verify the picker and live display reflect both changes while retaining the real gateway stream.
+- **Incorrect units after reconnect** — `apps/demo/src/stores/moav.ts`, `onConnected()`. Catalog revalidation and resubscription run concurrently. New observations can therefore appear with the previous catalog’s unit, indefinitely if revalidation fails. Await successful revalidation and reconcile the selection before resubscribing, or suppress mismatched metadata until the observation’s catalog revision matches. Add delayed and failed revalidation tests.
+- **Disconnect visibility is not asserted** — `apps/demo/e2e/live-signal.spec.ts`. `toHaveText()` passes even when the connection chip is hidden. Assert that the chip displaying `interrupted` or `disconnected` is visible within the required timeout.
 
 ## Notes (non-blocking)
 
-- The application runtime follows the requested framework stack and uses the SDK without direct gateway calls or hardcoded fixture identities.
-- Review was read-only. I did not execute lint, formatting checks, tests, or builds, so their passing status remains unverified.
+- The application respects the workspace SDK boundary and the reviewed ADR-010 and ADR-015 constraints.
+- Lint, formatting, tests and build were not executed during this read-only review. Their passing status remains unverified.
 tokens used
-35,641
-- **Incomplete numeric signal discovery — `apps/demo/src/catalog.ts`, `apps/demo/test/catalog.test.ts`.** The numeric allowlist explicitly excludes `float32` and `decimal`, both numeric types defined in `docs/specification/contracts.md`. Include both types, preserve decimal string precision, and update the tests to verify their discoverability.
-- **Workspace boundary violation — `apps/demo/vitest.config.ts`.** The Vitest alias resolves `@moav/client` directly to `packages/client/src/index.ts`, bypassing workspace package resolution and public exports. Remove the alias and build the SDK before running demo tests so they consume the workspace package.
-- **Live-value verification is incomplete — `apps/demo/e2e/live-signal.spec.ts`.** The Playwright test checks changing timestamps and ingestion sequences, but a frozen displayed numeric value would still pass. Assert that the selected synthetic stream displays at least two distinct finite numeric values.
-- **Changed-descriptor discovery is untested — `apps/demo/e2e/live-signal.spec.ts`.** The test reads the existing descriptor and checks its label. It never exercises a changed descriptor as required by `GOAL.md` M1 item 5. Run the gateway with a modified synthetic descriptor and verify the application discovers and displays the changed metadata.
-- **Stale observations can appear live after reconnect — `apps/demo/src/stores/moav.ts`.** Resubscription retains `latest` and `snapshotState`. If a restarted gateway returns an empty snapshot, the previous session’s value can remain visible under a live status. Clear stale observation and snapshot state before resubscribing, or explicitly mark retained data as stale until new data arrives. Add a reconnect test covering an empty snapshot.
-- **Back/forward navigation can permanently disconnect the app — `apps/demo/src/main.ts`.** `pagehide` disposes the client, but restoring the page from the browser’s back/forward cache does not restart it. The reconnect button is also hidden because `started` is false. Handle persisted `pageshow` events, await pending teardown, and restart the client and selected subscription.
+37,270
+- **Missing changed-descriptor browser test** — `apps/demo/e2e/live-signal.spec.ts`. The binding M1 goal requires Playwright to verify discovery of a *changed* descriptor. The current test only checks the unchanged fixture, and the mocked store test does not satisfy that requirement. Intercept the real gateway’s catalog response in Playwright, change the signal’s display name and unit, and verify the picker and live display reflect both changes while retaining the real gateway stream.
+- **Incorrect units after reconnect** — `apps/demo/src/stores/moav.ts`, `onConnected()`. Catalog revalidation and resubscription run concurrently. New observations can therefore appear with the previous catalog’s unit, indefinitely if revalidation fails. Await successful revalidation and reconcile the selection before resubscribing, or suppress mismatched metadata until the observation’s catalog revision matches. Add delayed and failed revalidation tests.
+- **Disconnect visibility is not asserted** — `apps/demo/e2e/live-signal.spec.ts`. `toHaveText()` passes even when the connection chip is hidden. Assert that the chip displaying `interrupted` or `disconnected` is visible within the required timeout.
 
 ## Notes (non-blocking)
 
-- The application runtime follows the requested framework stack and uses the SDK without direct gateway calls or hardcoded fixture identities.
-- Review was read-only. I did not execute lint, formatting checks, tests, or builds, so their passing status remains unverified.
+- The application respects the workspace SDK boundary and the reviewed ADR-010 and ADR-015 constraints.
+- Lint, formatting, tests and build were not executed during this read-only review. Their passing status remains unverified.

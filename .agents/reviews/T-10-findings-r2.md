@@ -1,0 +1,8 @@
+- **Missing changed-descriptor browser test** — `apps/demo/e2e/live-signal.spec.ts`. The binding M1 goal requires Playwright to verify discovery of a *changed* descriptor. The current test only checks the unchanged fixture, and the mocked store test does not satisfy that requirement. Intercept the real gateway’s catalog response in Playwright, change the signal’s display name and unit, and verify the picker and live display reflect both changes while retaining the real gateway stream.
+- **Incorrect units after reconnect** — `apps/demo/src/stores/moav.ts`, `onConnected()`. Catalog revalidation and resubscription run concurrently. New observations can therefore appear with the previous catalog’s unit, indefinitely if revalidation fails. Await successful revalidation and reconcile the selection before resubscribing, or suppress mismatched metadata until the observation’s catalog revision matches. Add delayed and failed revalidation tests.
+- **Disconnect visibility is not asserted** — `apps/demo/e2e/live-signal.spec.ts`. `toHaveText()` passes even when the connection chip is hidden. Assert that the chip displaying `interrupted` or `disconnected` is visible within the required timeout.
+
+## Notes (non-blocking)
+
+- The application respects the workspace SDK boundary and the reviewed ADR-010 and ADR-015 constraints.
+- Lint, formatting, tests and build were not executed during this read-only review. Their passing status remains unverified.

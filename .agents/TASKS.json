@@ -153,7 +153,7 @@
       "depends_on": [
         "T-03"
       ],
-      "status": "needs_fix",
+      "status": "in_review",
       "retries": 3,
       "branch": "agent/T-05-provider-a",
       "worktree": "../wt-T-05",
@@ -326,11 +326,10 @@
       "owner": "claude",
       "reviewer": "codex",
       "depends_on": [
-        "T-09",
-        "T-12"
+        "T-09"
       ],
       "status": "needs_fix",
-      "retries": 1,
+      "retries": 2,
       "branch": "agent/T-10-vue-demo",
       "worktree": "../wt-T-10",
       "adr_refs": [
@@ -352,7 +351,7 @@
       "reassigned_from": "codex",
       "note": "Codex usage limit reached 2026-12-20 ~19:30 (resets 21:19); reassigned to Claude subagent per user instruction not to stop.",
       "reviewer_reassigned_from": "gemini",
-      "review_note": "Changed-descriptor e2e (r1 blocker 4) deferred until T-12 provides Provider:CatalogPath; app-side unit test exists."
+      "review_note": "Changed-descriptor e2e done via Playwright catalog interception over the real gateway (Codex r2 suggestion); T-12 (Provider:CatalogPath) dropped, listed as a follow-up."
     },
     {
       "id": "T-11",
@@ -362,8 +361,7 @@
       "depends_on": [
         "T-04",
         "T-08",
-        "T-10",
-        "T-12"
+        "T-10"
       ],
       "status": "pending",
       "retries": 0,
@@ -392,35 +390,6 @@
       "reviewer_reassigned_from": "gemini",
       "note": "Codex usage limit reached 2026-12-20 ~19:30 (resets 21:19); reassigned to Claude subagent per user instruction not to stop.",
       "review_note": "Gemini free tier failed every review attempt on 2026-12-20; remaining reviews moved to Codex (still a different model from the Claude implementer)."
-    },
-    {
-      "id": "T-12",
-      "title": "M1 provider A catalog override (Provider:CatalogPath) for changed-descriptor discovery",
-      "owner": "claude",
-      "reviewer": "codex",
-      "depends_on": [
-        "T-05",
-        "T-07"
-      ],
-      "status": "pending",
-      "retries": 0,
-      "branch": "agent/T-12-catalog-override",
-      "worktree": "../wt-T-12",
-      "adr_refs": [],
-      "files": [
-        "providers/Moav.Provider.SyntheticUavA/**",
-        "tests/Moav.Provider.SyntheticUavA.Tests/**",
-        "src/Moav.Gateway/Composition/**",
-        "src/Moav.Gateway/appsettings*.json",
-        "tests/Moav.Gateway.Tests/**"
-      ],
-      "acceptance_criteria": [
-        "SyntheticUavAOptions.CatalogPath (optional) loads a catalog file instead of the embedded fixture, with the same shape checks; invalid file fails Initialize/--validate-config with exit 1",
-        "Gateway Provider:CatalogPath maps through ProviderComposition and ConfigValidation",
-        "Tests: modified displayName/unit is served by /api/v1/catalog; missing/malformed file rejected; default (no path) unchanged",
-        "Build 0 warnings, all tests pass, format check clean"
-      ],
-      "notes": "Added after T-10 review: GOAL.md M1 item 5 requires Playwright to verify a changed descriptor is discoverable, which needs a supported way to start the gateway with a modified catalog."
     }
   ]
 }

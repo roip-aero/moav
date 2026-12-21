@@ -65,3 +65,5 @@ Every Codex review also runs Gemini (`gemini-3.5-flash-lite`, because the defaul
 
 ## Token budget (user decision, 2026-12-21)
 To save Claude tokens, Gemini (`gemini-3.5-flash-lite`, via `.agents/bin/gemini-impl.sh`) implements T-11 and handles the remaining mechanical fix work. Codex reviews all of it. Claude only orchestrates: it dispatches work, triages findings, merges, and makes short verification runs. Claude subagents already in flight (T-06/T-07, T-08, T-09) finish their current round; any further rounds on those tasks go to Gemini, falling back to Codex when Gemini can't converge.
+
+Update: Gemini free tier (250k input tokens/min) cannot sustain implementation sessions (T-06 r4 attempt hit 429 and made no changes). Implementation rounds therefore go to Codex (`codex-impl.sh <id> <instructions>`). The Codex reviewer then confirms its own findings are resolved, and Gemini gives the independent advisory review. Gemini remains the advisory reviewer.

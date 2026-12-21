@@ -14,7 +14,7 @@ public sealed class ReportSchema
 {
     private static readonly HashSet<string> UnsupportedKeywords = new(StringComparer.Ordinal)
     {
-        "$dynamicRef", "$dynamicAnchor", "$recursiveRef", "$recursiveAnchor", "unevaluatedProperties", "unevaluatedItems",
+        "$anchor", "$dynamicRef", "$dynamicAnchor", "$recursiveRef", "$recursiveAnchor", "unevaluatedProperties", "unevaluatedItems",
         "contentSchema", "dependentSchemas",
     };
 
@@ -119,10 +119,17 @@ public sealed class ReportSchema
                     {
                         errors.Add($"{context} uses unsupported keyword '{property.Name}'.");
                     }
-                    else if (property.Name == "$ref" &&
-                        (property.Value.ValueKind != JsonValueKind.String || !(property.Value.GetString() ?? string.Empty).StartsWith('#')))
+                    else if (property.Name == "$ref")
                     {
-                        errors.Add($"{context} has a non-local $ref; only catalog-local references ('#...') are allowed.");
+                        var reference = property.Value.ValueKind == JsonValueKind.String ? property.Value.GetString() : null;
+                        if (reference is null || !reference.StartsWith('#'))
+                        {
+                            errors.Add($"{context} has a non-local $ref.");
+                        }
+                        else if (reference != "#" && !reference.StartsWith("#/", StringComparison.Ordinal))
+                        {
+                            errors.Add($"{context} has an unsupported $ref; only '#' and '#/...' are allowed.");
+                        }
                     }
 
                     Inspect(property.Value, context, depth + 1, maxDepth, errors);

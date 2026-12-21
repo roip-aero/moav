@@ -178,6 +178,12 @@ public static class CatalogCompiler
                 errors.Add($"Enum signal '{signal.Id}' declares no enumValues.");
             }
 
+            if (signal.ExpectedRange is { } range &&
+                (!double.IsFinite(range.Minimum.GetValueOrDefault()) || !double.IsFinite(range.Maximum.GetValueOrDefault())))
+            {
+                errors.Add($"Signal '{signal.Id}' expectedRange bounds must be finite when specified.");
+            }
+
             if (signal.StaleAfterMs is <= 0 || signal.ExpectedIntervalMs is <= 0)
             {
                 errors.Add($"Signal '{signal.Id}' has a non-positive interval or staleness threshold.");
@@ -186,12 +192,12 @@ public static class CatalogCompiler
             // Resolve both paths against the owning schema so impossible or type-incompatible paths fail readiness.
             if (owner.Schema is { } ownerSchema)
             {
-                if (SchemaPathChecker.CheckValue(ownerSchema.Document, valuePointer, signal) is { } valueProblem)
+                if (SchemaPathChecker.CheckValue(ownerSchema.Document, valuePointer, signal, maxSchemaDepth) is { } valueProblem)
                 {
                     errors.Add($"Signal '{signal.Id}' valuePath '{signal.ValuePath}' does not match schema '{ownerSchema.SchemaId}' v{ownerSchema.Version}: {valueProblem}.");
                 }
 
-                if (timestampPointer is not null && SchemaPathChecker.CheckTimestamp(ownerSchema.Document, timestampPointer) is { } timestampProblem)
+                if (timestampPointer is not null && SchemaPathChecker.CheckTimestamp(ownerSchema.Document, timestampPointer, maxSchemaDepth) is { } timestampProblem)
                 {
                     errors.Add($"Signal '{signal.Id}' timestampPath '{signal.TimestampPath}' does not match schema '{ownerSchema.SchemaId}' v{ownerSchema.Version}: {timestampProblem}.");
                 }

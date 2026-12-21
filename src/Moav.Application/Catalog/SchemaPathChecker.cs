@@ -27,19 +27,19 @@ internal static class SchemaPathChecker
     public const string TooComplex = "schema too complex";
 
     /// <summary>Checks a value path against the logical type of <paramref name="descriptor"/>. Returns null when compatible, otherwise the reason.</summary>
-    public static string? CheckValue(JsonElement root, JsonPointer pointer, SignalDescriptor descriptor)
+    public static string? CheckValue(JsonElement root, JsonPointer pointer, SignalDescriptor descriptor, int maxDepth = 32)
     {
         ArgumentNullException.ThrowIfNull(pointer);
         ArgumentNullException.ThrowIfNull(descriptor);
-        return new Walker(root, pointer.Tokens, node => CheckLogicalType(node, descriptor)).Run();
+        return new Walker(root, pointer.Tokens, node => CheckLogicalType(node, descriptor)).Run(maxDepth);
     }
 
     /// <summary>Checks that a timestamp path resolves to a string. Returns null when compatible, otherwise the reason.</summary>
-    public static string? CheckTimestamp(JsonElement root, JsonPointer pointer)
+    public static string? CheckTimestamp(JsonElement root, JsonPointer pointer, int maxDepth = 32)
     {
         ArgumentNullException.ThrowIfNull(pointer);
         return new Walker(root, pointer.Tokens, node =>
-            Types(node) is { } types && !types.Contains("string") ? $"resolves to {Describe(types)}, not a timestamp string" : null).Run();
+            Types(node) is { } types && !types.Contains("string") ? $"resolves to {Describe(types)}, not a timestamp string" : null).Run(maxDepth);
     }
 
     /// <summary>Resolves a catalog-local reference (<c>#</c> or <c>#/...</c>) against <paramref name="root"/>.</summary>
@@ -53,7 +53,7 @@ internal static class SchemaPathChecker
 
         if (!reference.StartsWith("#/", StringComparison.Ordinal) || !JsonPointer.TryParse(Uri.UnescapeDataString(reference[1..]), out var pointer))
         {
-            return false; // Anchors and other forms are undecided here.
+            return false;
         }
 
         return pointer!.Resolve(root, out target) != PointerResolution.Absent;
@@ -138,13 +138,34 @@ internal static class SchemaPathChecker
         private int visits;
         private string? complexity;
 
-        public string? Run()
+        private int depth;
+
+        public string? Run(int maxDepth)
         {
+            if (tokens.Count > maxDepth)
+            {
+                return $"path exceeds the maximum payload depth of {maxDepth}";
+            }
+
             var result = Walk(root, 0);
             return complexity ?? result;
         }
 
         private string? Walk(JsonElement node, int index)
+        {
+            // References and combinators can add stack frames without consuming tokens.
+            if (depth >= SchemaComplexity.MaxChainLength)
+            {
+                return complexity = $"{TooComplex}: traversal depth exceeds {SchemaComplexity.MaxChainLength}";
+            }
+
+            depth++;
+            var result = Visit(node, index);
+            depth--;
+            return result;
+        }
+
+        private string? Visit(JsonElement node, int index)
         {
             if (complexity is not null)
             {

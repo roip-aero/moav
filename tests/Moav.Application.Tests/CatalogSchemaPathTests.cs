@@ -117,6 +117,21 @@ public class CatalogSchemaPathTests
         Assert.True(error.Contains(expected, StringComparison.Ordinal), $"{scenario}: {error}");
     }
 
+    [Theory]
+    [InlineData(double.NaN, null)]
+    [InlineData(double.PositiveInfinity, null)]
+    [InlineData(double.NegativeInfinity, null)]
+    [InlineData(null, double.NaN)]
+    [InlineData(null, double.PositiveInfinity)]
+    [InlineData(null, double.NegativeInfinity)]
+    public void Expected_range_bounds_must_be_finite(double? minimum, double? maximum)
+    {
+        var catalog = WithSignal("/amount", LogicalValueType.Float64, null, null);
+        var probe = catalog.Signals[0] with { ExpectedRange = new ExpectedRange(minimum, maximum) };
+        var ex = Assert.Throws<CatalogValidationException>(() => CatalogCompiler.Compile(catalog with { Signals = [probe] }, "example.adapter"));
+        Assert.Contains(ex.Errors, e => e.Contains("expectedRange", StringComparison.Ordinal));
+    }
+
     [Fact]
     public void Fixture_signals_are_checked_against_the_fixture_schema()
     {
@@ -132,6 +147,10 @@ public class CatalogSchemaPathTests
     [InlineData("""{"type":"object","properties":{"v":{"type":"integer"},"child":{"$ref":"#/$defs/node"}},"$defs":{"node":{"anyOf":[{"$ref":"#"},{"$ref":"#/$defs/alias"}]},"alias":{"$ref":"#"}}}""", "/v")]
     [InlineData("""{"type":"object","properties":{"v":{"type":"integer"},"child":{"$ref":"#"}},"allOf":[{"$ref":"#/$defs/again"}],"$defs":{"again":{"properties":{"child":{"$ref":"#"}}}}}""", "/v")]
     [InlineData("""{"type":"array","prefixItems":[{"type":"integer"}],"items":{"$ref":"#"},"contains":{"$ref":"#"}}""", "/0")]
+    [InlineData("""{"allOf":[{"properties":{"child":{"$ref":"#"}}},{"additionalProperties":{"$ref":"#"}}]}""", "/v")]
+    [InlineData("""{"anyOf":[{"patternProperties":{"^child":{"$ref":"#"}}},{"additionalProperties":{"$ref":"#"}}]}""", "/v")]
+    [InlineData("""{"oneOf":[{"properties":{"child":{"$ref":"#"}}},{"patternProperties":{"^child":{"$ref":"#"}}}]}""", "/v")]
+    [InlineData("""{"allOf":[{"prefixItems":[{"$ref":"#"}]},{"items":{"$ref":"#"}}]}""", "/0")]
     public void Recursive_fan_out_is_rejected_as_too_complex(string schema, string path)
     {
         var ex = Assert.Throws<CatalogValidationException>(() => CatalogCompiler.Compile(WithSignal(path, LogicalValueType.Int32, null, null, schema), "example.adapter"));
@@ -158,6 +177,16 @@ public class CatalogSchemaPathTests
         Assert.Contains(ex.Errors, e => e.Contains("is not supported", StringComparison.Ordinal));
     }
 
+    [Theory]
+    [InlineData("""{"properties":{"v":{"$ref":"#inner"}},"$defs":{"target":{"$anchor":"inner","type":"string"}}}""")]
+    [InlineData("""{"$anchor":"loop","$ref":"#loop"}""")]
+    public void Named_references_cannot_hide_incompatible_types_or_cycles(string schema)
+    {
+        var catalog = WithSignal("/v", LogicalValueType.Int32, null, null, schema);
+        var ex = Assert.Throws<CatalogValidationException>(() => CatalogCompiler.Compile(catalog, "example.adapter"));
+        Assert.Contains(ex.Errors, e => e.Contains("unsupported $ref", StringComparison.Ordinal));
+    }
+
     [Fact]
     public void Self_referential_ref_is_rejected_as_too_complex()
     {
@@ -182,6 +211,19 @@ public class CatalogSchemaPathTests
 
         using var loop = JsonDocument.Parse("""{"properties":{"self":{"$ref":"#/$defs/loop"}},"$defs":{"loop":{"allOf":[{"$ref":"#/$defs/loop"}]}}}""");
         Assert.StartsWith(SchemaPathChecker.TooComplex, SchemaPathChecker.CheckTimestamp(loop.RootElement, Domain.Extraction.JsonPointer.Parse("/self")), StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData(6, 5, false, "maximum payload depth")]
+    [InlineData(4000, 32, true, "maximum payload depth")]
+    [InlineData(4000, 5000, false, "traversal depth")]
+    public void Recursive_pointer_depth_is_bounded(int length, int limit, bool timestamp, string reason)
+    {
+        const string tree = """{"properties":{"child":{"$ref":"#"}}}""";
+        var path = string.Concat(Enumerable.Repeat("/child", length));
+        var catalog = WithSignal(timestamp ? "/v" : path, LogicalValueType.Int32, timestamp ? path : null, null, tree);
+        var ex = Assert.Throws<CatalogValidationException>(() => CatalogCompiler.Compile(catalog, "example.adapter", limit));
+        Assert.Contains(ex.Errors, e => e.Contains(reason, StringComparison.Ordinal));
     }
 
     [Fact]

@@ -129,6 +129,82 @@ public class ReportValidationTests
     }
 
     /// <summary>One signal per logical kind on an untyped schema, so only value validation can reject.</summary>
+    public static TheoryData<string, string, double?, double?, bool> RangeCases() => new()
+    {
+        // Beyond IEEE 754's exact integer range: 2^53 + 1 must not round onto the bound 2^53.
+        { "u64", "\"9007199254740993\"", null, 9007199254740992d, true },
+        { "u64", "\"9007199254740992\"", null, 9007199254740992d, false },
+        { "i64", "\"9007199254740993\"", null, 9007199254740992d, true },
+        { "f64", "9007199254740993", null, 9007199254740992d, true },
+        { "f64", "9007199254740992", null, 9007199254740992d, false },
+        { "f64", "9007199254740992.0000001", null, 9007199254740992d, true },
+        { "i32", "-2147483648", -2147483648d, null, false },
+        { "i32", "-2147483648", -2147483647d, null, true },
+        { "u64", "\"18446744073709551615\"", null, 18446744073709551615d, false },  // the bound is exactly 2^64
+        { "u64", "\"18446744073709551615\"", null, 18446744073709549568d, true },  // largest double below 2^64
+        { "i64", "\"-9223372036854775808\"", -9223372036854775808d, null, false },
+        { "i64", "\"-9223372036854775807\"", -9223372036854775808d, null, false },
+        { "i64", "\"-9223372036854775808\"", -9223372036854774784d, null, true },
+        { "d", "\"0.1\"", null, 0.1, false },  // 0.1 is below the double nearest to it
+        { "d", "\"0.1000000000000000055511151231257828\"", null, 0.1, true },
+        { "d", "\"0.1000000000000000055511151231257827\"", null, 0.1, false },
+        { "d", "\"123456789012345678901234567890.5\"", 123456789012345678901234567890.5, null, false },
+        { "f64", "1e-400", 0d, null, false },
+        { "f64", "-1e-400", 0d, null, true },
+    };
+
+    [Theory]
+    [MemberData(nameof(RangeCases))]
+    public void Expected_range_is_compared_exactly(string name, string json, double? min, double? max, bool outside)
+    {
+        var catalog = PermissiveCatalog();
+        catalog = catalog with
+        {
+            Signals = [.. catalog.Signals.Select(s => s.Id == "a.v-" + name ? s with { ExpectedRange = new ExpectedRange(min, max) } : s)],
+        };
+        var f = new TestFixture(catalog: catalog);
+
+        var result = f.Processor.Process(Report("{\"" + name + "\":" + json + "}", "o1"));
+
+        Assert.True(result.Accepted, result.RejectionCode);
+        var signal = result.Signals.Single(s => s.SignalId == "a.v-" + name);
+        Assert.Equal(outside, signal.Flags.HasFlag(ObservationFlags.OutsideExpectedRange));
+    }
+
+    [Fact]
+    public void Arbitrarily_deep_payload_is_rejected_atomically_without_exhausting_the_stack()
+    {
+        var f = new TestFixture(catalog: PermissiveCatalog());
+        Assert.True(f.Processor.Process(Report("""{"f64":1}""", "o1")).Accepted);
+        const int levels = 100_000;
+        var text = "{\"f64\":2,\"deep\":" + new string('[', levels) + new string(']', levels) + "}";
+        using var deep = JsonDocument.Parse(text, new JsonDocumentOptions { MaxDepth = levels + 10 });
+        var report = new IncomingReport(TestFixture.ProviderId, "unit-a", "a.overview", 1, deep.RootElement, TestFixture.Start, "run-1", "o2");
+
+        var rejected = f.Processor.Process(report);
+
+        Assert.False(rejected.Accepted);
+        Assert.Equal(IngestionCodes.PayloadTooLarge, rejected.RejectionCode);
+        Assert.Equal(IngestionCodes.PayloadTooLarge, Assert.Single(f.Diagnostics.Recent()).Code);
+        Assert.Equal(1, f.Live.CommittedSequence);
+        Assert.Equal(1, f.Live.Query([new StreamKey(TestFixture.ProviderId, "unit-a", "a.v-f64")]).Single().Latest!.Value!.Value.GetDouble());
+
+        var next = f.Processor.Process(Report("""{"f64":3}""", "o3"));
+        Assert.True(next.Accepted);
+        Assert.Equal(3, f.Live.Query([new StreamKey(TestFixture.ProviderId, "unit-a", "a.v-f64")]).Single().Latest!.Value!.Value.GetDouble());
+    }
+
+    [Theory]
+    [InlineData(32, true)]
+    [InlineData(33, false)]
+    public void Depth_limit_counts_container_levels(int levels, bool accepted)
+    {
+        // The root object is level 1: 31 nested arrays below it reach the default limit of 32 exactly; one more exceeds it.
+        var f = new TestFixture(catalog: PermissiveCatalog());
+        var text = "{\"f64\":1,\"deep\":" + new string('[', levels - 1) + new string(']', levels - 1) + "}";
+        Assert.Equal(accepted, f.Processor.Process(Report(text, "o1")).Accepted);
+    }
+
     private static ProviderCatalog PermissiveCatalog()
     {
         var c = TestFixture.LoadCatalog();

@@ -8,7 +8,8 @@ namespace Moav.Application.Catalog;
 /// <summary>
 /// Resolves a signal's JSON Pointer against the owning report's JSON Schema at catalog load and proves impossible or
 /// type-incompatible paths (contracts.md "Value semantics": path cardinality, types, optionality, enum sets, nullability).
-/// It walks <c>properties</c>, <c>additionalProperties</c>, <c>prefixItems</c>/<c>items</c>/<c>maxItems</c>, catalog-local
+/// It walks <c>properties</c>, <c>patternProperties</c> (evaluated with <see cref="SchemaPatterns"/>),
+/// <c>additionalProperties</c>, <c>prefixItems</c>/<c>items</c>/<c>maxItems</c>, catalog-local
 /// <c>$ref</c> and the combinators. Only what can be proven is rejected: where a combinator (<c>anyOf</c>/<c>oneOf</c>) or
 /// an unevaluated keyword leaves the outcome undecided, the path is accepted and runtime validation remains the guard.
 /// </summary>
@@ -261,24 +262,58 @@ internal static class SchemaPathChecker
 
         private string? StepObject(JsonElement node, int index)
         {
+            // JSON Schema applies the declared property's schema and every matching patternProperties schema together;
+            // additionalProperties applies only to a name that is neither declared nor matched by any pattern.
             var token = tokens[index];
+            var applicable = new List<JsonElement>();
+            var declared = false;
             if (node.TryGetProperty("properties", out var properties) && properties.ValueKind == JsonValueKind.Object &&
                 properties.TryGetProperty(token, out var property))
             {
-                return Walk(property, index + 1);
+                applicable.Add(property);
+                declared = true;
             }
 
-            if (node.TryGetProperty("patternProperties", out var patterns) && patterns.ValueKind == JsonValueKind.Object &&
-                patterns.EnumerateObject().Any())
+            var hasPatterns = false;
+            var matched = false;
+            if (node.TryGetProperty("patternProperties", out var patterns) && patterns.ValueKind == JsonValueKind.Object)
             {
-                return null; // Pattern matching is not evaluated at load: undecided, accept.
+                foreach (var entry in patterns.EnumerateObject())
+                {
+                    hasPatterns = true;
+                    if (!SchemaPatterns.TryCompile(entry.Name, out var regex, out var unsupported))
+                    {
+                        return complexity = unsupported;
+                    }
+
+                    switch (SchemaPatterns.IsMatch(regex!, token))
+                    {
+                        case null:
+                            return complexity = $"{TooComplex}: patternProperties pattern '{entry.Name}' timed out on '{token}'";
+                        case true:
+                            applicable.Add(entry.Value);
+                            matched = true;
+                            break;
+                    }
+                }
             }
 
-            if (node.TryGetProperty("additionalProperties", out var additional))
+            if (!declared && !matched && node.TryGetProperty("additionalProperties", out var additional))
             {
-                return additional.ValueKind == JsonValueKind.False
-                    ? $"property '{token}' at {Location(tokens, index)} is not declared and additionalProperties is false"
-                    : Walk(additional, index + 1);
+                if (additional.ValueKind == JsonValueKind.False)
+                {
+                    return $"property '{token}' at {Location(tokens, index)} is not declared{(hasPatterns ? ", matches no patternProperties pattern" : string.Empty)} and additionalProperties is false";
+                }
+
+                applicable.Add(additional);
+            }
+
+            foreach (var schema in applicable)
+            {
+                if (Walk(schema, index + 1) is { } error)
+                {
+                    return error;
+                }
             }
 
             return null;

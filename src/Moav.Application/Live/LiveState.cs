@@ -129,8 +129,9 @@ public sealed class LiveState
                     cells.Add(key, cell);
                 }
 
+                // Ordering is judged independently of duplication: a late duplicate carries both flags.
                 var final = observation;
-                if (!observation.Flags.HasFlag(ObservationFlags.Duplicate) && cell.IsOutOfOrder(observation))
+                if (cell.IsOutOfOrder(observation))
                 {
                     final = observation with { Flags = observation.Flags | ObservationFlags.OutOfOrder };
                 }
@@ -327,18 +328,18 @@ public sealed class LiveState
     /// </summary>
     private ReportObservation ApplyReport(ReportObservation report)
     {
-        if (report.Flags.HasFlag(ObservationFlags.Duplicate))
-        {
-            return report;
-        }
-
+        // Ordering flags first, independently of duplication; only then are duplicates and late reports kept out of state.
         var key = (report.ProviderId, report.EntityId, report.ReportId);
         if (reports.TryGetValue(key, out var current) && CompareOrder(report, current) < 0)
         {
             return report with { Flags = report.Flags | ObservationFlags.OutOfOrder };
         }
 
-        reports[key] = report;
+        if (!report.Flags.HasFlag(ObservationFlags.Duplicate))
+        {
+            reports[key] = report;
+        }
+
         return report;
     }
 

@@ -40,15 +40,18 @@ internal static partial class SignalValueValidator
         _ => false,
     };
 
-    /// <summary>Numeric view of a value for expected-range flags: JSON numbers and decimal-string kinds.</summary>
-    public static bool TryGetNumber(SignalDescriptor descriptor, JsonElement value, out double number)
+    /// <summary>
+    /// Exact numeric value of a valid number or precision-sensitive decimal string, from its original text (never via
+    /// <see cref="double"/>), for expected-range flags.
+    /// </summary>
+    public static bool TryGetExactNumber(SignalDescriptor descriptor, JsonElement value, out ExactDecimal number)
     {
-        number = 0;
+        number = default;
         return value.ValueKind switch
         {
-            JsonValueKind.Number => value.TryGetDouble(out number),
+            JsonValueKind.Number => ExactDecimal.TryParse(value.GetRawText(), out number),
             JsonValueKind.String when descriptor.ValueType is LogicalValueType.Int64 or LogicalValueType.UInt64 or LogicalValueType.Decimal =>
-                double.TryParse(value.GetString(), NumberStyles.AllowLeadingSign | NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture, out number),
+                ExactDecimal.TryParse(value.GetString(), out number),
             _ => false,
         };
     }

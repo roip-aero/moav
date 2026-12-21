@@ -1,0 +1,10 @@
+- **`packages/client/src/subscription.ts` — Duplicate and out-of-order callback delivery.** When callbacks and an iterator consume concurrently, breaking iteration can leave batches already delivered to callbacks in `#queue`. Registering a new callback later replays those batches, potentially after newer observations. Separate callback backlog from iterator backlog, and add a regression test covering iterator exit followed by callback re-registration.
+- **`packages/client/src/subscription.ts` — A completed iterator can consume another iterator’s data.** After `return()`, the old iterator can still call `next()` and remove batches from the shared queue. Repeating its `return()` can also terminate a newer iterator’s pending read. Track completion and waiter ownership per iterator. Test that a returned iterator remains inert after another iterator starts.
+- **`packages/client/src/subscription.ts` — Snapshot boundary consistency is unchecked.** `#applySnapshot()` and `#applySnapshotComplete()` ignore `boundarySequence`. Chunks from different ingestion boundaries can therefore be combined and exposed as one coherent snapshot. Record the first boundary, require subsequent chunks and completion to match, and fault and release the subscription on disagreement. Add regression tests for mismatched boundaries.
+- **`packages/client/src/client.ts` — REST current-state queries accept foreign-session observations.** `#checkCurrentSignals()` verifies stream identity but never compares nested `latest.gatewaySessionId` or `lastValid.gatewaySessionId` with the response’s `gatewaySessionId`. M1 has no restored state, so these can expose another runtime’s observations as current data. Reject mismatches with `MoavProtocolError` and test both fields.
+
+## Notes (non-blocking)
+
+- The binding orchestrator decision explicitly defers OpenAPI-generated REST types. Handwritten types are acceptable for M1.
+- The inherited TypeScript configuration enables strict checking, declarations and source maps.
+- This was a read-only review. Lint, formatting, Vitest and real-gateway integration results were not independently verified.

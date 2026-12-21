@@ -23,6 +23,8 @@ public sealed class GenerationTests
         var reports = await harness.RunPeriodsAsync(300);
 
         Assert.Equal(600, reports.Count);
+        var sessionId = harness.Provider.CurrentSessionId;
+        Assert.NotNull(sessionId);
         foreach (var report in reports)
         {
             var result = schema.Validate(report.Data, ValidationLevel.Detailed);
@@ -30,7 +32,7 @@ public sealed class GenerationTests
             Assert.Equal("demo.uav-a", report.ProviderId);
             Assert.Equal("a.overview", report.ReportId);
             Assert.Equal(1, report.SchemaVersion);
-            Assert.Equal("run-1", report.SourceSessionId);
+            Assert.Equal(sessionId, report.SourceSessionId);
             Assert.NotNull(report.SourceTimestamp);
         }
 
@@ -163,20 +165,22 @@ public sealed class GenerationTests
     }
 
     [Fact]
-    public async Task A_late_tick_samples_once_per_entity_at_the_latest_elapsed_slot()
+    public async Task A_late_tick_catches_up_every_missed_slot_in_order()
     {
         await using var harness = await Harness.StartedAsync(seed: 7);
 
         harness.Clock.Advance(TimeSpan.FromMilliseconds(3500));
-        var reports = await harness.TakeAsync(2);
+        var reports = await harness.TakeAsync(6);
 
-        Assert.Equal(2, harness.Provider.Statistics.Emitted);
-        Assert.All(reports, r => Assert.Equal(Harness.Epoch.AddSeconds(3), r.SourceTimestamp));
-        Assert.Equal(["unit-a-1", "unit-a2-1"], reports.Select(r => r.ObservationId));
+        Assert.Equal(6, harness.Provider.Statistics.Emitted);
+        Assert.Equal(Harness.SlotOrder(1, 3), reports.Select(Harness.Slot));
 
-        harness.Clock.Advance(TimeSpan.FromMilliseconds(500));
+        // Slot 4 is not produced before it is due.
+        harness.Clock.Advance(TimeSpan.FromMilliseconds(499));
+        Assert.Equal(6, harness.Provider.Statistics.Emitted);
+        harness.Clock.Advance(TimeSpan.FromMilliseconds(1));
         var next = await harness.TakeAsync(2);
-        Assert.All(next, r => Assert.Equal(Harness.Epoch.AddSeconds(4), r.SourceTimestamp));
+        Assert.Equal(Harness.SlotOrder(4, 1), next.Select(Harness.Slot));
     }
 
     [Fact]
@@ -193,9 +197,9 @@ public sealed class GenerationTests
 
     private static readonly string[] Golden =
     [
-        """run-1|unit-a|unit-a-1|2026-01-01T00:00:01.0000000+00:00|{"sampleLevel":50,"available":true,"phase":"survey","readings":{"x":18.048,"y":-10.42}}""",
-        """run-1|unit-a2|unit-a2-1|2026-01-01T00:00:01.0000000+00:00|{"sampleLevel":50,"available":true,"phase":"idle","readings":{"x":1.625,"y":6.593}}""",
-        """run-1|unit-a|unit-a-2|2026-01-01T00:00:02.0000000+00:00|{"sampleLevel":53,"available":true,"phase":"survey","readings":{"x":14.175,"y":-15.277}}""",
-        """run-1|unit-a2|unit-a2-2|2026-01-01T00:00:02.0000000+00:00|{"sampleLevel":52,"available":true,"phase":"idle","readings":{"x":3.155,"y":6.012}}""",
+        """unit-a|unit-a-1|2026-01-01T00:00:01.0000000+00:00|{"sampleLevel":50,"available":true,"phase":"survey","readings":{"x":18.048,"y":-10.42}}""",
+        """unit-a2|unit-a2-1|2026-01-01T00:00:01.0000000+00:00|{"sampleLevel":50,"available":true,"phase":"idle","readings":{"x":1.625,"y":6.593}}""",
+        """unit-a|unit-a-2|2026-01-01T00:00:02.0000000+00:00|{"sampleLevel":53,"available":true,"phase":"survey","readings":{"x":14.175,"y":-15.277}}""",
+        """unit-a2|unit-a2-2|2026-01-01T00:00:02.0000000+00:00|{"sampleLevel":52,"available":true,"phase":"idle","readings":{"x":3.155,"y":6.012}}""",
     ];
 }

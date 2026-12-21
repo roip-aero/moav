@@ -49,9 +49,11 @@ internal static class ApiProblems
     {
         ArgumentNullException.ThrowIfNull(context);
         var extensions = context.ProblemDetails.Extensions;
-        if (!extensions.ContainsKey(ProblemExtensions.Code) && DefaultCode(context.ProblemDetails.Status) is { } code)
+        var status = context.ProblemDetails.Status ?? context.HttpContext.Response.StatusCode;
+        extensions.TryAdd(ProblemExtensions.Code, DefaultCode(status));
+        if (status == StatusCodes.Status405MethodNotAllowed)
         {
-            extensions[ProblemExtensions.Code] = code;
+            context.ProblemDetails.Detail ??= "The requested HTTP method is not supported for this resource.";
         }
 
         if (!extensions.ContainsKey(ProblemExtensions.TraceId))
@@ -60,11 +62,12 @@ internal static class ApiProblems
         }
     }
 
-    private static string? DefaultCode(int? status) => status switch
+    private static string DefaultCode(int status) => status switch
     {
         StatusCodes.Status400BadRequest or StatusCodes.Status415UnsupportedMediaType => ErrorCodes.ValidationFailed,
         StatusCodes.Status404NotFound => ErrorCodes.NotFound,
+        StatusCodes.Status405MethodNotAllowed => "METHOD_NOT_ALLOWED",
         >= StatusCodes.Status500InternalServerError => ErrorCodes.InternalError,
-        _ => null,
+        _ => "HTTP_ERROR",
     };
 }

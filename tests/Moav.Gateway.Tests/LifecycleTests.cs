@@ -27,6 +27,7 @@ public sealed class LifecycleTests
         await connection.StartAsync(Ct);
         await SubscribeAsync(connection, new SubscribeSignalsRequest("one", [new StreamKey(ProviderA, "unit-a", "a.level")], DeliveryMode.EveryObservation));
         await SubscribeAsync(connection, new SubscribeSignalsRequest("two", [new StreamKey(ProviderA, "unit-a2", "a.reading-x"), new StreamKey(ProviderA, "unit-a", "a.level")]));
+        await recorder.NextAsync<SubscriptionAck>("two");
         await recorder.NextAsync<SnapshotChunk>("two");
 
         Assert.Equal(2, live.SubscriptionCount);
@@ -61,6 +62,7 @@ public sealed class LifecycleTests
             await SubscribeAsync(connection, new SubscribeSignalsRequest("s", [new StreamKey(ProviderA, "unit-a", "a.level")], DeliveryMode.EveryObservation, IncludeSnapshot: false));
 
             // Shut down while observations are flowing to a live subscriber.
+            await recorder.NextAsync<SubscriptionAck>("s");
             await recorder.NextAsync<SignalBatch>("s");
 
             var stopwatch = Stopwatch.StartNew();

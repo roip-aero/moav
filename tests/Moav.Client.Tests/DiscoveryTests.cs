@@ -67,7 +67,8 @@ public sealed class DiscoveryTests(KestrelGateway gateway) : IClassFixture<Kestr
         Assert.Same(first, second);
         Assert.Equal([HttpStatusCode.OK, HttpStatusCode.NotModified], recorder.Statuses);
         Assert.Null(recorder.IfNoneMatch[0]);
-        Assert.Equal($"\"{Revision}\"", recorder.IfNoneMatch[1]);
+        Assert.NotNull(recorder.ETags[0]);
+        Assert.Equal(recorder.ETags[0], recorder.IfNoneMatch[1]);
         Assert.All(recorder.ApplicationIds, id => Assert.Equal("client-tests", id));
     }
 
@@ -181,14 +182,17 @@ public sealed class DiscoveryTests(KestrelGateway gateway) : IClassFixture<Kestr
 
         public List<string?> IfNoneMatch { get; } = [];
 
+        public List<string?> ETags { get; } = [];
+
         public List<string?> ApplicationIds { get; } = [];
 
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
-            IfNoneMatch.Add(request.Headers.IfNoneMatch.FirstOrDefault()?.Tag);
+            IfNoneMatch.Add(request.Headers.IfNoneMatch.SingleOrDefault()?.ToString());
             ApplicationIds.Add(request.Headers.TryGetValues("X-Moav-Application-Id", out var values) ? values.Single() : null);
             var response = await base.SendAsync(request, cancellationToken);
             Statuses.Add(response.StatusCode);
+            ETags.Add(response.Headers.ETag?.ToString());
             return response;
         }
     }

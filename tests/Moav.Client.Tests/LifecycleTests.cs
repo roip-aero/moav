@@ -170,33 +170,6 @@ public sealed class LifecycleTests : IAsyncLifetime
     }
 
     [Fact]
-    public async Task A_closing_delivery_gap_faults_the_handle_with_a_distinct_code()
-    {
-        await using var client = gateway.CreateSdkClient();
-        await client.ConnectAsync(Ct);
-        var subscription = await client.SubscribeSignalsAsync([LevelA], new SignalSubscriptionOptions { IncludeSnapshot = false }, Ct);
-        var routed = (Internal.SignalSubscription)subscription;
-
-        // The gateway does not emit DeliveryGap yet (pending fix round); dispatch the event exactly as the hub handler does.
-        var gap = new DeliveryGap(subscription.Ack.GatewaySessionId, subscription.Ack.Generation, subscription.SubscriptionId, subscription.Ack.Revision, 3, 42, "queueOverflow", Closed: true);
-        client.OnDeliveryGap(routed.Connection, gap);
-
-        Assert.Equal(SubscriptionStatus.Faulted, subscription.Status);
-        Assert.Equal(42, subscription.LostObservations);
-        Assert.Same(gap, subscription.LastDeliveryGap);
-        var failure = await Assert.ThrowsAsync<MoavSubscriptionException>(() => subscription.Completion);
-        Assert.Equal(MoavSubscriptionException.DeliveryGapCode, failure.Code);
-        Assert.Same(gap, failure.Gap);
-        await Assert.ThrowsAsync<MoavSubscriptionException>(async () =>
-        {
-            await foreach (var _ in subscription.ReadAllAsync(Ct))
-            {
-            }
-        });
-        Assert.Equal(0, client.ActiveSubscriptionCount);
-    }
-
-    [Fact]
     public async Task Losing_the_gateway_interrupts_subscriptions_and_disposal_stops_reconnecting()
     {
         var client = gateway.CreateSdkClient(options =>
@@ -210,8 +183,7 @@ public sealed class LifecycleTests : IAsyncLifetime
             await client.ConnectAsync(Ct);
             subscription = await client.SubscribeSignalsAsync([LevelA], new SignalSubscriptionOptions { Delivery = DeliveryMode.EveryObservation }, Ct);
 
-            // Shutting down with an open hub connection takes about 15 s.
-            await gateway.DisposeAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(40), Ct);
+            await gateway.DisposeAsync().AsTask().WaitAsync(KestrelGateway.HangGuard, Ct);
 
             // A dropped transport interrupts (not terminal: decided by the reconnect, which cannot succeed here, or by disposal);
             // a graceful server close ends the subscription at once.
@@ -396,57 +368,6 @@ public sealed class LifecycleTests : IAsyncLifetime
     }
 
     [Fact]
-    public async Task A_failed_unsubscribe_is_retried_until_the_gateway_releases_the_subscription()
-    {
-        await using var client = gateway.CreateSdkClient();
-        await client.ConnectAsync(Ct);
-        var subscription = await client.SubscribeSignalsAsync([LevelA], new SignalSubscriptionOptions { SubscriptionId = "sticky" }, Ct);
-        gateway.Seams.FailNextUnsubscribe(1);
-
-        var unsubscribe = client.UnsubscribeAsync(subscription, Ct);
-
-        // The first invocation failed: the release is not proven, so the ID stays reserved and the gateway still holds it.
-        await Eventually.TrueAsync(() => gateway.Seams.UnsubscribeInvocations >= 1, "the first unsubscribe");
-        if (gateway.Seams.UnsubscribeInvocations == 1)
-        {
-            Assert.False(unsubscribe.IsCompleted);
-            Assert.Equal(1, client.ActiveSubscriptionCount);
-        }
-
-        await unsubscribe.WaitAsync(KestrelGateway.HangGuard, Ct);
-
-        Assert.Equal(2, gateway.Seams.UnsubscribeInvocations);
-        Assert.Equal(SubscriptionStatus.Closed, subscription.Status);
-        await Eventually.TrueAsync(
-            () => Probe.SubscriptionCount == 0 && Probe.InterestedStreamCount == 0 && Probe.ActiveDeliveryLoops == 0,
-            $"the gateway registry to be empty ({Probe})");
-        Assert.Equal(0, client.ActiveSubscriptionCount);
-        Assert.Equal(1, Probe.ConnectionCount);
-        Assert.Equal(ConnectionStatus.Connected, client.Status);
-    }
-
-    [Fact]
-    public async Task A_result_that_contradicts_the_acknowledgement_event_is_a_protocol_error_and_is_released()
-    {
-        await using var client = gateway.CreateSdkClient();
-        await client.ConnectAsync(Ct);
-        gateway.Seams.RewriteSubscribeResult = ack => ack with { Revision = ack.Revision + 1 };
-
-        var error = await Assert.ThrowsAsync<MoavSubscriptionException>(() => client.SubscribeSignalsAsync([LevelA], new SignalSubscriptionOptions { SubscriptionId = "odd" }, Ct));
-
-        Assert.Equal(MoavSubscriptionException.ProtocolErrorCode, error.Code);
-        Assert.Contains("revision", error.Message, StringComparison.Ordinal);
-        await Eventually.TrueAsync(
-            () => Probe.SubscriptionCount == 0 && Probe.ActiveDeliveryLoops == 0 && client.ActiveSubscriptionCount == 0,
-            $"the subscription to be released ({Probe})");
-        Assert.Equal(1, Probe.ConnectionCount);
-
-        gateway.Seams.RewriteSubscribeResult = null;
-        await using var renewed = await client.SubscribeSignalsAsync([LevelA], new SignalSubscriptionOptions { SubscriptionId = "odd" }, Ct);
-        Assert.Equal(SubscriptionStatus.Live, renewed.Status);
-    }
-
-    [Fact]
     public async Task Reconnect_verification_retries_transient_failures_and_keeps_callers_waiting_until_it_finds_incompatibility()
     {
         using var handler = new InterceptingHandler();
@@ -479,37 +400,6 @@ public sealed class LifecycleTests : IAsyncLifetime
         Assert.Equal(before + 3, handler.SystemInfoRequests);
         Assert.Equal(ConnectionStatus.Incompatible, client.Status);
         await Eventually.TrueAsync(() => Probe.ConnectionCount == 0, $"the connection to be stopped ({Probe})");
-    }
-
-    [Fact]
-    public async Task A_reservation_that_waits_through_a_reconnect_subscribes_on_the_current_connection()
-    {
-        await using var client = gateway.CreateSdkClient();
-        await client.ConnectAsync(Ct);
-        var options = new SignalSubscriptionOptions { SubscriptionId = "same" };
-        var first = await client.SubscribeSignalsAsync([LevelA], options, Ct);
-
-        // Its release keeps failing, so the ID stays reserved and the next subscribe with that ID waits.
-        gateway.Seams.FailNextUnsubscribe(1000);
-        var disposing = first.DisposeAsync().AsTask();
-        await Eventually.TrueAsync(() => gateway.Seams.UnsubscribeInvocations >= 1, "the first, failing, unsubscribe");
-        var second = client.SubscribeSignalsAsync([LevelA], options, Ct);
-        await Task.Delay(TimeSpan.FromMilliseconds(200), Ct);
-        Assert.False(second.IsCompleted);
-
-        // The reconnect ends the first registration with the old connection, which frees the ID.
-        gateway.AbortHubConnections();
-        await using var renewed = await second.WaitAsync(KestrelGateway.HangGuard, Ct);
-        gateway.Seams.FailNextUnsubscribe(0);
-        await disposing.WaitAsync(KestrelGateway.HangGuard, Ct);
-        Assert.Equal(SubscriptionStatus.Live, renewed.Status);
-        await Eventually.TrueAsync(() => Probe.SubscriptionCount == 1, $"one registration ({Probe})");
-
-        // Bound to the current connection epoch, so disposal really unsubscribes.
-        await renewed.DisposeAsync();
-        await Eventually.TrueAsync(() => Probe.SubscriptionCount == 0 && Probe.ActiveDeliveryLoops == 0, $"no registration ({Probe})");
-        Assert.Equal(1, Probe.ConnectionCount);
-        Assert.Equal(0, client.ActiveSubscriptionCount);
     }
 
     [Fact]
@@ -627,22 +517,5 @@ public sealed class LifecycleTests : IAsyncLifetime
         Assert.Equal(ConnectionStatus.Connected, client.Status);
         Assert.Equal(SubscriptionStatus.Live, subscription.Status);
         Assert.Equal(1, Probe.SubscriptionCount);
-    }
-
-    [Fact]
-    public async Task A_result_with_different_effective_delivery_is_a_protocol_error_and_is_released()
-    {
-        await using var client = gateway.CreateSdkClient();
-        await client.ConnectAsync(Ct);
-        gateway.Seams.RewriteSubscribeResult = ack => ack with { Effective = ack.Effective! with { Delivery = DeliveryMode.EveryObservation, IntervalMs = 999 } };
-
-        var error = await Assert.ThrowsAsync<MoavSubscriptionException>(() => client.SubscribeSignalsAsync([LevelA], new SignalSubscriptionOptions { Delivery = DeliveryMode.Latest }, Ct));
-
-        Assert.Equal(MoavSubscriptionException.ProtocolErrorCode, error.Code);
-        Assert.Contains("effective", error.Message, StringComparison.Ordinal);
-        await Eventually.TrueAsync(
-            () => Probe.SubscriptionCount == 0 && Probe.ActiveDeliveryLoops == 0 && client.ActiveSubscriptionCount == 0,
-            $"the subscription to be released ({Probe})");
-        Assert.Equal(1, Probe.ConnectionCount);
     }
 }

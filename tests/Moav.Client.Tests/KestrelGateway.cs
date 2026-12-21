@@ -22,19 +22,17 @@ public sealed class KestrelGateway : WebApplicationFactory<Program>, IAsyncLifet
     /// <summary>Production period of the synthetic provider.</summary>
     public const int IntervalMs = 50;
 
-    /// <summary>
-    /// TEMPORARY, the single switch for the synthetic <c>SubscriptionAck</c> event (see <see cref="HubSeams"/>): on while this
-    /// branch's gateway does not send the event. Remove it (and the shim) once T-07, which sends the event, is merged into main
-    /// and main into this branch; fault injection then stays in the dedicated negative tests only.
-    /// </summary>
-    public static readonly bool SyntheticAckEvents = true;
-
     /// <summary>Upper bound for any single wait.</summary>
     public static readonly TimeSpan HangGuard = TimeSpan.FromSeconds(10);
 
+    private readonly HubSeams? faults;
     private readonly ConnectionTracker connections = new();
 
     public KestrelGateway() => UseKestrel(0);
+
+    internal KestrelGateway(HubSeams faults) : this() => this.faults = faults;
+
+    internal int? SubscriptionQueueCapacity { get; init; }
 
     /// <summary>Root address of the listening gateway, e.g. <c>http://127.0.0.1:54321/</c>.</summary>
     public Uri BaseAddress { get; private set; } = null!;
@@ -61,9 +59,6 @@ public sealed class KestrelGateway : WebApplicationFactory<Program>, IAsyncLifet
             "gateway readiness");
     }
 
-    /// <summary>Test-only hub invocation seams (failing Unsubscribe, rewriting the subscribe result, SubscriptionAck events).</summary>
-    public HubSeams Seams { get; } = new();
-
     /// <summary>Hub connections currently open on the gateway.</summary>
     public int OpenHubConnections => connections.Count;
 
@@ -87,6 +82,11 @@ public sealed class KestrelGateway : WebApplicationFactory<Program>, IAsyncLifet
         ArgumentNullException.ThrowIfNull(builder);
         builder.UseSetting("OTEL_EXPORTER_OTLP_ENDPOINT", string.Empty);
         builder.UseEnvironment("Production");
+        if (SubscriptionQueueCapacity is { } capacity)
+        {
+            builder.UseSetting("Ingestion:SubscriptionQueueCapacity", capacity.ToString(CultureInfo.InvariantCulture));
+        }
+
         builder.ConfigureAppConfiguration((_, configuration) => configuration.AddInMemoryCollection(new Dictionary<string, string?>
         {
             ["Provider:Type"] = "SyntheticUavA",
@@ -99,7 +99,10 @@ public sealed class KestrelGateway : WebApplicationFactory<Program>, IAsyncLifet
             services.Configure<HubOptions>(hub =>
             {
                 hub.AddFilter(connections);
-                hub.AddFilter(Seams);
+                if (faults is not null)
+                {
+                    hub.AddFilter(faults);
+                }
             });
         });
     }
@@ -151,13 +154,8 @@ internal sealed class ConnectionTracker : IHubFilter
     }
 }
 
-/// <summary>
-/// Test-only hub filter. While <see cref="KestrelGateway.SyntheticAckEvents"/> is on (temporary) it emits the <c>SubscriptionAck</c>
-/// event for an accepted subscribe right before the invocation result (the gateway in this branch does not send it yet; the
-/// T-07 fix round adds it, and a repeated identical event is harmless). It also can fail the next Unsubscribe invocations and
-/// rewrite the subscribe result to contradict the event (negative tests).
-/// </summary>
-public sealed class HubSeams : IHubFilter
+/// <summary>Fault injection for negative tests only.</summary>
+internal sealed class HubSeams : IHubFilter
 {
     private int unsubscribeFailures;
     private int unsubscribeInvocations;
@@ -187,11 +185,6 @@ public sealed class HubSeams : IHubFilter
         var result = await next(invocationContext);
         if (invocationContext.HubMethodName == HubNames.SubscribeSignals && result is SubscriptionAck { Accepted: true } ack)
         {
-            if (KestrelGateway.SyntheticAckEvents)
-            {
-                await invocationContext.Hub.Clients.Caller.SendAsync(HubNames.SubscriptionAck, ack);
-            }
-
             return RewriteSubscribeResult?.Invoke(ack) ?? ack;
         }
 

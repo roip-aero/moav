@@ -505,8 +505,7 @@ public sealed partial class CommunicationClient : ICommunicationClient, IDisposa
         _ = StartRelease(subscription);
     }
 
-    /// <summary>Handles a <c>DeliveryGap</c> event of <paramref name="connection"/>. Internal for tests.</summary>
-    internal void OnDeliveryGap(HubConnection connection, DeliveryGap gap)
+    private void OnDeliveryGap(HubConnection connection, DeliveryGap gap)
     {
         if (Route(connection, gap.SubscriptionId) is not { } subscription)
         {

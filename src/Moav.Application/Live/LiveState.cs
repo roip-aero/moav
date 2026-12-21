@@ -1,0 +1,377 @@
+using Moav.Application.Catalog;
+using Moav.Contracts.Errors;
+using Moav.Contracts.Identity;
+using Moav.Contracts.Observations;
+using Moav.Contracts.Quality;
+using Moav.Contracts.Subscriptions;
+using Moav.Domain.State;
+
+namespace Moav.Application.Live;
+
+/// <summary>Outcome of a subscribe request.</summary>
+/// <param name="Accepted">False when the request was rejected atomically; nothing was registered.</param>
+/// <param name="Subscription">The registered subscription when accepted.</param>
+/// <param name="Snapshot">Current state of every subscribed stream captured at <paramref name="BoundarySequence"/> (empty when not requested).</param>
+/// <param name="BoundarySequence">Last ingestion sequence included in the snapshot. Queued observations are strictly after it.</param>
+/// <param name="Rejections">Per-stream reasons when rejected.</param>
+/// <param name="RejectionCode">Request-level reason when rejected. For per-stream rejections it is the code they share, or VALIDATION_FAILED when they differ.</param>
+public sealed record SubscribeOutcome(
+    bool Accepted,
+    LiveSubscription? Subscription,
+    IReadOnlyList<CurrentSignalState> Snapshot,
+    long BoundarySequence,
+    IReadOnlyList<StreamRejection> Rejections,
+    string? RejectionCode);
+
+/// <summary>Result of committing one admitted report.</summary>
+/// <param name="Report">The report occurrence with final flags (out of order when older than the current report state).</param>
+/// <param name="Signals">The extracted signal observations with final flags.</param>
+public sealed record CommittedReport(ReportObservation Report, IReadOnlyList<SignalObservation> Signals);
+
+/// <summary>
+/// Current state of every signal stream and report plus live subscription routing, guarded by one gate. Committing a report's
+/// observations and capturing a subscription snapshot are mutually atomic, which yields an exact snapshot boundary:
+/// each observation is either in a subscriber's snapshot or in its queue, never both and never neither.
+/// </summary>
+public sealed class LiveState
+{
+    private readonly object gate = new();
+    private readonly CompiledCatalog catalog;
+    private readonly TimeProvider time;
+    private readonly IngestionOptions options;
+    private readonly Dictionary<StreamKey, SignalStateCell> cells = [];
+    private readonly Dictionary<(string ProviderId, string? EntityId, string ReportId), ReportObservation> reports = [];
+    private readonly Dictionary<(string ConnectionId, string SubscriptionId), LiveSubscription> subscriptions = [];
+    private readonly Dictionary<StreamKey, List<LiveSubscription>> interest = [];
+    private long committedSequence;
+
+    /// <summary>Creates the store.</summary>
+    public LiveState(CompiledCatalog catalog, TimeProvider time, IngestionOptions options)
+    {
+        this.catalog = catalog ?? throw new ArgumentNullException(nameof(catalog));
+        this.time = time ?? throw new ArgumentNullException(nameof(time));
+        this.options = options ?? throw new ArgumentNullException(nameof(options));
+    }
+
+    /// <summary>Test hook invoked inside the gate while a subscription snapshot is being captured.</summary>
+    internal Action? CaptureHookForTests { get; set; }
+
+    /// <summary>Test hook invoked by <see cref="Commit"/> immediately before it waits for the gate.</summary>
+    internal Action? CommitHookForTests { get; set; }
+
+    /// <summary>Highest ingestion sequence whose observations are committed to current state.</summary>
+    public long CommittedSequence
+    {
+        get
+        {
+            lock (gate)
+            {
+                return committedSequence;
+            }
+        }
+    }
+
+    /// <summary>Number of registered subscriptions.</summary>
+    public int SubscriptionCount
+    {
+        get
+        {
+            lock (gate)
+            {
+                return subscriptions.Count;
+            }
+        }
+    }
+
+    /// <summary>Number of streams with at least one interested subscription.</summary>
+    public int InterestedStreamCount
+    {
+        get
+        {
+            lock (gate)
+            {
+                return interest.Count;
+            }
+        }
+    }
+
+    /// <summary>
+    /// Commits one admitted report and its extracted observations at the report's ingestion sequence, atomically:
+    /// flags late observations, applies eligible ones to signal and report state and routes them to interested
+    /// subscriptions according to their delivery mode. Returns the report and observations with final flags.
+    /// </summary>
+    /// <remarks>
+    /// <see cref="DeliveryMode.Latest"/> receives only observations that changed current state. Other modes receive every
+    /// eligible occurrence (including duplicates and late arrivals) subject to the quality policy; <see cref="DeliveryMode.OnChange"/>
+    /// then suppresses unchanged ones in the subscription queue.
+    /// </remarks>
+    public CommittedReport Commit(ReportObservation report, IReadOnlyList<SignalObservation> observations)
+    {
+        ArgumentNullException.ThrowIfNull(report);
+        ArgumentNullException.ThrowIfNull(observations);
+        var ingestionSequence = report.IngestionSequence;
+        var result = new List<SignalObservation>(observations.Count);
+        CommitHookForTests?.Invoke();
+        lock (gate)
+        {
+            if (ingestionSequence <= committedSequence)
+            {
+                throw new InvalidOperationException($"Ingestion sequence {ingestionSequence} is not after committed sequence {committedSequence}.");
+            }
+
+            var finalReport = ApplyReport(report);
+            foreach (var observation in observations)
+            {
+                var key = new StreamKey(observation.ProviderId, observation.EntityId, observation.SignalId);
+                if (!cells.TryGetValue(key, out var cell))
+                {
+                    cell = new SignalStateCell();
+                    cells.Add(key, cell);
+                }
+
+                // Ordering is judged independently of duplication: a late duplicate carries both flags.
+                var final = observation;
+                if (cell.IsOutOfOrder(observation))
+                {
+                    final = observation with { Flags = observation.Flags | ObservationFlags.OutOfOrder };
+                }
+
+                var applied = cell.Offer(final) == StateUpdate.Applied;
+                result.Add(final);
+
+                if (interest.TryGetValue(key, out var subscribers))
+                {
+                    foreach (var subscription in subscribers)
+                    {
+                        if ((applied || subscription.Delivery.Delivery != DeliveryMode.Latest) && Wants(subscription.Delivery.QualityPolicy, final))
+                        {
+                            subscription.Queue.Enqueue(key, final);
+                        }
+                    }
+                }
+            }
+
+            committedSequence = ingestionSequence;
+            return new CommittedReport(finalReport, result);
+        }
+    }
+
+    /// <summary>Latest eligible occurrence of a report of an origin and entity, or null if none was admitted.</summary>
+    public ReportObservation? QueryReport(string providerId, string? entityId, string reportId)
+    {
+        lock (gate)
+        {
+            return reports.GetValueOrDefault((providerId, entityId, reportId));
+        }
+    }
+
+    /// <summary>Current state of explicit streams. Streams must already be validated against the catalog.</summary>
+    public IReadOnlyList<CurrentSignalState> Query(IReadOnlyList<StreamKey> streams)
+    {
+        ArgumentNullException.ThrowIfNull(streams);
+        lock (gate)
+        {
+            return Capture(streams);
+        }
+    }
+
+    /// <summary>
+    /// Validates and registers a subscription for <paramref name="connectionId"/>. Invalid selections are rejected
+    /// atomically with per-stream reasons. On success the snapshot and the queue boundary are captured together.
+    /// </summary>
+    public SubscribeOutcome Subscribe(string connectionId, SubscribeSignalsRequest request)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(connectionId);
+        ArgumentNullException.ThrowIfNull(request);
+
+        if (string.IsNullOrWhiteSpace(request.SubscriptionId) || request.SubscriptionId.Length > 256)
+        {
+            return Rejected(ErrorCodes.ValidationFailed);
+        }
+
+        if (request.Streams.Count == 0)
+        {
+            return Rejected(ErrorCodes.ValidationFailed);
+        }
+
+        var distinct = request.Streams.Distinct().ToList();
+        if (distinct.Count > options.MaxSignalStreamsPerSubscription)
+        {
+            return Rejected(ErrorCodes.LimitExceeded);
+        }
+
+        var rejections = new List<StreamRejection>();
+        foreach (var stream in distinct)
+        {
+            if (catalog.CheckSignalStream(stream) is { } problem)
+            {
+                rejections.Add(new StreamRejection(stream, problem.Code, problem.Detail));
+            }
+        }
+
+        if (rejections.Count > 0)
+        {
+            var codes = rejections.Select(r => r.Code).Distinct(StringComparer.Ordinal).ToList();
+            return new SubscribeOutcome(false, null, [], 0, rejections, codes.Count == 1 ? codes[0] : ErrorCodes.ValidationFailed);
+        }
+
+        var delivery = new EffectiveDelivery(
+            request.Delivery,
+            request.Delivery == DeliveryMode.Latest ? Math.Clamp(request.IntervalMs ?? 100, 10, 60_000) : null,
+            request.QualityPolicy,
+            request.IncludeSnapshot);
+
+        lock (gate)
+        {
+            if (subscriptions.ContainsKey((connectionId, request.SubscriptionId)))
+            {
+                return Rejected(ErrorCodes.DuplicateSubscription);
+            }
+
+            var subscription = new LiveSubscription(connectionId, request.SubscriptionId, distinct.ToHashSet(), delivery, revision: 1, options.SubscriptionQueueCapacity, time);
+            subscriptions.Add((connectionId, request.SubscriptionId), subscription);
+            foreach (var stream in distinct)
+            {
+                if (!interest.TryGetValue(stream, out var list))
+                {
+                    list = [];
+                    interest.Add(stream, list);
+                }
+
+                list.Add(subscription);
+            }
+
+            List<CurrentSignalState> snapshot = [];
+            if (request.IncludeSnapshot)
+            {
+                CaptureHookForTests?.Invoke();
+                snapshot = Capture(distinct);
+                subscription.Queue.SeedBaseline(snapshot.Where(s => s.Latest is not null).Select(s => (new StreamKey(s.ProviderId, s.EntityId, s.SignalId), s.Latest!)));
+            }
+
+            return new SubscribeOutcome(true, subscription, snapshot, committedSequence, [], null);
+        }
+    }
+
+    /// <summary>Releases one subscription. Returns false if it was not registered.</summary>
+    public bool Unsubscribe(string connectionId, string subscriptionId)
+    {
+        lock (gate)
+        {
+            if (!subscriptions.Remove((connectionId, subscriptionId), out var subscription))
+            {
+                return false;
+            }
+
+            Release(subscription);
+            return true;
+        }
+    }
+
+    /// <summary>
+    /// Releases <paramref name="subscription"/> only if it is still the registered instance for its connection and ID, so a
+    /// stale holder can never release a replacement that reuses the ID. Returns false otherwise.
+    /// </summary>
+    public bool Unsubscribe(LiveSubscription subscription)
+    {
+        ArgumentNullException.ThrowIfNull(subscription);
+        lock (gate)
+        {
+            var key = (subscription.ConnectionId, subscription.SubscriptionId);
+            if (!subscriptions.TryGetValue(key, out var registered) || !ReferenceEquals(registered, subscription))
+            {
+                return false;
+            }
+
+            subscriptions.Remove(key);
+            Release(subscription);
+            return true;
+        }
+    }
+
+    /// <summary>Releases every subscription of a connection. Returns the number released.</summary>
+    public int RemoveConnection(string connectionId)
+    {
+        lock (gate)
+        {
+            var owned = subscriptions.Where(p => p.Key.ConnectionId == connectionId).ToList();
+            foreach (var (key, subscription) in owned)
+            {
+                subscriptions.Remove(key);
+                Release(subscription);
+            }
+
+            return owned.Count;
+        }
+    }
+
+    private static bool Wants(QualityPolicy policy, SignalObservation observation) => policy switch
+    {
+        QualityPolicy.ExcludeDuplicates => !observation.Flags.HasFlag(ObservationFlags.Duplicate),
+        QualityPolicy.ValidMeasurements => !observation.Flags.HasFlag(ObservationFlags.Duplicate) &&
+            !observation.Flags.HasFlag(ObservationFlags.OutOfOrder) &&
+            observation.Availability == Availability.Present && observation.Validity == Validity.Valid,
+        _ => true,
+    };
+
+    private static SubscribeOutcome Rejected(string code) => new(false, null, [], 0, [], code);
+
+    private static int CompareOrder(ReportObservation a, ReportObservation b)
+    {
+        var byTime = (a.SourceTimestamp ?? a.ReceivedTimestamp).CompareTo(b.SourceTimestamp ?? b.ReceivedTimestamp);
+        return byTime != 0 ? byTime : a.IngestionSequence.CompareTo(b.IngestionSequence);
+    }
+
+    /// <summary>
+    /// Updates report state with the latest eligible occurrence. Duplicates never replace it; a late occurrence is
+    /// flagged out of order and kept out of current state.
+    /// </summary>
+    private ReportObservation ApplyReport(ReportObservation report)
+    {
+        // Ordering flags first, independently of duplication; only then are duplicates and late reports kept out of state.
+        var key = (report.ProviderId, report.EntityId, report.ReportId);
+        if (reports.TryGetValue(key, out var current) && CompareOrder(report, current) < 0)
+        {
+            return report with { Flags = report.Flags | ObservationFlags.OutOfOrder };
+        }
+
+        if (!report.Flags.HasFlag(ObservationFlags.Duplicate))
+        {
+            reports[key] = report;
+        }
+
+        return report;
+    }
+
+    private void Release(LiveSubscription subscription)
+    {
+        foreach (var stream in subscription.Streams)
+        {
+            if (interest.TryGetValue(stream, out var list))
+            {
+                list.Remove(subscription);
+                if (list.Count == 0)
+                {
+                    interest.Remove(stream);
+                }
+            }
+        }
+
+        subscription.Close();
+    }
+
+    private List<CurrentSignalState> Capture(IEnumerable<StreamKey> streams)
+    {
+        var now = time.GetUtcNow();
+        var states = new List<CurrentSignalState>();
+        foreach (var stream in streams)
+        {
+            cells.TryGetValue(stream, out var cell);
+            var staleAfter = catalog.TryGetSignal(stream.ProviderId, stream.Id, out var plan) ? plan.Descriptor.StaleAfterMs : null;
+            var freshness = FreshnessPolicy.Evaluate(cell?.LastMeasurementReceived, staleAfter, now);
+            states.Add(new CurrentSignalState(stream.ProviderId, stream.EntityId, stream.Id, cell?.Latest, cell?.LastValid, freshness, now));
+        }
+
+        return states;
+    }
+}

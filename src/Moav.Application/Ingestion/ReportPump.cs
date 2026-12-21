@@ -1,0 +1,25 @@
+using System.Threading.Channels;
+using Moav.Provider.Abstractions;
+
+namespace Moav.Application.Ingestion;
+
+/// <summary>Moves reports from a provider's <see cref="IReportSource"/> into the bounded ingestion channel.</summary>
+public static class ReportPump
+{
+    /// <summary>
+    /// Reads until cancellation or the source completes. Each report is stamped with its receipt time from
+    /// <paramref name="time"/> when it is taken from the source, before awaiting channel room. Awaiting the bounded
+    /// writer propagates backpressure to the provider, which slows production instead of losing reports.
+    /// </summary>
+    public static async Task RunAsync(IReportSource source, ChannelWriter<AdmittedReport> writer, TimeProvider time, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(source);
+        ArgumentNullException.ThrowIfNull(writer);
+        ArgumentNullException.ThrowIfNull(time);
+        await foreach (var report in source.ReadAsync(cancellationToken).ConfigureAwait(false))
+        {
+            var admitted = new AdmittedReport(report, time.GetUtcNow());
+            await writer.WriteAsync(admitted, cancellationToken).ConfigureAwait(false);
+        }
+    }
+}

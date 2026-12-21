@@ -1,17 +1,23 @@
-using Moav.Gateway.Health;
+using Moav.Contracts.Subscriptions;
+using Moav.Gateway.Api;
+using Moav.Gateway.Composition;
+using Moav.Gateway.Hubs;
+using Moav.Gateway.Runtime;
 using Moav.ServiceDefaults;
+
+// --validate-config: validate options, compose the provider and prepare its catalog, then exit without serving.
+if (ConfigValidation.IsRequested(args))
+{
+    return await ConfigValidation.RunAsync(args, Console.Out).ConfigureAwait(false);
+}
 
 var builder = WebApplication.CreateBuilder(args);
 
 builder.AddServiceDefaults();
-
-// Safe HTTP defaults: RFC 9457 problem details for errors and status codes, never stack traces.
-builder.Services.AddProblemDetails();
 builder.WebHost.ConfigureKestrel(kestrel => kestrel.AddServerHeader = false);
 
-// No provider is composed before M1, so data services are reported as unavailable.
-builder.Services.AddHealthChecks()
-    .AddCheck<NoProviderHealthCheck>(NoProviderHealthCheck.Name, tags: [HealthEndpoints.ReadyTag]);
+// Options, the provider runtime (composed from Provider:Type), REST and hub serialization, problem details and readiness.
+builder.Services.AddGatewayCore();
 
 var app = builder.Build();
 
@@ -22,7 +28,15 @@ app.UseStatusCodePages();
 
 app.MapDefaultEndpoints();
 
-app.Run();
+// Without a provider only the host probes are exposed (M0); the REST API and the hub exist only with a provider.
+if (app.Services.GetRequiredService<GatewayRuntime>().IsConfigured)
+{
+    app.MapGatewayApi();
+    app.MapHub<CommunicationHub>(HubNames.Route);
+}
+
+await app.RunAsync().ConfigureAwait(false);
+return 0;
 
 /// <summary>Entry point; public so integration tests can host the gateway.</summary>
 public partial class Program;

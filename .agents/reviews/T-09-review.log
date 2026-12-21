@@ -7761,3 +7761,93 @@ order. Do not compare clocks across origins.
 
 
 
+exec
+"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command "Select-String docs/decisions/README.md -Pattern 'ADR-008|ADR-010' -Context 0,4; Select-String C:/Workspaces/moav/.agents/context/architecture.md -Pattern 'lock|wire|int64' | ForEach-Object {"'$_.Line}; Select-String package-lock.json -Pattern '"'\"packages/client\"|\"node_modules/@microsoft/signalr\"'" in C:\Workspaces\wt-T-09
+ succeeded in 289ms:
+
+> docs\decisions\README.md:14:| ADR-008 | REST handles queries and actions, SignalR handles live events | Reconcile 
+notifications from authoritative state |
+  docs\decisions\README.md:15:| ADR-009 | Durable asynchronous acceptance resolves ambiguous submission retries | 
+Persist before 202 and avoid automatic reexecution |
+> docs\decisions\README.md:16:| ADR-010 | Framework-independent SDKs allow diverse consumers | Share wire fixtures and 
+enforce behavioral parity |
+  docs\decisions\README.md:17:| ADR-011 | Support direct applications and application-owned BFFs | Domain logic, 
+downstream sessions and long-term records belong to consumers |
+  docs\decisions\README.md:18:| ADR-012 | Aspire and OpenTelemetry standardize service development | Native and 
+Compose paths remain independent of AppHost |
+  docs\decisions\README.md:19:| ADR-013 | Synthetic-only, trusted development deployments | No production inputs or 
+network bridge. Shared clients have equal access |
+  docs\decisions\README.md:20:| ADR-014 | Recoverable delivery with explicit gaps keeps resources bounded | Durable 
+positions, coverage and idempotent backfill, without lossless guarantees |
+- **Workspaces**: npm workspaces with a single `package-lock.json`.
+- **API Availability**: `api.md` lists `/system/info`, but M0 roadmap says "expose only host probes" before a provider exists. **Resolution**: M0 implements `/health/live` and `/health/ready`; M1 adds catalog/info once Provider A is wired.
+- **StreamKey wire name.** The third component of a signal stream key is `signalId` on the wire (api.md), C# property `Id`. Fixture `expected/extractions.json` uses `signalId`.
+- `sdk.md` asks for TypeScript REST types generated from OpenAPI, but M1 has no OpenAPI document: the gateway does not publish one, and no M0/M1 task owns one. For M1, `@moav/client` keeps hand-written REST wire types, backed by the runtime validation in `validate.ts`.
+- Follow-up after M1: the gateway publishes an OpenAPI document (Microsoft.AspNetCore.OpenApi, with a checked-in `contracts/openapi/v1.json` and a drift test), and the TS SDK generates its REST wire types from it, with a drift-check script. Reviewers must not block M1 tasks on this.
+package-lock.json:249:    "node_modules/@microsoft/signalr": {
+package-lock.json:263:      "resolved": "packages/client",
+package-lock.json:2940:    "packages/client": {
+
+
+
+exec
+"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command "git ls-files package-lock.json; git show HEAD:package-lock.json | Select-String 'packages/client|@microsoft/signalr'; Get-Content package-lock.json | Select-Object -Skip 2939 -First 19; git status --short -- package-lock.json" in C:\Workspaces\wt-T-09
+ succeeded in 544ms:
+package-lock.json
+
+    "node_modules/@microsoft/signalr": {
+      "resolved": "https://registry.npmjs.org/@microsoft/signalr/-/signalr-10.0.11.tgz",
+      "resolved": "packages/client",
+    "packages/client": {
+        "@microsoft/signalr": "~10.0.11"
+    "packages/client": {
+      "name": "@moav/client",
+      "version": "0.1.0",
+      "license": "UNLICENSED",
+      "dependencies": {
+        "@microsoft/signalr": "~10.0.11"
+      },
+      "devDependencies": {
+        "@types/node": "~20.19.43",
+        "typescript": "^5.9.3",
+        "vitest": "~4.1.12"
+      },
+      "engines": {
+        "node": ">=20"
+      }
+    }
+  }
+}
+
+
+
+exec
+"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command "node -e \"const s='1000000000000000100'; console.log(String(Number(s)), BigInt(Number(s)))\"" in C:\Workspaces\wt-T-09
+ succeeded in 218ms:
+1000000000000000100 1000000000000000128n
+
+codex
+- **`packages/client/src/json.ts` — Silent integer precision loss.** `isExactNumber` compares decimal spellings, which does not guarantee exact numeric representation. For example, `1000000000000000100` passes the check even though `BigInt(Number("1000000000000000100"))` produces `1000000000000000128n`. Preserve unsafe integer tokens as `LosslessNumber` unless their exact integer value is verified. Add regression tests through both REST and SignalR.
+- **`packages/client/src/validate.ts`, `packages/client/src/client.ts` — Logical value representations are not validated.** `Reader.observation` checks presence but accepts any non-null value for `present`, including numeric values for signals declared as `int64`, `uint64` or `decimal`. This violates the default representation validation required by `sdk.md` and `contracts.md`. Resolve signal descriptors by provider, signal and catalog revision, validate their logical wire representations, and test valid strings and invalid numeric encodings across current state, snapshots and live batches.
+- **`packages/client/src/subscription.ts` — Stale pre-acknowledgement batches can discard valid observations or fault the subscription.** `handleBatch` applies buffer capacity before `activate` checks generation and revision. With capacity one, a valid batch followed by a stale batch loses the valid batch under `dropOldest`, or incorrectly faults under `fault`. Isolate pending batches by identity within a bounded staging buffer and apply the delivery overflow policy to the acknowledged identity. Add regression tests for both policies.
+- **`packages/client/src/client.ts`, `packages/client/src/validate.ts` — Foreign observations can reach a subscription.** Routing checks the outer envelope but never verifies that nested observations belong to the acknowledged gateway session and requested streams. `packages/client/test/protocol.test.ts` actually accepts an observation from gateway `gw` inside a `session-1` batch for a different stream. Retain the requested stream keys and validate nested observation identities before delivery, including snapshot states and their `latest` and `lastValid` observations. Correct the positive test fixture and add negative tests.
+- **`packages/client/src/client.ts` — Incompatible REST catalogs are accepted.** `getCatalog()` validates that `apiVersion` is a string but accepts and caches a catalog advertising `2.0`. REST works independently of `connect()`, so the existing connection compatibility check does not protect discovery consumers. Check the catalog API major before caching or returning it, throw `MoavCompatibilityError` on incompatibility, and add a REST-only regression test.
+
+## Notes (non-blocking)
+
+- The binding orchestrator decision explicitly defers OpenAPI-generated TypeScript REST types. Handwritten types are acceptable for M1.
+- The inherited TypeScript configuration enables strict checking, declarations and source maps. The root lockfile contains the client workspace and its dependencies.
+- This was a read-only review. I did not run lint, formatting checks or Vitest, so their passing status remains unverified.
+tokens used
+92,613
+- **`packages/client/src/json.ts` — Silent integer precision loss.** `isExactNumber` compares decimal spellings, which does not guarantee exact numeric representation. For example, `1000000000000000100` passes the check even though `BigInt(Number("1000000000000000100"))` produces `1000000000000000128n`. Preserve unsafe integer tokens as `LosslessNumber` unless their exact integer value is verified. Add regression tests through both REST and SignalR.
+- **`packages/client/src/validate.ts`, `packages/client/src/client.ts` — Logical value representations are not validated.** `Reader.observation` checks presence but accepts any non-null value for `present`, including numeric values for signals declared as `int64`, `uint64` or `decimal`. This violates the default representation validation required by `sdk.md` and `contracts.md`. Resolve signal descriptors by provider, signal and catalog revision, validate their logical wire representations, and test valid strings and invalid numeric encodings across current state, snapshots and live batches.
+- **`packages/client/src/subscription.ts` — Stale pre-acknowledgement batches can discard valid observations or fault the subscription.** `handleBatch` applies buffer capacity before `activate` checks generation and revision. With capacity one, a valid batch followed by a stale batch loses the valid batch under `dropOldest`, or incorrectly faults under `fault`. Isolate pending batches by identity within a bounded staging buffer and apply the delivery overflow policy to the acknowledged identity. Add regression tests for both policies.
+- **`packages/client/src/client.ts`, `packages/client/src/validate.ts` — Foreign observations can reach a subscription.** Routing checks the outer envelope but never verifies that nested observations belong to the acknowledged gateway session and requested streams. `packages/client/test/protocol.test.ts` actually accepts an observation from gateway `gw` inside a `session-1` batch for a different stream. Retain the requested stream keys and validate nested observation identities before delivery, including snapshot states and their `latest` and `lastValid` observations. Correct the positive test fixture and add negative tests.
+- **`packages/client/src/client.ts` — Incompatible REST catalogs are accepted.** `getCatalog()` validates that `apiVersion` is a string but accepts and caches a catalog advertising `2.0`. REST works independently of `connect()`, so the existing connection compatibility check does not protect discovery consumers. Check the catalog API major before caching or returning it, throw `MoavCompatibilityError` on incompatibility, and add a REST-only regression test.
+
+## Notes (non-blocking)
+
+- The binding orchestrator decision explicitly defers OpenAPI-generated TypeScript REST types. Handwritten types are acceptable for M1.
+- The inherited TypeScript configuration enables strict checking, declarations and source maps. The root lockfile contains the client workspace and its dependencies.
+- This was a read-only review. I did not run lint, formatting checks or Vitest, so their passing status remains unverified.

@@ -262,7 +262,7 @@ public sealed class IngestionProcessor
 
     private static bool IsOutsideExpectedRange(SignalDescriptor descriptor, JsonElement element)
     {
-        if (descriptor.ExpectedRange is not { } range || element.ValueKind != JsonValueKind.Number || !element.TryGetDouble(out var number))
+        if (descriptor.ExpectedRange is not { } range || !SignalValueValidator.TryGetNumber(descriptor, element, out var number))
         {
             return false;
         }

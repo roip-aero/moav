@@ -1,3 +1,4 @@
+using System.Text.Json;
 using System.Threading.Channels;
 using Moav.Contracts.Identity;
 using Moav.Contracts.Observations;
@@ -13,27 +14,45 @@ public sealed record DrainedBatch(IReadOnlyList<SignalObservation> Observations,
 
 /// <summary>
 /// Isolated, bounded outbound queue of one subscription. <see cref="DeliveryMode.Latest"/> coalesces per stream;
-/// <see cref="DeliveryMode.OnChange"/> keeps an observation only when its value, availability, validity or quality flags
-/// (excluding duplicate) differ from the last one accepted for that stream, seeded by the snapshot;
-/// <see cref="DeliveryMode.EveryObservation"/> keeps every routed observation. Overflow drops the oldest item and counts
-/// it as lost (never silently).
+/// <see cref="DeliveryMode.OnChange"/> keeps an observation only when its value (compared semantically, so <c>3</c> equals
+/// <c>3.0</c> and object property order is irrelevant), availability, validity or quality flags (excluding duplicate) differ
+/// from the last one accepted for that stream, seeded by the snapshot; <see cref="DeliveryMode.EveryObservation"/> keeps
+/// every routed observation. Overflow drops the oldest item and counts it as lost (never silently). Each item records its
+/// enqueue time so delivery can bound batching delay from the oldest pending observation.
 /// </summary>
 internal sealed class SubscriptionQueue
 {
     private readonly object sync = new();
     private readonly int capacity;
     private readonly DeliveryMode mode;
-    private readonly LinkedList<SignalObservation> fifo = new();
-    private readonly Dictionary<StreamKey, LinkedListNode<SignalObservation>> latestByStream = [];
+    private readonly TimeProvider time;
+    private readonly LinkedList<Entry> fifo = new();
+    private readonly Dictionary<StreamKey, LinkedListNode<Entry>> latestByStream = [];
     private readonly Dictionary<StreamKey, SignalObservation> lastAccepted = [];
     private readonly Channel<byte> signal = Channel.CreateBounded<byte>(new BoundedChannelOptions(1) { FullMode = BoundedChannelFullMode.DropWrite });
     private long lost;
     private bool completed;
 
-    public SubscriptionQueue(DeliveryMode mode, int capacity)
+    public SubscriptionQueue(DeliveryMode mode, int capacity, TimeProvider time)
     {
         this.mode = mode;
         this.capacity = capacity;
+        this.time = time;
+    }
+
+    /// <summary>
+    /// Enqueue time of the oldest pending observation, or null when empty. Exact for FIFO modes; in
+    /// <see cref="DeliveryMode.Latest"/> a coalesced stream counts from its newest observation.
+    /// </summary>
+    public DateTimeOffset? OldestEnqueuedAt
+    {
+        get
+        {
+            lock (sync)
+            {
+                return fifo.First?.Value.EnqueuedAt;
+            }
+        }
     }
 
     public int Count
@@ -77,13 +96,13 @@ internal sealed class SubscriptionQueue
                 fifo.RemoveFirst();
                 if (mode == DeliveryMode.Latest)
                 {
-                    latestByStream.Remove(Key(oldest.Value));
+                    latestByStream.Remove(Key(oldest.Value.Observation));
                 }
 
                 lost++;
             }
 
-            var node = fifo.AddLast(observation);
+            var node = fifo.AddLast(new Entry(observation, time.GetUtcNow()));
             if (mode == DeliveryMode.Latest)
             {
                 latestByStream[stream] = node;
@@ -122,10 +141,10 @@ internal sealed class SubscriptionQueue
                 fifo.RemoveFirst();
                 if (mode == DeliveryMode.Latest)
                 {
-                    latestByStream.Remove(Key(node.Value));
+                    latestByStream.Remove(Key(node.Value.Observation));
                 }
 
-                items.Add(node.Value);
+                items.Add(node.Value.Observation);
             }
 
             var dropped = lost;
@@ -169,7 +188,10 @@ internal sealed class SubscriptionQueue
         previous.Availability != next.Availability ||
         previous.Validity != next.Validity ||
         (previous.Flags & ~ObservationFlags.Duplicate) != (next.Flags & ~ObservationFlags.Duplicate) ||
-        !string.Equals(previous.Value?.GetRawText(), next.Value?.GetRawText(), StringComparison.Ordinal);
+        previous.Value.HasValue != next.Value.HasValue ||
+        (previous.Value is { } before && next.Value is { } after && !JsonElement.DeepEquals(before, after));
 
     private static StreamKey Key(SignalObservation o) => new(o.ProviderId, o.EntityId, o.SignalId);
+
+    private readonly record struct Entry(SignalObservation Observation, DateTimeOffset EnqueuedAt);
 }

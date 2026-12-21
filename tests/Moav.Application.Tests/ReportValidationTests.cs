@@ -14,16 +14,33 @@ public class ReportValidationTests
 
     public static TheoryData<string, string?> Payloads() => new()
     {
-        { """{"i32":2147483647,"u32":4294967295,"i64":-9223372036854775808,"u64":18446744073709551615}""", null },
-        { """{"i32":3.0}""", null },
-        { """{"i32":null,"f64":null,"e":null}""", null },
+        { """{"i32":2147483647,"u32":4294967295,"i64":"-9223372036854775808","u64":"18446744073709551615"}""", null },
+        { """{"i32":-2147483648,"u32":0,"i64":"9223372036854775807","u64":"0"}""", null },
+        { """{"i32":null,"f64":null,"e":null,"i64":null,"d":null}""", null },
         { """{"e":"b","b":false,"s":"text","f64":-1.5e3}""", null },
+        { """{"d":"12345678901234567890.123456789012345"}""", null },
+        { """{"d":"-0.5"}""", null },
         { """{"i32":2147483648}""", IngestionCodes.InvalidValue },
         { """{"i32":1.5}""", IngestionCodes.InvalidValue },
+        { """{"i32":1.00000000000000000000000000001}""", IngestionCodes.InvalidValue },
+        { """{"i32":3.0}""", IngestionCodes.InvalidValue },
+        { """{"i32":1e2}""", IngestionCodes.InvalidValue },
         { """{"i32":"1"}""", IngestionCodes.InvalidValue },
         { """{"u32":-1}""", IngestionCodes.InvalidValue },
-        { """{"i64":-9223372036854775809}""", IngestionCodes.InvalidValue },
-        { """{"u64":18446744073709551616}""", IngestionCodes.InvalidValue },
+        { """{"u32":4294967296}""", IngestionCodes.InvalidValue },
+        { """{"i64":5}""", IngestionCodes.InvalidValue },
+        { """{"i64":"-9223372036854775809"}""", IngestionCodes.InvalidValue },
+        { """{"i64":"+5"}""", IngestionCodes.InvalidValue },
+        { """{"i64":"05"}""", IngestionCodes.InvalidValue },
+        { """{"i64":" 5"}""", IngestionCodes.InvalidValue },
+        { """{"i64":"1.0"}""", IngestionCodes.InvalidValue },
+        { """{"u64":18446744073709551615}""", IngestionCodes.InvalidValue },
+        { """{"u64":"18446744073709551616"}""", IngestionCodes.InvalidValue },
+        { """{"u64":"-1"}""", IngestionCodes.InvalidValue },
+        { """{"d":1.5}""", IngestionCodes.InvalidValue },
+        { """{"d":"1e5"}""", IngestionCodes.InvalidValue },
+        { """{"d":"1."}""", IngestionCodes.InvalidValue },
+        { """{"d":"1,5"}""", IngestionCodes.InvalidValue },
         { """{"f64":"1"}""", IngestionCodes.InvalidValue },
         { """{"f64":1e400}""", IngestionCodes.InvalidValue },
         { """{"b":1}""", IngestionCodes.InvalidValue },
@@ -36,6 +53,35 @@ public class ReportValidationTests
         { """{"f64":1,"t":"2026-01-01T10:00:00"}""", IngestionCodes.InvalidTimestamp },
         { """{"f64":1,"t":1767261600}""", IngestionCodes.InvalidTimestamp },
     };
+
+    [Theory]
+    [InlineData("a.v-u64", "18446744073709551615")]
+    [InlineData("a.v-i64", "-9223372036854775808")]
+    [InlineData("a.v-d", "12345678901234567890.123456789012345")]
+    public void Precision_sensitive_values_pass_through_as_exact_decimal_strings(string signalId, string text)
+    {
+        var f = new TestFixture(catalog: PermissiveCatalog());
+        var name = signalId["a.v-".Length..];
+        var result = f.Processor.Process(Report($$"""{"{{name}}":"{{text}}"}""", "o1"));
+
+        var signal = result.Signals.Single(s => s.SignalId == signalId);
+        Assert.Equal(JsonValueKind.String, signal.Value!.Value.ValueKind);
+        Assert.Equal(text, signal.Value.Value.GetString());
+        var wire = JsonSerializer.SerializeToElement(signal, Contracts.Serialization.MoavJson.Options);
+        Assert.Equal(text, wire.GetProperty("value").GetString());
+    }
+
+    [Fact]
+    public void Rejected_integer_forms_are_rejected_atomically()
+    {
+        var f = new TestFixture(catalog: PermissiveCatalog());
+        f.Processor.Process(Report("""{"i32":7,"f64":1}""", "o1"));
+        var result = f.Processor.Process(Report("""{"i32":1.00000000000000000000000000001,"f64":2}""", "o2"));
+
+        Assert.False(result.Accepted);
+        Assert.Equal(1, f.Live.CommittedSequence);
+        Assert.Equal(1, f.Live.Query([Probe]).Single().Latest!.Value!.Value.GetDouble());
+    }
 
     [Theory]
     [MemberData(nameof(Payloads))]
@@ -97,6 +143,7 @@ public class ReportValidationTests
                 Signal("u32", LogicalValueType.UInt32),
                 Signal("i64", LogicalValueType.Int64),
                 Signal("u64", LogicalValueType.UInt64),
+                Signal("d", LogicalValueType.Decimal),
                 Signal("f64", LogicalValueType.Float64) with { TimestampPath = "/t" },
                 Signal("b", LogicalValueType.Boolean),
                 Signal("s", LogicalValueType.String),

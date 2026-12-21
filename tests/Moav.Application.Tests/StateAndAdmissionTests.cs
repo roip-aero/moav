@@ -152,7 +152,7 @@ public class StateAndAdmissionTests
         {
             InstrumentPublished = (instrument, l) =>
             {
-                if (instrument.Meter.Name == IngestionMetrics.MeterName)
+                if (ReferenceEquals(instrument.Meter, metrics.Meter))
                 {
                     l.EnableMeasurementEvents(instrument);
                 }

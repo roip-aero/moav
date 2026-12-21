@@ -58,6 +58,13 @@ public sealed class ReportSchema
             return null;
         }
 
+        // Reference cycles and exponential fan-out are rejected before the schema is compiled or ever evaluated.
+        if (SchemaComplexity.Check(document) is { } complexity)
+        {
+            errors.Add($"Schema '{schemaId}' v{version} is rejected: {complexity}.");
+            return null;
+        }
+
         try
         {
             CorvusSchema prepared;

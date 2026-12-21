@@ -1,25 +1,35 @@
+using System.Globalization;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using Moav.Contracts.Catalog;
 using Moav.Contracts.Serialization;
 
 namespace Moav.Application.Ingestion;
 
 /// <summary>
-/// Checks that a present (non-null) signal value matches its descriptor's logical type: integral numbers within range,
-/// finite floating-point numbers, booleans, strings, enum members, arrays and objects. Explicit null is handled by the
-/// caller as availability null and never reaches this check.
+/// Checks that a present (non-null) signal value matches its descriptor's logical type on the wire (contracts.md "Value
+/// semantics"), using the original representation and never rounding. Explicit null is handled by the caller as
+/// availability null and never reaches this check.
 /// </summary>
-internal static class SignalValueValidator
+/// <remarks>
+/// <para>Int32 and UInt32 are JSON numbers written as plain integer literals: a fraction or exponent form (<c>3.0</c>,
+/// <c>1e2</c>) is rejected even when its value is integral, because accepting it would require numeric normalization that
+/// the cross-language SDKs do not share.</para>
+/// <para>Int64, UInt64 and exact decimal are invariant decimal strings, range-checked exactly, and are delivered unchanged.</para>
+/// </remarks>
+internal static partial class SignalValueValidator
 {
     public static bool IsValid(SignalDescriptor descriptor, JsonElement value) => descriptor.ValueType switch
     {
-        LogicalValueType.Int32 => IsIntegral(value, int.MinValue, int.MaxValue),
-        LogicalValueType.UInt32 => IsIntegral(value, uint.MinValue, uint.MaxValue),
-        LogicalValueType.Int64 => IsIntegral(value, long.MinValue, long.MaxValue),
-        LogicalValueType.UInt64 => IsIntegral(value, ulong.MinValue, ulong.MaxValue),
+        LogicalValueType.Int32 => value.ValueKind == JsonValueKind.Number && IsPlainInteger(value) && value.TryGetInt32(out _),
+        LogicalValueType.UInt32 => value.ValueKind == JsonValueKind.Number && IsPlainInteger(value) && value.TryGetUInt32(out _),
+        LogicalValueType.Int64 => TryGetString(value, out var i64) && SignedInteger().IsMatch(i64) &&
+            long.TryParse(i64, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out _),
+        LogicalValueType.UInt64 => TryGetString(value, out var u64) && UnsignedInteger().IsMatch(u64) &&
+            ulong.TryParse(u64, NumberStyles.None, CultureInfo.InvariantCulture, out _),
+        LogicalValueType.Decimal => TryGetString(value, out var dec) && InvariantDecimal().IsMatch(dec),
         LogicalValueType.Float64 => value.ValueKind == JsonValueKind.Number && value.TryGetDouble(out var d) && double.IsFinite(d),
         LogicalValueType.Float32 => value.ValueKind == JsonValueKind.Number && value.TryGetDouble(out var f) && float.IsFinite((float)f),
-        LogicalValueType.Decimal => value.ValueKind == JsonValueKind.Number && value.TryGetDecimal(out _),
         LogicalValueType.Boolean => value.ValueKind is JsonValueKind.True or JsonValueKind.False,
         LogicalValueType.String => value.ValueKind == JsonValueKind.String,
         LogicalValueType.Timestamp => value.ValueKind == JsonValueKind.String && UtcTimestamp.TryParse(value.GetString(), out _),
@@ -30,7 +40,33 @@ internal static class SignalValueValidator
         _ => false,
     };
 
-    private static bool IsIntegral(JsonElement value, decimal min, decimal max) =>
-        value.ValueKind == JsonValueKind.Number && value.TryGetDecimal(out var number) &&
-        decimal.Truncate(number) == number && number >= min && number <= max;
+    /// <summary>Numeric view of a value for expected-range flags: JSON numbers and decimal-string kinds.</summary>
+    public static bool TryGetNumber(SignalDescriptor descriptor, JsonElement value, out double number)
+    {
+        number = 0;
+        return value.ValueKind switch
+        {
+            JsonValueKind.Number => value.TryGetDouble(out number),
+            JsonValueKind.String when descriptor.ValueType is LogicalValueType.Int64 or LogicalValueType.UInt64 or LogicalValueType.Decimal =>
+                double.TryParse(value.GetString(), NumberStyles.AllowLeadingSign | NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture, out number),
+            _ => false,
+        };
+    }
+
+    private static bool IsPlainInteger(JsonElement value) => SignedInteger().IsMatch(value.GetRawText());
+
+    private static bool TryGetString(JsonElement value, out string text)
+    {
+        text = value.ValueKind == JsonValueKind.String ? value.GetString()! : string.Empty;
+        return value.ValueKind == JsonValueKind.String;
+    }
+
+    [GeneratedRegex(@"^(0|-?[1-9][0-9]*)\z", RegexOptions.CultureInvariant)]
+    private static partial Regex SignedInteger();
+
+    [GeneratedRegex(@"^(0|[1-9][0-9]*)\z", RegexOptions.CultureInvariant)]
+    private static partial Regex UnsignedInteger();
+
+    [GeneratedRegex(@"^-?(0|[1-9][0-9]*)(\.[0-9]+)?\z", RegexOptions.CultureInvariant)]
+    private static partial Regex InvariantDecimal();
 }

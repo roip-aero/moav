@@ -12,8 +12,8 @@ public class MetricsTests
     {
         var f = new TestFixture();
         var channel = new IngestionChannel(new IngestionOptions { ChannelCapacity = 4 });
-        channel.Writer.TryWrite(TestFixture.Make("unit-a", 1, TestFixture.Start));
-        channel.Writer.TryWrite(TestFixture.Make("unit-a", 2, TestFixture.Start));
+        channel.Writer.TryWrite(new AdmittedReport(TestFixture.Make("unit-a", 1, TestFixture.Start), TestFixture.Start));
+        channel.Writer.TryWrite(new AdmittedReport(TestFixture.Make("unit-a", 2, TestFixture.Start), TestFixture.Start));
         using var metrics = new IngestionMetrics(null, () => channel.Depth);
         var processor = new IngestionProcessor(f.Catalog, f.Live, f.Time, f.Options, f.Diagnostics, "gw-m", metrics);
 
@@ -22,7 +22,7 @@ public class MetricsTests
         {
             InstrumentPublished = (instrument, l) =>
             {
-                if (instrument.Meter.Name == IngestionMetrics.MeterName)
+                if (ReferenceEquals(instrument.Meter, metrics.Meter))
                 {
                     l.EnableMeasurementEvents(instrument);
                 }

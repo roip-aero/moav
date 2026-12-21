@@ -15,7 +15,9 @@ internal sealed class CommunicationHub(SubscriptionDispatcher dispatcher) : Hub
     /// <inheritdoc />
     public override Task OnConnectedAsync()
     {
-        Context.Items[GenerationKey] = dispatcher.Connect(Context.ConnectionId);
+        // A connection that arrives while the gateway stops (for example a client reconnecting automatically) is aborted
+        // at once, so the server never waits for it until the shutdown deadline.
+        Context.Items[GenerationKey] = dispatcher.Connect(Context.ConnectionId, Context.Abort);
         return base.OnConnectedAsync();
     }
 
@@ -25,12 +27,13 @@ internal sealed class CommunicationHub(SubscriptionDispatcher dispatcher) : Hub
     /// stream with its reason, and nothing is registered. Request-level failures throw a <see cref="HubException"/> whose
     /// message starts with the error code, e.g. <c>DUPLICATE_SUBSCRIPTION: ...</c>, <c>LIMIT_EXCEEDED: ...</c>,
     /// <c>VALIDATION_FAILED: ...</c> or <c>PROVIDER_UNAVAILABLE: ...</c>.</para>
-    /// <para>Message order on the wire: when <c>includeSnapshot</c> is true this method sends, before returning, one or more
-    /// <c>Snapshot</c> chunks (at most 100 states each, at least one chunk even when empty) followed by
-    /// <c>SnapshotComplete</c> carrying the boundary sequence. Only then does the subscription's delivery loop start, so
-    /// <c>SignalBatch</c> events contain only observations admitted after the boundary. The acknowledgement (the invocation
-    /// result) and the first <c>SignalBatch</c> may arrive in either order; clients correlate events by their own
-    /// <c>subscriptionId</c>. When <c>includeSnapshot</c> is false no <c>Snapshot</c> or <c>SnapshotComplete</c> is sent.</para>
+    /// <para>Message order on the wire (api.md): on acceptance this method first sends the <c>SubscriptionAck</c> event (the
+    /// same payload as the invocation result), then, when <c>includeSnapshot</c> is true, one or more <c>Snapshot</c> chunks
+    /// (at most 100 states each, at least one chunk even when empty) followed by <c>SnapshotComplete</c> carrying the
+    /// boundary sequence. Only then does the subscription's delivery loop start, so <c>SignalBatch</c> events contain only
+    /// observations admitted after the boundary. The invocation result repeats the acknowledgement. If the subscription's
+    /// bounded queue loses observations, a <c>DeliveryGap</c> (reason <c>queueOverflow</c>, <c>closed: true</c>) is sent and the
+    /// subscription is closed; the client resubscribes with a snapshot.</para>
     /// </remarks>
     [HubMethodName(HubNames.SubscribeSignals)]
     public Task<SubscriptionAck> SubscribeSignals(SubscribeSignalsRequest request) =>

@@ -1,6 +1,9 @@
+using System.Security.Cryptography;
+using System.Text.Json;
 using Microsoft.Net.Http.Headers;
 using Moav.Contracts.Catalog;
 using Moav.Contracts.Errors;
+using Moav.Contracts.Serialization;
 using Moav.Gateway.Runtime;
 
 namespace Moav.Gateway.Api;
@@ -46,8 +49,9 @@ internal static class CatalogEndpoints
         }
 
         // The manifest omits schemas; the full view includes them. Each view has its own validator.
-        var revision = data.Catalog.Revision;
-        var etag = new EntityTagHeaderValue(full.Value ? $"\"{revision}+full\"" : $"\"{revision}\"");
+        var manifest = full.Value ? data.Catalog.Manifest : data.Catalog.Manifest with { Schemas = null };
+        var json = JsonSerializer.SerializeToUtf8Bytes(manifest, MoavJson.Options);
+        var etag = new EntityTagHeaderValue($"\"{Convert.ToHexString(SHA256.HashData(json))}\"");
         var headers = context.Response.GetTypedHeaders();
         headers.ETag = etag;
         headers.CacheControl = new CacheControlHeaderValue { NoCache = true };
@@ -58,8 +62,7 @@ internal static class CatalogEndpoints
             return TypedResults.StatusCode(StatusCodes.Status304NotModified);
         }
 
-        var manifest = full.Value ? data.Catalog.Manifest : data.Catalog.Manifest with { Schemas = null };
-        return TypedResults.Ok(manifest);
+        return TypedResults.Bytes(json, "application/json; charset=utf-8");
     }
 
     private static IResult GetEntity(HttpContext context, GatewayRuntime runtime, string id, string? providerId)

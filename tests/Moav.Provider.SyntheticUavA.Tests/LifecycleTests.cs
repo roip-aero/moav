@@ -61,8 +61,10 @@ public sealed class LifecycleTests
         await provider.InitializeAsync(Harness.Token);
         await provider.InitializeAsync(Harness.Token);
         await provider.StartAsync(Harness.Token);
+        var sessionId = provider.CurrentSessionId;
         await provider.StartAsync(Harness.Token);
-        Assert.Equal("run-1", provider.CurrentSessionId);
+        Assert.NotNull(sessionId);
+        Assert.Equal(sessionId, provider.CurrentSessionId);
         harness.Clock.Advance(provider.Period);
         Assert.Equal(2, provider.Statistics.Emitted);
 
@@ -123,16 +125,19 @@ public sealed class LifecycleTests
     public async Task Each_start_opens_a_new_session_that_restarts_generation()
     {
         await using var harness = await Harness.StartedAsync(seed: 5);
+        var firstSession = harness.Provider.CurrentSessionId;
         var first = await harness.RunPeriodsAsync(3);
         await harness.Provider.StopAsync(Harness.Token);
         await harness.AssertCompletedAsync();
 
         await harness.Provider.StartAsync(Harness.Token);
+        var secondSession = harness.Provider.CurrentSessionId;
         harness.Open();
         var second = await harness.RunPeriodsAsync(3);
 
-        Assert.All(first, r => Assert.Equal("run-1", r.SourceSessionId));
-        Assert.All(second, r => Assert.Equal("run-2", r.SourceSessionId));
+        Assert.NotEqual(firstSession, secondSession);
+        Assert.All(first, r => Assert.Equal(firstSession, r.SourceSessionId));
+        Assert.All(second, r => Assert.Equal(secondSession, r.SourceSessionId));
         Assert.Equal(first.Select(r => r.ObservationId), second.Select(r => r.ObservationId));
         Assert.Equal(
             first.Select(r => r.Data.GetProperty("sampleLevel").GetInt32()),
@@ -169,6 +174,42 @@ public sealed class LifecycleTests
         await harness.AssertCompletedAsync();
     }
 
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    public async Task Release_after_stop_abandons_reports_the_reader_has_not_drained(bool dispose, bool restartFirst)
+    {
+        await using var harness = await Harness.StartedAsync();
+        _ = harness.MoveNext(); // Attach the reader to this session.
+        harness.Clock.Advance(TimeSpan.FromSeconds(1));
+        harness.Clock.Advance(TimeSpan.FromSeconds(1));
+        var first = await harness.NextAsync();
+
+        await harness.Provider.StopAsync(Harness.Token);
+        if (restartFirst)
+        {
+            // The reader stays on the stopped session; a newer session must not keep it alive either.
+            await harness.Provider.StartAsync(Harness.Token);
+            harness.Clock.Advance(TimeSpan.FromSeconds(1));
+            await harness.Provider.StopAsync(Harness.Token);
+        }
+
+        if (dispose)
+        {
+            await harness.Provider.DisposeAsync();
+        }
+        else
+        {
+            await harness.Provider.ReleaseAsync(Harness.Token);
+        }
+
+        // Three reports of the first session were still buffered: none of them may be yielded after release.
+        Assert.Equal("unit-a-1", first.ObservationId);
+        await harness.AssertCompletedAsync();
+        Assert.Equal(restartFirst ? 6 : 4, harness.Provider.Statistics.Emitted);
+    }
+
     [Fact]
     public async Task Release_completes_a_reader_waiting_for_a_start()
     {
@@ -193,7 +234,7 @@ public sealed class LifecycleTests
         harness.Clock.Advance(TimeSpan.FromSeconds(1));
 
         var report = await harness.NextAsync();
-        Assert.Equal(("run-1", "unit-a-1"), (report.SourceSessionId, report.ObservationId));
+        Assert.Equal((harness.Provider.CurrentSessionId, "unit-a-1"), (report.SourceSessionId, report.ObservationId));
         Assert.True(pending.IsCompleted);
     }
 
@@ -256,48 +297,110 @@ public sealed class LifecycleTests
     }
 
     [Fact]
-    public async Task A_slow_reader_slows_production_down_without_losing_reports()
+    public async Task A_slow_reader_delays_production_but_receives_every_slot_without_gaps()
     {
         await using var harness = await Harness.StartedAsync(bufferCapacity: 5);
 
-        // Nobody reads for 20 periods: production stops at the buffer limit instead of overwriting or dropping.
+        // Nobody reads for 20 periods: production fills the buffer and then waits for room instead of skipping or dropping.
         for (var i = 0; i < 20; i++)
         {
             harness.Clock.Advance(TimeSpan.FromSeconds(1));
         }
 
-        var stalled = harness.Provider.Statistics;
-        Assert.Equal(5, stalled.Emitted);
-        Assert.Equal(35, stalled.Deferred);
+        Assert.Equal(new SyntheticUavAStatistics(Emitted: 5, BackpressureWaits: 1, HealthHandlerFailures: 0), harness.Provider.Statistics);
 
-        // Reading frees room; production resumes at the next period with no gaps in either entity's sequence.
-        var buffered = await harness.TakeAsync(5);
+        // Reading frees room; production catches up slot by slot (source time lagging the clock) until every due slot is read.
+        var caughtUp = await harness.TakeAsync(40);
         harness.Clock.Advance(TimeSpan.FromSeconds(1));
-        var resumed = await harness.TakeAsync(2);
-        var all = buffered.Concat(resumed).ToList();
+        var next = await harness.TakeAsync(2);
 
-        Assert.Equal(["unit-a-1", "unit-a2-1", "unit-a-2", "unit-a2-2", "unit-a-3"], buffered.Select(r => r.ObservationId));
-        Assert.Equal(["unit-a2-3", "unit-a-4"], resumed.Select(r => r.ObservationId));
-        Assert.All(resumed, r => Assert.Equal(Harness.Epoch.AddSeconds(21), r.SourceTimestamp));
-        Assert.Equal(7, harness.Provider.Statistics.Emitted);
-        Assert.Equal(all.Count, all.Select(r => r.ObservationId).Distinct().Count());
+        Assert.Equal(Harness.SlotOrder(1, 20), caughtUp.Select(Harness.Slot));
+        Assert.Equal(Harness.SlotOrder(21, 1), next.Select(Harness.Slot));
     }
 
     [Fact]
-    public async Task A_paused_reader_keeps_both_entities_progressing_fairly()
+    public async Task A_reader_taking_one_report_per_period_still_gets_every_slot_in_order()
     {
         await using var harness = await Harness.StartedAsync(bufferCapacity: 1);
         var reports = new List<IncomingReport>();
 
-        // Room for one report per period: the entity that waited longest is served first.
+        // Room for one report at a time and one read per period: production falls behind the clock but skips nothing.
         for (var i = 0; i < 10; i++)
         {
             harness.Clock.Advance(TimeSpan.FromSeconds(1));
             reports.Add(await harness.NextAsync());
         }
 
-        Assert.Equal(5, reports.Count(r => r.EntityId == "unit-a"));
-        Assert.Equal(5, reports.Count(r => r.EntityId == "unit-a2"));
+        Assert.Equal(Harness.SlotOrder(1, 5), reports.Select(Harness.Slot));
+    }
+
+    [Fact]
+    public async Task Backpressure_with_a_pending_reader_yields_the_fixed_slot_order_on_every_run()
+    {
+        // Review regression: capacity 1, MoveNextAsync outstanding, time advanced twice without awaiting the first read. The
+        // reader consumes on the thread pool while production runs, so the interleaving differs between runs; the sequence
+        // must not.
+        var runs = new List<List<string>>();
+        for (var run = 0; run < 5; run++)
+        {
+            await using var harness = await Harness.StartedAsync(seed: 9, bufferCapacity: 1);
+            var pending = harness.MoveNext();
+            harness.Clock.Advance(TimeSpan.FromSeconds(1));
+            harness.Clock.Advance(TimeSpan.FromSeconds(1));
+
+            var reports = await harness.TakeAsync(4);
+            Assert.Equal(Harness.SlotOrder(1, 2), reports.Select(Harness.Slot));
+            Assert.True(pending.IsCompleted);
+
+            // Slot 3 is not due yet; it follows once it is.
+            harness.Clock.Advance(TimeSpan.FromSeconds(1));
+            reports.AddRange(await harness.TakeAsync(2));
+            Assert.Equal(Harness.SlotOrder(1, 3), reports.Select(Harness.Slot));
+            runs.Add([.. reports.Select(Harness.Describe)]);
+        }
+
+        Assert.All(runs, r => Assert.Equal(runs[0], r));
+    }
+
+    [Fact]
+    public async Task A_health_handler_that_stops_on_start_cannot_strand_a_waiting_reader()
+    {
+        // Review regression: a reader waits for a start, and a HealthChanged handler stops the provider as soon as it sees
+        // Active. The waiting reader must resolve, and a later restart must serve new readers.
+        await using var harness = new Harness();
+        var provider = harness.Provider;
+        await provider.InitializeAsync(Harness.Token);
+        var waiting = harness.MoveNext();
+        Assert.False(waiting.IsCompleted);
+
+        var events = new List<string?>();
+        var stopOnActive = true;
+        provider.HealthChanged += (_, snapshot) =>
+        {
+            var health = Single(snapshot);
+            events.Add(health.ReasonCode);
+            if (stopOnActive && health.Activity == SourceActivity.Active)
+            {
+                stopOnActive = false;
+                Assert.True(provider.StopAsync(Harness.Token).IsCompletedSuccessfully);
+            }
+        };
+
+        await provider.StartAsync(Harness.Token);
+
+        // The original reader received the session that was stopped right away, so it completes with nothing to drain.
+        await harness.AssertCompletedAsync();
+        Assert.Null(provider.CurrentSessionId);
+        Assert.Equal(["started", "stopped"], events);
+        Assert.Equal(SourceConnectivity.Stopped, Single(provider.Current).Connectivity);
+
+        await provider.StartAsync(Harness.Token);
+        harness.Open();
+        harness.Clock.Advance(TimeSpan.FromSeconds(1));
+        var report = await harness.NextAsync();
+
+        Assert.Equal((provider.CurrentSessionId, "unit-a-1"), (report.SourceSessionId, report.ObservationId));
+        Assert.Equal(["started", "stopped", "started"], events);
     }
 
     [Fact]
@@ -320,6 +423,6 @@ public sealed class LifecycleTests
         Assert.Equal("demo.uav-a", provider.ProviderId);
         Assert.Equal(TimeSpan.FromSeconds(1), provider.Period);
         Assert.Equal(SourceConnectivity.Initializing, Single(provider.Current).Connectivity);
-        Assert.Equal(new SyntheticUavAStatistics(0, 0), provider.Statistics);
+        Assert.Equal(new SyntheticUavAStatistics(0, 0, 0), provider.Statistics);
     }
 }

@@ -3,13 +3,17 @@ using System.Diagnostics.Metrics;
 namespace Moav.Application.Ingestion;
 
 /// <summary>
-/// Meter <c>Moav.Ingestion</c>. Labels are limited to providerId and outcome to keep cardinality bounded;
+/// Meter <c>Moav.Ingestion</c>. Labels are limited to a catalog-declared providerId (otherwise <see cref="UnknownProvider"/>),
+/// outcome and reason code to keep cardinality bounded;
 /// payloads, observation IDs and entity IDs are never used as labels.
 /// </summary>
 public sealed class IngestionMetrics : IDisposable
 {
     /// <summary>Meter name.</summary>
     public const string MeterName = "Moav.Ingestion";
+
+    /// <summary>Provider label used for provider IDs the catalog does not declare.</summary>
+    public const string UnknownProvider = "unknown";
 
     private readonly Meter meter;
     private readonly Counter<long> reports;
@@ -33,6 +37,9 @@ public sealed class IngestionMetrics : IDisposable
     internal void Duplicate(string providerId) => duplicates.Add(1, new KeyValuePair<string, object?>("moav.provider", providerId));
 
     internal void OutOfOrder(string providerId, int count) => outOfOrder.Add(count, new KeyValuePair<string, object?>("moav.provider", providerId));
+
+    /// <summary>The meter instance, so tests can listen to this instance only.</summary>
+    internal Meter Meter => meter;
 
     /// <inheritdoc />
     public void Dispose() => meter.Dispose();

@@ -12,6 +12,9 @@ internal sealed class Harness : IAsyncDisposable
 
     public static readonly DateTimeOffset Epoch = new(2026, 1, 1, 0, 0, 0, TimeSpan.Zero);
 
+    /// <summary>Fixture entities in catalog order (the production order within a slot).</summary>
+    public static readonly string[] Entities = ["unit-a", "unit-a2"];
+
     private IAsyncEnumerator<IncomingReport>? reader;
     private Task<bool>? pending;
 
@@ -86,9 +89,24 @@ internal sealed class Harness : IAsyncDisposable
         Assert.False(moved, "The reader yielded a report while completion was expected.");
     }
 
-    /// <summary>Comparable text of everything that must be reproducible.</summary>
+    /// <summary>
+    /// Comparable text of everything that must be reproducible. The source session ID is deliberately excluded: it is unique
+    /// per start (random suffix) and is not deterministic content.
+    /// </summary>
     public static string Describe(IncomingReport report) =>
-        $"{report.SourceSessionId}|{report.EntityId}|{report.ObservationId}|{report.SourceTimestamp:O}|{JsonSerializer.Serialize(report.Data)}";
+        $"{report.EntityId}|{report.ObservationId}|{report.SourceTimestamp:O}|{JsonSerializer.Serialize(report.Data)}";
+
+    /// <summary>Observation ID and source time of a report: its position in the fixed production order.</summary>
+    public static (string? ObservationId, DateTimeOffset? SourceTimestamp) Slot(IncomingReport report) =>
+        (report.ObservationId, report.SourceTimestamp);
+
+    /// <summary>
+    /// The fixed production order for <paramref name="count"/> slots from <paramref name="first"/>: every entity in catalog
+    /// order per slot, source time on the period grid (1 s default period) from the session start at <see cref="Epoch"/>.
+    /// </summary>
+    public static IEnumerable<(string? ObservationId, DateTimeOffset? SourceTimestamp)> SlotOrder(int first, int count) =>
+        Enumerable.Range(first, count).SelectMany(slot => Entities.Select(entity =>
+            ((string?)$"{entity}-{slot}", (DateTimeOffset?)Epoch.AddSeconds(slot))));
 
     public async ValueTask DisposeAsync()
     {

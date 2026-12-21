@@ -15,8 +15,8 @@ namespace Moav.Gateway.Runtime;
 /// <remarks>
 /// <para>Startup runs in the background so host startup never waits on a provider: initialize the provider, load and compile
 /// its catalog (a <see cref="CatalogValidationException"/> is fatal: readiness reports "catalog invalid" and ingestion never
-/// starts), create current state, the bounded channel and the ordered processor, start the processor and pump loops, start the
-/// provider, then mark ready.</para>
+/// starts), create current state, the bounded channel and the ordered processor, start the processor and pump loops (the
+/// pump's reader attaches to the provider before it starts), start the provider, then mark ready.</para>
 /// <para>Shutdown, within the host deadline: mark stopping, stop the provider, let the pump drain what the provider already
 /// produced, complete the channel, let the processor drain it, release the provider and close every subscription.</para>
 /// </remarks>
@@ -24,11 +24,16 @@ internal sealed partial class ProviderHostedService(
     GatewayRuntime runtime,
     SubscriptionDispatcher dispatcher,
     IOptions<ProviderOptions> providerOptions,
+    IProviderFactory providerFactory,
     IOptions<IngestionOptions> ingestionOptions,
     TimeProvider time,
     IMeterFactory meterFactory,
+    IHostApplicationLifetime lifetime,
     ILogger<ProviderHostedService> logger) : IHostedService, IDisposable
 {
+    /// <summary>Longest wait for the pump to drain a stopped provider before it is cancelled.</summary>
+    internal static readonly TimeSpan PumpDrainTimeout = TimeSpan.FromSeconds(5);
+
     private readonly CancellationTokenSource startupCts = new();
     private readonly CancellationTokenSource pumpCts = new();
     private readonly CancellationTokenSource processorCts = new();
@@ -38,11 +43,17 @@ internal sealed partial class ProviderHostedService(
     private ComposedProvider? provider;
     private IngestionChannel? channel;
     private IngestionMetrics? ingestionMetrics;
+    private readonly Lock stopGate = new();
+    private Task? stopTask;
+    private CancellationTokenRegistration stoppingRegistration;
+    private bool disposed;
     private volatile bool providerStarted;
     private volatile bool stopping;
 
     public Task StartAsync(CancellationToken cancellationToken)
     {
+        // Hub connections and delivery loops are closed as soon as stopping begins, before the server waits for them.
+        stoppingRegistration = lifetime.ApplicationStopping.Register(static state => ((SubscriptionDispatcher)state!).BeginShutdown(), dispatcher);
         if (!runtime.IsConfigured)
         {
             LogNoProvider(logger);
@@ -54,7 +65,56 @@ internal sealed partial class ProviderHostedService(
         return Task.CompletedTask;
     }
 
+    /// <summary>
+    /// Stops ingestion once. Idempotent: a host that stops twice (for example <c>WebApplicationFactory</c> with Kestrel)
+    /// waits for the first stop, bounded by its own token, and a stop after <see cref="Dispose"/> does nothing.
+    /// </summary>
     public async Task StopAsync(CancellationToken cancellationToken)
+    {
+        Task task;
+        bool first;
+        lock (stopGate)
+        {
+            first = stopTask is null;
+            stopTask ??= disposed ? Task.CompletedTask : StopCoreAsync(cancellationToken);
+            task = stopTask;
+        }
+
+        if (first)
+        {
+            await task.ConfigureAwait(false);
+        }
+        else
+        {
+            await WaitBoundedAsync(task, cancellationToken).ConfigureAwait(false);
+        }
+    }
+
+    public void Dispose()
+    {
+        lock (stopGate)
+        {
+            if (disposed)
+            {
+                return;
+            }
+
+            disposed = true;
+
+            // A stop still in flight keeps using its token sources; it is the host's last call, so they are left to the GC.
+            if (stopTask is { IsCompleted: false })
+            {
+                return;
+            }
+        }
+
+        stoppingRegistration.Dispose();
+        startupCts.Dispose();
+        pumpCts.Dispose();
+        processorCts.Dispose();
+    }
+
+    private async Task StopCoreAsync(CancellationToken cancellationToken)
     {
         if (!runtime.IsConfigured)
         {
@@ -73,8 +133,9 @@ internal sealed partial class ProviderHostedService(
             await StopProviderAsync(composed, cancellationToken).ConfigureAwait(false);
 
             // The pump completes once the provider's stopped session has been drained. A provider that never started
-            // never ends its stream, so cancel the pump instead of waiting for it.
-            if (!providerStarted || !await WaitBoundedAsync(pump, cancellationToken).ConfigureAwait(false))
+            // never ends its stream, so cancel the pump instead of waiting for it; a pump that does not finish draining
+            // within PumpDrainTimeout is cancelled too, so shutdown never waits for the host deadline.
+            if (!providerStarted || !await WaitBoundedAsync(pump, PumpDrainTimeout, cancellationToken).ConfigureAwait(false))
             {
                 await pumpCts.CancelAsync().ConfigureAwait(false);
                 await WaitBoundedAsync(pump, cancellationToken).ConfigureAwait(false);
@@ -96,11 +157,11 @@ internal sealed partial class ProviderHostedService(
         LogStopped(logger, runtime.Data?.Processor.Counters.Accepted ?? 0);
     }
 
-    public void Dispose()
+    private static async Task<bool> WaitBoundedAsync(Task task, TimeSpan timeout, CancellationToken cancellationToken)
     {
-        startupCts.Dispose();
-        pumpCts.Dispose();
-        processorCts.Dispose();
+        using var bounded = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        bounded.CancelAfter(timeout);
+        return await WaitBoundedAsync(task, bounded.Token).ConfigureAwait(false);
     }
 
     private static async Task<bool> WaitBoundedAsync(Task task, CancellationToken cancellationToken)
@@ -121,7 +182,7 @@ internal sealed partial class ProviderHostedService(
         try
         {
             var ingestion = ingestionOptions.Value;
-            var composed = ProviderComposition.Create(providerOptions.Value, time)
+            var composed = providerFactory.Create(providerOptions.Value, time)
                 ?? throw new InvalidOperationException("No provider is configured.");
             provider = composed;
 
@@ -159,8 +220,10 @@ internal sealed partial class ProviderHostedService(
                 ingestionMetrics);
             runtime.Publish(new RuntimeData(catalog, live, ordered));
 
-            processor = RunLoopAsync("processor", () => ordered.RunAsync(ingestionChannel.Reader, processorCts.Token));
-            pump = RunLoopAsync("pump", () => ReportPump.RunAsync(composed.Reports, ingestionChannel.Writer, pumpCts.Token));
+            // Both loops are invoked directly so their synchronous parts run now: the pump's reader is attached to the
+            // provider's report source before the provider starts, so a stop can always end the pump's stream.
+            processor = RunLoopAsync("processor", ordered.RunAsync(ingestionChannel.Reader, processorCts.Token));
+            pump = RunLoopAsync("pump", ReportPump.RunAsync(composed.Reports, ingestionChannel.Writer, time, pumpCts.Token));
 
             await composed.Lifecycle.StartAsync(cancellationToken).ConfigureAwait(false);
             providerStarted = true;
@@ -178,11 +241,11 @@ internal sealed partial class ProviderHostedService(
         }
     }
 
-    private async Task RunLoopAsync(string name, Func<Task> loop)
+    private async Task RunLoopAsync(string name, Task loop)
     {
         try
         {
-            await Task.Run(loop, CancellationToken.None).ConfigureAwait(false);
+            await loop.ConfigureAwait(false);
             if (!stopping)
             {
                 LogLoopEnded(logger, name);

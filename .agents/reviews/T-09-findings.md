@@ -1,0 +1,7 @@
+- **`packages/client/src/subscription.ts` — Callback removal can permanently stall async iteration.** Buffer batch 1, register a callback, call `iterator.next()`, then remove the callback before its delivery microtask runs. The removal restores batch 1 to `#queue` without resolving `#waiter`. Subsequent batches also bypass the waiter because the queue is nonempty. Restore undelivered entries in arrival order and immediately satisfy any pending iterator read from the oldest entry. Add a regression test covering this sequence.
+- **`packages/client/src/client.ts` — Incompatible catalogs can bypass compatibility enforcement.** `getCatalog()` validates the entire manifest before checking its API major. A v2 catalog with a changed required field throws `MoavProtocolError`, which `#ensureDescriptors()` suppresses, allowing queries and subscriptions to proceed with unverified values. Check the advertised API major before validating the version-specific manifest, and propagate `MoavCompatibilityError` through lazy catalog loading. Test an incompatible catalog whose structure differs from v1.
+
+## Notes (non-blocking)
+
+- The binding architecture decisions explicitly defer OpenAPI-generated REST types and Node 20 CI coverage.
+- Lint, formatting and test execution remain unverified. This was a read-only review of the supplied diff and referenced requirements.

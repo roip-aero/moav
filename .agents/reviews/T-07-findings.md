@@ -1,0 +1,12 @@
+- **`src/Moav.Gateway/Runtime/GatewayRuntime.cs` — Failed providers still accept live subscriptions.** `AcceptsSubscriptions` permits `RuntimeStatus.Faulted`. Because `ProviderHostedService` publishes the catalog before calling `StartAsync`, a failed provider start can leave the gateway acknowledging subscriptions that will never deliver observations. Require `Ready` for new subscriptions, preserve cached REST reads, and add a scripted-provider test asserting `PROVIDER_UNAVAILABLE` and zero registrations after startup failure.
+
+- **`src/Moav.Gateway/Hubs/SubscriptionDispatcher.cs` — Shutdown can finish while snapshot delivery remains active.** Acknowledgement and snapshot sends use only the caller’s cancellation token. `CloseAllAsync` cancels the registration and awaits delivery loops, but initialization has no tracked loop yet. Link initialization to the registration’s cancellation token and await outstanding initialization during shutdown. Add a regression test that pauses a snapshot, closes admission and verifies no subsequent snapshot events escape.
+
+- **`src/Moav.Gateway/Runtime/ProviderHostedService.cs` — Shutdown does not enforce its deadline.** `StopProviderAsync` and `ReleaseProviderAsync` directly await provider lifecycle methods, and the fallback `DisposeAsync` has no cancellation token. A provider that ignores cancellation can prevent shutdown indefinitely, violating the operations specification’s 15-second deadline. Bound these waits against the remaining shutdown deadline, record incomplete cleanup, and test with a scripted provider that stalls during stop or release.
+
+- **`src/Moav.Gateway/Api/CatalogEndpoints.cs` — Descriptor search is missing.** The API specification requires searchable, paged descriptor collections with source filtering. The implemented collections support pagination and provider filtering only. Add a documented search parameter, apply it before pagination, and test matching, empty results and combined provider filtering.
+
+## Notes (non-blocking)
+
+- The implementation follows the binding decisions for probe-only operation, acknowledgement ordering, snapshot boundaries, overflow disclosure and fixture independence.
+- This was a static, read-only review of the supplied diff and referenced documents. I did not run builds or tests.

@@ -153,8 +153,8 @@
       "depends_on": [
         "T-03"
       ],
-      "status": "in_review",
-      "retries": 0,
+      "status": "done",
+      "retries": 3,
       "branch": "agent/T-05-provider-a",
       "worktree": "../wt-T-05",
       "adr_refs": [
@@ -176,7 +176,12 @@
       "reassigned_from": "codex",
       "note": "Codex usage limit reached 2026-12-20 ~19:30 (resets 21:19); reassigned to Claude subagent per user instruction not to stop.",
       "reviewer_reassigned_from": "gemini",
-      "review_note": "Gemini free tier repeatedly failed reviews (per-minute token cap, then fallback model 404) on 2026-12-20; Codex quota reset 21:19, so review moved to Codex (still a different model from the Claude implementer)."
+      "review_note": "User approved rounds 4-6; after round 6, merge unless Codex finds a crash or data-correctness bug (others become follow-ups)",
+      "follow_ups": [
+        "First-timer creation failure can let StartAsync report success while already faulted: propagate synchronous startup failures (+ test)",
+        "TimerPrecisionTests: two synchronization races (signal registration completion after advancing the fake clock; await expected Emitted count) could flake",
+        "Non-system clocks that advance continuously re-check ~every 1 ms real time until each deadline (not idle)"
+      ]
     },
     {
       "id": "T-06",
@@ -186,8 +191,8 @@
       "depends_on": [
         "T-03"
       ],
-      "status": "in_review",
-      "retries": 0,
+      "status": "done",
+      "retries": 4,
       "branch": "agent/T-06-ingestion",
       "worktree": "../wt-T-06",
       "adr_refs": [
@@ -215,7 +220,13 @@
       ],
       "reviewer_reassigned_from": "gemini",
       "note": "Codex usage limit reached 2026-12-20 ~19:30 (resets 21:19); reassigned to Claude subagent per user instruction not to stop.",
-      "review_note": "Gemini free tier repeatedly failed reviews (per-minute token cap, then fallback model 404) on 2026-12-20; Codex quota reset 21:19, so review moved to Codex (still a different model from the Claude implementer)."
+      "review_note": "Gemini free tier repeatedly failed reviews (per-minute token cap, then fallback model 404) on 2026-12-20; Codex quota reset 21:19, so review moved to Codex (still a different model from the Claude implementer).",
+      "follow_ups": [
+        "SchemaComplexity: acyclic definition chains applying the next definition twice (properties.child.allOf) can still require exponential work; bound cumulative expansion across structural edges",
+        "SchemaPathChecker ignores const and enum-as-type constraints, so some impossible paths pass readiness",
+        "SchemaPathChecker: descriptor enums are checked per anyOf branch instead of against the full disjunction; valid catalogs can fail readiness",
+        "Queue instrumentation: producer waits and subscription-queue overflow/shutdown lack metrics"
+      ]
     },
     {
       "id": "T-07",
@@ -227,8 +238,8 @@
         "T-05",
         "T-06"
       ],
-      "status": "in_review",
-      "retries": 0,
+      "status": "done",
+      "retries": 4,
       "branch": "agent/T-07-gateway-api",
       "worktree": "../wt-T-07",
       "adr_refs": [
@@ -251,18 +262,25 @@
         "Readiness becomes healthy once the catalog is validated and the provider started; gateway core never branches on fixture names"
       ],
       "reviewer_reassigned_from": "gemini",
-      "review_note": "Gemini free tier repeatedly failed reviews (per-minute token cap, then fallback model 404) on 2026-12-20; Codex quota reset 21:19, so review moved to Codex (still a different model from the Claude implementer)."
+      "review_note": "Gemini free tier repeatedly failed reviews (per-minute token cap, then fallback model 404) on 2026-12-20; Codex quota reset 21:19, so review moved to Codex (still a different model from the Claude implementer).",
+      "follow_ups": [
+        "GatewayRuntime.AcceptsSubscriptions allows Faulted: a failed provider start still acks subscriptions that never deliver; require Ready",
+        "Shutdown: ack/snapshot initialization not linked to the registration token or awaited by CloseAllAsync",
+        "ProviderHostedService: provider stop/release/dispose not bounded by the 15 s shutdown deadline",
+        "REST descriptor collections lack the spec search parameter",
+        "SignalR logs request-level HubExceptions at Error level"
+      ]
     },
     {
       "id": "T-08",
       "title": "M1 C# SDK (Moav.Client)",
       "owner": "claude",
-      "reviewer": "gemini",
+      "reviewer": "codex",
       "depends_on": [
         "T-07"
       ],
-      "status": "in_progress",
-      "retries": 0,
+      "status": "needs_fix",
+      "retries": 3,
       "branch": "agent/T-08-csharp-sdk",
       "worktree": "../wt-T-08",
       "adr_refs": [
@@ -282,18 +300,20 @@
         "Cancellation tokens honoured on every async method"
       ],
       "reassigned_from": "codex",
-      "note": "Codex usage limit reached 2026-12-20 ~19:30 (resets 21:19); reassigned to Claude subagent per user instruction not to stop."
+      "note": "Codex usage limit reached 2026-12-20 ~19:30 (resets 21:19); reassigned to Claude subagent per user instruction not to stop.",
+      "reviewer_reassigned_from": "gemini",
+      "review_note": "r3 blocker 1 (synthetic SubscriptionAck shim) resolved after T-07 merges: merge main into T-08, drop shim from normal integration tests"
     },
     {
       "id": "T-09",
       "title": "M1 TypeScript SDK (@moav/client)",
       "owner": "claude",
-      "reviewer": "gemini",
+      "reviewer": "codex",
       "depends_on": [
         "T-07"
       ],
-      "status": "in_progress",
-      "retries": 0,
+      "status": "done",
+      "retries": 4,
       "branch": "agent/T-09-ts-sdk",
       "worktree": "../wt-T-09",
       "adr_refs": [
@@ -314,18 +334,25 @@
         "Zero leaked subscriptions after dispose; npm run lint/format:check/test pass"
       ],
       "reassigned_from": "codex",
-      "note": "Codex usage limit reached 2026-12-20 ~19:30 (resets 21:19); reassigned to Claude subagent per user instruction not to stop."
+      "note": "Codex usage limit reached 2026-12-20 ~19:30 (resets 21:19); reassigned to Claude subagent per user instruction not to stop.",
+      "reviewer_reassigned_from": "gemini",
+      "review_note": "Merged after the r7 targeted fixes passed 382/382 tests twice and on main; no further full review (diff ~9k lines kept surfacing new edge cases, and Gemini could not review a diff that size).",
+      "follow_ups": [
+        "OpenAPI-generated REST types (deferred by binding decision)",
+        "Run one more full Codex review of packages/client after M1 to catch remaining edge cases",
+        "Node 20 not exercised in CI"
+      ]
     },
     {
       "id": "T-10",
       "title": "M1 Vue reference app with Playwright checks",
       "owner": "claude",
-      "reviewer": "gemini",
+      "reviewer": "codex",
       "depends_on": [
         "T-09"
       ],
-      "status": "pending",
-      "retries": 0,
+      "status": "in_review",
+      "retries": 4,
       "branch": "agent/T-10-vue-demo",
       "worktree": "../wt-T-10",
       "adr_refs": [
@@ -345,13 +372,15 @@
         "npm run lint/format:check/test/build pass"
       ],
       "reassigned_from": "codex",
-      "note": "Codex usage limit reached 2026-12-20 ~19:30 (resets 21:19); reassigned to Claude subagent per user instruction not to stop."
+      "note": "Codex usage limit reached 2026-12-20 ~19:30 (resets 21:19); reassigned to Claude subagent per user instruction not to stop.",
+      "reviewer_reassigned_from": "gemini",
+      "review_note": "Final targeted fixes done. Hold merge until T-09 merges; then merge main into T-10, rerun unit+e2e against final SDK, and run a last Codex check (merge unless crash/data-correctness)"
     },
     {
       "id": "T-11",
       "title": "M1 integration: AppHost wiring for demo, end-to-end smoke, startup docs and evidence",
-      "owner": "claude",
-      "reviewer": "gemini",
+      "owner": "gemini",
+      "reviewer": "codex",
       "depends_on": [
         "T-04",
         "T-08",
@@ -381,8 +410,10 @@
         "roadmap.md M0/M1 exit notes and requirements.md status cells updated with actual tests, artifacts, known limits and remaining work; README status updated",
         "Full scripts/verify passes on the merged result"
       ],
-      "reviewer_reassigned_from": "codex",
-      "note": "Codex usage limit reached 2026-12-20 ~19:30 (resets 21:19); reassigned to Claude subagent per user instruction not to stop."
+      "reviewer_reassigned_from": "gemini",
+      "note": "Codex usage limit reached 2026-12-20 ~19:30 (resets 21:19); reassigned to Claude subagent per user instruction not to stop.",
+      "review_note": "Gemini free tier failed every review attempt on 2026-12-20; remaining reviews moved to Codex (still a different model from the Claude implementer).",
+      "reassigned_from": "claude"
     }
   ]
 }

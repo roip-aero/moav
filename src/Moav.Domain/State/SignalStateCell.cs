@@ -32,6 +32,12 @@ public sealed class SignalStateCell
     public SignalObservation? LastValid { get; private set; }
 
     /// <summary>
+    /// Receipt time of the last applied measurement (availability present or explicit null), used for freshness.
+    /// Absences never refresh it: a report omitting the measurement says nothing about its age.
+    /// </summary>
+    public DateTimeOffset? LastMeasurementReceived { get; private set; }
+
+    /// <summary>
     /// Returns true when <paramref name="candidate"/> would be ordered before the current latest observation,
     /// i.e. it must be flagged <see cref="ObservationFlags.OutOfOrder"/>.
     /// </summary>
@@ -55,6 +61,11 @@ public sealed class SignalStateCell
         if (observation.Availability == Availability.Present)
         {
             LastValid = observation;
+        }
+
+        if (observation.Availability != Availability.Absent)
+        {
+            LastMeasurementReceived = observation.ReceivedTimestamp;
         }
 
         return StateUpdate.Applied;

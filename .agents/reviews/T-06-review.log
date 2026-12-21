@@ -11,7 +11,7 @@ approval: on-request
 sandbox: read-only
 reasoning effort: medium
 reasoning summaries: none
-session id: 01a2977d-69c2-7532-b589-1b7bf742a1c4
+session id: 01a298e5-f8be-7811-a642-745b3b793795
 --------
 user
 REVIEW ONLY - DO NOT EDIT ANY FILES.
@@ -507,20 +507,29 @@ index 0000000..7d26ba5
 +}
 diff --git a/src/Moav.Application/Catalog/SchemaComplexity.cs b/src/Moav.Application/Catalog/SchemaComplexity.cs
 new file mode 100644
-index 0000000..a10e20c
+index 0000000..8ebc133
 --- /dev/null
 +++ b/src/Moav.Application/Catalog/SchemaComplexity.cs
-@@ -0,0 +1,158 @@
+@@ -0,0 +1,423 @@
++using System.Globalization;
 +using System.Text.Json;
 +
 +namespace Moav.Application.Catalog;
 +
 +/// <summary>
 +/// Bounds the complexity of a report schema before it is prepared (contracts.md "Value semantics": bound nesting and
-+/// complexity). Subschemas applied at the same instance location (<c>$ref</c>, <c>allOf</c>, <c>anyOf</c>, <c>oneOf</c>,
-+/// <c>not</c>, <c>if</c>/<c>then</c>/<c>else</c>) form a graph; a cycle in it never terminates and a wide, repeated fan-out
-+/// (for example <c>allOf</c> of the same <c>$ref</c> twice, nested) multiplies validation work exponentially. Both are
-+/// rejected. Recursion through structural keywords (<c>properties</c>, <c>items</c>) consumes the instance and is allowed.
++/// complexity). Rejected, with a "schema too complex" reason:
++/// <list type="bullet">
++/// <item>a cycle of in-place applications (<c>$ref</c>, <c>allOf</c>/<c>anyOf</c>/<c>oneOf</c>, <c>not</c>,
++/// <c>if</c>/<c>then</c>/<c>else</c>, <c>dependentSchemas</c>) that never consumes the instance;</item>
++/// <item>more than <see cref="MaxInPlaceExpansion"/> subschemas applied at one instance location;</item>
++/// <item>recursive fan-out: a recursion through structural keywords (<c>properties</c>, <c>items</c>, ...) that applies
++/// the recursive part more than once at the same nested location, for example
++/// <c>{"properties":{"child":{"allOf":[{"$ref":"#"},{"$ref":"#"}]}}}</c>. Such a schema doubles validation work at
++/// every nesting level of the instance.</item>
++/// </list>
++/// Plain structural recursion (a tree whose children each apply the root once) is allowed.
++/// Unsupported <c>patternProperties</c> patterns (see <see cref="SchemaPatterns"/>) are rejected as well.
 +/// </summary>
 +internal static class SchemaComplexity
 +{
@@ -532,20 +541,22 @@ index 0000000..a10e20c
 +
 +    private static readonly string[] InPlaceSingle = ["not", "if", "then", "else"];
 +    private static readonly string[] InPlaceArrays = ["allOf", "anyOf", "oneOf"];
-+    private static readonly string[] StructuralSingle = ["items", "additionalProperties", "contains", "propertyNames"];
-+    private static readonly string[] StructuralMaps = ["properties", "patternProperties", "$defs", "definitions"];
 +
 +    /// <summary>Returns null when the schema is within bounds, otherwise the reason.</summary>
 +    public static string? Check(JsonElement root)
 +    {
-+        var edges = new Dictionary<string, List<string>>(StringComparer.Ordinal);
-+        Collect(root, string.Empty, root, edges);
++        var graph = new Graph(root);
++        graph.Collect(string.Empty, root);
++        if (graph.Unsupported is { } unsupported)
++        {
++            return unsupported;
++        }
 +
 +        var expansion = new Dictionary<string, long>(StringComparer.Ordinal);
 +        var active = new HashSet<string>(StringComparer.Ordinal);
-+        foreach (var path in edges.Keys)
++        foreach (var path in graph.Nodes)
 +        {
-+            var result = Expand(path, edges, expansion, active, out var error);
++            var result = Expand(path, graph, expansion, active, out var error);
 +            if (error is not null)
 +            {
 +                return error;
@@ -557,10 +568,10 @@ index 0000000..a10e20c
 +            }
 +        }
 +
-+        return null;
++        return RecursiveFanOut(graph);
 +    }
 +
-+    private static long Expand(string path, Dictionary<string, List<string>> edges, Dictionary<string, long> expansion, HashSet<string> active, out string? error)
++    private static long Expand(string path, Graph graph, Dictionary<string, long> expansion, HashSet<string> active, out string? error)
 +    {
 +        error = null;
 +        if (expansion.TryGetValue(path, out var known))
@@ -581,9 +592,14 @@ index 0000000..a10e20c
 +        }
 +
 +        long total = 1;
-+        foreach (var target in edges.GetValueOrDefault(path) ?? [])
++        foreach (var edge in graph.EdgesOf(path))
 +        {
-+            total += Expand(target, edges, expansion, active, out error);
++            if (edge.Slot is not null)
++            {
++                continue;
++            }
++
++            total += Expand(edge.Target, graph, expansion, active, out error);
 +            if (error is not null)
 +            {
 +                return 0;
@@ -597,84 +613,333 @@ index 0000000..a10e20c
 +        return total;
 +    }
 +
-+    private static void Collect(JsonElement root, string path, JsonElement node, Dictionary<string, List<string>> edges)
++    /// <summary>
++    /// Within every strongly connected part of the application graph (in-place and structural edges), starting from each
++    /// of its subschemas, counts how many times the part re-enters itself at each nested instance location. Two or more
++    /// at one location (counting slots that can address the same location together) means exponential work.
++    /// </summary>
++    private static string? RecursiveFanOut(Graph graph)
 +    {
-+        if (node.ValueKind != JsonValueKind.Object || edges.ContainsKey(path))
++        foreach (var component in StronglyConnected(graph))
 +        {
-+            return;
-+        }
-+
-+        var inPlace = new List<string>();
-+        edges.Add(path, inPlace);
-+
-+        if (node.TryGetProperty("$ref", out var reference) && reference.ValueKind == JsonValueKind.String &&
-+            reference.GetString() is { } text && (text == "#" || text.StartsWith("#/", StringComparison.Ordinal)) &&
-+            SchemaPathChecker.TryResolveLocal(root, text, out _))
-+        {
-+            inPlace.Add(Uri.UnescapeDataString(text[1..]));
-+        }
-+
-+        foreach (var keyword in InPlaceSingle)
-+        {
-+            if (node.TryGetProperty(keyword, out var child))
++            if (component.Count == 1 && !graph.EdgesOf(component.First()).Any(e => e.Target == component.First()))
 +            {
-+                inPlace.Add(Child(path, keyword));
-+                Collect(root, Child(path, keyword), child, edges);
++                continue;
 +            }
-+        }
 +
-+        foreach (var keyword in InPlaceArrays)
-+        {
-+            if (node.TryGetProperty(keyword, out var children) && children.ValueKind == JsonValueKind.Array)
++            // In-place cycles were rejected already, so the in-place edges inside the component form a DAG.
++            var order = TopologicalInPlace(graph, component);
++            foreach (var start in component)
 +            {
-+                var i = 0;
-+                foreach (var child in children.EnumerateArray())
++                var paths = new Dictionary<string, long>(StringComparer.Ordinal) { [start] = 1 };
++                foreach (var node in order)
 +                {
-+                    var childPath = Child(Child(path, keyword), i++.ToString(System.Globalization.CultureInfo.InvariantCulture));
-+                    inPlace.Add(childPath);
-+                    Collect(root, childPath, child, edges);
++                    if (!paths.TryGetValue(node, out var count))
++                    {
++                        continue;
++                    }
++
++                    foreach (var edge in graph.EdgesOf(node))
++                    {
++                        if (edge.Slot is null && component.Contains(edge.Target))
++                        {
++                            paths[edge.Target] = Math.Min(2, paths.GetValueOrDefault(edge.Target) + count);
++                        }
++                    }
++                }
++
++                var slots = new Dictionary<string, long>(StringComparer.Ordinal);
++                foreach (var (node, count) in paths)
++                {
++                    foreach (var edge in graph.EdgesOf(node))
++                    {
++                        if (edge.Slot is { } slot && component.Contains(edge.Target))
++                        {
++                            slots[slot] = Math.Min(2, slots.GetValueOrDefault(slot) + count);
++                        }
++                    }
++                }
++
++                if (MaxAtOneLocation(slots) >= 2)
++                {
++                    return $"{SchemaPathChecker.TooComplex}: '#{start}' is a recursion that applies itself more than once at the same nested location (recursive fan-out)";
 +                }
 +            }
 +        }
 +
-+        foreach (var keyword in StructuralSingle)
++        return null;
++    }
++
++    /// <summary>
++    /// Largest number of re-entries that can apply to one child location. Slots: <c>p:name</c> (properties),
++    /// <c>x:pattern</c> (patternProperties), <c>a</c> (additionalProperties), <c>i</c> (items), <c>e:n</c> (prefixItems),
++    /// <c>c</c> (contains, any element), <c>n</c> (propertyNames). Patterns overlap a named property they match and are
++    /// assumed to overlap each other; additionalProperties overlaps neither.
++    /// </summary>
++    private static long MaxAtOneLocation(Dictionary<string, long> slots)
++    {
++        long Get(string slot) => slots.GetValueOrDefault(slot);
++        var patterns = slots.Where(s => s.Key.StartsWith("x:", StringComparison.Ordinal)).ToList();
++        var allPatterns = patterns.Sum(s => s.Value);
++        var contains = Get("c");
++        var max = Math.Max(Math.Max(Get("a"), Get("n")), Math.Max(allPatterns, contains + Get("i")));
++        foreach (var (slot, count) in slots)
 +        {
-+            if (node.TryGetProperty(keyword, out var child))
++            if (slot.StartsWith("p:", StringComparison.Ordinal))
 +            {
-+                Collect(root, Child(path, keyword), child, edges);
++                var name = slot[2..];
++                var overlapping = patterns
++                    .Where(p => !SchemaPatterns.TryCompile(p.Key[2..], out var regex, out _) || SchemaPatterns.IsMatch(regex!, name) != false)
++                    .Sum(p => p.Value);
++                max = Math.Max(max, count + overlapping);
++            }
++            else if (slot.StartsWith("e:", StringComparison.Ordinal))
++            {
++                max = Math.Max(max, count + contains);
 +            }
 +        }
 +
-+        if (node.TryGetProperty("prefixItems", out var prefix) && prefix.ValueKind == JsonValueKind.Array)
++        return max;
++    }
++
++    private static List<string> TopologicalInPlace(Graph graph, HashSet<string> component)
++    {
++        var indegree = component.ToDictionary(n => n, _ => 0, StringComparer.Ordinal);
++        foreach (var node in component)
 +        {
-+            var i = 0;
-+            foreach (var child in prefix.EnumerateArray())
++            foreach (var edge in graph.EdgesOf(node))
 +            {
-+                Collect(root, Child(Child(path, "prefixItems"), i++.ToString(System.Globalization.CultureInfo.InvariantCulture)), child, edges);
++                if (edge.Slot is null && component.Contains(edge.Target))
++                {
++                    indegree[edge.Target]++;
++                }
 +            }
 +        }
 +
-+        foreach (var keyword in StructuralMaps)
++        var ready = new Queue<string>(indegree.Where(p => p.Value == 0).Select(p => p.Key));
++        var order = new List<string>(component.Count);
++        while (ready.TryDequeue(out var node))
++        {
++            order.Add(node);
++            foreach (var edge in graph.EdgesOf(node))
++            {
++                if (edge.Slot is null && component.Contains(edge.Target) && --indegree[edge.Target] == 0)
++                {
++                    ready.Enqueue(edge.Target);
++                }
++            }
++        }
++
++        return order;
++    }
++
++    /// <summary>Tarjan's algorithm, iterative so deep schemas cannot exhaust the stack.</summary>
++    private static List<HashSet<string>> StronglyConnected(Graph graph)
++    {
++        var index = new Dictionary<string, int>(StringComparer.Ordinal);
++        var low = new Dictionary<string, int>(StringComparer.Ordinal);
++        var onStack = new HashSet<string>(StringComparer.Ordinal);
++        var stack = new Stack<string>();
++        var result = new List<HashSet<string>>();
++        var next = 0;
++
++        foreach (var root in graph.Nodes)
++        {
++            if (index.ContainsKey(root))
++            {
++                continue;
++            }
++
++            var work = new Stack<(string Node, int Edge)>();
++            work.Push((root, 0));
++            index[root] = low[root] = next++;
++            stack.Push(root);
++            onStack.Add(root);
++            while (work.TryPop(out var frame))
++            {
++                var edges = graph.EdgesOf(frame.Node);
++                if (frame.Edge < edges.Count)
++                {
++                    work.Push((frame.Node, frame.Edge + 1));
++                    var target = edges[frame.Edge].Target;
++                    if (!index.TryGetValue(target, out var targetIndex))
++                    {
++                        index[target] = low[target] = next++;
++                        stack.Push(target);
++                        onStack.Add(target);
++                        work.Push((target, 0));
++                    }
++                    else if (onStack.Contains(target))
++                    {
++                        low[frame.Node] = Math.Min(low[frame.Node], targetIndex);
++                    }
++
++                    continue;
++                }
++
++                if (work.TryPeek(out var parent))
++                {
++                    low[parent.Node] = Math.Min(low[parent.Node], low[frame.Node]);
++                }
++
++                if (low[frame.Node] == index[frame.Node])
++                {
++                    var component = new HashSet<string>(StringComparer.Ordinal);
++                    string member;
++                    do
++                    {
++                        member = stack.Pop();
++                        onStack.Remove(member);
++                        component.Add(member);
++                    }
++                    while (member != frame.Node);
++                    result.Add(component);
++                }
++            }
++        }
++
++        return result;
++    }
++
++    private static string Child(string path, string token) =>
++        path + "/" + token.Replace("~", "~0", StringComparison.Ordinal).Replace("/", "~1", StringComparison.Ordinal);
++
++    private static string Index(int i) => i.ToString(CultureInfo.InvariantCulture);
++
++    /// <summary>An application edge: <see cref="Slot"/> is null for in-place, otherwise the child location it addresses.</summary>
++    private readonly record struct Edge(string Target, string? Slot);
++
++    private sealed class Graph(JsonElement root)
++    {
++        private static readonly List<Edge> None = [];
++        private readonly Dictionary<string, List<Edge>> edges = new(StringComparer.Ordinal);
++        private readonly Stack<(string Path, JsonElement Node)> pending = new();
++
++        public string? Unsupported { get; private set; }
++
++        public IEnumerable<string> Nodes => edges.Keys.ToList();
++
++        public List<Edge> EdgesOf(string path) => edges.GetValueOrDefault(path) ?? None;
++
++        /// <summary>Collects every subschema reachable from <paramref name="start"/>; iterative, so depth is not a stack risk.</summary>
++        public void Collect(string start, JsonElement startNode)
++        {
++            pending.Push((start, startNode));
++            while (pending.TryPop(out var item))
++            {
++                Visit(item.Path, item.Node);
++            }
++        }
++
++        private void Visit(string path, JsonElement node)
++        {
++            if (node.ValueKind != JsonValueKind.Object || edges.ContainsKey(path))
++            {
++                return;
++            }
++
++            var list = new List<Edge>();
++            edges.Add(path, list);
++
++            if (node.TryGetProperty("$ref", out var reference) && reference.ValueKind == JsonValueKind.String &&
++                reference.GetString() is { } text && (text == "#" || text.StartsWith("#/", StringComparison.Ordinal)) &&
++                SchemaPathChecker.TryResolveLocal(root, text, out var target))
++            {
++                var targetPath = Uri.UnescapeDataString(text[1..]);
++                list.Add(new Edge(targetPath, null));
++                pending.Push((targetPath, target));
++            }
++
++            foreach (var keyword in InPlaceSingle)
++            {
++                if (node.TryGetProperty(keyword, out var child))
++                {
++                    Link(list, Child(path, keyword), child, null);
++                }
++            }
++
++            foreach (var keyword in InPlaceArrays)
++            {
++                if (node.TryGetProperty(keyword, out var children) && children.ValueKind == JsonValueKind.Array)
++                {
++                    var i = 0;
++                    foreach (var child in children.EnumerateArray())
++                    {
++                        Link(list, Child(Child(path, keyword), Index(i++)), child, null);
++                    }
++                }
++            }
++
++            Map(list, path, node, "dependentSchemas", _ => null);
++            Map(list, path, node, "properties", name => "p:" + name);
++            Map(list, path, node, "patternProperties", pattern =>
++            {
++                if (!SchemaPatterns.TryCompile(pattern, out _, out var error))
++                {
++                    Unsupported ??= error;
++                }
++
++                return "x:" + pattern;
++            });
++
++            foreach (var (keyword, slot) in (ReadOnlySpan<(string, string)>)[("additionalProperties", "a"), ("items", "i"), ("contains", "c"), ("propertyNames", "n")])
++            {
++                if (node.TryGetProperty(keyword, out var child))
++                {
++                    Link(list, Child(path, keyword), child, slot);
++                }
++            }
++
++            if (node.TryGetProperty("prefixItems", out var prefix) && prefix.ValueKind == JsonValueKind.Array)
++            {
++                var i = 0;
++                foreach (var child in prefix.EnumerateArray())
++                {
++                    Link(list, Child(Child(path, "prefixItems"), Index(i)), child, "e:" + Index(i));
++                    i++;
++                }
++            }
++
++            // Definitions are containers, not applications: collected so references into them resolve to known nodes.
++            foreach (var keyword in (ReadOnlySpan<string>)["$defs", "definitions"])
++            {
++                if (node.TryGetProperty(keyword, out var map) && map.ValueKind == JsonValueKind.Object)
++                {
++                    foreach (var entry in map.EnumerateObject())
++                    {
++                        pending.Push((Child(Child(path, keyword), entry.Name), entry.Value));
++                    }
++                }
++            }
++        }
++
++        private void Map(List<Edge> list, string path, JsonElement node, string keyword, Func<string, string?> slot)
 +        {
 +            if (node.TryGetProperty(keyword, out var map) && map.ValueKind == JsonValueKind.Object)
 +            {
 +                foreach (var entry in map.EnumerateObject())
 +                {
-+                    Collect(root, Child(Child(path, keyword), entry.Name), entry.Value, edges);
++                    Link(list, Child(Child(path, keyword), entry.Name), entry.Value, slot(entry.Name));
 +                }
 +            }
 +        }
-+    }
 +
-+    private static string Child(string path, string token) =>
-+        path + "/" + token.Replace("~", "~0", StringComparison.Ordinal).Replace("/", "~1", StringComparison.Ordinal);
++        private void Link(List<Edge> list, string childPath, JsonElement child, string? slot)
++        {
++            if (child.ValueKind == JsonValueKind.Object)
++            {
++                list.Add(new Edge(childPath, slot));
++                pending.Push((childPath, child));
++            }
++        }
++    }
 +}
 diff --git a/src/Moav.Application/Catalog/SchemaPathChecker.cs b/src/Moav.Application/Catalog/SchemaPathChecker.cs
 new file mode 100644
-index 0000000..9fef2a8
+index 0000000..e2ae8c8
 --- /dev/null
 +++ b/src/Moav.Application/Catalog/SchemaPathChecker.cs
-@@ -0,0 +1,332 @@
+@@ -0,0 +1,367 @@
 +using System.Text.Json;
 +using Moav.Contracts.Catalog;
 +using Moav.Contracts.Serialization;
@@ -685,7 +950,8 @@ index 0000000..9fef2a8
 +/// <summary>
 +/// Resolves a signal's JSON Pointer against the owning report's JSON Schema at catalog load and proves impossible or
 +/// type-incompatible paths (contracts.md "Value semantics": path cardinality, types, optionality, enum sets, nullability).
-+/// It walks <c>properties</c>, <c>additionalProperties</c>, <c>prefixItems</c>/<c>items</c>/<c>maxItems</c>, catalog-local
++/// It walks <c>properties</c>, <c>patternProperties</c> (evaluated with <see cref="SchemaPatterns"/>),
++/// <c>additionalProperties</c>, <c>prefixItems</c>/<c>items</c>/<c>maxItems</c>, catalog-local
 +/// <c>$ref</c> and the combinators. Only what can be proven is rejected: where a combinator (<c>anyOf</c>/<c>oneOf</c>) or
 +/// an unevaluated keyword leaves the outcome undecided, the path is accepted and runtime validation remains the guard.
 +/// </summary>
@@ -938,24 +1204,58 @@ index 0000000..9fef2a8
 +
 +        private string? StepObject(JsonElement node, int index)
 +        {
++            // JSON Schema applies the declared property's schema and every matching patternProperties schema together;
++            // additionalProperties applies only to a name that is neither declared nor matched by any pattern.
 +            var token = tokens[index];
++            var applicable = new List<JsonElement>();
++            var declared = false;
 +            if (node.TryGetProperty("properties", out var properties) && properties.ValueKind == JsonValueKind.Object &&
 +                properties.TryGetProperty(token, out var property))
 +            {
-+                return Walk(property, index + 1);
++                applicable.Add(property);
++                declared = true;
 +            }
 +
-+            if (node.TryGetProperty("patternProperties", out var patterns) && patterns.ValueKind == JsonValueKind.Object &&
-+                patterns.EnumerateObject().Any())
++            var hasPatterns = false;
++            var matched = false;
++            if (node.TryGetProperty("patternProperties", out var patterns) && patterns.ValueKind == JsonValueKind.Object)
 +            {
-+                return null; // Pattern matching is not evaluated at load: undecided, accept.
++                foreach (var entry in patterns.EnumerateObject())
++                {
++                    hasPatterns = true;
++                    if (!SchemaPatterns.TryCompile(entry.Name, out var regex, out var unsupported))
++                    {
++                        return complexity = unsupported;
++                    }
++
++                    switch (SchemaPatterns.IsMatch(regex!, token))
++                    {
++                        case null:
++                            return complexity = $"{TooComplex}: patternProperties pattern '{entry.Name}' timed out on '{token}'";
++                        case true:
++                            applicable.Add(entry.Value);
++                            matched = true;
++                            break;
++                    }
++                }
 +            }
 +
-+            if (node.TryGetProperty("additionalProperties", out var additional))
++            if (!declared && !matched && node.TryGetProperty("additionalProperties", out var additional))
 +            {
-+                return additional.ValueKind == JsonValueKind.False
-+                    ? $"property '{token}' at {Location(tokens, index)} is not declared and additionalProperties is false"
-+                    : Walk(additional, index + 1);
++                if (additional.ValueKind == JsonValueKind.False)
++                {
++                    return $"property '{token}' at {Location(tokens, index)} is not declared{(hasPatterns ? ", matches no patternProperties pattern" : string.Empty)} and additionalProperties is false";
++                }
++
++                applicable.Add(additional);
++            }
++
++            foreach (var schema in applicable)
++            {
++                if (Walk(schema, index + 1) is { } error)
++                {
++                    return error;
++                }
 +            }
 +
 +            return null;
@@ -1007,6 +1307,59 @@ index 0000000..9fef2a8
 +        }
 +    }
 +}
+diff --git a/src/Moav.Application/Catalog/SchemaPatterns.cs b/src/Moav.Application/Catalog/SchemaPatterns.cs
+new file mode 100644
+index 0000000..3d18a16
+--- /dev/null
++++ b/src/Moav.Application/Catalog/SchemaPatterns.cs
+@@ -0,0 +1,47 @@
++using System.Text.RegularExpressions;
++
++namespace Moav.Application.Catalog;
++
++/// <summary>
++/// JSON Schema regular expressions (<c>patternProperties</c> keys) evaluated at catalog load: .NET <see cref="Regex"/>
++/// with <see cref="RegexOptions.ECMAScript"/> and a match timeout. A pattern that does not compile under these options is
++/// unsupported and its schema is rejected, never silently treated as matching or not matching.
++/// </summary>
++internal static class SchemaPatterns
++{
++    /// <summary>Match timeout per evaluation.</summary>
++    public static readonly TimeSpan MatchTimeout = TimeSpan.FromMilliseconds(100);
++
++    /// <summary>Compiles <paramref name="pattern"/>; on failure returns false with the reason.</summary>
++    public static bool TryCompile(string pattern, out Regex? regex, out string? error)
++    {
++        try
++        {
++            regex = new Regex(pattern, RegexOptions.ECMAScript, MatchTimeout);
++            error = null;
++            return true;
++        }
++        catch (ArgumentException ex)
++        {
++            regex = null;
++            error = $"patternProperties pattern '{pattern}' is not supported: {ex.Message}";
++            return false;
++        }
++    }
++
++    /// <summary>
++    /// Tests <paramref name="name"/> against <paramref name="regex"/> (unanchored, as JSON Schema requires). Returns null
++    /// for a timeout.
++    /// </summary>
++    public static bool? IsMatch(Regex regex, string name)
++    {
++        try
++        {
++            return regex.IsMatch(name);
++        }
++        catch (RegexMatchTimeoutException)
++        {
++            return null;
++        }
++    }
++}
 diff --git a/src/Moav.Application/Ingestion/AdmittedReport.cs b/src/Moav.Application/Ingestion/AdmittedReport.cs
 new file mode 100644
 index 0000000..3a66c17
@@ -1024,6 +1377,242 @@ index 0000000..3a66c17
 +/// <param name="Report">The immutable incoming report.</param>
 +/// <param name="ReceivedAt">Gateway receipt time, stamped when the pump took the report from its source.</param>
 +public sealed record AdmittedReport(IncomingReport Report, DateTimeOffset ReceivedAt);
+diff --git a/src/Moav.Application/Ingestion/ExactDecimal.cs b/src/Moav.Application/Ingestion/ExactDecimal.cs
+new file mode 100644
+index 0000000..b87f709
+--- /dev/null
++++ b/src/Moav.Application/Ingestion/ExactDecimal.cs
+@@ -0,0 +1,230 @@
++using System.Globalization;
++using System.Numerics;
++
++namespace Moav.Application.Ingestion;
++
++/// <summary>
++/// An exact decimal number for comparisons without rounding: <c>0.Digits × 10^PointPosition</c>, with
++/// <see cref="Digits"/> free of leading and trailing zeros (empty for zero). Parsed from JSON number or invariant decimal
++/// text and built exactly from <see cref="double"/> bounds, so values beyond IEEE 754's exact range compare correctly.
++/// </summary>
++internal readonly struct ExactDecimal : IComparable<ExactDecimal>, IEquatable<ExactDecimal>
++{
++    // Exponents are clamped: any finite double bound lies within 10^±400, so this keeps every comparison exact.
++    private const long ExponentClamp = 1_000_000;
++
++    private ExactDecimal(bool negative, string digits, long pointPosition)
++    {
++        Digits = digits;
++        Negative = negative && digits.Length > 0;
++        PointPosition = digits.Length > 0 ? pointPosition : 0;
++    }
++
++    /// <summary>Significant digits without leading or trailing zeros; empty for zero.</summary>
++    public string Digits => field ?? string.Empty;
++
++    /// <summary>True for a value below zero.</summary>
++    public bool Negative { get; }
++
++    /// <summary>Position of the decimal point relative to the first significant digit.</summary>
++    public long PointPosition { get; }
++
++    /// <summary>Compares two values.</summary>
++    public static bool operator <(ExactDecimal left, ExactDecimal right) => left.CompareTo(right) < 0;
++
++    /// <summary>Compares two values.</summary>
++    public static bool operator >(ExactDecimal left, ExactDecimal right) => left.CompareTo(right) > 0;
++
++    /// <summary>Compares two values.</summary>
++    public static bool operator <=(ExactDecimal left, ExactDecimal right) => left.CompareTo(right) <= 0;
++
++    /// <summary>Compares two values.</summary>
++    public static bool operator >=(ExactDecimal left, ExactDecimal right) => left.CompareTo(right) >= 0;
++
++    /// <summary>Equality.</summary>
++    public static bool operator ==(ExactDecimal left, ExactDecimal right) => left.Equals(right);
++
++    /// <summary>Inequality.</summary>
++    public static bool operator !=(ExactDecimal left, ExactDecimal right) => !left.Equals(right);
++
++    /// <summary>
++    /// Parses JSON number grammar (<c>-?int(.frac)?([eE][+-]?digits)?</c>), which includes the invariant decimal strings
++    /// of int64, uint64 and decimal values.
++    /// </summary>
++    public static bool TryParse(string? text, out ExactDecimal value)
++    {
++        value = default;
++        if (string.IsNullOrEmpty(text))
++        {
++            return false;
++        }
++
++        var i = 0;
++        var negative = text[0] == '-';
++        if (negative)
++        {
++            i++;
++        }
++
++        var intStart = i;
++        while (i < text.Length && char.IsAsciiDigit(text[i]))
++        {
++            i++;
++        }
++
++        var integer = text[intStart..i];
++        if (integer.Length == 0)
++        {
++            return false;
++        }
++
++        var fraction = string.Empty;
++        if (i < text.Length && text[i] == '.')
++        {
++            var fracStart = ++i;
++            while (i < text.Length && char.IsAsciiDigit(text[i]))
++            {
++                i++;
++            }
++
++            fraction = text[fracStart..i];
++            if (fraction.Length == 0)
++            {
++                return false;
++            }
++        }
++
++        long exponent = 0;
++        if (i < text.Length && (text[i] == 'e' || text[i] == 'E'))
++        {
++            i++;
++            var expNegative = false;
++            if (i < text.Length && (text[i] == '+' || text[i] == '-'))
++            {
++                expNegative = text[i] == '-';
++                i++;
++            }
++
++            var expStart = i;
++            while (i < text.Length && char.IsAsciiDigit(text[i]))
++            {
++                exponent = Math.Min(exponent * 10 + (text[i] - '0'), ExponentClamp);
++                i++;
++            }
++
++            if (i == expStart)
++            {
++                return false;
++            }
++
++            exponent = expNegative ? -exponent : exponent;
++        }
++
++        if (i != text.Length)
++        {
++            return false;
++        }
++
++        value = Normalize(negative, integer + fraction, integer.Length + exponent);
++        return true;
++    }
++
++    /// <summary>The exact value of a finite <see cref="double"/>.</summary>
++    public static ExactDecimal FromDouble(double number)
++    {
++        if (!double.IsFinite(number))
++        {
++            throw new ArgumentOutOfRangeException(nameof(number), "Only finite values have an exact decimal form.");
++        }
++
++        if (number == 0)
++        {
++            return default;
++        }
++
++        var bits = BitConverter.DoubleToInt64Bits(number);
++        var negative = bits < 0;
++        var biased = (int)((bits >> 52) & 0x7FF);
++        var mantissa = bits & 0xF_FFFF_FFFF_FFFFL;
++        int binaryExponent;
++        if (biased == 0)
++        {
++            binaryExponent = -1074; // Subnormal.
++        }
++        else
++        {
++            mantissa |= 1L << 52;
++            binaryExponent = biased - 1075;
++        }
++
++        // m × 2^e: for e < 0 it equals (m × 5^-e) × 10^e exactly.
++        BigInteger coefficient;
++        long decimalExponent;
++        if (binaryExponent >= 0)
++        {
++            coefficient = new BigInteger(mantissa) << binaryExponent;
++            decimalExponent = 0;
++        }
++        else
++        {
++            coefficient = new BigInteger(mantissa) * BigInteger.Pow(5, -binaryExponent);
++            decimalExponent = binaryExponent;
++        }
++
++        var digits = coefficient.ToString(CultureInfo.InvariantCulture);
++        return Normalize(negative, digits, digits.Length + decimalExponent);
++    }
++
++    /// <inheritdoc/>
++    public int CompareTo(ExactDecimal other)
++    {
++        var sign = Sign;
++        if (sign != other.Sign)
++        {
++            return sign.CompareTo(other.Sign);
++        }
++
++        if (sign == 0)
++        {
++            return 0;
++        }
++
++        var magnitude = PointPosition != other.PointPosition
++            ? PointPosition.CompareTo(other.PointPosition)
++            : Math.Sign(string.CompareOrdinal(Digits, other.Digits)); // No trailing zeros: a proper prefix is smaller.
++        return sign > 0 ? magnitude : -magnitude;
++    }
++
++    /// <inheritdoc/>
++    public bool Equals(ExactDecimal other) => CompareTo(other) == 0;
++
++    /// <inheritdoc/>
++    public override bool Equals(object? obj) => obj is ExactDecimal other && Equals(other);
++
++    /// <inheritdoc/>
++    public override int GetHashCode() => HashCode.Combine(Negative, Digits, PointPosition);
++
++    /// <inheritdoc/>
++    public override string ToString() => Digits.Length == 0
++        ? "0"
++        : string.Create(CultureInfo.InvariantCulture, $"{(Negative ? "-" : string.Empty)}0.{Digits}e{PointPosition}");
++
++    private int Sign => Digits.Length == 0 ? 0 : Negative ? -1 : 1;
++
++    private static ExactDecimal Normalize(bool negative, string digits, long pointPosition)
++    {
++        var start = 0;
++        while (start < digits.Length && digits[start] == '0')
++        {
++            start++;
++        }
++
++        var end = digits.Length;
++        while (end > start && digits[end - 1] == '0')
++        {
++            end--;
++        }
++
++        return new ExactDecimal(negative, digits[start..end], Math.Clamp(pointPosition - start, -2 * ExponentClamp, 2 * ExponentClamp));
++    }
++}
 diff --git a/src/Moav.Application/Ingestion/IngestionChannel.cs b/src/Moav.Application/Ingestion/IngestionChannel.cs
 new file mode 100644
 index 0000000..8e07000
@@ -1232,10 +1821,10 @@ index 0000000..64b123e
 +}
 diff --git a/src/Moav.Application/Ingestion/IngestionProcessor.cs b/src/Moav.Application/Ingestion/IngestionProcessor.cs
 new file mode 100644
-index 0000000..8384578
+index 0000000..86451e4
 --- /dev/null
 +++ b/src/Moav.Application/Ingestion/IngestionProcessor.cs
-@@ -0,0 +1,298 @@
+@@ -0,0 +1,334 @@
 +using System.Globalization;
 +using System.Security.Cryptography;
 +using System.Text;
@@ -1370,7 +1959,7 @@ index 0000000..8384578
 +        }
 +
 +        var raw = report.Data.GetRawText();
-+        if (Encoding.UTF8.GetByteCount(raw) > options.MaxReportBytes || Depth(report.Data, 0) > options.MaxDepth)
++        if (Encoding.UTF8.GetByteCount(raw) > options.MaxReportBytes || ExceedsDepth(report.Data, options.MaxDepth))
 +        {
 +            return Reject(report, receivedAt, IngestionCodes.PayloadTooLarge, $"Payload exceeds {options.MaxReportBytes} bytes or depth {options.MaxDepth}.");
 +        }
@@ -1500,12 +2089,14 @@ index 0000000..8384578
 +
 +    private static bool IsOutsideExpectedRange(SignalDescriptor descriptor, JsonElement element)
 +    {
-+        if (descriptor.ExpectedRange is not { } range || !SignalValueValidator.TryGetNumber(descriptor, element, out var number))
++        if (descriptor.ExpectedRange is not { } range || !SignalValueValidator.TryGetExactNumber(descriptor, element, out var number))
 +        {
 +            return false;
 +        }
 +
-+        return (range.Minimum is { } min && number < min) || (range.Maximum is { } max && number > max);
++        // Exact comparison: no conversion of the value to double (the bounds are exact binary values).
++        return (range.Minimum is { } min && number.CompareTo(ExactDecimal.FromDouble(min)) < 0) ||
++               (range.Maximum is { } max && number.CompareTo(ExactDecimal.FromDouble(max)) > 0);
 +    }
 +
 +    private static string Fingerprint(string raw, DateTimeOffset? sourceTimestamp)
@@ -1514,12 +2105,46 @@ index 0000000..8384578
 +        return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(text)));
 +    }
 +
-+    private static int Depth(JsonElement element, int depth) => element.ValueKind switch
++    /// <summary>
++    /// True when <paramref name="root"/> nests containers deeper than <paramref name="maxDepth"/>. Iterative, and stops at
++    /// the first container beyond the limit, so an arbitrarily deep provider element can never exhaust the stack.
++    /// </summary>
++    private static bool ExceedsDepth(JsonElement root, int maxDepth)
 +    {
-+        JsonValueKind.Object => element.EnumerateObject().Select(p => Depth(p.Value, depth + 1)).DefaultIfEmpty(depth + 1).Max(),
-+        JsonValueKind.Array => element.EnumerateArray().Select(e => Depth(e, depth + 1)).DefaultIfEmpty(depth + 1).Max(),
-+        _ => depth,
-+    };
++        var pending = new Stack<(JsonElement Element, int Depth)>();
++        pending.Push((root, 0));
++        while (pending.TryPop(out var item))
++        {
++            var (element, depth) = item;
++            if (element.ValueKind is not (JsonValueKind.Object or JsonValueKind.Array))
++            {
++                continue;
++            }
++
++            // A container at this level makes the payload depth + 1 deep.
++            if (depth + 1 > maxDepth)
++            {
++                return true;
++            }
++
++            if (element.ValueKind == JsonValueKind.Object)
++            {
++                foreach (var property in element.EnumerateObject())
++                {
++                    pending.Push((property.Value, depth + 1));
++                }
++            }
++            else
++            {
++                foreach (var child in element.EnumerateArray())
++                {
++                    pending.Push((child, depth + 1));
++                }
++            }
++        }
++
++        return false;
++    }
 +
 +    /// <summary>Metric label for an origin: undeclared provider IDs collapse to one value to bound cardinality.</summary>
 +    private string MetricLabel(string providerId) => catalog.HasSource(providerId) ? providerId : IngestionMetrics.UnknownProvider;
@@ -1567,10 +2192,10 @@ index 0000000..ce3bfda
 +}
 diff --git a/src/Moav.Application/Ingestion/SignalValueValidator.cs b/src/Moav.Application/Ingestion/SignalValueValidator.cs
 new file mode 100644
-index 0000000..7c0aa96
+index 0000000..4ee14a3
 --- /dev/null
 +++ b/src/Moav.Application/Ingestion/SignalValueValidator.cs
-@@ -0,0 +1,72 @@
+@@ -0,0 +1,75 @@
 +using System.Globalization;
 +using System.Text.Json;
 +using System.Text.RegularExpressions;
@@ -1613,15 +2238,18 @@ index 0000000..7c0aa96
 +        _ => false,
 +    };
 +
-+    /// <summary>Numeric view of a value for expected-range flags: JSON numbers and decimal-string kinds.</summary>
-+    public static bool TryGetNumber(SignalDescriptor descriptor, JsonElement value, out double number)
++    /// <summary>
++    /// Exact numeric value of a valid number or precision-sensitive decimal string, from its original text (never via
++    /// <see cref="double"/>), for expected-range flags.
++    /// </summary>
++    public static bool TryGetExactNumber(SignalDescriptor descriptor, JsonElement value, out ExactDecimal number)
 +    {
-+        number = 0;
++        number = default;
 +        return value.ValueKind switch
 +        {
-+            JsonValueKind.Number => value.TryGetDouble(out number),
++            JsonValueKind.Number => ExactDecimal.TryParse(value.GetRawText(), out number),
 +            JsonValueKind.String when descriptor.ValueType is LogicalValueType.Int64 or LogicalValueType.UInt64 or LogicalValueType.Decimal =>
-+                double.TryParse(value.GetString(), NumberStyles.AllowLeadingSign | NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture, out number),
++                ExactDecimal.TryParse(value.GetString(), out number),
 +            _ => false,
 +        };
 +    }
@@ -1700,10 +2328,10 @@ index 0000000..cc3c0c7
 +}
 diff --git a/src/Moav.Application/Live/LiveState.cs b/src/Moav.Application/Live/LiveState.cs
 new file mode 100644
-index 0000000..52e8e07
+index 0000000..1a20073
 --- /dev/null
 +++ b/src/Moav.Application/Live/LiveState.cs
-@@ -0,0 +1,376 @@
+@@ -0,0 +1,377 @@
 +using Moav.Application.Catalog;
 +using Moav.Contracts.Errors;
 +using Moav.Contracts.Identity;
@@ -1835,8 +2463,9 @@ index 0000000..52e8e07
 +                    cells.Add(key, cell);
 +                }
 +
++                // Ordering is judged independently of duplication: a late duplicate carries both flags.
 +                var final = observation;
-+                if (!observation.Flags.HasFlag(ObservationFlags.Duplicate) && cell.IsOutOfOrder(observation))
++                if (cell.IsOutOfOrder(observation))
 +                {
 +                    final = observation with { Flags = observation.Flags | ObservationFlags.OutOfOrder };
 +                }
@@ -2033,18 +2662,18 @@ index 0000000..52e8e07
 +    /// </summary>
 +    private ReportObservation ApplyReport(ReportObservation report)
 +    {
-+        if (report.Flags.HasFlag(ObservationFlags.Duplicate))
-+        {
-+            return report;
-+        }
-+
++        // Ordering flags first, independently of duplication; only then are duplicates and late reports kept out of state.
 +        var key = (report.ProviderId, report.EntityId, report.ReportId);
 +        if (reports.TryGetValue(key, out var current) && CompareOrder(report, current) < 0)
 +        {
 +            return report with { Flags = report.Flags | ObservationFlags.OutOfOrder };
 +        }
 +
-+        reports[key] = report;
++        if (!report.Flags.HasFlag(ObservationFlags.Duplicate))
++        {
++            reports[key] = report;
++        }
++
 +        return report;
 +    }
 +
@@ -2082,10 +2711,10 @@ index 0000000..52e8e07
 +}
 diff --git a/src/Moav.Application/Live/LiveSubscription.cs b/src/Moav.Application/Live/LiveSubscription.cs
 new file mode 100644
-index 0000000..b4c10d2
+index 0000000..efcf350
 --- /dev/null
 +++ b/src/Moav.Application/Live/LiveSubscription.cs
-@@ -0,0 +1,61 @@
+@@ -0,0 +1,70 @@
 +using Moav.Contracts.Identity;
 +using Moav.Contracts.Subscriptions;
 +
@@ -2127,7 +2756,10 @@ index 0000000..b4c10d2
 +    /// <summary>Queued, undelivered observations.</summary>
 +    public int PendingCount => queue.Count;
 +
-+    /// <summary>Gateway time at which the oldest pending observation was queued, or null when nothing is pending.</summary>
++    /// <summary>
++    /// Gateway time since which the oldest pending observation has waited (in <see cref="DeliveryMode.Latest"/>, since its
++    /// stream first became pending), or null when nothing is pending.
++    /// </summary>
 +    public DateTimeOffset? OldestPendingSince => queue.OldestEnqueuedAt;
 +
 +    /// <summary>True after unsubscribe or connection removal.</summary>
@@ -2139,6 +2771,12 @@ index 0000000..b4c10d2
 +    /// <summary>Removes up to <paramref name="maxItems"/> queued observations.</summary>
 +    public DrainedBatch Drain(int maxItems) => queue.Drain(maxItems);
 +
++    /// <summary>
++    /// Atomically and permanently stops admission to this subscription's queue and discards what it still holds. Used
++    /// before a closing delivery gap, so the gap can count every observation that is never delivered.
++    /// </summary>
++    public QueueSeal Seal() => queue.Seal();
++
 +    internal SubscriptionQueue Queue => queue;
 +
 +    internal void Close()
@@ -2149,10 +2787,10 @@ index 0000000..b4c10d2
 +}
 diff --git a/src/Moav.Application/Live/SubscriptionQueue.cs b/src/Moav.Application/Live/SubscriptionQueue.cs
 new file mode 100644
-index 0000000..4aed540
+index 0000000..ccde9e8
 --- /dev/null
 +++ b/src/Moav.Application/Live/SubscriptionQueue.cs
-@@ -0,0 +1,197 @@
+@@ -0,0 +1,244 @@
 +using System.Text.Json;
 +using System.Threading.Channels;
 +using Moav.Contracts.Identity;
@@ -2167,13 +2805,24 @@ index 0000000..4aed540
 +/// <param name="Lost">Observations dropped by overflow since the previous drain. Non-zero means a delivery gap.</param>
 +public sealed record DrainedBatch(IReadOnlyList<SignalObservation> Observations, long Lost);
 +
++/// <summary>What a sealed subscription queue still held: nothing of it is delivered.</summary>
++/// <param name="Lost">Observations dropped by overflow and not yet reported by a drain.</param>
++/// <param name="Pending">Observations still queued, now discarded.</param>
++public sealed record QueueSeal(long Lost, int Pending)
++{
++    /// <summary>Every observation the seal discarded or had already counted as dropped.</summary>
++    public long Total => Lost + Pending;
++}
++
 +/// <summary>
 +/// Isolated, bounded outbound queue of one subscription. <see cref="DeliveryMode.Latest"/> coalesces per stream;
 +/// <see cref="DeliveryMode.OnChange"/> keeps an observation only when its value (compared semantically, so <c>3</c> equals
 +/// <c>3.0</c> and object property order is irrelevant), availability, validity or quality flags (excluding duplicate) differ
 +/// from the last one accepted for that stream, seeded by the snapshot; <see cref="DeliveryMode.EveryObservation"/> keeps
-+/// every routed observation. Overflow drops the oldest item and counts it as lost (never silently). Each item records its
-+/// enqueue time so delivery can bound batching delay from the oldest pending observation.
++/// every routed observation. Overflow drops the oldest item and counts it as lost (never silently). Each item records since
++/// when its stream has been pending (for <see cref="DeliveryMode.Latest"/>, from the first of its coalesced observations)
++/// so delivery can bound its delay from the oldest pending observation. <see cref="Seal"/> atomically stops admission and
++/// returns everything outstanding, so a delivery gap can report every observation that will never be delivered.
 +/// </summary>
 +internal sealed class SubscriptionQueue
 +{
@@ -2196,8 +2845,8 @@ index 0000000..4aed540
 +    }
 +
 +    /// <summary>
-+    /// Enqueue time of the oldest pending observation, or null when empty. Exact for FIFO modes; in
-+    /// <see cref="DeliveryMode.Latest"/> a coalesced stream counts from its newest observation.
++    /// Since when the oldest pending observation has been waiting, or null when empty. In
++    /// <see cref="DeliveryMode.Latest"/> a coalesced stream counts from its first pending observation, not its newest.
 +    /// </summary>
 +    public DateTimeOffset? OldestEnqueuedAt
 +    {
@@ -2205,7 +2854,21 @@ index 0000000..4aed540
 +        {
 +            lock (sync)
 +            {
-+                return fifo.First?.Value.EnqueuedAt;
++                if (mode != DeliveryMode.Latest)
++                {
++                    return fifo.First?.Value.PendingSince;
++                }
++
++                DateTimeOffset? oldest = null;
++                foreach (var entry in fifo)
++                {
++                    if (oldest is null || entry.PendingSince < oldest)
++                    {
++                        oldest = entry.PendingSince;
++                    }
++                }
++
++                return oldest;
 +            }
 +        }
 +    }
@@ -2240,9 +2903,13 @@ index 0000000..4aed540
 +                lastAccepted[stream] = observation;
 +            }
 +
++            var now = time.GetUtcNow();
++            var pendingSince = now;
 +            if (mode == DeliveryMode.Latest && latestByStream.TryGetValue(stream, out var existing))
 +            {
-+                // Coalesce: keep the newest eligible state, at its newest position. Not a loss.
++                // Coalesce: keep the newest eligible state, at its newest position, pending since the stream first was.
++                // Not a loss.
++                pendingSince = existing.Value.PendingSince;
 +                fifo.Remove(existing);
 +            }
 +            else if (fifo.Count >= capacity)
@@ -2257,7 +2924,7 @@ index 0000000..4aed540
 +                lost++;
 +            }
 +
-+            var node = fifo.AddLast(new Entry(observation, time.GetUtcNow()));
++            var node = fifo.AddLast(new Entry(observation, pendingSince));
 +            if (mode == DeliveryMode.Latest)
 +            {
 +                latestByStream[stream] = node;
@@ -2313,6 +2980,24 @@ index 0000000..4aed540
 +        }
 +    }
 +
++    /// <summary>
++    /// Atomically stops admission for good and discards everything outstanding, returning what was lost. Later
++    /// <see cref="Enqueue"/> calls are ignored and later drains are empty.
++    /// </summary>
++    public QueueSeal Seal()
++    {
++        lock (sync)
++        {
++            var seal = new QueueSeal(lost, fifo.Count);
++            completed = true;
++            lost = 0;
++            fifo.Clear();
++            latestByStream.Clear();
++            lastAccepted.Clear();
++            return seal;
++        }
++    }
++
 +    public async ValueTask<bool> WaitAsync(CancellationToken cancellationToken)
 +    {
 +        try
@@ -2348,7 +3033,7 @@ index 0000000..4aed540
 +
 +    private static StreamKey Key(SignalObservation o) => new(o.ProviderId, o.EntityId, o.SignalId);
 +
-+    private readonly record struct Entry(SignalObservation Observation, DateTimeOffset EnqueuedAt);
++    private readonly record struct Entry(SignalObservation Observation, DateTimeOffset PendingSince);
 +}
 diff --git a/src/Moav.Application/Moav.Application.csproj b/src/Moav.Application/Moav.Application.csproj
 new file mode 100644
@@ -2833,10 +3518,10 @@ index 0000000..3c81cc2
 +}
 diff --git a/tests/Moav.Application.Tests/CatalogSchemaPathTests.cs b/tests/Moav.Application.Tests/CatalogSchemaPathTests.cs
 new file mode 100644
-index 0000000..ea9d1bf
+index 0000000..4a06c8c
 --- /dev/null
 +++ b/tests/Moav.Application.Tests/CatalogSchemaPathTests.cs
-@@ -0,0 +1,175 @@
+@@ -0,0 +1,220 @@
 +using System.Text.Json;
 +using Moav.Application.Catalog;
 +using Moav.Contracts.Catalog;
@@ -2864,7 +3549,10 @@ index 0000000..ea9d1bf
 +            "bounded": { "type": "array", "items": { "type": "number" }, "maxItems": 2 },
 +            "stamps": { "type": "array", "items": { "type": "string" }, "maxItems": 3 },
 +            "holes": { "type": "array", "prefixItems": [{ "type": "number" }, false], "items": { "type": "number" } },
-+            "closed": { "type": "object", "additionalProperties": false, "properties": { "k": { "type": "string" } } }
++            "closed": { "type": "object", "additionalProperties": false, "properties": { "k": { "type": "string" } } },
++            "sensors": { "type": "object", "patternProperties": { "^sensor_": { "type": "number" }, "_at$": { "type": "string" } }, "additionalProperties": false },
++            "tagged": { "type": "object", "properties": { "n_fixed": { "type": "number" } }, "patternProperties": { "^n_": { "type": "number" } }, "additionalProperties": { "type": "string" } },
++            "overlap": { "type": "object", "properties": { "n_mixed": { "type": ["number", "string"] } }, "patternProperties": { "^n_": { "type": "string" } } }
 +          },
 +          "$defs": {
 +            "inner": { "type": "object", "additionalProperties": false, "properties": { "v": { "type": "integer" } } }
@@ -2875,6 +3563,10 @@ index 0000000..ea9d1bf
 +    public static TheoryData<string, string, LogicalValueType, string?> CompatiblePaths() => new()
 +    {
 +        { "int32 on integer", "/level", LogicalValueType.Int32, null },
++        { "patternProperties match", "/sensors/sensor_1", LogicalValueType.Float64, null },
++        { "patternProperties match is unanchored", "/sensors/sensor_9", LogicalValueType.Float64, "/sensors/start_at" },
++        { "unmatched name falls to additionalProperties schema", "/tagged/other", LogicalValueType.String, "/tagged/zone" },
++        { "pattern applies alongside a declared property", "/tagged/n_fixed", LogicalValueType.Float64, null },
 +        { "int64 on string", "/label", LogicalValueType.Int64, null },
 +        { "uint64 on string", "/label", LogicalValueType.UInt64, null },
 +        { "decimal on string", "/label", LogicalValueType.Decimal, null },
@@ -2898,6 +3590,13 @@ index 0000000..ea9d1bf
 +    public static TheoryData<string, string, LogicalValueType, string?, string> IncompatiblePaths() => new()
 +    {
 +        { "through a scalar", "/level/x", LogicalValueType.Int32, null, "cannot be resolved below it" },
++        { "name matching no pattern, additionalProperties false", "/sensors/missing", LogicalValueType.Float64, null, "matches no patternProperties pattern and additionalProperties is false" },
++        { "timestamp matching no pattern, additionalProperties false", "/level", LogicalValueType.Int32, "/sensors/missing", "matches no patternProperties pattern and additionalProperties is false" },
++        { "pattern schema type is checked", "/sensors/sensor_1", LogicalValueType.String, null, "incompatible with logical type" },
++        { "timestamp on a numeric pattern", "/level", LogicalValueType.Int32, "/sensors/sensor_2", "not a timestamp string" },
++        { "unmatched name uses the additionalProperties schema", "/tagged/other", LogicalValueType.Float64, null, "incompatible with logical type" },
++        { "timestamp on a matched numeric pattern", "/level", LogicalValueType.Int32, "/tagged/n_1", "not a timestamp string" },
++        { "matching pattern constrains a declared property", "/overlap/n_mixed", LogicalValueType.Float64, null, "incompatible with logical type" },
 +        { "undeclared closed property", "/closed/z", LogicalValueType.String, null, "additionalProperties is false" },
 +        { "undeclared property behind $ref", "/nested/w", LogicalValueType.Int32, null, "additionalProperties is false" },
 +        { "prefix index out of range", "/pair/2", LogicalValueType.String, null, "outside the 2 fixed prefixItems" },
@@ -2950,6 +3649,37 @@ index 0000000..ea9d1bf
 +        var broken = c with { Signals = [.. c.Signals.Where(s => s.Id != "a.phase"), phase with { EnumValues = ["idle", "survey", "return", "landing"] }] };
 +        var ex = Assert.Throws<CatalogValidationException>(() => CatalogCompiler.Compile(broken, "example.adapter"));
 +        Assert.Contains(ex.Errors, e => e.Contains("landing", StringComparison.Ordinal));
++    }
++
++    [Theory]
++    [InlineData("""{"type":"object","properties":{"child":{"allOf":[{"$ref":"#"},{"$ref":"#"}]},"v":{"type":"integer"}}}""", "/v")]
++    [InlineData("""{"type":"object","properties":{"v":{"type":"integer"},"child":{"$ref":"#/$defs/node"}},"$defs":{"node":{"anyOf":[{"$ref":"#"},{"$ref":"#/$defs/alias"}]},"alias":{"$ref":"#"}}}""", "/v")]
++    [InlineData("""{"type":"object","properties":{"v":{"type":"integer"},"child":{"$ref":"#"}},"allOf":[{"$ref":"#/$defs/again"}],"$defs":{"again":{"properties":{"child":{"$ref":"#"}}}}}""", "/v")]
++    [InlineData("""{"type":"array","prefixItems":[{"type":"integer"}],"items":{"$ref":"#"},"contains":{"$ref":"#"}}""", "/0")]
++    public void Recursive_fan_out_is_rejected_as_too_complex(string schema, string path)
++    {
++        var ex = Assert.Throws<CatalogValidationException>(() => CatalogCompiler.Compile(WithSignal(path, LogicalValueType.Int32, null, null, schema), "example.adapter"));
++        Assert.Contains(ex.Errors, e => e.Contains(SchemaPathChecker.TooComplex, StringComparison.Ordinal) && e.Contains("recursive fan-out", StringComparison.Ordinal));
++    }
++
++    [Theory]
++    [InlineData("""{"type":"object","properties":{"v":{"type":"integer"},"left":{"$ref":"#"},"right":{"$ref":"#"}}}""", "/left/right/v")]
++    [InlineData("""{"type":"object","properties":{"v":{"type":"integer"},"kids":{"type":"array","items":{"$ref":"#"}}},"allOf":[{"required":["v"]}]}""", "/kids/3/v")]
++    [InlineData("""{"type":"object","properties":{"v":{"type":"integer"},"child":{"allOf":[{"$ref":"#"},{"required":["v"]}]}}}""", "/child/child/v")]
++    public void Plain_structural_recursion_is_accepted(string schema, string path)
++    {
++        var compiled = CatalogCompiler.Compile(WithSignal(path, LogicalValueType.Int32, null, null, schema), "example.adapter");
++        Assert.True(compiled.TryGetSignal(TestFixture.ProviderId, "a.probe", out _));
++    }
++
++    [Theory]
++    [InlineData("(unbalanced")]
++    [InlineData("[z-a]")]
++    public void Unsupported_patterns_are_rejected(string pattern)
++    {
++        var schema = "{\"type\":\"object\",\"properties\":{\"v\":{\"type\":\"integer\"}},\"patternProperties\":{" + JsonSerializer.Serialize(pattern) + ":{\"type\":\"string\"}}}";
++        var ex = Assert.Throws<CatalogValidationException>(() => CatalogCompiler.Compile(WithSignal("/v", LogicalValueType.Int32, null, null, schema), "example.adapter"));
++        Assert.Contains(ex.Errors, e => e.Contains("is not supported", StringComparison.Ordinal));
 +    }
 +
 +    [Fact]
@@ -3014,10 +3744,10 @@ index 0000000..ea9d1bf
 +}
 diff --git a/tests/Moav.Application.Tests/IngestionProcessorTests.cs b/tests/Moav.Application.Tests/IngestionProcessorTests.cs
 new file mode 100644
-index 0000000..7831862
+index 0000000..e1d8e3a
 --- /dev/null
 +++ b/tests/Moav.Application.Tests/IngestionProcessorTests.cs
-@@ -0,0 +1,231 @@
+@@ -0,0 +1,256 @@
 +using System.Text.Json;
 +using Moav.Application.Ingestion;
 +using Moav.Contracts.Identity;
@@ -3165,6 +3895,31 @@ index 0000000..7831862
 +    }
 +
 +    [Fact]
++    public void Late_duplicate_carries_duplicate_and_out_of_order_flags_without_touching_state()
++    {
++        var f = new TestFixture();
++        var early = TestFixture.Make("unit-a", 3, TestFixture.Start, "o1");
++        f.Processor.Process(early);
++        var current = f.Processor.Process(TestFixture.Make("unit-a", 10, TestFixture.Start.AddSeconds(5), "o2"));
++        f.Time.Advance(TimeSpan.FromSeconds(3));
++
++        var replay = f.Processor.Process(early);
++
++        Assert.True(replay.Accepted);
++        const ObservationFlags both = ObservationFlags.Duplicate | ObservationFlags.OutOfOrder;
++        Assert.Equal(both, replay.Report!.Flags & both);
++        Assert.All(replay.Signals, s => Assert.Equal(both, s.Flags & both));
++
++        var state = f.Live.Query([LevelA]).Single();
++        Assert.Equal(current.Report!.ObservationRef, state.Latest!.ObservationRef);
++        Assert.Equal(current.Report.ObservationRef, f.Live.QueryReport(TestFixture.ProviderId, "unit-a", "a.overview")!.ObservationRef);
++
++        // Freshness still counts from the current measurement's receipt: 3 s + 2.001 s exceeds the 5 s threshold.
++        f.Time.Advance(TimeSpan.FromMilliseconds(2001));
++        Assert.Equal(Freshness.Stale, f.Live.Query([LevelA]).Single().Freshness);
++    }
++
++    [Fact]
 +    public void Same_values_without_repeated_identity_are_not_duplicates()
 +    {
 +        var f = new TestFixture();
@@ -3251,10 +4006,10 @@ index 0000000..7831862
 +}
 diff --git a/tests/Moav.Application.Tests/LiveSubscriptionTests.cs b/tests/Moav.Application.Tests/LiveSubscriptionTests.cs
 new file mode 100644
-index 0000000..131f1b3
+index 0000000..7bbeead
 --- /dev/null
 +++ b/tests/Moav.Application.Tests/LiveSubscriptionTests.cs
-@@ -0,0 +1,403 @@
+@@ -0,0 +1,455 @@
 +using Moav.Application.Live;
 +using Moav.Contracts.Identity;
 +using Moav.Contracts.Observations;
@@ -3637,6 +4392,58 @@ index 0000000..131f1b3
 +    }
 +
 +    [Fact]
++    public void Latest_mode_counts_a_coalesced_stream_from_its_first_pending_observation()
++    {
++        var f = new TestFixture();
++        var x = new StreamKey(TestFixture.ProviderId, "unit-a", "a.reading-x");
++        var subscription = f.Live.Subscribe("c1", new SubscribeSignalsRequest("s1", [LevelA, x], DeliveryMode.Latest, 100, IncludeSnapshot: false)).Subscription!;
++
++        f.Processor.Process(TestFixture.Make("unit-a", 1, TestFixture.Start));
++        f.Time.Advance(TimeSpan.FromMilliseconds(30));
++        f.Processor.Process(TestFixture.Make("unit-a", 2, TestFixture.Start.AddSeconds(1)));
++        f.Time.Advance(TimeSpan.FromMilliseconds(30));
++        f.Processor.Process(TestFixture.Make("unit-a", 3, TestFixture.Start.AddSeconds(2)));
++
++        // Coalesced to the newest state per stream, still pending since the first one.
++        Assert.Equal(2, subscription.PendingCount);
++        Assert.Equal(TestFixture.Start, subscription.OldestPendingSince);
++        var drained = subscription.Drain(100).Observations;
++        Assert.Equal(3, drained.Single(o => o.SignalId == "a.level").Value!.Value.GetInt32());
++        Assert.Null(subscription.OldestPendingSince);
++
++        f.Time.Advance(TimeSpan.FromMilliseconds(5));
++        f.Processor.Process(TestFixture.Make("unit-a", 4, TestFixture.Start.AddSeconds(3)));
++        Assert.Equal(TestFixture.Start.AddMilliseconds(65), subscription.OldestPendingSince);
++    }
++
++    [Fact]
++    public void Seal_returns_every_outstanding_loss_and_admits_nothing_afterwards()
++    {
++        var f = new TestFixture(new IngestionOptions { SubscriptionQueueCapacity = 3 });
++        var x = new StreamKey(TestFixture.ProviderId, "unit-a", "a.reading-x");
++        var subscription = f.Live.Subscribe("c1", Request("s1", DeliveryMode.EveryObservation, LevelA, x)).Subscription!;
++
++        // Two observations per report: 8 routed into a queue of 3, so 5 are dropped and 3 remain queued.
++        for (var i = 0; i < 4; i++)
++        {
++            f.Processor.Process(TestFixture.Make("unit-a", i, TestFixture.Start.AddSeconds(i)));
++        }
++
++        var seal = subscription.Seal();
++        Assert.Equal(5, seal.Lost);
++        Assert.Equal(3, seal.Pending);
++        Assert.Equal(8, seal.Total);
++
++        f.Processor.Process(TestFixture.Make("unit-a", 9, TestFixture.Start.AddSeconds(9)));
++        Assert.Equal(0, subscription.PendingCount);
++        Assert.Null(subscription.OldestPendingSince);
++        var after = subscription.Drain(100);
++        Assert.Empty(after.Observations);
++        Assert.Equal(0, after.Lost);
++        Assert.Equal(new QueueSeal(0, 0), subscription.Seal());
++    }
++
++    [Fact]
 +    public void Stale_holder_cannot_release_a_replacement_with_the_same_id()
 +    {
 +        var f = new TestFixture();
@@ -3817,10 +4624,10 @@ index 0000000..9e48f19
 +}
 diff --git a/tests/Moav.Application.Tests/ReportValidationTests.cs b/tests/Moav.Application.Tests/ReportValidationTests.cs
 new file mode 100644
-index 0000000..0d2eebe
+index 0000000..e31cb55
 --- /dev/null
 +++ b/tests/Moav.Application.Tests/ReportValidationTests.cs
-@@ -0,0 +1,161 @@
+@@ -0,0 +1,237 @@
 +using System.Text.Json;
 +using Moav.Application.Ingestion;
 +using Moav.Contracts.Catalog;
@@ -3952,6 +4759,82 @@ index 0000000..0d2eebe
 +    }
 +
 +    /// <summary>One signal per logical kind on an untyped schema, so only value validation can reject.</summary>
++    public static TheoryData<string, string, double?, double?, bool> RangeCases() => new()
++    {
++        // Beyond IEEE 754's exact integer range: 2^53 + 1 must not round onto the bound 2^53.
++        { "u64", "\"9007199254740993\"", null, 9007199254740992d, true },
++        { "u64", "\"9007199254740992\"", null, 9007199254740992d, false },
++        { "i64", "\"9007199254740993\"", null, 9007199254740992d, true },
++        { "f64", "9007199254740993", null, 9007199254740992d, true },
++        { "f64", "9007199254740992", null, 9007199254740992d, false },
++        { "f64", "9007199254740992.0000001", null, 9007199254740992d, true },
++        { "i32", "-2147483648", -2147483648d, null, false },
++        { "i32", "-2147483648", -2147483647d, null, true },
++        { "u64", "\"18446744073709551615\"", null, 18446744073709551615d, false },  // the bound is exactly 2^64
++        { "u64", "\"18446744073709551615\"", null, 18446744073709549568d, true },  // largest double below 2^64
++        { "i64", "\"-9223372036854775808\"", -9223372036854775808d, null, false },
++        { "i64", "\"-9223372036854775807\"", -9223372036854775808d, null, false },
++        { "i64", "\"-9223372036854775808\"", -9223372036854774784d, null, true },
++        { "d", "\"0.1\"", null, 0.1, false },  // 0.1 is below the double nearest to it
++        { "d", "\"0.1000000000000000055511151231257828\"", null, 0.1, true },
++        { "d", "\"0.1000000000000000055511151231257827\"", null, 0.1, false },
++        { "d", "\"123456789012345678901234567890.5\"", 123456789012345678901234567890.5, null, false },
++        { "f64", "1e-400", 0d, null, false },
++        { "f64", "-1e-400", 0d, null, true },
++    };
++
++    [Theory]
++    [MemberData(nameof(RangeCases))]
++    public void Expected_range_is_compared_exactly(string name, string json, double? min, double? max, bool outside)
++    {
++        var catalog = PermissiveCatalog();
++        catalog = catalog with
++        {
++            Signals = [.. catalog.Signals.Select(s => s.Id == "a.v-" + name ? s with { ExpectedRange = new ExpectedRange(min, max) } : s)],
++        };
++        var f = new TestFixture(catalog: catalog);
++
++        var result = f.Processor.Process(Report("{\"" + name + "\":" + json + "}", "o1"));
++
++        Assert.True(result.Accepted, result.RejectionCode);
++        var signal = result.Signals.Single(s => s.SignalId == "a.v-" + name);
++        Assert.Equal(outside, signal.Flags.HasFlag(ObservationFlags.OutsideExpectedRange));
++    }
++
++    [Fact]
++    public void Arbitrarily_deep_payload_is_rejected_atomically_without_exhausting_the_stack()
++    {
++        var f = new TestFixture(catalog: PermissiveCatalog());
++        Assert.True(f.Processor.Process(Report("""{"f64":1}""", "o1")).Accepted);
++        const int levels = 100_000;
++        var text = "{\"f64\":2,\"deep\":" + new string('[', levels) + new string(']', levels) + "}";
++        using var deep = JsonDocument.Parse(text, new JsonDocumentOptions { MaxDepth = levels + 10 });
++        var report = new IncomingReport(TestFixture.ProviderId, "unit-a", "a.overview", 1, deep.RootElement, TestFixture.Start, "run-1", "o2");
++
++        var rejected = f.Processor.Process(report);
++
++        Assert.False(rejected.Accepted);
++        Assert.Equal(IngestionCodes.PayloadTooLarge, rejected.RejectionCode);
++        Assert.Equal(IngestionCodes.PayloadTooLarge, Assert.Single(f.Diagnostics.Recent()).Code);
++        Assert.Equal(1, f.Live.CommittedSequence);
++        Assert.Equal(1, f.Live.Query([new StreamKey(TestFixture.ProviderId, "unit-a", "a.v-f64")]).Single().Latest!.Value!.Value.GetDouble());
++
++        var next = f.Processor.Process(Report("""{"f64":3}""", "o3"));
++        Assert.True(next.Accepted);
++        Assert.Equal(3, f.Live.Query([new StreamKey(TestFixture.ProviderId, "unit-a", "a.v-f64")]).Single().Latest!.Value!.Value.GetDouble());
++    }
++
++    [Theory]
++    [InlineData(32, true)]
++    [InlineData(33, false)]
++    public void Depth_limit_counts_container_levels(int levels, bool accepted)
++    {
++        // The root object is level 1: 31 nested arrays below it reach the default limit of 32 exactly; one more exceeds it.
++        var f = new TestFixture(catalog: PermissiveCatalog());
++        var text = "{\"f64\":1,\"deep\":" + new string('[', levels - 1) + new string(']', levels - 1) + "}";
++        Assert.Equal(accepted, f.Processor.Process(Report(text, "o1")).Accepted);
++    }
++
 +    private static ProviderCatalog PermissiveCatalog()
 +    {
 +        var c = TestFixture.LoadCatalog();
@@ -4519,8 +5402,8 @@ index 0000000..7a53aae
 codex
 I’m using the repository’s `code-review` skill to check the supplied diff against the main checkout’s decisions and the cited specs. I’ll keep the review read-only.
 exec
-"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command "Get-Content .agents/skills/code-review/SKILL.md; Select-String -Path C:/Workspaces/moav/.agents/GOAL.md,C:/Workspaces/moav/.agents/context/architecture.md -Pattern '"'^#|T-06|ingest|catalog|snapshot|schema|subscription'"' | ForEach-Object {"'$_.Line}' in C:\Workspaces\wt-T-06
- succeeded in 358ms:
+"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command "Get-Content .agents/skills/code-review/SKILL.md; Select-String -Path C:/Workspaces/moav/.agents/GOAL.md,C:/Workspaces/moav/.agents/context/architecture.md -Pattern '"'^#|T-06|ingestion|catalog|snapshot'"' | ForEach-Object {"'$_.Line}' in C:\Workspaces\wt-T-06
+ succeeded in 433ms:
 ---
 name: code-review
 description: "Review the changes since a fixed point (commit, branch, tag, or merge-base) along two axes: Standards (does the code follow this repo's documented coding standards?) and Spec (does the code match what the originating issue/spec asked for?). Runs both reviews in parallel sub-agents and reports them side by side. Use when the user wants to review a branch, a PR, work-in-progress changes, or asks to \"review since X\"."
@@ -4613,38 +5496,35 @@ Reporting them separately stops one axis from masking the other.
 # Goal � Implement roadmap M0 (Foundation) and M1 (First working vertical slice)
 ## Done means
 ## Scope
-   entities, two numeric measurements, one boolean, one enum. Failing schema, stream-identity,
    snapshot and cancellation tests first. Test doubles use manually controlled time (TimeProvider).
    deterministic source A (`providers/Moav.Provider.SyntheticUavA`). Validate the catalog and
 3. Bounded channel, single ordered processor, snapshot store (`Moav.Domain`/`Moav.Application`).
    REST: `/api/v1/system/info`, `/api/v1/catalog`, `/api/v1/signals`, `/api/v1/current/signals/query`.
    Thin SignalR hub `/hubs/v1/communication` (SubscribeSignals, Unsubscribe, Snapshot,
    SnapshotComplete, SignalBatch). Test: an observation arriving during snapshot initialization is
-   fixtures. Zero leaked subscriptions.
 ## Constraints
+## Retry-cap policy (user decision, 2026-12-21)
+When a task reaches its 3-fix-round cap with blockers left, it gets ONE extra fix round. After that round, run Codex once more, then merge unless the review finds a crash or a data-correctness bug. Any other remaining findings go into the final report as follow-ups. This applies to T-05 (approved rounds 4-6), T-09 (round 4) and any later task that hits the cap (T-06, T-07, T-08, T-10, T-11).
+## Advisory Gemini review (user decision, 2026-12-21)
+## Token budget (user decision, 2026-12-21)
+To save Claude tokens, Gemini (`gemini-3.5-flash-lite`, via `.agents/bin/gemini-impl.sh`) implements T-11 and handles the remaining mechanical fix work. Codex reviews all of it. Claude only orchestrates: it dispatches work, triages findings, merges, and makes short verification runs. Claude subagents already in flight (T-06/T-07, T-08, T-09) finish their current round; any further rounds on those tasks go to Gemini, falling back to Codex when Gemini can't converge.
 # Architecture context for M0 + M1
 ## Target layout
 - **src/Moav.Domain**: M1 ordering, quality invariants, and snapshot models. References: `Moav.Contracts`.
 - **src/Moav.Application**: M1 bounded channel, ordered processor, and in-memory snapshot store. References: `Moav.Domain`, `Moav.Contracts`, `Moav.Provider.Abstractions`.
 ## ADR map
-- **ADR-003**: Constrains M1. Use JSON Schema Draft 2020-12 for report validation (`docs/specification/contracts.md`).
 - **ADR-007**: Deferred to M3. M1 uses in-memory snapshot store.
 ## Contracts in scope
-- **IncomingReport**: `providerId`, `entityId?`, `schemaVersion`, `sourceSessionId?`, `observationId`, `sourceTimestamp`, `receivedTimestamp`, `data` (JSON object).
 - **REST Routes**: `GET /system/info`, `GET /catalog`, `POST /current/signals/query`.
 - **SignalR Events**: `Snapshot`, `SnapshotComplete`, `SignalBatch`.
 ## Toolchain and commands
 ## Test obligations
-- **TDD-First**: Failing schema, stream-identity, and cancellation tests must precede implementation.
 - **Snapshot Race**: Explicit test for observations arriving during snapshot initialization.
-- **SDK Parity**: Verify C# and TS SDKs against the same gateway fixture and check for zero leaked subscriptions.
 ## Conflicts, ambiguities and risks
 - **API Availability**: `api.md` lists `/system/info`, but M0 roadmap says "expose only host probes" before a provider exists. **Resolution**: M0 implements `/health/live` and `/health/ready`; M1 adds catalog/info once Provider A is wired.
-- **Schema Dialect**: `contracts.md` proposes JSON Schema Draft 2020-12. **Risk**: Cross-language validator parity (C# vs TS). **Resolution**: M1 uses a strictly tested subset of Draft 2020-12 as specified in `VAL-01`.
 - **Versioning**: Roadmap mentions "catalog revisions" and "API versions." **Ambiguity**: Is the catalog revision a hash or a GUID? **Resolution**: M1 uses the fixture ID `demo-r1` as the revision string.
 ## Orchestrator decisions (Claude, binding for all tasks)
 - **Corrections to the map above.** `IncomingReport` carries no gateway fields: the gateway stamps `receivedTimestamp`, `observationRef`, `ingestionSequence` and `gatewaySessionId` on admission and never trusts provider values (contracts.md "Processing order" 1). Provider supplies `providerId`, optional `entityId`, `reportId`, `schemaVersion`, optional `sourceSessionId`, optional `observationId`, optional `sourceTimestamp`, `data`. Signal observations carry `observationRef` (parent), `signalId`, stream key, logical `value`, `availability`, `validity`, `flags`, `sourceTimestamp?`, `receivedTimestamp`, `effectiveTimestamp`, `ingestionSequence` (decimal string). `/system/info` is added in M1 (T-07), not M0.
-- **Toolchain.** .NET SDK 10.0.405 is installed and pinned (`rollForward: latestFeature`). TFM `net10.0`. Node 24 LTS for development. The Node 20 compatibility floor applies to published/consumed packages (`@moav/client` declares `engines.node >= 20` and must avoid APIs newer than Node 20.0); the private root dev workspace may require newer Node for its tooling (`>= 20.19`, required by ESLint 9 dependencies). Testing on Node 20 is a separate matrix job scheduled for M9 (roadmap verification cadence) and is recorded as a known limit until then. Test framework: xUnit v3 + `Microsoft.Extensions.TimeProvider.Testing` (FakeTimeProvider). Packages shipped with the .NET 10 runtime/ASP.NET Core (Microsoft.AspNetCore.*, Microsoft.Extensions.* from dotnet/runtime) stay on 10.0.x. Packages from dotnet/extensions (Http.Resilience, ServiceDiscovery, TimeProvider.Testing, Diagnostics.Testing) use their own 10.N line, which targets net10.0. JSON Schema validation uses Corvus.Json.Validator (Apache-2.0, Draft 2020-12); JsonSchema.Net is excluded because of its OSMF EULA licence.
 - **Fixture revision.** The a.overview fixture catalog revision is `demo-a-r1` (single-provider M1 fixture). `demo-r1` in the contracts.md example belongs to the future combined catalog; do not align them.
 - **Hosting decisions from T-02.** `/health/ready` returns 503 (provider entry Unhealthy, "no provider configured") until a provider is composed; T-07 turns it healthy once the catalog validates and the provider starts. Default dev URL is `http://127.0.0.1:5080` (launch profile only; Aspire/Compose set `ASPNETCORE_URLS`). `AllowedHosts` is limited to loopback names; Compose must override it. Known limit: Aspire 17 marks `Aspire.AppHost.Sdk` and `AddProject<T>` obsolete; the AppHost suppresses ASPIRE012/CS0618 locally. Migrating to `Aspire.Hosting.Dotnet`/`AddDotnetProject` is a follow-up, not M0/M1 scope.
 - **JSON Schema runtime compilation.** Corvus.Json.Validator compiles validators with Roslyn at runtime. Every entry project that loads catalogs through `Moav.Application` (Gateway, its test projects, any host) MUST set `<PreserveCompilationContext>true</PreserveCompilationContext>`; otherwise schema preparation fails with "type or namespace 'System' could not be found". Schema preparation is serialized and happens once per schema at catalog load (~0.5 s each).
@@ -4656,8 +5536,8 @@ Reporting them separately stops one axis from masking the other.
 ### Decision after the T-09 round-3 review: OpenAPI-generated TS REST types are deferred
 
 exec
-"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command 'Get-Content C:/Workspaces/moav/.agents/GOAL.md; Get-Content C:/Workspaces/moav/.agents/context/architecture.md | Where-Object {$_ -match '"'"'^-'"' -and "'$_ -notmatch '"'catalog|schema|subscription|ingest|snapshot'}; Select-String -Path docs/decisions/README.md,docs/specification/contracts.md,docs/specification/api.md -Pattern '"'^## '"' | ForEach-Object {\""'$($_.LineNumber) $($_.Line)"}' in C:\Workspaces\wt-T-06
- succeeded in 352ms:
+"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command "Get-Content C:/Workspaces/moav/.agents/GOAL.md | Select-Object -First 44; Get-Content C:/Workspaces/moav/.agents/context/architecture.md | Select-Object -Last 21; Select-String -Path docs/decisions/README.md,docs/specification/contracts.md,docs/specification/api.md -Pattern '"'^## '"' | ForEach-Object {\""'$($_.LineNumber) $($_.Line)"}' in C:\Workspaces\wt-T-06
+ succeeded in 365ms:
 # Goal A� Implement roadmap M0 (Foundation) and M1 (First working vertical slice)
 
 Source of truth: `docs/implementation/roadmap.md` (M0, M1), `docs/architecture/overview.md`,
@@ -4702,69 +5582,25 @@ M1
    SnapshotComplete, SignalBatch). Test: an observation arriving during snapshot initialization is
    neither lost nor applied twice.
 4. Minimal C# (`Moav.Client`) and TypeScript (`packages/client`, `@moav/client`) SDKs: discovery,
-   connect, subscribe, unsubscribe, dispose. Both run against a real local gateway with the same
-   fixtures. Zero leaked subscriptions.
-5. Vue 3 + Vite + TS app (`apps/demo`) consuming `@moav/client` through the workspace only.
-   Discover a numeric stream, show live values. Browser automation (Playwright) verifies a changed
-   descriptor is discoverable and disconnect is visible.
-6. Startup instructions, trace evidence, end-to-end smoke test. No history, operations, scenarios
-   or station controls.
-
-## Constraints
-
-- All data invented. No restricted ICDs, real logs, production addresses or network bridges (spec README "Scope and trust").
-- Gateway core, SDKs and consumers never branch on fixture names (`demo.uav-a`, `unit-a`, �?�).
-- Dependency direction per `docs/architecture/overview.md` "Proposed repository" table.
-- Keep every increment runnable. Update `docs/implementation/requirements.md` / roadmap exit notes with actual evidence and known limits.
-- **src/Moav.Contracts**: Immutable public envelopes, IDs, and error models. References: None.
-- **src/Moav.ServiceDefaults**: Shared Aspire/OpenTelemetry hosting configuration. References: None.
-- **src/Moav.Provider.Abstractions**: M1 provider ports (`IMetadataProvider`, `IReportSource`, `IProviderLifecycle`). References: `Moav.Contracts`.
-- **src/Moav.Gateway**: REST/SignalR entry point and composition root. References: `Moav.Contracts`, `Moav.ServiceDefaults`, `Moav.Domain`, `Moav.Application`, `Moav.Provider.Abstractions`.
-- **src/Moav.AppHost**: .NET Aspire orchestration. References: `Moav.Gateway`.
-- **providers/Moav.Provider.SyntheticUavA**: M1 deterministic source A implementation. References: `Moav.Provider.Abstractions`, `Moav.Contracts`.
-- **src/Moav.Client**: C# NuGet SDK. References: `Moav.Contracts`.
-- **packages/client**: TypeScript npm package (`@moav/client`). References: None.
-- **apps/demo**: Vue 3 reference application. References: `@moav/client` (via workspace).
-- **contracts/fixtures/ (or synthetic/)**: Shared JSON fixtures for `a.overview`.
-- **ADR-001**: Constrains M1. Single gateway process per deployment (`docs/architecture/overview.md`).
-- **ADR-002**: Constrains M1. Signal has one owning report and explicit `valuePath` (`docs/specification/contracts.md`).
-- **ADR-004**: Constrains M1. Uses exactly one provider (`demo.uav-a`) for the first slice.
-- **ADR-005**: Constrains M1. Bounded channels for backpressure/loss disclosure (`docs/specification/contracts.md`).
-- **ADR-006**: Constrains M1. Live publication may precede persistence (M1 is in-memory only).
-- **ADR-008**: Constrains M1. REST for queries/actions; SignalR for live events (`docs/specification/api.md`).
-- **ADR-009**: Deferred to M5. M1 excludes durable asynchronous requests.
-- **ADR-010**: Constrains M1. SDK behavioral parity between C# and TS (`docs/specification/sdk.md`).
-- **ADR-011**: Deferred to M6. M1 uses direct SDK-to-Gateway connection.
-- **ADR-012**: Constrains M0. Aspire/OpenTelemetry for service orchestration (`docs/specification/operations.md`).
-- **ADR-013**: Constrains M0/M1. Synthetic-only data, no authentication (`docs/specification/README.md`).
-- **ADR-014**: Deferred to M4. M1 focuses on simple delivery without complex recovery.
-- **ADR-015**: Constrains M1. Generic JSON data only; no provider-supplied UI (`docs/specification/operations.md`).
-- **Descriptors**: `providerId`, `id`, `reportId`, `valuePath` (JSON Pointer), `valueType`, `unit`, `categoryPath[]`.
-- **Signal Observation**: `parentRef`, `signalId`, `value`, `sourceTimestamp`, `receivedTimestamp`, `flags`.
-- **Stream Key**: `(providerId, entityId?, signalId|reportId)`.
-- **Quality/Freshness**: `validity` (valid, invalid), `availability` (present, null, absent), `freshness` (fresh, stale).
-- **SignalR Methods**: `SubscribeSignals`, `Unsubscribe`.
-- **Runtime**: .NET 10 SDK (pinned in `global.json`), Node LTS (Node 20 compatibility floor).
-- **Orchestration**: .NET Aspire AppHost.
-- **Workspaces**: npm workspaces with a single `package-lock.json`.
-- **Formatting/Lint**: `.editorconfig`, `Directory.Build.props` (Analyzers, WarningsAsErrors), ESLint, Prettier.
-- **Verification**: `dotnet build`, `dotnet test`, `npm test`, `scripts/verify.*` (fast verification script).
-- **Controlled Time**: All time-dependent logic (stale-after, source vs receipt) must use `TimeProvider` fakes.
-- **Playwright**: Browser automation must verify descriptor discovery and live value updates in the Vue app.
-- **E2E Smoke**: Full path (Source A -> Gateway -> SDK -> Vue) with matching values and timestamps.
-- **Persistence Gap**: `docs/specification/contracts.md` requires "restored provenance," but SQLite is M3. **Resolution**: M1 uses a mock/null persistence layer; state is volatile.
-- **Shared-file ownership (agent workflow only).** `Moav.slnx` and `Directory.Packages.props` are created by T-01 and afterwards edited ONLY by the orchestrator at merge time. A task adding a project builds/tests it by path; the orchestrator adds it to `Moav.slnx` in the merge commit. If a task needs a NuGet package not in `Directory.Packages.props`, it uses `VersionOverride` on its `PackageReference`; the orchestrator centralizes it on merge. `package.json` (root) workspaces are `packages/*` and `apps/*`, so npm tasks never edit the root file. This is a rule for concurrent agent tasks, not a repository convention: `docs/development.md` documents the permanent human workflow (add projects to `Moav.slnx`, versions to `Directory.Packages.props`) and must NOT mention agent ownership.
-- **Verification commands** (all tasks must leave these green): `dotnet build Moav.slnx -c Release`, `dotnet test Moav.slnx -c Release`, `dotnet format Moav.slnx --verify-no-changes`, `npm run lint`, `npm run format:check`, `npm test` �?" wrapped by `scripts/verify.sh` / `scripts/verify.ps1`.
-- **Fixture names.** Only provider, fixture and test code may mention `demo.uav-a`, `unit-a`, `a.overview`. Gateway core, SDKs and the Vue app must discover them.
+- **Hosting decisions from T-02.** `/health/ready` returns 503 (provider entry Unhealthy, "no provider configured") until a provider is composed; T-07 turns it healthy once the catalog validates and the provider starts. Default dev URL is `http://127.0.0.1:5080` (launch profile only; Aspire/Compose set `ASPNETCORE_URLS`). `AllowedHosts` is limited to loopback names; Compose must override it. Known limit: Aspire 17 marks `Aspire.AppHost.Sdk` and `AddProject<T>` obsolete; the AppHost suppresses ASPIRE012/CS0618 locally. Migrating to `Aspire.Hosting.Dotnet`/`AddDotnetProject` is a follow-up, not M0/M1 scope.
 - **Test runner.** `dotnet test` runs in Microsoft.Testing.Platform mode (`global.json`). Use `dotnet test --project <csproj>` for one project and `dotnet test --solution Moav.slnx` for all. Test projects (name ends in `.Tests`) get xunit.v3 automatically; use `TestContext.Current.CancellationToken` and `FakeTimeProvider`.
+- **JSON Schema runtime compilation.** Corvus.Json.Validator compiles validators with Roslyn at runtime. Every entry project that loads catalogs through `Moav.Application` (Gateway, its test projects, any host) MUST set `<PreserveCompilationContext>true</PreserveCompilationContext>`; otherwise schema preparation fails with "type or namespace 'System' could not be found". Schema preparation is serialized and happens once per schema at catalog load (~0.5 s each).
+
+### Decisions after the T-05/T-06/T-07 Codex reviews (2026-12-20, binding)
 - **StreamKey wire name.** The third component of a signal stream key is `signalId` on the wire (api.md), C# property `Id`. Fixture `expected/extractions.json` uses `signalId`.
+- **Subscription acknowledgement ordering.** After an accepted `SubscribeSignals`, the gateway first sends the `SubscriptionAck` event (HubNames.SubscriptionAck, same payload as the invocation result) to the caller, then `Snapshot`* and `SnapshotComplete` (when requested), then live `SignalBatch`es. The event stream therefore follows api.md exactly; the invocation result repeats the ack. SDKs drive state from the events and treat the invocation result as confirmation/rejection.
+- **Loss is never silent.** When a subscription's bounded queue loses observations (overflow, including during snapshot initialization), the gateway sends `DeliveryGap` (lost count, last delivered batchSequence, reason `queueOverflow`, closed=true) and closes the subscription; the client must resubscribe with a snapshot. Full in-place reinitialization is a later milestone.
 - **No provider configured = host probes only** (as in M0): REST /api/v1 and the hub are not mapped; /health/live 200, /health/ready 503.
+- **Receipt time is stamped at admission** (when the pump takes a report from the provider), carried with the report through the bounded channel; the single processor assigns ingestion sequence and observationRef in channel order (= admission order with one pump per provider).
 - **Report value validation.** A report whose declared signal values contradict the descriptor's logical type (integer ranges, finite numbers, enum membership, boolean/string kinds) or whose declared per-signal timestamp is present but not a valid UTC timestamp is rejected atomically, before the duplicate window is touched.
 - **Freshness** uses the receipt time of the last eligible measurement (availability present or null); absences do not refresh it.
 - **Delivery modes.** `Latest` routes only observations that changed current state; `OnChange` delivers when value, availability, validity or quality flags (excluding duplicate) change per stream; `EveryObservation` delivers every eligible occurrence.
 - **Report state** (latest eligible occurrence per origin/entity/report) is maintained alongside signal state; REST exposure is a later milestone.
+- **--validate-config** is part of T-07: validates options and prepares the configured catalog, exits 0/1, never starts ingestion.
 - **Batching:** split by 500 items and 256 KiB serialized size; the 50 ms delay counts from the oldest pending eligible observation.
 - **Synthetic provider sessions** are unique per start (start time + random suffix) and excluded from determinism comparisons.
+
+### Decision after the T-09 round-3 review: OpenAPI-generated TS REST types are deferred
 - `sdk.md` asks for TypeScript REST types generated from OpenAPI, but M1 has no OpenAPI document: the gateway does not publish one, and no M0/M1 task owns one. For M1, `@moav/client` keeps hand-written REST wire types, backed by the runtime validation in `validate.ts`.
 - Follow-up after M1: the gateway publishes an OpenAPI document (Microsoft.AspNetCore.OpenApi, with a checked-in `contracts/openapi/v1.json` and a drift test), and the TS SDK generates its REST wire types from it, with a drift-check script. Reviewers must not block M1 tasks on this.
 3 ## Catalog
@@ -4776,53 +5612,8 @@ M1
 69 ## Recovery
 
 exec
-"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command "Get-Content docs/specification/contracts.md; (Get-Content docs/specification/api.md)[39..68]; Select-String docs/decisions/README.md -Pattern 'ADR-00[2356]' -Context 0,3; Select-String Directory.Packages.props -Pattern 'Corvus|TimeProvider'" in C:\Workspaces\wt-T-06
- succeeded in 351ms:
-# Contracts, identity and ingestion
-
-## Catalog
-
-Expose a revisioned manifest containing API compatibility, active adapter instance, source providerIds and capabilities, entities, report and signal descriptors, operation descriptors and immutable schema references. Store the revision used at validation with each observation and accepted request. A deployment changes catalog only on restart. Clients cache by deployment and revision, recheck on reconnect, and can fetch historical revisions.
-
-Resource IDs are immutable, case-sensitive lowercase namespaced strings, up to 256 characters. Use lowercase letters, digits, dots and hyphens. Never reuse an ID for another meaning. Display names, descriptions, category paths, tags, precision, expected ranges and field paths may change. A new unit, incompatible type, measurement meaning or incompatible enum semantics requires a new signal ID. Validate against persisted revisions where available. Compatible revisions share history.
-
-A stream key is (providerId, entityId or absent, signalId or reportId) within a deployment. Require an entity for entity-scoped reports. Scope caches to the deployment and catalog. A report owns zero or more explicitly declared signals. Each signal has exactly one owning report. Map fields by JSON Pointer using valuePath and optional timestampPath. No automatic extraction of undeclared fields. Support complete array signals and explicitly declared fixed indices. Variable arrays stay structured.
-
-Example descriptor and corresponding occurrence, with illustrative invented identities:
-
-```json
-{
-  "providerId": "demo.uav-b",
-  "id": "b.review-score",
-  "reportId": "b.inspection",
-  "valuePath": "/summary/score",
-  "valueType": "int32",
-  "unit": "count",
-  "categoryPath": ["Inspection"],
-  "tags": ["sample"],
-  "expectedIntervalMs": 1000,
-  "staleAfterMs": 5000
-}
-```
-
-```json
-{
-  "providerId": "demo.uav-b",
-  "entityId": "unit-b",
-  "reportId": "b.inspection",
-  "catalogRevision": "demo-r1",
-  "schemaVersion": 1,
-  "sourceSessionId": "run-7",
-  "observationId": "sample-42",
-  "gatewaySessionId": "gw-8",
-  "ingestionSequence": "183",
-  "observationRef": "occ-183",
-  "sourceTimestamp": "2026-01-01T10:00:00.1000000Z",
-  "receivedTimestamp": "2026-01-01T10:00:00.1030000Z",
-  "data": {"summary":{"score":7},"labels":[],"samples":[2,3]}
-}
-```
-
+"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command "Get-Content docs/specification/contracts.md | Select-Object -Skip 45; (Get-Content docs/specification/api.md)[39..68]; Select-String docs/decisions/README.md -Pattern 'ADR-00[2356]' -Context 0,3; (Get-Content C:/Workspaces/moav/.agents/GOAL.md)[49..62]" in C:\Workspaces\wt-T-06
+ succeeded in 335ms:
 ## Value semantics
 
 Use JSON Schema for dynamic report structures and operation inputs and outputs. Baseline dialect proposed for implementation is Draft 2020-12 with an explicitly tested cross-language subset. Resolve only catalog-local references, bound nesting and complexity, and reject unsupported keywords affecting validation. Prepare validators and extraction paths at startup. Verify path cardinality, types, optionality, enum sets and nullability. Schema constraints reject invalid inputs. Expected ranges only flag unusual values.
@@ -4901,42 +5692,195 @@ require an early measured feasibility gate |
 notifications from authoritative state |
   docs\decisions\README.md:15:| ADR-009 | Durable asynchronous acceptance resolves ambiguous submission retries | 
 Persist before 202 and avoid automatic reexecution |
-Directory.Packages.props:27:    <PackageVersion Include="Corvus.Json.Validator" Version="5.8.15" />
-Directory.Packages.props:37:    <PackageVersion Include="Microsoft.Extensions.TimeProvider.Testing" 
-Version="$(ExtensionsPlatformVersion)" />
+6. Startup instructions, trace evidence, end-to-end smoke test. No history, operations, scenarios
+   or station controls.
+
+## Constraints
+
+- All data invented. No restricted ICDs, real logs, production addresses or network bridges (spec README "Scope and trust").
+- Gateway core, SDKs and consumers never branch on fixture names (`demo.uav-a`, `unit-a`, �?�).
+- Dependency direction per `docs/architecture/overview.md` "Proposed repository" table.
+- Keep every increment runnable. Update `docs/implementation/requirements.md` / roadmap exit notes with actual evidence and known limits.
+
+## Retry-cap policy (user decision, 2026-12-21)
+When a task reaches its 3-fix-round cap with blockers left, it gets ONE extra fix round. After that round, run Codex once more, then merge unless the review finds a crash or a data-correctness bug. Any other remaining findings go into the final report as follow-ups. This applies to T-05 (approved rounds 4�?"6), T-09 (round 4) and any later task that hits the cap (T-06, T-07, T-08, T-10, T-11).
+
+## Advisory Gemini review (user decision, 2026-12-21)
+
+
+
+exec
+"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command "git ls-files '*ExpectedRange.cs' '*SignalDescriptor.cs' '*IncomingReport.cs'; (Get-Content docs/specification/contracts.md)[2..12]" in C:\Workspaces\wt-T-06
+ succeeded in 276ms:
+src/Moav.Provider.Abstractions/IncomingReport.cs
+## Catalog
+
+Expose a revisioned manifest containing API compatibility, active adapter instance, source providerIds and capabilities, entities, report and signal descriptors, operation descriptors and immutable schema references. Store the revision used at validation with each observation and accepted request. A deployment changes catalog only on restart. Clients cache by deployment and revision, recheck on reconnect, and can fetch historical revisions.
+
+Resource IDs are immutable, case-sensitive lowercase namespaced strings, up to 256 characters. Use lowercase letters, digits, dots and hyphens. Never reuse an ID for another meaning. Display names, descriptions, category paths, tags, precision, expected ranges and field paths may change. A new unit, incompatible type, measurement meaning or incompatible enum semantics requires a new signal ID. Validate against persisted revisions where available. Compatible revisions share history.
+
+A stream key is (providerId, entityId or absent, signalId or reportId) within a deployment. Require an entity for entity-scoped reports. Scope caches to the deployment and catalog. A report owns zero or more explicitly declared signals. Each signal has exactly one owning report. Map fields by JSON Pointer using valuePath and optional timestampPath. No automatic extraction of undeclared fields. Support complete array signals and explicitly declared fixed indices. Variable arrays stay structured.
+
+Example descriptor and corresponding occurrence, with illustrative invented identities:
+
+```json
+
+exec
+"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command "Get-Content src/Moav.Provider.Abstractions/IncomingReport.cs; git ls-files 'src/Moav.Contracts/Catalog/*.cs'" in C:\Workspaces\wt-T-06
+ succeeded in 266ms:
+using System.Text.Json;
+
+namespace Moav.Provider.Abstractions;
+
+/// <summary>
+/// An immutable report produced by a provider and offered to the gateway. It deliberately has no receipt time, occurrence
+/// reference, ingestion sequence or gateway session: the gateway stamps those on admission and never trusts providers for them.
+/// </summary>
+public sealed record IncomingReport
+{
+    /// <summary>Creates a report. <paramref name="data"/> is cloned so the report owns its payload independently of the source document.</summary>
+    /// <param name="providerId">Originating source providerId.</param>
+    /// <param name="entityId">Entity, required for entity-scoped reports.</param>
+    /// <param name="reportId">Report definition ID.</param>
+    /// <param name="schemaVersion">Schema version the payload claims to conform to.</param>
+    /// <param name="data">Report payload. Must be a JSON object.</param>
+    /// <param name="sourceTimestamp">Source time, if the source supplies one.</param>
+    /// <param name="sourceSessionId">Source session, if the source supplies one.</param>
+    /// <param name="observationId">Provider observation ID used for duplicate detection, if any.</param>
+    public IncomingReport(
+        string providerId,
+        string? entityId,
+        string reportId,
+        int schemaVersion,
+        JsonElement data,
+        DateTimeOffset? sourceTimestamp = null,
+        string? sourceSessionId = null,
+        string? observationId = null)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(providerId);
+        ArgumentException.ThrowIfNullOrEmpty(reportId);
+        if (data.ValueKind != JsonValueKind.Object)
+        {
+            throw new ArgumentException("Report data must be a JSON object.", nameof(data));
+        }
+
+        ProviderId = providerId;
+        EntityId = entityId;
+        ReportId = reportId;
+        SchemaVersion = schemaVersion;
+        Data = data.Clone();
+        SourceTimestamp = sourceTimestamp;
+        SourceSessionId = sourceSessionId;
+        ObservationId = observationId;
+    }
+
+    /// <summary>Originating source providerId.</summary>
+    public string ProviderId { get; }
+
+    /// <summary>Entity, or null for source-level reports.</summary>
+    public string? EntityId { get; }
+
+    /// <summary>Report definition ID.</summary>
+    public string ReportId { get; }
+
+    /// <summary>Claimed schema version.</summary>
+    public int SchemaVersion { get; }
+
+    /// <summary>Owned, immutable payload.</summary>
+    public JsonElement Data { get; }
+
+    /// <summary>Source time, or null when the source supplies none.</summary>
+    public DateTimeOffset? SourceTimestamp { get; }
+
+    /// <summary>Source session, or null.</summary>
+    public string? SourceSessionId { get; }
+
+    /// <summary>Provider observation ID, or null.</summary>
+    public string? ObservationId { get; }
+}
+src/Moav.Contracts/Catalog/Descriptors.cs
+src/Moav.Contracts/Catalog/LogicalValueType.cs
+
+exec
+"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command "Select-String src/Moav.Contracts/Catalog/Descriptors.cs -Pattern 'ExpectedRange|SchemaDescriptor|EnumValues|Clone' -Context 0,3" in C:\Workspaces\wt-T-06
+ succeeded in 340ms:
+
+> src\Moav.Contracts\Catalog\Descriptors.cs:33:/// <param name="SchemaId">Immutable JSON Schema identity (see <see 
+cref="SchemaDescriptor"/>).</param>
+  src\Moav.Contracts\Catalog\Descriptors.cs:34:/// <param name="SchemaVersion">Integer schema version validated 
+against each occurrence.</param>
+  src\Moav.Contracts\Catalog\Descriptors.cs:35:/// <param name="EntityScoped">When true every occurrence must name an 
+entity of the provider.</param>
+  src\Moav.Contracts\Catalog\Descriptors.cs:36:/// <param name="ExpectedIntervalMs">Nominal production interval, if 
+known.</param>
+> src\Moav.Contracts\Catalog\Descriptors.cs:60:public sealed record ExpectedRange(double? Minimum, double? Maximum);
+  src\Moav.Contracts\Catalog\Descriptors.cs:61:
+  src\Moav.Contracts\Catalog\Descriptors.cs:62:/// <summary>
+  src\Moav.Contracts\Catalog\Descriptors.cs:63:/// An explicitly addressable measurement owned by exactly one report. 
+Values are extracted by JSON Pointer only;
+> src\Moav.Contracts\Catalog\Descriptors.cs:74:/// <param name="EnumValues">Allowed symbols when <paramref 
+name="ValueType"/> is <see cref="LogicalValueType.Enum"/>.</param>
+> src\Moav.Contracts\Catalog\Descriptors.cs:75:/// <param name="ExpectedRange">Optional expected range used only for 
+flagging.</param>
+  src\Moav.Contracts\Catalog\Descriptors.cs:76:/// <param name="ExpectedIntervalMs">Nominal interval between 
+measurements.</param>
+  src\Moav.Contracts\Catalog\Descriptors.cs:77:/// <param name="StaleAfterMs">Freshness threshold measured on receipt 
+time. Null means freshness is unknown once observed.</param>
+  src\Moav.Contracts\Catalog\Descriptors.cs:78:/// <param name="CategoryPath">Display category path.</param>
+> src\Moav.Contracts\Catalog\Descriptors.cs:90:    IReadOnlyList<string>? EnumValues,
+> src\Moav.Contracts\Catalog\Descriptors.cs:91:    ExpectedRange? ExpectedRange,
+  src\Moav.Contracts\Catalog\Descriptors.cs:92:    int? ExpectedIntervalMs,
+  src\Moav.Contracts\Catalog\Descriptors.cs:93:    int? StaleAfterMs,
+  src\Moav.Contracts\Catalog\Descriptors.cs:94:    IReadOnlyList<string> CategoryPath,
+> src\Moav.Contracts\Catalog\Descriptors.cs:99:    public IReadOnlyList<string>? EnumValues { get; init => field = 
+Snapshot.OptionalList(value); } = Snapshot.OptionalList(EnumValues);
+  src\Moav.Contracts\Catalog\Descriptors.cs:100:
+  src\Moav.Contracts\Catalog\Descriptors.cs:101:    /// <summary>Immutable snapshot.</summary>
+  src\Moav.Contracts\Catalog\Descriptors.cs:102:    public IReadOnlyList<string> CategoryPath { get; init => field = 
+Snapshot.List(value); } = Snapshot.List(CategoryPath);
+> src\Moav.Contracts\Catalog\Descriptors.cs:109:public sealed record SchemaDescriptor(string SchemaId, int Version, 
+JsonElement Schema)
+  src\Moav.Contracts\Catalog\Descriptors.cs:110:{
+  src\Moav.Contracts\Catalog\Descriptors.cs:111:    /// <summary>Immutable snapshot.</summary>
+  src\Moav.Contracts\Catalog\Descriptors.cs:112:    public JsonElement Schema { get; init => field = 
+Snapshot.Json(value); } = Snapshot.Json(Schema);
+> src\Moav.Contracts\Catalog\Descriptors.cs:134:    IReadOnlyList<SchemaDescriptor>? Schemas)
+  src\Moav.Contracts\Catalog\Descriptors.cs:135:{
+  src\Moav.Contracts\Catalog\Descriptors.cs:136:    /// <summary>Immutable snapshot.</summary>
+  src\Moav.Contracts\Catalog\Descriptors.cs:137:    public IReadOnlyList<SourceDescriptor> Sources { get; init => 
+field = Snapshot.List(value); } = Snapshot.List(Sources);
+> src\Moav.Contracts\Catalog\Descriptors.cs:149:    public IReadOnlyList<SchemaDescriptor>? Schemas { get; init => 
+field = Snapshot.OptionalList(value); } = Snapshot.OptionalList(Schemas);
+  src\Moav.Contracts\Catalog\Descriptors.cs:150:}
 
 
 
 codex
-- **Invalid extraction paths pass readiness.** `src/Moav.Application/Catalog/SchemaPathChecker.cs` — `StepObject` accepts any undeclared property whenever `patternProperties` is nonempty. A closed object permitting only `^sensor_` therefore accepts `/missing`. Evaluate matching patterns and enforce `additionalProperties` when none match, or reject unsupported pattern schemas. Add regression tests for both value and timestamp paths.
+- **`src/Moav.Application/Catalog/SchemaComplexity.cs` — Recursive fan-out can bypass the complexity guard.** `MaxAtOneLocation` assumes named properties and `additionalProperties` never overlap. Across separate `allOf` branches, `{"allOf":[{"properties":{"child":{"$ref":"#"}}},{"additionalProperties":{"$ref":"#"}}]}` applies the root twice to every nested `child`, allowing exponential validation work to stall the ordered processor. Track exclusions per enclosing subschema or conservatively reject overlapping recursive branches. Add a regression test.
 
-- **Schema complexity limits can be bypassed.** `src/Moav.Application/Catalog/SchemaComplexity.cs` — Structural recursion escapes the expansion budget. A `child` property containing `allOf` with two references to `#` passes validation but doubles validation work at each nested level. Bound cumulative expansion through structural recursion at the configured maximum depth, or reject recursive fan-out. Add a regression test alongside the existing complexity tests.
+- **`src/Moav.Application/Catalog/SchemaPathChecker.cs` — Deep pointers can exhaust the stack during catalog compilation.** `Walk` recursively follows structural references for each pointer token. A shallow recursive schema with thousands of `/child` tokens can overflow the stack before the 10,000-visit budget is reached. Reject pointers exceeding the configured payload depth before traversal and bound the traversal stack independently. Test rejection of an excessively deep pointer against a recursive schema.
 
-- **Precision-sensitive range checks lose information.** `src/Moav.Application/Ingestion/SignalValueValidator.cs` — `TryGetNumber` converts exact decimal and 64-bit integer strings to `double`. For example, `"9007199254740993"` escapes an expected maximum of `9007199254740992`. Compare using exact numeric representations and test boundaries beyond IEEE 754's exact integer range.
+- **`src/Moav.Application/Catalog/CatalogCompiler.cs` and `src/Moav.Application/Ingestion/IngestionProcessor.cs` — Nonfinite expected-range bounds can terminate ingestion.** Catalog compilation accepts `NaN` and infinity bounds. The first applicable numeric observation then throws in `ExactDecimal.FromDouble` after duplicate detection has already recorded its identity. Reject nonfinite bounds before readiness and add compilation tests covering both bounds and all nonfinite values.
 
-- **Late duplicates lose their out-of-order flag.** `src/Moav.Application/Live/LiveState.cs` — Both `Commit` and `ApplyReport` skip ordering checks for duplicates. Replaying an older observation after a newer one produces only `Duplicate`, contrary to the processing-order requirement to flag earlier times independently. Calculate ordering flags before excluding duplicates from state updates. Test that both report and signal occurrences carry both flags while current state and freshness remain unchanged.
-
-- **Payload depth enforcement traverses beyond the configured limit.** `src/Moav.Application/Ingestion/IngestionProcessor.cs` — `Depth` recursively traverses the entire payload before checking `MaxDepth`. A sufficiently deep provider-supplied `JsonElement` can exhaust the processor's stack instead of producing an atomic rejection. Stop traversal immediately when the configured depth is exceeded and add a regression test verifying rejection, diagnostic counting, unchanged state and continued processing of the next valid report.
+- **`src/Moav.Application/Catalog/SchemaPathChecker.cs` and `src/Moav.Application/Catalog/SchemaComplexity.cs` — Local named references bypass startup checks.** `ReportSchema.Inspect` permits local references such as `#inner`, but both checkers only resolve `#` and `#/…`. Consequently, an anchored schema can conceal an impossible extraction path or recursive reference from validation. Resolve named anchors consistently in both checkers or reject unsupported reference forms during catalog compilation. Add tests for an incompatible anchored target and an anchored reference cycle.
 
 ## Notes (non-blocking)
 
-The deterministic snapshot barrier, registration cleanup, admission-time stamping, bounded channel and fake-time freshness tests address their respective acceptance criteria. The new project references preserve the required transport-independent dependency direction.
+The deterministic snapshot barrier test covers the required initialization race and verifies registration cleanup. The admission timestamp, independent state, freshness, backpressure and dependency-direction implementations align with the binding decisions.
 
-Static review only. No files were edited and no builds or tests were run.
+Review was static and read-only. No files were edited or tests executed.
 tokens used
-62,715
-- **Invalid extraction paths pass readiness.** `src/Moav.Application/Catalog/SchemaPathChecker.cs` — `StepObject` accepts any undeclared property whenever `patternProperties` is nonempty. A closed object permitting only `^sensor_` therefore accepts `/missing`. Evaluate matching patterns and enforce `additionalProperties` when none match, or reject unsupported pattern schemas. Add regression tests for both value and timestamp paths.
+73,170
+- **`src/Moav.Application/Catalog/SchemaComplexity.cs` — Recursive fan-out can bypass the complexity guard.** `MaxAtOneLocation` assumes named properties and `additionalProperties` never overlap. Across separate `allOf` branches, `{"allOf":[{"properties":{"child":{"$ref":"#"}}},{"additionalProperties":{"$ref":"#"}}]}` applies the root twice to every nested `child`, allowing exponential validation work to stall the ordered processor. Track exclusions per enclosing subschema or conservatively reject overlapping recursive branches. Add a regression test.
 
-- **Schema complexity limits can be bypassed.** `src/Moav.Application/Catalog/SchemaComplexity.cs` — Structural recursion escapes the expansion budget. A `child` property containing `allOf` with two references to `#` passes validation but doubles validation work at each nested level. Bound cumulative expansion through structural recursion at the configured maximum depth, or reject recursive fan-out. Add a regression test alongside the existing complexity tests.
+- **`src/Moav.Application/Catalog/SchemaPathChecker.cs` — Deep pointers can exhaust the stack during catalog compilation.** `Walk` recursively follows structural references for each pointer token. A shallow recursive schema with thousands of `/child` tokens can overflow the stack before the 10,000-visit budget is reached. Reject pointers exceeding the configured payload depth before traversal and bound the traversal stack independently. Test rejection of an excessively deep pointer against a recursive schema.
 
-- **Precision-sensitive range checks lose information.** `src/Moav.Application/Ingestion/SignalValueValidator.cs` — `TryGetNumber` converts exact decimal and 64-bit integer strings to `double`. For example, `"9007199254740993"` escapes an expected maximum of `9007199254740992`. Compare using exact numeric representations and test boundaries beyond IEEE 754's exact integer range.
+- **`src/Moav.Application/Catalog/CatalogCompiler.cs` and `src/Moav.Application/Ingestion/IngestionProcessor.cs` — Nonfinite expected-range bounds can terminate ingestion.** Catalog compilation accepts `NaN` and infinity bounds. The first applicable numeric observation then throws in `ExactDecimal.FromDouble` after duplicate detection has already recorded its identity. Reject nonfinite bounds before readiness and add compilation tests covering both bounds and all nonfinite values.
 
-- **Late duplicates lose their out-of-order flag.** `src/Moav.Application/Live/LiveState.cs` — Both `Commit` and `ApplyReport` skip ordering checks for duplicates. Replaying an older observation after a newer one produces only `Duplicate`, contrary to the processing-order requirement to flag earlier times independently. Calculate ordering flags before excluding duplicates from state updates. Test that both report and signal occurrences carry both flags while current state and freshness remain unchanged.
-
-- **Payload depth enforcement traverses beyond the configured limit.** `src/Moav.Application/Ingestion/IngestionProcessor.cs` — `Depth` recursively traverses the entire payload before checking `MaxDepth`. A sufficiently deep provider-supplied `JsonElement` can exhaust the processor's stack instead of producing an atomic rejection. Stop traversal immediately when the configured depth is exceeded and add a regression test verifying rejection, diagnostic counting, unchanged state and continued processing of the next valid report.
+- **`src/Moav.Application/Catalog/SchemaPathChecker.cs` and `src/Moav.Application/Catalog/SchemaComplexity.cs` — Local named references bypass startup checks.** `ReportSchema.Inspect` permits local references such as `#inner`, but both checkers only resolve `#` and `#/…`. Consequently, an anchored schema can conceal an impossible extraction path or recursive reference from validation. Resolve named anchors consistently in both checkers or reject unsupported reference forms during catalog compilation. Add tests for an incompatible anchored target and an anchored reference cycle.
 
 ## Notes (non-blocking)
 
-The deterministic snapshot barrier, registration cleanup, admission-time stamping, bounded channel and fake-time freshness tests address their respective acceptance criteria. The new project references preserve the required transport-independent dependency direction.
+The deterministic snapshot barrier test covers the required initialization race and verifies registration cleanup. The admission timestamp, independent state, freshness, backpressure and dependency-direction implementations align with the binding decisions.
 
-Static review only. No files were edited and no builds or tests were run.
+Review was static and read-only. No files were edited or tests executed.

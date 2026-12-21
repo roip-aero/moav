@@ -13,6 +13,10 @@ import type {
 import type * as Sdk from '@moav/client';
 import { createPinia, setActivePinia } from 'pinia';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { effectScope } from 'vue';
+import { followSelectedStream } from '../src/composables/followSelectedStream';
+import { formatValue } from '../src/format';
+import { installPageLifecycle } from '../src/lifecycle';
 import { CONNECTION_POLL_MS, linkStatusOf, useMoavStore } from '../src/stores/moav';
 import { CATALOG, observation } from './catalog-fixture';
 
@@ -89,10 +93,14 @@ const fakes = vi.hoisted(() => {
     static catalog: CatalogManifest | undefined;
     /** Makes the next connect() fail with this error. */
     static connectFailure: Error | undefined;
+    /** When set, a failing connect() waits for this promise before it rejects. */
+    static connectFailureDelay: Promise<void> | undefined;
     connectionState: ConnectionState = 'disconnected';
     catalog: CatalogManifest | undefined = FakeClient.catalog;
     readonly handles: FakeHandle[] = [];
     subscribeError: Error | undefined;
+    /** Errors thrown by the next subscribeSignals() calls, one per call. */
+    readonly subscribeErrorsOnce: Error[] = [];
     readonly getCatalog = vi.fn(async () => {
       if (!this.catalog) {
         throw new Error('catalog not set');
@@ -103,11 +111,17 @@ const fakes = vi.hoisted(() => {
       const failure = FakeClient.connectFailure;
       if (failure) {
         FakeClient.connectFailure = undefined;
+        await FakeClient.connectFailureDelay;
+        this.connectionState = 'disconnected';
         throw failure;
       }
       this.connectionState = 'connected';
     });
     readonly subscribeSignals = vi.fn(async (options: SubscribeSignalsOptions) => {
+      const once = this.subscribeErrorsOnce.shift();
+      if (once) {
+        throw once;
+      }
       if (this.subscribeError) {
         throw this.subscribeError;
       }
@@ -136,6 +150,16 @@ type FakeClient = InstanceType<typeof fakes.FakeClient>;
 
 const DEPTH_E1: StreamKey = { providerId: 'p.one', entityId: 'e1', signalId: 'depth' };
 const DEPTH_E2: StreamKey = { providerId: 'p.one', entityId: 'e2', signalId: 'depth' };
+const GAP = {
+  gatewaySessionId: 'session-1',
+  generation: '1',
+  subscriptionId: 'x',
+  subscriptionRevision: 1,
+  afterBatchSequence: '0',
+  lost: '3',
+  reason: 'queueOverflow',
+  closed: true,
+};
 
 /** Lets pending promise callbacks run. */
 async function settle(): Promise<void> {
@@ -170,6 +194,7 @@ describe('moav store', () => {
     setActivePinia(createPinia());
     fakes.FakeClient.instances.length = 0;
     fakes.FakeClient.catalog = CATALOG;
+    fakes.FakeClient.connectFailureDelay = undefined;
   });
 
   afterEach(async () => {
@@ -182,6 +207,8 @@ describe('moav store', () => {
     expect(fakes.FakeClient.instances).toHaveLength(1);
     expect(client.options).toEqual({ baseUrl: 'http://gateway.test', applicationId: 'moav-demo' });
     expect(client.connect).toHaveBeenCalledTimes(1);
+    // The start-up load ran before the connection existed, so the store revalidated once connected.
+    expect(client.getCatalog).toHaveBeenCalledTimes(2);
     expect(store.catalog?.revision).toBe('test-r1');
     expect(store.linkStatus).toBe('connected');
     await store.start({ baseUrl: 'http://other.test' });
@@ -192,7 +219,13 @@ describe('moav store', () => {
     const { store } = await started();
     expect(store.sources.map((o) => o.value)).toEqual(['p.one', 'p.two']);
     store.selectSource('p.one');
-    expect(store.signals.map((o) => o.title)).toEqual(['Depth (m)', 'Ratio', 'Counter (events)']);
+    expect(store.signals.map((o) => o.title)).toEqual([
+      'Depth (m)',
+      'Ratio',
+      'Counter (events)',
+      'Small',
+      'Price (credits)',
+    ]);
     store.selectSignal('depth');
     expect(store.selectedStream).toBeNull();
     store.selectEntity('e1');
@@ -309,7 +342,7 @@ describe('moav store', () => {
     await settle();
     expect(store.linkStatus).toBe('connected');
     expect(client.subscribeSignals).toHaveBeenCalledTimes(2);
-    expect(client.getCatalog).toHaveBeenCalledTimes(2);
+    expect(client.getCatalog).toHaveBeenCalledTimes(3);
   });
 
   it('notices a lost connection by polling when nothing is subscribed', async () => {
@@ -348,6 +381,442 @@ describe('moav store', () => {
     expect(handle.unsubscribe).toHaveBeenCalled();
     expect(client.dispose).toHaveBeenCalled();
     expect(store.linkStatus).toBe('disconnected');
+  });
+
+  it('never shows the previous session as live after a reconnect with an empty snapshot', async () => {
+    const { store, client } = await started();
+    store.watchStream(DEPTH_E1);
+    await settle();
+    lastHandle(client).resolveSnapshot([]);
+    lastHandle(client).emit([observation(DEPTH_E1, '7')]);
+    expect(store.latest?.ingestionSequence).toBe('7');
+    expect(store.stale).toBe(false);
+
+    client.connectionState = 'reconnecting';
+    lastHandle(client).fail('interrupted', new MoavConnectionError('interrupted'));
+    // The last value stays visible, marked stale, while the connection is down.
+    expect(store.latest?.ingestionSequence).toBe('7');
+    expect(store.stale).toBe(true);
+
+    // The gateway restarted: a new session whose snapshot has no state for the stream yet.
+    client.connectionState = 'connected';
+    await vi.advanceTimersByTimeAsync(CONNECTION_POLL_MS);
+    await settle();
+    expect(client.subscribeSignals).toHaveBeenCalledTimes(2);
+    expect(store.latest).toBeNull();
+    expect(store.stale).toBe(false);
+    lastHandle(client).resolveSnapshot([]);
+    await settle();
+    expect(store.latest).toBeNull();
+    expect(store.snapshotState).toBeNull();
+    expect(store.updates).toBe(0);
+    expect(store.streamStatus).toBe('live');
+
+    lastHandle(client).emit([observation(DEPTH_E1, '1', { gatewaySessionId: 'session-2' })]);
+    expect(store.latest?.gatewaySessionId).toBe('session-2');
+  });
+
+  it('shows changed descriptor metadata after the catalog is revalidated on reconnect', async () => {
+    const { store, client } = await started();
+    store.selectSource('p.one');
+    expect(store.signals.find((o) => o.value === 'depth')?.title).toBe('Depth (m)');
+    client.catalog = {
+      ...CATALOG,
+      revision: 'test-r2',
+      signals: CATALOG.signals.map((s) => (s.id === 'depth' ? { ...s, displayName: 'Water depth', unit: 'ft' } : s)),
+    };
+    client.connectionState = 'reconnecting';
+    await vi.advanceTimersByTimeAsync(CONNECTION_POLL_MS);
+    client.connectionState = 'connected';
+    await vi.advanceTimersByTimeAsync(CONNECTION_POLL_MS);
+    await settle();
+    expect(store.catalog?.revision).toBe('test-r2');
+    expect(store.signals.find((o) => o.value === 'depth')?.title).toBe('Water depth (ft)');
+  });
+
+  it('restarts the client and the selected subscription when the page is restored from the bfcache', async () => {
+    const { store, client } = await started();
+    store.selectSource('p.one');
+    store.selectEntity('e1');
+    store.selectSignal('depth');
+    store.watchStream(store.selectedStream);
+    await settle();
+    const first = lastHandle(client);
+
+    const page = new EventTarget();
+    installPageLifecycle(page, store, { baseUrl: 'http://gateway.test' });
+    page.dispatchEvent(new Event('pagehide'));
+    // Restored while the teardown is still pending.
+    const restored = Object.assign(new Event('pageshow'), { persisted: true });
+    page.dispatchEvent(restored);
+    await settle();
+    await settle();
+
+    expect(first.unsubscribe).toHaveBeenCalled();
+    expect(client.dispose).toHaveBeenCalled();
+    expect(fakes.FakeClient.instances).toHaveLength(2);
+    const second = fakes.FakeClient.instances[1] as FakeClient;
+    expect(second.connect).toHaveBeenCalledTimes(1);
+    expect(store.linkStatus).toBe('connected');
+    expect(lastHandle(second).options.streams).toEqual([DEPTH_E1]);
+    expect(store.stream).toEqual(DEPTH_E1);
+
+    // A pageshow that is not a bfcache restore does nothing.
+    page.dispatchEvent(new Event('pageshow'));
+    await settle();
+    expect(fakes.FakeClient.instances).toHaveLength(2);
+  });
+
+  it('keeps Reconnect usable after the client was stopped', async () => {
+    const { store } = await started();
+    await store.stop();
+    expect(store.linkStatus).toBe('disconnected');
+    expect(store.baseUrl).toBe('http://gateway.test');
+    await store.reconnect();
+    await settle();
+    expect(fakes.FakeClient.instances).toHaveLength(2);
+    expect(store.linkStatus).toBe('connected');
+  });
+
+  it('revalidates the catalog before subscribing again after a reconnect', async () => {
+    const { store, client } = await started();
+    store.watchStream(DEPTH_E1);
+    await settle();
+    client.connectionState = 'reconnecting';
+    lastHandle(client).fail('interrupted', new MoavConnectionError('interrupted'));
+
+    let resolveCatalog!: (catalog: CatalogManifest) => void;
+    client.getCatalog.mockImplementationOnce(() => new Promise((resolve) => (resolveCatalog = resolve)));
+    client.connectionState = 'connected';
+    await vi.advanceTimersByTimeAsync(CONNECTION_POLL_MS * 4);
+    await settle();
+    // Connected again, but no subscription until the catalog revalidation has finished.
+    expect(store.linkStatus).toBe('connected');
+    expect(client.getCatalog).toHaveBeenCalledTimes(3);
+    expect(client.subscribeSignals).toHaveBeenCalledTimes(1);
+    // A selection or retry in the meantime does not bypass the revalidation either.
+    store.retryStream();
+    await settle();
+    expect(client.subscribeSignals).toHaveBeenCalledTimes(1);
+    expect(store.streamStatus).toBe('waitingForCatalog');
+
+    resolveCatalog({
+      ...CATALOG,
+      revision: 'test-r2',
+      signals: CATALOG.signals.map((s) => (s.id === 'depth' ? { ...s, unit: 'ft' } : s)),
+    });
+    await settle();
+    expect(client.subscribeSignals).toHaveBeenCalledTimes(2);
+    expect(store.catalog?.revision).toBe('test-r2');
+    expect(store.streamSignal?.unit).toBe('ft');
+  });
+
+  it('does not resubscribe when the catalog revalidation fails, and shows the error with Retry', async () => {
+    const { store, client } = await started();
+    store.watchStream(DEPTH_E1);
+    await settle();
+    lastHandle(client).emit([observation(DEPTH_E1, '4')]);
+    client.connectionState = 'reconnecting';
+    lastHandle(client).fail('interrupted', new MoavConnectionError('interrupted'));
+
+    client.getCatalog.mockRejectedValueOnce(new Error('catalog unavailable'));
+    client.connectionState = 'connected';
+    await vi.advanceTimersByTimeAsync(CONNECTION_POLL_MS);
+    await settle();
+    expect(client.subscribeSignals).toHaveBeenCalledTimes(1);
+    expect(store.catalogError).toBe('catalog unavailable');
+    expect(store.streamStatus).toBe('waitingForCatalog');
+    expect(store.stale).toBe(true);
+
+    await store.retryCatalog();
+    await settle();
+    expect(store.catalogError).toBeNull();
+    expect(client.subscribeSignals).toHaveBeenCalledTimes(2);
+    expect(store.latest).toBeNull();
+  });
+
+  it('drops the stream instead of resubscribing when the revalidated catalog no longer has it', async () => {
+    const { store, client } = await started();
+    store.selectSource('p.one');
+    store.selectEntity('e1');
+    store.selectSignal('depth');
+    store.watchStream(DEPTH_E1);
+    await settle();
+    client.connectionState = 'reconnecting';
+    lastHandle(client).fail('interrupted', new MoavConnectionError('interrupted'));
+    client.catalog = { ...CATALOG, signals: CATALOG.signals.filter((s) => s.id !== 'depth') };
+    client.connectionState = 'connected';
+    await vi.advanceTimersByTimeAsync(CONNECTION_POLL_MS);
+    await settle();
+    expect(client.subscribeSignals).toHaveBeenCalledTimes(1);
+    expect(store.selection.signalId).toBeNull();
+    expect(store.stream).toBeNull();
+    expect(store.notice).toMatch(/no longer/);
+  });
+
+  it('ignores an older catalog request that resolves after a newer one', async () => {
+    const { store, client } = await started();
+    store.watchStream(DEPTH_E1);
+    await settle();
+    const deferred: { resolve: (c: CatalogManifest) => void; reject: (e: Error) => void }[] = [];
+    client.getCatalog.mockImplementation(
+      () => new Promise<CatalogManifest>((resolve, reject) => deferred.push({ resolve, reject })),
+    );
+
+    // Request A starts while connected; the connection then drops and comes back, which starts request B.
+    const retry = store.retryCatalog();
+    client.connectionState = 'reconnecting';
+    lastHandle(client).fail('interrupted', new MoavConnectionError('interrupted'));
+    client.connectionState = 'connected';
+    await vi.advanceTimersByTimeAsync(CONNECTION_POLL_MS);
+    await settle();
+    expect(deferred).toHaveLength(2);
+    expect(client.subscribeSignals).toHaveBeenCalledTimes(1);
+
+    const unitOf = (catalog: CatalogManifest | null): string | undefined =>
+      catalog?.signals.find((s) => s.id === 'depth')?.unit;
+    const revised = (revision: string, unit: string): CatalogManifest => ({
+      ...CATALOG,
+      revision,
+      signals: CATALOG.signals.map((s) => (s.id === 'depth' ? { ...s, unit } : s)),
+    });
+    deferred[1]?.resolve(revised('test-new', 'ft'));
+    await settle();
+    expect(store.catalog?.revision).toBe('test-new');
+    expect(client.subscribeSignals).toHaveBeenCalledTimes(2);
+
+    // The stale request A answers last: neither its response nor an error may change anything.
+    deferred[0]?.resolve(revised('test-old', 'm'));
+    await retry;
+    await settle();
+    expect(store.catalog?.revision).toBe('test-new');
+    expect(unitOf(store.catalog)).toBe('ft');
+    expect(store.streamSignal?.unit).toBe('ft');
+    expect(client.subscribeSignals).toHaveBeenCalledTimes(2);
+
+    // Same with a stale failure.
+    const retry2 = store.retryCatalog();
+    client.connectionState = 'reconnecting';
+    await vi.advanceTimersByTimeAsync(CONNECTION_POLL_MS);
+    client.connectionState = 'connected';
+    await vi.advanceTimersByTimeAsync(CONNECTION_POLL_MS);
+    await settle();
+    expect(deferred).toHaveLength(4);
+    deferred[3]?.resolve(revised('test-newer', 'yd'));
+    await settle();
+    deferred[2]?.reject(new Error('stale failure'));
+    await retry2;
+    await settle();
+    expect(store.catalogError).toBeNull();
+    expect(store.catalog?.revision).toBe('test-newer');
+  });
+
+  it('never switches the watched stream to a replacement when its entity disappears (selection watcher active)', async () => {
+    const { store, client } = await started();
+    const scope = effectScope();
+    scope.run(() => followSelectedStream(store));
+    store.selectSource('p.one');
+    store.selectEntity('e1');
+    store.selectSignal('depth');
+    await settle();
+    expect(lastHandle(client).options.streams).toEqual([DEPTH_E1]);
+    lastHandle(client).emit([observation(DEPTH_E1, '3')]);
+
+    client.connectionState = 'reconnecting';
+    lastHandle(client).fail('interrupted', new MoavConnectionError('interrupted'));
+    // e1 is gone; e2 is now the only entity of the source.
+    client.catalog = { ...CATALOG, revision: 'test-r2', entities: CATALOG.entities.filter((e) => e.id !== 'e1') };
+    client.connectionState = 'connected';
+    await vi.advanceTimersByTimeAsync(CONNECTION_POLL_MS);
+    await settle();
+    await settle();
+
+    expect(store.catalog?.revision).toBe('test-r2');
+    expect(store.selection).toEqual({ providerId: 'p.one', entityId: null, signalId: null });
+    expect(client.subscribeSignals).toHaveBeenCalledTimes(1);
+    expect(store.stream).toBeNull();
+    expect(store.latest).toBeNull();
+    expect(store.notice).toMatch(/no longer a numeric stream in the catalog/);
+
+    // An explicit new choice subscribes again.
+    store.selectEntity('e2');
+    store.selectSignal('depth');
+    await settle();
+    expect(client.subscribeSignals).toHaveBeenCalledTimes(2);
+    expect(lastHandle(client).options.streams).toEqual([DEPTH_E2]);
+
+    scope.stop();
+    await settle();
+    expect(lastHandle(client).unsubscribe).toHaveBeenCalled();
+  });
+
+  it('revalidates the catalog after a failed initial connect before it subscribes', async () => {
+    let releaseFailure!: () => void;
+    fakes.FakeClient.connectFailureDelay = new Promise<void>((resolve) => (releaseFailure = resolve));
+    fakes.FakeClient.connectFailure = new MoavConnectionError('hub unavailable');
+    const store = useMoavStore();
+    const pending = store.start({ baseUrl: 'http://gateway.test' });
+    const client = fakes.FakeClient.instances.at(-1) as FakeClient;
+    await settle();
+    // The catalog arrives first; then the connection attempt fails.
+    expect(store.catalog?.revision).toBe('test-r1');
+    releaseFailure();
+    await pending;
+    await settle();
+    expect(store.linkStatus).toBe('disconnected');
+    expect(store.catalog?.revision).toBe('test-r1');
+    store.watchStream(DEPTH_E1);
+    await settle();
+    expect(store.streamStatus).toBe('waitingForConnection');
+
+    // The gateway comes back with a changed unit.
+    client.catalog = {
+      ...CATALOG,
+      revision: 'test-r2',
+      signals: CATALOG.signals.map((s) => (s.id === 'depth' ? { ...s, unit: 'ft' } : s)),
+    };
+    const catalogCalls = client.getCatalog.mock.calls.length;
+    await store.reconnect();
+    await settle();
+    expect(client.getCatalog).toHaveBeenCalledTimes(catalogCalls + 1);
+    expect(store.catalog?.revision).toBe('test-r2');
+    expect(client.subscribeSignals).toHaveBeenCalledTimes(1);
+    // Subscribed only after the revalidation request.
+    expect(client.subscribeSignals.mock.invocationCallOrder[0]).toBeGreaterThan(
+      client.getCatalog.mock.invocationCallOrder[catalogCalls] ?? Infinity,
+    );
+    lastHandle(client).emit([observation(DEPTH_E1, '5')]);
+    expect(store.latest && formatValue(store.latest, store.streamSignal?.unit)).toBe('5 ft');
+  });
+
+  it('requires an explicit choice when a report changes from entity-scoped to unscoped (selection watcher active)', async () => {
+    const { store, client } = await started();
+    const scope = effectScope();
+    scope.run(() => followSelectedStream(store));
+    store.selectSource('p.one');
+    store.selectEntity('e1');
+    store.selectSignal('depth');
+    await settle();
+    expect(lastHandle(client).options.streams).toEqual([DEPTH_E1]);
+
+    client.connectionState = 'reconnecting';
+    lastHandle(client).fail('interrupted', new MoavConnectionError('interrupted'));
+    client.catalog = {
+      ...CATALOG,
+      revision: 'test-r2',
+      reports: CATALOG.reports.map((r) => (r.id === 'p.one.report' ? { ...r, entityScoped: false } : r)),
+    };
+    client.connectionState = 'connected';
+    await vi.advanceTimersByTimeAsync(CONNECTION_POLL_MS);
+    await settle();
+    await settle();
+
+    // The old key (p.one/e1/depth) no longer exists; the unscoped key p.one/depth is never derived automatically.
+    expect(store.catalog?.revision).toBe('test-r2');
+    expect(store.selection).toEqual({ providerId: 'p.one', entityId: 'e1', signalId: null });
+    expect(store.selectedStream).toBeNull();
+    expect(client.subscribeSignals).toHaveBeenCalledTimes(1);
+    expect(store.stream).toBeNull();
+    expect(store.notice).toMatch(/p\.one\/e1\/depth is no longer a numeric stream/);
+
+    store.selectSignal('depth');
+    await settle();
+    expect(client.subscribeSignals).toHaveBeenCalledTimes(2);
+    expect(lastHandle(client).options.streams).toEqual([{ providerId: 'p.one', signalId: 'depth' }]);
+    scope.stop();
+  });
+
+  it('releases an unscoped stream whose report becomes entity-scoped', async () => {
+    const { store, client } = await started();
+    const scope = effectScope();
+    scope.run(() => followSelectedStream(store));
+    store.selectSource('p.two');
+    store.selectSignal('speed');
+    await settle();
+    expect(lastHandle(client).options.streams).toEqual([{ providerId: 'p.two', signalId: 'speed' }]);
+    client.connectionState = 'reconnecting';
+    lastHandle(client).fail('interrupted', new MoavConnectionError('interrupted'));
+    client.catalog = {
+      ...CATALOG,
+      entities: [...CATALOG.entities, { providerId: 'p.two', id: 'x1', displayName: 'X1' }],
+      reports: CATALOG.reports.map((r) => (r.id === 'p.two.report' ? { ...r, entityScoped: true } : r)),
+    };
+    client.connectionState = 'connected';
+    await vi.advanceTimersByTimeAsync(CONNECTION_POLL_MS);
+    await settle();
+    await settle();
+    expect(store.selection).toEqual({ providerId: 'p.two', entityId: null, signalId: null });
+    expect(client.subscribeSignals).toHaveBeenCalledTimes(1);
+    expect(store.notice).toMatch(/no longer a numeric stream/);
+    scope.stop();
+  });
+
+  it('recovers from a delivery gap that rejects the subscribe call itself', async () => {
+    const { store, client } = await started();
+    client.subscribeErrorsOnce.push(new MoavDeliveryGapError(GAP));
+    store.watchStream(DEPTH_E1);
+    await settle();
+    expect(client.subscribeSignals).toHaveBeenCalledTimes(2);
+    expect(lastHandle(client).options).toMatchObject({ streams: [DEPTH_E1], includeSnapshot: true });
+    expect(store.notice).toMatch(/delivery gap.*resubscribed$/i);
+    expect(store.streamError).toBeNull();
+    expect(store.streamStatus).toBe('live');
+  });
+
+  it('reports a repeated gap during subscription as an error with Resubscribe', async () => {
+    const { store, client } = await started();
+    client.subscribeErrorsOnce.push(new MoavDeliveryGapError(GAP), new MoavDeliveryGapError(GAP));
+    store.watchStream(DEPTH_E1);
+    await settle();
+    expect(client.subscribeSignals).toHaveBeenCalledTimes(2);
+    expect(store.streamStatus).toBe('failed');
+    expect(store.streamError).toMatch(/again/);
+
+    // A gap on the live handle after a rejected subscribe counts against the same single retry.
+    store.retryStream();
+    await settle();
+    expect(client.subscribeSignals).toHaveBeenCalledTimes(3);
+    expect(store.streamError).toBeNull();
+    expect(store.streamStatus).toBe('live');
+    client.subscribeErrorsOnce.push(new MoavDeliveryGapError(GAP));
+    lastHandle(client).fail('faulted', new MoavDeliveryGapError(GAP));
+    await settle();
+    expect(client.subscribeSignals).toHaveBeenCalledTimes(4);
+    expect(store.streamStatus).toBe('failed');
+  });
+
+  it('never treats a catalog retried while reconnecting as current', async () => {
+    const { store, client } = await started();
+    store.watchStream(DEPTH_E1);
+    await settle();
+    client.connectionState = 'reconnecting';
+    lastHandle(client).fail('interrupted', new MoavConnectionError('interrupted'));
+    await vi.advanceTimersByTimeAsync(CONNECTION_POLL_MS);
+
+    // Retry while reconnecting: the response is shown, but it may still be the previous gateway session's catalog.
+    client.catalog = { ...CATALOG, revision: 'test-old' };
+    await store.retryCatalog();
+    await settle();
+    expect(store.catalog?.revision).toBe('test-old');
+    expect(client.subscribeSignals).toHaveBeenCalledTimes(1);
+
+    // The descriptor changes before the reconnect completes.
+    client.catalog = {
+      ...CATALOG,
+      revision: 'test-new',
+      signals: CATALOG.signals.map((s) => (s.id === 'depth' ? { ...s, unit: 'ft' } : s)),
+    };
+    const catalogCalls = client.getCatalog.mock.calls.length;
+    client.connectionState = 'connected';
+    await vi.advanceTimersByTimeAsync(CONNECTION_POLL_MS);
+    await settle();
+    expect(client.getCatalog).toHaveBeenCalledTimes(catalogCalls + 1);
+    expect(store.catalog?.revision).toBe('test-new');
+    expect(client.subscribeSignals).toHaveBeenCalledTimes(2);
+    expect(client.subscribeSignals.mock.invocationCallOrder[1]).toBeGreaterThan(
+      client.getCatalog.mock.invocationCallOrder[catalogCalls] ?? Infinity,
+    );
+    expect(store.streamSignal?.unit).toBe('ft');
   });
 
   it('maps SDK connection states to the displayed status', () => {

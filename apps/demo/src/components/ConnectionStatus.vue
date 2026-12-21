@@ -27,7 +27,7 @@ const color = computed(() => COLORS[store.linkStatus]);
       {{ store.linkStatus }}
     </v-chip>
     <v-btn
-      v-if="store.started && store.linkStatus === 'disconnected'"
+      v-if="store.baseUrl !== null && store.linkStatus === 'disconnected'"
       variant="outlined"
       size="small"
       data-testid="reconnect"

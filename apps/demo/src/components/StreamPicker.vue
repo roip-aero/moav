@@ -20,7 +20,7 @@ function asId(value: unknown): string | null {
       <v-alert v-if="store.catalogError" type="error" variant="tonal" class="mb-3" data-testid="catalog-error">
         Catalog unavailable: {{ store.catalogError }}
         <template #append>
-          <v-btn variant="text" @click="store.loadCatalog()">Retry</v-btn>
+          <v-btn variant="text" @click="store.retryCatalog()">Retry</v-btn>
         </template>
       </v-alert>
       <v-alert v-if="store.connectionError" type="warning" variant="tonal" class="mb-3" data-testid="connection-error">

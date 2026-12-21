@@ -1,7 +1,19 @@
+import { sameStream } from '@moav/client';
 import type { CatalogManifest, LogicalValueType, SignalDescriptor, StreamKey } from '@moav/client';
 
-/** Logical value types the application treats as numeric streams. */
-export const NUMERIC_VALUE_TYPES: readonly LogicalValueType[] = ['int32', 'int64', 'uint32', 'uint64', 'float64'];
+/**
+ * Logical value types the application treats as numeric streams (contracts.md "Value semantics"). 64-bit integers and
+ * `decimal` arrive as exact decimal strings and are displayed without conversion to `number`.
+ */
+export const NUMERIC_VALUE_TYPES: readonly LogicalValueType[] = [
+  'int32',
+  'uint32',
+  'int64',
+  'uint64',
+  'float32',
+  'float64',
+  'decimal',
+];
 
 /** A select option: `title` is shown, `value` is the identifier. */
 export interface Option {
@@ -73,25 +85,53 @@ export function requiresEntity(catalog: CatalogManifest, signal: SignalDescripto
   return catalog.entities.some((e) => e.providerId === signal.providerId);
 }
 
+export interface ReconcileOptions {
+  /** Fill an empty source or entity when it is the only option. Only for the first catalog load. */
+  readonly autoSelect?: boolean;
+}
+
 /**
- * Drops selections the catalog no longer contains and auto-selects a source or entity when it is the only option.
- * Never auto-selects a signal: the user picks it.
+ * Drops selections the catalog no longer contains. When the selected stream is no longer valid (its source, its entity
+ * for an entity-scoped signal, or the numeric signal itself is gone), the signal is cleared so the user has to pick
+ * again; a replacement is never chosen for an existing selection. With `autoSelect` (first load only), an empty source
+ * or entity is filled when it is the only option. A signal is never auto-selected.
  */
-export function reconcileSelection(catalog: CatalogManifest, selection: Selection): Selection {
+export function reconcileSelection(
+  catalog: CatalogManifest,
+  selection: Selection,
+  options: ReconcileOptions = {},
+): Selection {
+  const autoSelect = options.autoSelect ?? false;
   const sources = sourceOptions(catalog);
-  let providerId = sources.some((o) => o.value === selection.providerId) ? selection.providerId : null;
-  if (providerId === null && sources.length === 1) {
+  const providerLost = selection.providerId !== null && !sources.some((o) => o.value === selection.providerId);
+  let providerId = providerLost ? null : selection.providerId;
+  if (providerId === null && !providerLost && autoSelect && sources.length === 1) {
     providerId = sources[0]?.value ?? null;
   }
+
   const entities = entityOptions(catalog, providerId);
-  let entityId = entities.some((o) => o.value === selection.entityId) ? selection.entityId : null;
-  if (entityId === null && entities.length === 1) {
+  const entityLost =
+    selection.entityId !== null && (providerLost || !entities.some((o) => o.value === selection.entityId));
+  let entityId = entityLost ? null : selection.entityId;
+  if (entityId === null && !entityLost && autoSelect && entities.length === 1) {
     entityId = entities[0]?.value ?? null;
   }
-  const signalId = numericSignals(catalog, providerId).some((s) => s.id === selection.signalId)
-    ? selection.signalId
-    : null;
+
+  const signal = providerLost
+    ? undefined
+    : numericSignals(catalog, providerId).find((s) => s.id === selection.signalId);
+  const signalId = signal && !(entityLost && requiresEntity(catalog, signal)) ? signal.id : null;
   return { providerId, entityId, signalId };
+}
+
+/** Whether `key` still names a numeric stream of the catalog. */
+export function streamInCatalog(catalog: CatalogManifest, key: StreamKey): boolean {
+  const resolved = resolveStream(catalog, {
+    providerId: key.providerId,
+    entityId: key.entityId ?? null,
+    signalId: key.signalId,
+  });
+  return resolved !== undefined && sameStream(resolved, key);
 }
 
 /** Stream key of a complete selection, or `undefined` while something required is missing. */

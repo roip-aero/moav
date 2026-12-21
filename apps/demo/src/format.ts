@@ -2,8 +2,31 @@ import { MoavApiError, MoavSubscriptionError, observationValue } from '@moav/cli
 import type { SignalObservation } from '@moav/client';
 
 /**
- * Displays an observation's value exactly as received (64-bit integers stay decimal strings), keeping an explicit
- * `null` apart from a missing value.
+ * Exact text of a JSON value, never converted through `number`: strings (int64, uint64 and decimal values are exact
+ * decimal strings) are shown as they are; a lossless-number object (`{ isLosslessNumber: true, value: '…' }`, as
+ * produced by lossless JSON parsers) shows its digits; anything else is shown as JSON.
+ */
+export function exactText(value: unknown): string {
+  if (typeof value === 'string') {
+    return value;
+  }
+  if (isLosslessNumber(value)) {
+    return value.value;
+  }
+  return JSON.stringify(value);
+}
+
+function isLosslessNumber(value: unknown): value is { readonly isLosslessNumber: true; readonly value: string } {
+  return (
+    typeof value === 'object' &&
+    value !== null &&
+    (value as { isLosslessNumber?: unknown }).isLosslessNumber === true &&
+    typeof (value as { value?: unknown }).value === 'string'
+  );
+}
+
+/**
+ * Displays an observation's value exactly as received, keeping an explicit `null` apart from a missing value.
  */
 export function formatValue(observation: SignalObservation, unit: string | undefined): string {
   const value = observationValue(observation);
@@ -13,7 +36,7 @@ export function formatValue(observation: SignalObservation, unit: string | undef
     case 'null':
       return 'null';
     case 'present': {
-      const text = typeof value.value === 'string' ? value.value : JSON.stringify(value.value);
+      const text = exactText(value.value);
       return unit ? `${text} ${unit}` : text;
     }
   }

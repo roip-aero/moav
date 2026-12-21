@@ -61,6 +61,8 @@ export const CATALOG: CatalogManifest = {
     signal('p.one', 'mode', 'enum', { displayName: 'Mode', enumValues: ['a', 'b'] }),
     signal('p.one', 'ok', 'boolean', { displayName: 'OK' }),
     signal('p.one', 'small', 'float32', { displayName: 'Small' }),
+    signal('p.one', 'price', 'decimal', { displayName: 'Price', unit: 'credits' }),
+    signal('p.one', 'label', 'string', { displayName: 'Label' }),
     signal('p.two', 'speed', 'float64', { displayName: 'Speed', unit: 'm/s' }),
   ],
 };

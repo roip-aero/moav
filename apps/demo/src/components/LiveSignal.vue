@@ -1,18 +1,14 @@
 <script setup lang="ts">
 import { streamKeyToString } from '@moav/client';
-import { computed, onBeforeUnmount, watch } from 'vue';
+import { computed } from 'vue';
+import { followSelectedStream } from '../composables/followSelectedStream';
 import { formatLocalTime, formatValue } from '../format';
 import { useMoavStore } from '../stores/moav';
 
 const store = useMoavStore();
 
 // This view owns the subscription: it follows the selection and releases it when unmounted.
-watch(
-  () => store.selectedStream,
-  (key) => store.watchStream(key),
-  { immediate: true },
-);
-onBeforeUnmount(() => store.watchStream(null));
+followSelectedStream(store);
 
 interface Row {
   readonly label: string;
@@ -63,6 +59,9 @@ const rows = computed<Row[]>(() => {
     <v-card-title class="d-flex align-center ga-2">
       Live value
       <v-chip size="small" data-testid="stream-status">{{ store.streamStatus }}</v-chip>
+      <v-chip v-if="store.stale" size="small" color="warning" data-testid="stale">
+        stale: last value before the subscription ended
+      </v-chip>
       <span v-if="store.stream" class="text-body-2 text-medium-emphasis ml-auto" data-testid="stream-key">
         {{ streamKeyToString(store.stream) }}
       </span>
@@ -70,6 +69,20 @@ const rows = computed<Row[]>(() => {
     <v-card-text>
       <v-alert v-if="store.notice" type="info" variant="tonal" class="mb-3" data-testid="stream-notice">
         {{ store.notice }}
+      </v-alert>
+      <v-alert
+        v-if="store.streamStatus === 'waitingForCatalog'"
+        type="warning"
+        variant="tonal"
+        class="mb-3"
+        data-testid="catalog-pending"
+      >
+        Waiting for the catalog to be revalidated before subscribing again{{
+          store.catalogError ? `: ${store.catalogError}` : '.'
+        }}
+        <template #append>
+          <v-btn variant="text" @click="store.retryCatalog()">Retry</v-btn>
+        </template>
       </v-alert>
       <v-alert v-if="store.streamError" type="error" variant="tonal" class="mb-3" data-testid="stream-error">
         {{ store.streamError }}

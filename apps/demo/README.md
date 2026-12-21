@@ -2,7 +2,7 @@
 
 Vue reference application for the Moav gateway (roadmap M1). Vue 3, Vite, TypeScript, Vuetify 3 and Pinia. It reaches
 the gateway only through the workspace package `@moav/client`. It discovers sources, entities and numeric signals
-(`int32`, `int64`, `uint32`, `uint64`, `float64`) from the catalog and shows live values of the selected stream with
+(`int32`, `uint32`, `int64`, `uint64`, `float32`, `float64`, `decimal`) from the catalog and shows live values of the selected stream with
 their identity, timestamps, quality and unit. It also shows the real-time connection state.
 
 ## Run against a local gateway
@@ -27,21 +27,37 @@ but then the gateway must accept the page's origin.
 ## Behaviour
 
 - One shared `CommunicationClient` lives in the Pinia store (`src/stores/moav.ts`). It is created on start-up and
-  disposed on `pagehide`.
+  disposed on `pagehide`. When the browser restores the page from its back/forward cache (`pageshow` with
+  `persisted`), the store waits for that teardown, then creates a new client and subscribes the selected stream again.
 - The live panel subscribes to the selected stream with a snapshot. It releases the subscription when the selection
   changes or the panel unmounts.
-- Timestamps are shown exactly as the SDK delivers them. A local-time rendering appears next to them.
-- A `DeliveryGap` shows "Delivery gap …, resubscribing" and subscribes once more. A repeated gap, or any other
+- Timestamps are shown exactly as the SDK delivers them. A local-time rendering appears next to them. Values are shown
+  as exact text: 64-bit integers and decimals are decimal strings and are never converted to `number`.
+- When a subscription ends (interruption, delivery gap, failure), the last value stays visible but is marked stale.
+  Every new subscription clears it first, so nothing from a previous subscription or gateway session appears live; the
+  new snapshot and batches fill it again.
+- A `DeliveryGap`, whether reported on a live subscription or as the rejection of the subscribe call during
+  initialization, shows "Delivery gap …, resubscribing" and subscribes once more with a snapshot. A repeated gap, or any other
   subscription error, is shown with a Resubscribe button.
 - The connection chip shows `connecting`, `connected`, `interrupted` (the SDK is reconnecting; M1 subscriptions are not
   recovered) or `disconnected`. Subscription errors update it at once. The SDK has no connection-state event, so the
-  store also reads `connectionState` every 500 ms. After a reconnect the store revalidates the catalog and subscribes
-  again.
+  store also reads `connectionState` every 500 ms. A catalog counts as current only when it was
+  requested and received while connected, on the current connection. A lost connection, a failed attempt or a new
+  attempt makes it outdated. A catalog loaded while connecting, reconnecting or disconnected (the start-up load, or
+  Retry) is shown but never current. After every successful connect the store revalidates the catalog and reconciles the
+  selection, and only then subscribes again, so new values never show outdated metadata. Responses to catalog requests
+  from an earlier connection or client, or older than an already applied response, are ignored. If the revalidation fails, the panel shows the error with Retry and
+  does not subscribe.
+- Selection rule: after any revalidation, if the exact stream key that was chosen (provider, entity, signal) is not a
+  numeric stream of the new catalog, for whatever reason (removed signal, entity or source, changed type, a report that
+  became entity-scoped or unscoped), the signal selection is cleared, the stream is released and the panel says so. A
+  new key is never derived from what remains of the selection; the user picks again. A sole source or entity is
+  auto-selected only on the first catalog load.
 
 ## Checks
 
 ```sh
-npm test --workspace @moav/demo       # unit tests (Vitest, SDK mocked at the module boundary) and source rules
+npm test --workspace @moav/demo       # builds @moav/client, then unit tests (SDK mocked at the module boundary)
 npm run build --workspace @moav/demo  # vue-tsc type check and vite build (build @moav/client first)
 npm run test:e2e --workspace @moav/demo
 ```
@@ -50,12 +66,16 @@ npm run test:e2e --workspace @moav/demo
 or `@microsoft/signalr` directly, or hardcodes an identity from the shared fixture catalog.
 
 `test:e2e` builds `@moav/client` and the application. Playwright then starts the real gateway (`dotnet run`, synthetic
-provider A, ephemeral loopback port) and `vite preview` proxying to it. It checks three things:
+provider A, ephemeral loopback port) and `vite preview` proxying to it. Two tests run against it:
 
-- the `a.level` descriptor's display name and unit from `GET /api/v1/catalog` appear in the signal select;
-- live values update with the matching provider, entity and signal IDs;
-- killing the gateway shows `interrupted` or `disconnected` within 15 s.
+- The published descriptor: the `a.level` display name and unit from `GET /api/v1/catalog` appear in the signal select,
+  and live values update. At least two distinct finite numeric values and two distinct deliveries appear, always with
+  the matching provider, entity and signal IDs and the unit.
+- A changed descriptor: `page.route` fetches the real catalog response and changes the signal's display name and unit.
+  Everything else stays real. The select shows the changed label, and live values from the gateway's hub keep updating
+  with the changed unit. Then the test kills the gateway, and the connection chip must be visible with `interrupted` or
+  `disconnected` within 15 s.
 
-Set `MOAV_E2E_SERVER=dev` to run the same test against the Vite dev server instead of `vite preview`. The test kills
-the process trees it started. It needs the .NET SDK and uses the installed Microsoft Edge
+Set `MOAV_E2E_SERVER=dev` to run the same tests against the Vite dev server instead of `vite preview`. The test kills
+the process trees they started. They need the .NET SDK and uses the installed Microsoft Edge
 (`channel: 'msedge'`), so no Playwright browser download is needed.

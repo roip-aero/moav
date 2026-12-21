@@ -2492,3 +2492,39 @@ At line:3 char:1
     + FullyQualifiedErrorId : PathNotFound,Microsoft.PowerShell.Commands.SelectStringCommand
  
 
+exec
+"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command "git grep -n -B 7 -A 9 'interface IProviderHealth' -- src/Moav.Provider.Abstractions" in C:\Workspaces\wt-T-05
+ succeeded in 270ms:
+src/Moav.Provider.Abstractions/Ports.cs-39-    /// implementation must abandon remaining graceful work, release what it can synchronously and complete promptly,
+src/Moav.Provider.Abstractions/Ports.cs-40-    /// throwing <see cref="OperationCanceledException"/> if graceful release was cut short.
+src/Moav.Provider.Abstractions/Ports.cs-41-    /// </summary>
+src/Moav.Provider.Abstractions/Ports.cs-42-    Task ReleaseAsync(CancellationToken cancellationToken);
+src/Moav.Provider.Abstractions/Ports.cs-43-}
+src/Moav.Provider.Abstractions/Ports.cs-44-
+src/Moav.Provider.Abstractions/Ports.cs-45-/// <summary>Exposes per-source connectivity, activity, reason codes and transitions.</summary>
+src/Moav.Provider.Abstractions/Ports.cs:46:public interface IProviderHealth
+src/Moav.Provider.Abstractions/Ports.cs-47-{
+src/Moav.Provider.Abstractions/Ports.cs-48-    /// <summary>Current health of every source exposed by the provider.</summary>
+src/Moav.Provider.Abstractions/Ports.cs-49-    ProviderHealthSnapshot Current { get; }
+src/Moav.Provider.Abstractions/Ports.cs-50-
+src/Moav.Provider.Abstractions/Ports.cs-51-    /// <summary>Raised after any source transition. Handlers must not block.</summary>
+src/Moav.Provider.Abstractions/Ports.cs-52-    event EventHandler<ProviderHealthSnapshot>? HealthChanged;
+src/Moav.Provider.Abstractions/Ports.cs-53-}
+
+codex
+- **Fake-time determinism** — `providers/Moav.Provider.SyntheticUavA/ProductionSession.cs`, `WaitUntilAsync`. The `Stopwatch.GetElapsedTime` comparison allows real execution speed to affect scheduling. If the fake clock advances one tick during timer registration, the timer can remain scheduled one tick beyond the deadline. Advancing exactly to the deadline then leaves both reports pending indefinitely. Restrict the real-time tolerance to the system clock and re-arm manually controlled timers whenever their clock advances during registration. Add a one-tick regression test in `tests/Moav.Provider.SyntheticUavA.Tests/TimerPrecisionTests.cs`.
+- **Unhandled health notification exception** — `providers/Moav.Provider.SyntheticUavA/ProductionSession.cs` and `providers/Moav.Provider.SyntheticUavA/SyntheticUavAProvider.cs`. A throwing `HealthChanged` subscriber during `OnSessionFaulted` propagates out of the raw thread-pool callback and can terminate the gateway process, defeating ADR-004 failure isolation. Contain subscriber exceptions during asynchronous fault notification, preserve the faulted health snapshot, and test that a throwing subscriber cannot prevent other subscribers from receiving the transition.
+
+## Notes (non-blocking)
+
+- The embedded fixture, independent seeded generators, bounded backpressure, dependency direction and randomized session identity align with the M1 scope and binding orchestrator decisions.
+- Static review only. No files were edited or tests executed.
+tokens used
+36,814
+- **Fake-time determinism** — `providers/Moav.Provider.SyntheticUavA/ProductionSession.cs`, `WaitUntilAsync`. The `Stopwatch.GetElapsedTime` comparison allows real execution speed to affect scheduling. If the fake clock advances one tick during timer registration, the timer can remain scheduled one tick beyond the deadline. Advancing exactly to the deadline then leaves both reports pending indefinitely. Restrict the real-time tolerance to the system clock and re-arm manually controlled timers whenever their clock advances during registration. Add a one-tick regression test in `tests/Moav.Provider.SyntheticUavA.Tests/TimerPrecisionTests.cs`.
+- **Unhandled health notification exception** — `providers/Moav.Provider.SyntheticUavA/ProductionSession.cs` and `providers/Moav.Provider.SyntheticUavA/SyntheticUavAProvider.cs`. A throwing `HealthChanged` subscriber during `OnSessionFaulted` propagates out of the raw thread-pool callback and can terminate the gateway process, defeating ADR-004 failure isolation. Contain subscriber exceptions during asynchronous fault notification, preserve the faulted health snapshot, and test that a throwing subscriber cannot prevent other subscribers from receiving the transition.
+
+## Notes (non-blocking)
+
+- The embedded fixture, independent seeded generators, bounded backpressure, dependency direction and randomized session identity align with the M1 scope and binding orchestrator decisions.
+- Static review only. No files were edited or tests executed.

@@ -253,11 +253,13 @@ export class CommunicationClient {
       this.#useDescriptors(cached.manifest);
       return cached.manifest;
     }
-    const manifest = validateCatalog(response.body, 'GET catalog');
-    if (!isCompatibleApiVersion(manifest.apiVersion)) {
+    const body = response.body;
+    const version = body && typeof body === 'object' && 'apiVersion' in body ? body.apiVersion : undefined;
+    if (typeof version === 'string' && !isCompatibleApiVersion(version)) {
       this.#catalogCache.delete(view);
-      throw new MoavCompatibilityError(manifest.apiVersion, SUPPORTED_API_MAJOR);
+      throw new MoavCompatibilityError(version, SUPPORTED_API_MAJOR);
     }
+    const manifest = validateCatalog(body, 'GET catalog');
     this.#useDescriptors(manifest);
     const etag = response.headers.get('ETag');
     if (etag) {

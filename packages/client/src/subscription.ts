@@ -712,9 +712,12 @@ export class SubscriptionHandle implements SignalSubscription {
     return () => {
       this.#callbacks.delete(callback);
       if (!this.#callbacks.size) {
-        // Iterator copies already have a consumer. Return callback-only entries to the shared backlog.
-        for (const entry of this.#outbox.splice(0)) {
-          if (!entry.shared) this.#enqueue(this.#queue, entry);
+        // An iterator may have started while callback delivery was scheduled.
+        const backlog: Entry[] = this.#outbox.splice(0).filter((entry) => !entry.shared);
+        if (!backlog.length) return;
+        const pending = backlog.concat(this.#queue.splice(0)).sort((a, b) => a.index - b.index);
+        for (const entry of pending) {
+          this.#offerToIterator(entry);
           if (this.isTerminal) break;
         }
       }
@@ -819,19 +822,23 @@ export class SubscriptionHandle implements SignalSubscription {
     });
   }
 
+  #offerToIterator(entry: Entry): void {
+    const waiter = this.#waiter;
+    if (waiter) {
+      this.#waiter = undefined;
+      waiter.resolve({ done: false, value: entry.batch });
+    } else {
+      this.#enqueue(this.#queue, entry);
+    }
+  }
+
   #deliver(batch: SignalBatch): void {
     // Decide buffering before any callback runs: a callback that removes itself must not cause a replay.
     const index = this.#nextIndex++;
     const toIterator = this.#iterator !== undefined || this.#callbacks.size === 0;
     const toCallbacks = this.#callbacks.size > 0;
     if (toIterator) {
-      const waiter = this.#waiter;
-      if (waiter && this.#queue.length === 0) {
-        this.#waiter = undefined;
-        waiter.resolve({ done: false, value: batch });
-      } else {
-        this.#enqueue(this.#queue, { index, batch });
-      }
+      this.#offerToIterator({ index, batch });
     }
     if (toCallbacks && !this.isTerminal) {
       this.#outbox.push({ index, batch, shared: toIterator });

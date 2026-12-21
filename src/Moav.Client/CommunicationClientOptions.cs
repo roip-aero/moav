@@ -15,6 +15,9 @@ public sealed class CommunicationClientOptions
     /// <summary>Default total attempts for a safe REST call (first attempt plus two retries).</summary>
     public const int DefaultMaxRetryAttempts = 3;
 
+    /// <summary>Upper bound of <see cref="MaxRetryAttempts"/>: safe REST calls make at most three total attempts.</summary>
+    public const int MaxAllowedRetryAttempts = 3;
+
     /// <summary>
     /// Gateway root address, e.g. <c>http://127.0.0.1:5080/</c>. REST calls go to <c>{BaseAddress}api/v1/...</c> and the hub to
     /// <c>{BaseAddress}hubs/v1/communication</c>. A path is allowed (reverse proxy prefix); a missing trailing slash is added.
@@ -31,13 +34,21 @@ public sealed class CommunicationClientOptions
     public TimeSpan ConnectTimeout { get; set; } = DefaultConnectTimeout;
 
     /// <summary>
-    /// Total attempts for safe REST calls (GET and the idempotent current-state query), 1 to 10. Retries happen only on
-    /// transient failures: transport errors, 408, 429 and 5xx other than 501.
+    /// Total attempts for safe REST calls (GET and the idempotent current-state query), 1 to <see cref="MaxAllowedRetryAttempts"/>
+    /// (sdk.md). Retries happen only on transient failures: transport errors (including a response body that fails while it is
+    /// read), timeouts, 408, 429, 502, 503 and 504. Every other status is permanent. Connection attempts do not use this setting:
+    /// they follow the reconnect schedule within <see cref="ConnectTimeout"/>.
     /// </summary>
     public int MaxRetryAttempts { get; set; } = DefaultMaxRetryAttempts;
 
     /// <summary>Base delay of the jittered exponential REST backoff. A larger <c>Retry-After</c> from the gateway wins.</summary>
     public TimeSpan RetryBaseDelay { get; set; } = TimeSpan.FromMilliseconds(200);
+
+    /// <summary>
+    /// Clock for REST backoff, request and connect deadlines and initial connection retry delays. Tests can supply a manually
+    /// controlled provider. SignalR's own automatic reconnect timing always uses the system clock.
+    /// </summary>
+    public TimeProvider TimeProvider { get; set; } = TimeProvider.System;
 
     /// <summary>Default per-subscription buffer capacity in batches (see <see cref="SubscriptionOverflowPolicy"/>).</summary>
     public int SubscriptionBufferCapacity { get; set; } = DefaultSubscriptionBufferCapacity;
@@ -68,9 +79,14 @@ public sealed class CommunicationClientOptions
             throw new ArgumentException("ConnectTimeout must be positive or infinite.", nameof(ConnectTimeout));
         }
 
-        if (MaxRetryAttempts is < 1 or > 10)
+        if (MaxRetryAttempts is < 1 or > MaxAllowedRetryAttempts)
         {
-            throw new ArgumentException("MaxRetryAttempts must be between 1 and 10.", nameof(MaxRetryAttempts));
+            throw new ArgumentException($"MaxRetryAttempts must be between 1 and {MaxAllowedRetryAttempts}.", nameof(MaxRetryAttempts));
+        }
+
+        if (TimeProvider is null)
+        {
+            throw new ArgumentException("TimeProvider is required.", nameof(TimeProvider));
         }
 
         if (RetryBaseDelay < TimeSpan.Zero)
@@ -98,6 +114,7 @@ public sealed class CommunicationClientOptions
         ConnectTimeout = ConnectTimeout,
         MaxRetryAttempts = MaxRetryAttempts,
         RetryBaseDelay = RetryBaseDelay,
+        TimeProvider = TimeProvider,
         SubscriptionBufferCapacity = SubscriptionBufferCapacity,
         SubscriptionOverflowPolicy = SubscriptionOverflowPolicy,
     };

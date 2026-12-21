@@ -17,9 +17,12 @@ public enum SubscriptionStatus
     Live,
 
     /// <summary>
-    /// Terminal in this version: the real-time connection was lost. The gateway released the subscription with the connection,
-    /// and it is not restored after automatic reconnect. Subscribe again once <see cref="ICommunicationClient.Status"/> is
-    /// <see cref="ConnectionStatus.Connected"/>.
+    /// The real-time connection was lost; the gateway released the subscription with the connection. Buffered batches stay
+    /// readable, then readers wait. Not terminal: when the connection is re-established and still compatible the handle
+    /// becomes <see cref="Faulted"/> with a <see cref="MoavConnectionException"/> (subscriptions are not restored in this
+    /// version; subscribe again), when the gateway is no longer compatible it becomes <see cref="Faulted"/> with a
+    /// <see cref="MoavCompatibilityException"/>, and on <see cref="ICommunicationClient.DisconnectAsync"/> or disposal it
+    /// becomes <see cref="Closed"/>.
     /// </summary>
     Interrupted,
 
@@ -27,10 +30,14 @@ public enum SubscriptionStatus
     Closed,
 
     /// <summary>
-    /// Terminal: the subscription failed. <see cref="ISignalSubscription.Failure"/> is a <see cref="MoavSubscriptionException"/>
-    /// whose code says why: <see cref="MoavSubscriptionException.DeliveryGapCode"/> (the gateway lost observations and closed
-    /// it) or <see cref="MoavSubscriptionException.BufferOverflowCode"/> (the local buffer overflowed under
-    /// <see cref="SubscriptionOverflowPolicy.Fault"/>). Subscribe again to resume.
+    /// Terminal: the subscription failed; <see cref="ISignalSubscription.Failure"/> says why. A
+    /// <see cref="MoavSubscriptionException"/> with <see cref="MoavSubscriptionException.DeliveryGapCode"/> (the gateway lost
+    /// observations and closed it) or <see cref="MoavSubscriptionException.BufferOverflowCode"/> (the local buffer overflowed
+    /// under <see cref="SubscriptionOverflowPolicy.Fault"/>) or <see cref="MoavSubscriptionException.ProtocolErrorCode"/> (a
+    /// missing or contradictory acknowledgement, or an invalid snapshot; the subscription was released); a
+    /// <see cref="MoavConnectionException"/> (the connection was lost
+    /// and the subscription not restored); or a <see cref="MoavCompatibilityException"/> (the gateway came back incompatible).
+    /// Subscribe again to resume.
     /// </summary>
     Faulted,
 }
@@ -61,15 +68,17 @@ public interface ISignalSubscription : IAsyncDisposable
     /// <summary>Requested streams.</summary>
     IReadOnlyList<StreamKey> Streams { get; }
 
-    /// <summary>The gateway's acknowledgement (session, generation, revision, effective policy).</summary>
+    /// <summary>
+    /// The gateway's acknowledgement (session, generation, revision, effective policy), from the <c>SubscriptionAck</c> event and
+    /// confirmed by the subscribe result.
+    /// </summary>
     SubscriptionAck Ack { get; }
 
     /// <summary>Effective delivery policy after gateway limits and defaults.</summary>
     EffectiveDelivery? Effective { get; }
 
     /// <summary>
-    /// The complete snapshot when one was requested; null otherwise. Always complete when the handle is returned, because
-    /// the gateway sends the snapshot before acknowledging.
+    /// The complete snapshot when one was requested; null otherwise. Always complete when the handle is returned.
     /// </summary>
     SignalSnapshot? Snapshot { get; }
 
@@ -81,6 +90,16 @@ public interface ISignalSubscription : IAsyncDisposable
 
     /// <summary>Completes when the handle reaches a terminal status: successfully when closed, faulted with <see cref="Failure"/> otherwise.</summary>
     Task Completion { get; }
+
+    /// <summary>Raised on the thread pool after <see cref="Status"/> changed. Read <see cref="Status"/> for the current value.</summary>
+    event EventHandler? StatusChanged;
+
+    /// <summary>
+    /// Events discarded by envelope validation: a gateway session, generation, subscription ID or revision that differs from
+    /// the accepted acknowledgement, a snapshot chunk with a different boundary, a stale or repeated batch sequence, a batch
+    /// before the snapshot completed, or an observation of a stream the subscription did not select. Diagnostic.
+    /// </summary>
+    long DiscardedEvents { get; }
 
     /// <summary>Capacity of the receive buffer in batches.</summary>
     int BufferCapacity { get; }
@@ -103,8 +122,8 @@ public interface ISignalSubscription : IAsyncDisposable
 
     /// <summary>
     /// Yields live batches in arrival order, beginning with any batches buffered before the call. Enumeration ends when the
-    /// handle is closed and throws <see cref="MoavConnectionException"/> (interrupted) or <see cref="MoavSubscriptionException"/>
-    /// (faulted) once the batches buffered before the failure were read. Concurrent readers compete for batches.
+    /// handle is closed and throws <see cref="Failure"/> once the batches buffered before a fault were read. Cancellation is
+    /// checked before every batch. Concurrent readers compete for batches.
     /// </summary>
     IAsyncEnumerable<SignalBatch> ReadAllAsync(CancellationToken cancellationToken = default);
 }

@@ -1,11 +1,15 @@
+using System.Collections.Concurrent;
 using System.Globalization;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Hosting.Server;
 using Microsoft.AspNetCore.Hosting.Server.Features;
 using Microsoft.AspNetCore.Mvc.Testing;
+using Microsoft.AspNetCore.SignalR;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
+using Moav.Contracts.Errors;
+using Moav.Contracts.Subscriptions;
 
 namespace Moav.Client.Tests;
 
@@ -18,8 +22,17 @@ public sealed class KestrelGateway : WebApplicationFactory<Program>, IAsyncLifet
     /// <summary>Production period of the synthetic provider.</summary>
     public const int IntervalMs = 50;
 
+    /// <summary>
+    /// TEMPORARY, the single switch for the synthetic <c>SubscriptionAck</c> event (see <see cref="HubSeams"/>): on while this
+    /// branch's gateway does not send the event. Remove it (and the shim) once T-07, which sends the event, is merged into main
+    /// and main into this branch; fault injection then stays in the dedicated negative tests only.
+    /// </summary>
+    public static readonly bool SyntheticAckEvents = true;
+
     /// <summary>Upper bound for any single wait.</summary>
     public static readonly TimeSpan HangGuard = TimeSpan.FromSeconds(10);
+
+    private readonly ConnectionTracker connections = new();
 
     public KestrelGateway() => UseKestrel(0);
 
@@ -48,6 +61,18 @@ public sealed class KestrelGateway : WebApplicationFactory<Program>, IAsyncLifet
             "gateway readiness");
     }
 
+    /// <summary>Test-only hub invocation seams (failing Unsubscribe, rewriting the subscribe result, SubscriptionAck events).</summary>
+    public HubSeams Seams { get; } = new();
+
+    /// <summary>Hub connections currently open on the gateway.</summary>
+    public int OpenHubConnections => connections.Count;
+
+    /// <summary>Hub connections the gateway has accepted so far (a reconnect counts as a new one).</summary>
+    public int HubConnectionsAccepted => connections.Accepted;
+
+    /// <summary>Aborts every hub connection from the server side, as a network failure would; clients reconnect automatically.</summary>
+    public void AbortHubConnections() => connections.AbortAll();
+
     public CommunicationClientOptions Options(Action<CommunicationClientOptions>? configure = null)
     {
         var options = new CommunicationClientOptions { BaseAddress = BaseAddress, ApplicationId = "client-tests" };
@@ -68,6 +93,108 @@ public sealed class KestrelGateway : WebApplicationFactory<Program>, IAsyncLifet
             ["Provider:IntervalMs"] = IntervalMs.ToString(CultureInfo.InvariantCulture),
             ["Provider:Seed"] = "7",
         }));
-        builder.ConfigureServices(services => services.TryAddSingleton(TimeProvider.System));
+        builder.ConfigureServices(services =>
+        {
+            services.TryAddSingleton(TimeProvider.System);
+            services.Configure<HubOptions>(hub =>
+            {
+                hub.AddFilter(connections);
+                hub.AddFilter(Seams);
+            });
+        });
+    }
+}
+
+/// <summary>Test-only hub filter that tracks connections so a test can abort them from the server side.</summary>
+internal sealed class ConnectionTracker : IHubFilter
+{
+    private readonly ConcurrentDictionary<string, HubCallerContext> contexts = new(StringComparer.Ordinal);
+
+    private int accepted;
+
+    public int Count => contexts.Count;
+
+    public int Accepted => Volatile.Read(ref accepted);
+
+    public Task OnConnectedAsync(HubLifetimeContext context, Func<HubLifetimeContext, Task> next)
+    {
+        ArgumentNullException.ThrowIfNull(context);
+        ArgumentNullException.ThrowIfNull(next);
+        contexts[context.Context.ConnectionId] = context.Context;
+        Interlocked.Increment(ref accepted);
+        return next(context);
+    }
+
+    public Task OnDisconnectedAsync(HubLifetimeContext context, Exception? exception, Func<HubLifetimeContext, Exception?, Task> next)
+    {
+        ArgumentNullException.ThrowIfNull(context);
+        ArgumentNullException.ThrowIfNull(next);
+        contexts.TryRemove(context.Context.ConnectionId, out _);
+        return next(context, exception);
+    }
+
+    public void AbortAll()
+    {
+        // Abort the TCP connection under the hub connection (a network failure, so the client reconnects); a hub-level
+        // Abort closes gracefully and the client would not reconnect.
+        foreach (var context in contexts.Values)
+        {
+            if (context.GetHttpContext() is { } http)
+            {
+                http.Abort();
+            }
+            else
+            {
+                context.Abort();
+            }
+        }
+    }
+}
+
+/// <summary>
+/// Test-only hub filter. While <see cref="KestrelGateway.SyntheticAckEvents"/> is on (temporary) it emits the <c>SubscriptionAck</c>
+/// event for an accepted subscribe right before the invocation result (the gateway in this branch does not send it yet; the
+/// T-07 fix round adds it, and a repeated identical event is harmless). It also can fail the next Unsubscribe invocations and
+/// rewrite the subscribe result to contradict the event (negative tests).
+/// </summary>
+public sealed class HubSeams : IHubFilter
+{
+    private int unsubscribeFailures;
+    private int unsubscribeInvocations;
+
+    /// <summary>Rewrites the subscribe invocation result (after the event was sent from the original); null leaves it.</summary>
+    public Func<SubscriptionAck, SubscriptionAck>? RewriteSubscribeResult { get; set; }
+
+    /// <summary>Unsubscribe invocations seen, including failed ones.</summary>
+    public int UnsubscribeInvocations => Volatile.Read(ref unsubscribeInvocations);
+
+    /// <summary>Fails the next <paramref name="count"/> Unsubscribe invocations before they reach the gateway.</summary>
+    public void FailNextUnsubscribe(int count) => Volatile.Write(ref unsubscribeFailures, count);
+
+    public async ValueTask<object?> InvokeMethodAsync(HubInvocationContext invocationContext, Func<HubInvocationContext, ValueTask<object?>> next)
+    {
+        ArgumentNullException.ThrowIfNull(invocationContext);
+        ArgumentNullException.ThrowIfNull(next);
+        if (invocationContext.HubMethodName == HubNames.Unsubscribe)
+        {
+            Interlocked.Increment(ref unsubscribeInvocations);
+            if (Interlocked.Decrement(ref unsubscribeFailures) >= 0)
+            {
+                throw new HubException($"{ErrorCodes.InternalError}: simulated unsubscribe failure");
+            }
+        }
+
+        var result = await next(invocationContext);
+        if (invocationContext.HubMethodName == HubNames.SubscribeSignals && result is SubscriptionAck { Accepted: true } ack)
+        {
+            if (KestrelGateway.SyntheticAckEvents)
+            {
+                await invocationContext.Hub.Clients.Caller.SendAsync(HubNames.SubscriptionAck, ack);
+            }
+
+            return RewriteSubscribeResult?.Invoke(ack) ?? ack;
+        }
+
+        return result;
     }
 }

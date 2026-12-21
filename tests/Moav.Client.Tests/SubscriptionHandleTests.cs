@@ -1,4 +1,6 @@
+using System.Text.Json;
 using Microsoft.AspNetCore.SignalR.Client;
+using Microsoft.Extensions.Time.Testing;
 using Moav.Client.Internal;
 using Moav.Contracts.Identity;
 using Moav.Contracts.Observations;
@@ -8,14 +10,15 @@ using Moav.Contracts.Subscriptions;
 namespace Moav.Client.Tests;
 
 /// <summary>
-/// Event ordering on one handle, independent of the gateway's current ordering: the target contract sends SubscriptionAck,
-/// then Snapshot*, SnapshotComplete and SignalBatch; earlier gateways send the snapshot before the invocation result and may
-/// send the first batch before it too. Either way nothing is lost or applied twice.
+/// Event ordering and envelope validation on one handle, independent of the gateway: the target contract sends SubscriptionAck,
+/// then Snapshot*, SnapshotComplete and SignalBatch; earlier gateways send the snapshot before the invocation result. Either
+/// way nothing is lost or applied twice, and envelopes that do not match the accepted acknowledgement are discarded and counted.
 /// </summary>
 public sealed class SubscriptionHandleTests : IAsyncLifetime
 {
     private const string Session = "gw-000000000001";
     private static readonly StreamKey Level = new("demo.uav-a", "unit-a", "a.level");
+    private static readonly StreamKey Other = new("demo.uav-a", "unit-a2", "a.level");
 
     private readonly CommunicationClient client = new(new CommunicationClientOptions { BaseAddress = new Uri("http://gateway.test/") });
     private readonly HubConnection connection = new HubConnectionBuilder().WithUrl(new Uri("http://gateway.test/hubs/v1/communication")).Build();
@@ -33,42 +36,215 @@ public sealed class SubscriptionHandleTests : IAsyncLifetime
     [Fact]
     public async Task Ack_event_snapshot_and_batches_drive_the_handle_and_the_invocation_result_only_confirms()
     {
-        var handle = Create(includeSnapshot: true);
+        var handle = Create(includeSnapshot: true, Level, Other);
         Assert.Equal(SubscriptionStatus.Pending, handle.Status);
 
-        handle.Accept(Ack(generation: 7));
+        Assert.True(handle.Accept(Ack(generation: 7)));
         Assert.Equal(SubscriptionStatus.Initializing, handle.Status);
-        handle.OnSnapshot(Chunk(7, State()));
-        handle.OnSnapshot(Chunk(7, State()));
-        handle.OnSnapshotComplete(new SnapshotComplete(Session, 7, "s", 1, 10));
+        handle.OnSnapshot(Chunk(7, 10, Level));
+        handle.OnSnapshot(Chunk(7, 10, Other));
+        handle.OnSnapshotComplete(Complete(7, 10));
         Assert.Equal(SubscriptionStatus.Live, handle.Status);
         handle.OnBatch(Batch(7, 1));
-        handle.Accept(Ack(generation: 7) with { Revision = 99 });
+        Assert.True(handle.Accept(Ack(generation: 7)));
 
-        Assert.Equal(1, handle.Ack.Revision);
         var snapshot = await handle.SnapshotReady.WaitAsync(KestrelGateway.HangGuard, Ct);
         Assert.Same(snapshot, handle.Snapshot);
         Assert.Equal(2, snapshot!.States.Count);
         Assert.Equal(10, snapshot.BoundarySequence);
-        Assert.Equal(1, (await FirstAsync(handle)).BatchSequence);
+        Assert.Equal([1L], await DrainAsync(handle));
+        Assert.Equal(0, handle.DiscardedEvents);
+        Assert.Null(await handle.ConfirmAsync(Ack(generation: 7), TimeSpan.Zero, TimeProvider.System, Ct));
+
+        // Equal by value, not by reference.
+        var copy = Ack(generation: 7) with { Effective = Ack(generation: 7).Effective! with { }, Rejections = [] };
+        Assert.Null(await handle.ConfirmAsync(copy, TimeSpan.Zero, TimeProvider.System, Ct));
     }
 
     [Fact]
-    public async Task Events_before_the_acknowledgement_are_buffered_and_other_generations_ignored()
+    public async Task An_acknowledgement_event_that_follows_the_invocation_result_is_awaited()
+    {
+        var handle = Create(includeSnapshot: false);
+
+        var confirm = handle.ConfirmAsync(Ack(generation: 7), TimeSpan.FromSeconds(30), TimeProvider.System, Ct);
+        await Task.Delay(TimeSpan.FromMilliseconds(50), Ct);
+        Assert.False(confirm.IsCompleted);
+        Assert.Equal(SubscriptionStatus.Pending, handle.Status);
+        handle.Accept(Ack(generation: 7));
+
+        Assert.Null(await confirm.WaitAsync(KestrelGateway.HangGuard, Ct));
+        Assert.Equal(SubscriptionStatus.Live, handle.Status);
+    }
+
+    [Fact]
+    public async Task A_missing_acknowledgement_event_is_a_protocol_violation_at_the_request_deadline()
+    {
+        var clock = new FakeTimeProvider();
+        var handle = Create(includeSnapshot: false);
+
+        var confirm = handle.ConfirmAsync(Ack(generation: 7), TimeSpan.FromSeconds(30), clock, Ct);
+        clock.Advance(TimeSpan.FromSeconds(29));
+        await Task.Delay(TimeSpan.FromMilliseconds(20), Ct);
+        Assert.False(confirm.IsCompleted);
+        clock.Advance(TimeSpan.FromSeconds(1));
+
+        var violation = await confirm.WaitAsync(KestrelGateway.HangGuard, Ct);
+        Assert.Contains("no SubscriptionAck event", violation, StringComparison.Ordinal);
+        Assert.Equal(SubscriptionStatus.Pending, handle.Status);
+    }
+
+    [Theory]
+    [InlineData("subscriptionId")]
+    [InlineData("gatewaySessionId")]
+    [InlineData("generation")]
+    [InlineData("revision")]
+    [InlineData("accepted")]
+    [InlineData("effective")]
+    [InlineData("rejections")]
+    public async Task An_acknowledgement_event_that_contradicts_the_result_is_a_protocol_violation(string field)
+    {
+        var handle = Create(includeSnapshot: false);
+        handle.Accept(Ack(generation: 7));
+        var result = field switch
+        {
+            "subscriptionId" => Ack(generation: 7) with { SubscriptionId = "other" },
+            "gatewaySessionId" => Ack(generation: 7) with { GatewaySessionId = "gw-other" },
+            "generation" => Ack(generation: 8),
+            "revision" => Ack(generation: 7) with { Revision = 2 },
+            "effective" => Ack(generation: 7) with { Effective = new EffectiveDelivery(DeliveryMode.Latest, 100, QualityPolicy.AllObservations, true) },
+            "rejections" => Ack(generation: 7) with { Rejections = [new StreamRejection(Other, "UNKNOWN_SIGNAL", "x")] },
+            _ => Ack(generation: 7) with { Accepted = false },
+        };
+
+        var violation = await handle.ConfirmAsync(result, TimeSpan.FromSeconds(30), TimeProvider.System, Ct);
+
+        Assert.NotNull(violation);
+        Assert.Contains(field, violation, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task A_rejecting_acknowledgement_event_contradicts_an_accepted_result()
+    {
+        var handle = Create(includeSnapshot: false);
+
+        Assert.False(handle.Accept(Ack(generation: 7) with { Accepted = false }));
+        var violation = await handle.ConfirmAsync(Ack(generation: 7), TimeSpan.FromSeconds(30), TimeProvider.System, Ct);
+
+        Assert.Contains("accepted", violation, StringComparison.Ordinal);
+        Assert.Equal(SubscriptionStatus.Pending, handle.Status);
+    }
+
+    [Fact]
+    public async Task A_snapshot_state_for_an_unselected_stream_faults_the_handle_with_a_protocol_error()
+    {
+        var handle = Create(includeSnapshot: true);
+        handle.Accept(Ack(generation: 7));
+
+        handle.OnSnapshot(Chunk(7, 10, Other));
+
+        await AssertProtocolErrorAsync(handle, "not selected");
+    }
+
+    [Fact]
+    public async Task A_duplicate_snapshot_state_faults_the_handle_with_a_protocol_error()
+    {
+        var handle = Create(includeSnapshot: true);
+        handle.Accept(Ack(generation: 7));
+
+        handle.OnSnapshot(Chunk(7, 10));
+        handle.OnSnapshot(Chunk(7, 10));
+        handle.OnSnapshotComplete(Complete(7, 10));
+
+        await AssertProtocolErrorAsync(handle, "more than one state");
+    }
+
+    [Fact]
+    public async Task A_snapshot_missing_a_selected_stream_faults_the_handle_with_a_protocol_error()
+    {
+        var handle = Create(includeSnapshot: true, Level, Other);
+
+        // Held before the acknowledgement, validated when it arrives.
+        handle.OnSnapshot(Chunk(7, 10, Level));
+        handle.OnSnapshotComplete(Complete(7, 10));
+        handle.Accept(Ack(generation: 7));
+
+        await AssertProtocolErrorAsync(handle, "has no state for");
+        Assert.Null(handle.Snapshot);
+    }
+
+    [Fact]
+    public async Task Duplicate_selected_streams_need_one_state_and_absent_states_count()
+    {
+        var handle = Create(includeSnapshot: true, Level, Level);
+        handle.Accept(Ack(generation: 7));
+
+        handle.OnSnapshot(Chunk(7, 10, Level));
+        handle.OnSnapshotComplete(Complete(7, 10));
+
+        var snapshot = await handle.SnapshotReady.WaitAsync(KestrelGateway.HangGuard, Ct);
+        Assert.Null(Assert.Single(snapshot!.States).Latest);
+        Assert.Equal(SubscriptionStatus.Live, handle.Status);
+    }
+
+    [Fact]
+    public async Task Events_before_the_acknowledgement_are_held_then_validated()
     {
         var handle = Create(includeSnapshot: true);
 
-        handle.OnSnapshot(Chunk(7, State()));
-        handle.OnSnapshotComplete(new SnapshotComplete(Session, 7, "s", 1, 10));
+        handle.OnSnapshot(Chunk(7, 10));
+        handle.OnSnapshot(Chunk(6, 10));
+        handle.OnSnapshotComplete(Complete(7, 10));
         handle.OnBatch(Batch(7, 1));
+        Assert.Equal(SubscriptionStatus.Pending, handle.Status);
         handle.Accept(Ack(generation: 7));
-        handle.OnBatch(Batch(6, 1));
         handle.OnBatch(Batch(7, 2));
 
         Assert.Equal(SubscriptionStatus.Live, handle.Status);
         Assert.Single(handle.Snapshot!.States);
-        await handle.DisposeAsync();
-        Assert.Equal([1L, 2L], await handle.ReadAllAsync(Ct).Select(b => b.BatchSequence).ToListAsync(Ct));
+        Assert.Equal(1, handle.DiscardedEvents);
+        Assert.Equal([1L, 2L], await DrainAsync(handle));
+    }
+
+    [Fact]
+    public async Task Envelopes_that_do_not_match_the_accepted_acknowledgement_are_discarded_and_counted()
+    {
+        var handle = Create(includeSnapshot: true);
+        handle.Accept(Ack(generation: 7));
+
+        handle.OnSnapshot(Chunk(7, 10));
+        handle.OnSnapshot(Chunk(7, 11));                                        // different boundary
+        handle.OnSnapshot(Chunk(7, 10) with { GatewaySessionId = "gw-other" }); // other gateway session
+        handle.OnSnapshot(Chunk(7, 10) with { SubscriptionRevision = 2 });      // other revision
+        handle.OnBatch(Batch(7, 1));                                            // before SnapshotComplete
+        handle.OnSnapshotComplete(Complete(7, 11));                             // boundary differs from the chunks
+        handle.OnSnapshotComplete(Complete(7, 10));
+        handle.OnSnapshotComplete(Complete(7, 10));                             // repeated
+        handle.OnBatch(Batch(7, 1));
+        handle.OnBatch(Batch(8, 2));                                            // other generation
+        handle.OnBatch(Batch(7, 2) with { SubscriptionId = "x" });              // other subscription
+        handle.OnBatch(Batch(7, 1));                                            // repeated sequence
+        handle.OnBatch(Batch(7, 3, Other));                                     // stream not selected
+        handle.OnBatch(Batch(7, 4));
+        Assert.False(handle.OnGap(new DeliveryGap("gw-other", 7, "s", 1, 4, 9, "queueOverflow", Closed: true)));
+        Assert.False(handle.Accept(Ack(generation: 9)));                        // contradicting acknowledgement
+
+        Assert.Equal(12, handle.DiscardedEvents);
+        Assert.Equal(SubscriptionStatus.Live, handle.Status);
+        Assert.Single(handle.Snapshot!.States);
+        Assert.Equal(0, handle.LostObservations);
+        Assert.Equal([1L, 4L], await DrainAsync(handle));
+    }
+
+    [Fact]
+    public void An_acknowledgement_for_another_subscription_is_refused()
+    {
+        var handle = Create(includeSnapshot: false);
+
+        Assert.False(handle.Accept(Ack(generation: 3) with { SubscriptionId = "other" }));
+        Assert.False(handle.Accept(Ack(generation: 3) with { Accepted = false }));
+
+        Assert.Equal(SubscriptionStatus.Pending, handle.Status);
+        Assert.Equal(2, handle.DiscardedEvents);
     }
 
     [Fact]
@@ -95,25 +271,88 @@ public sealed class SubscriptionHandleTests : IAsyncLifetime
         Assert.Equal(SubscriptionStatus.Live, handle.Status);
         Assert.Equal(5, handle.LostObservations);
         Assert.Equal(4, handle.LastDeliveryGap!.AfterBatchSequence);
+        Assert.Equal(1, handle.DiscardedEvents);
     }
 
-    private SignalSubscription Create(bool includeSnapshot) =>
-        new(client, connection, new SubscribeSignalsRequest("s", [Level], DeliveryMode.EveryObservation, IncludeSnapshot: includeSnapshot), 16, SubscriptionOverflowPolicy.DropOldest);
+    [Fact]
+    public async Task Reading_checks_cancellation_before_every_buffered_batch()
+    {
+        var handle = Create(includeSnapshot: false);
+        handle.Accept(Ack(generation: 3));
+        handle.OnBatch(Batch(3, 1));
+        handle.OnBatch(Batch(3, 2));
+        handle.OnBatch(Batch(3, 3));
+        using var cancel = CancellationTokenSource.CreateLinkedTokenSource(Ct);
+
+        await using var batches = handle.ReadAllAsync(cancel.Token).GetAsyncEnumerator(cancel.Token);
+        Assert.True(await batches.MoveNextAsync());
+        await cancel.CancelAsync();
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(async () => await batches.MoveNextAsync());
+    }
+
+    [Fact]
+    public async Task Interruption_is_not_terminal_and_keeps_buffered_batches_readable()
+    {
+        var handle = Create(includeSnapshot: false);
+        handle.Accept(Ack(generation: 3));
+        handle.OnBatch(Batch(3, 1));
+        var changes = 0;
+        handle.StatusChanged += (_, _) => Interlocked.Increment(ref changes);
+
+        Assert.True(handle.Interrupt(new MoavConnectionException("lost")));
+        handle.OnBatch(Batch(3, 2));
+
+        Assert.Equal(SubscriptionStatus.Interrupted, handle.Status);
+        Assert.False(handle.Completion.IsCompleted);
+        Assert.True(handle.Terminate(SubscriptionStatus.Closed, null));
+        await handle.Completion.WaitAsync(KestrelGateway.HangGuard, Ct);
+        Assert.Equal([1L], await DrainAsync(handle));
+        Assert.Equal(1, handle.DiscardedEvents);
+        await Eventually.TrueAsync(() => Volatile.Read(ref changes) == 2, "two status notifications");
+    }
+
+    private SignalSubscription Create(bool includeSnapshot, params StreamKey[] streams) =>
+        new(client, connection, 0, new SubscribeSignalsRequest("s", streams.Length == 0 ? [Level] : streams, DeliveryMode.EveryObservation, IncludeSnapshot: includeSnapshot), 16, SubscriptionOverflowPolicy.DropOldest);
+
+    private static async Task AssertProtocolErrorAsync(SignalSubscription handle, string reason)
+    {
+        var error = await Assert.ThrowsAsync<MoavSubscriptionException>(() => handle.Completion.WaitAsync(KestrelGateway.HangGuard, Ct));
+        Assert.Equal(MoavSubscriptionException.ProtocolErrorCode, error.Code);
+        Assert.Contains(reason, error.Message, StringComparison.Ordinal);
+        Assert.Equal(SubscriptionStatus.Faulted, handle.Status);
+        await Assert.ThrowsAsync<MoavSubscriptionException>(() => handle.SnapshotReady);
+    }
 
     private static SubscriptionAck Ack(long generation) =>
         new(Session, generation, "s", 1, true, new EffectiveDelivery(DeliveryMode.EveryObservation, null, QualityPolicy.AllObservations, true), []);
 
-    private static SnapshotChunk Chunk(long generation, CurrentSignalState state) => new(Session, generation, "s", 1, 10, [state]);
+    private static SnapshotChunk Chunk(long generation, long boundary, StreamKey? stream = null) => new(Session, generation, "s", 1, boundary, [State(stream ?? Level)]);
 
-    private static CurrentSignalState State() =>
-        new(Level.ProviderId, Level.EntityId, Level.Id, null, null, Freshness.NeverReceived, DateTimeOffset.UnixEpoch);
+    private static SnapshotComplete Complete(long generation, long boundary) => new(Session, generation, "s", 1, boundary);
 
-    private static SignalBatch Batch(long generation, long sequence) => new(Session, generation, "s", 1, sequence, []);
+    private static CurrentSignalState State(StreamKey stream) =>
+        new(stream.ProviderId, stream.EntityId, stream.Id, null, null, Freshness.NeverReceived, DateTimeOffset.UnixEpoch);
 
-    private static async Task<SignalBatch> FirstAsync(ISignalSubscription handle)
+    private static SignalBatch Batch(long generation, long sequence, StreamKey? stream = null) =>
+        new(Session, generation, "s", 1, sequence, [Observation(stream ?? Level)]);
+
+    private static SignalObservation Observation(StreamKey stream)
     {
-        await using var batches = handle.ReadAllAsync(Ct).GetAsyncEnumerator(Ct);
-        Assert.True(await batches.MoveNextAsync().AsTask().WaitAsync(KestrelGateway.HangGuard, Ct));
-        return batches.Current;
+        using var value = JsonDocument.Parse("1");
+        return new SignalObservation(
+            stream.ProviderId, stream.EntityId, stream.Id, "a.overview", "obs-1", "demo-a-r1", Session, 1, null,
+            DateTimeOffset.UnixEpoch, DateTimeOffset.UnixEpoch, value.RootElement.Clone(),
+            Availability.Present, Validity.Valid, ObservationFlags.SourceTimeUnavailable);
+    }
+
+    private static async Task<List<long>> DrainAsync(SignalSubscription handle)
+    {
+        if (!handle.IsTerminal)
+        {
+            handle.Terminate(SubscriptionStatus.Closed, null);
+        }
+
+        return await handle.ReadAllAsync(Ct).Select(b => b.BatchSequence).ToListAsync(Ct).AsTask().WaitAsync(KestrelGateway.HangGuard, Ct);
     }
 }

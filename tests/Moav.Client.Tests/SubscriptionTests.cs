@@ -59,11 +59,13 @@ public sealed class SubscriptionTests(KestrelGateway gateway) : IClassFixture<Ke
         Assert.NotNull(expected);
         Assert.True(expected.IngestionSequence > snapshot.BoundarySequence);
 
+        // One deadline for the whole search.
+        var deadline = DateTime.UtcNow + KestrelGateway.HangGuard;
         var nextSequence = 2L;
         var delivered = Find(batch, expected.ObservationRef);
         while (delivered is null)
         {
-            batch = await NextAsync(batches);
+            batch = await NextAsync(batches, deadline, () => $"observation {expected.ObservationRef} (ingestion sequence {expected.IngestionSequence}) of {LevelA}");
             Assert.Equal(nextSequence++, batch.BatchSequence);
             delivered = Find(batch, expected.ObservationRef);
         }
@@ -94,11 +96,13 @@ public sealed class SubscriptionTests(KestrelGateway gateway) : IClassFixture<Ke
             Ct);
 
         Assert.Null(subscription.Snapshot);
+        StreamKey[] expected = [LevelA, LevelA2, phaseA, phaseA2];
         var seen = new HashSet<StreamKey>();
+        var deadline = DateTime.UtcNow + KestrelGateway.HangGuard;
         await using var batches = subscription.ReadAllAsync(Ct).GetAsyncEnumerator(Ct);
-        while (seen.Count < 4)
+        while (seen.Count < expected.Length)
         {
-            var batch = await NextAsync(batches);
+            var batch = await NextAsync(batches, deadline, () => "observations of " + string.Join(", ", expected.Except(seen)));
             foreach (var observation in batch.Observations)
             {
                 var key = new StreamKey(observation.ProviderId, observation.EntityId, observation.SignalId);
@@ -248,9 +252,30 @@ public sealed class SubscriptionTests(KestrelGateway gateway) : IClassFixture<Ke
     private static SignalObservation? Find(SignalBatch batch, string observationRef) =>
         batch.Observations.FirstOrDefault(o => o.ObservationRef == observationRef);
 
-    private static async Task<SignalBatch> NextAsync(IAsyncEnumerator<SignalBatch> batches)
+    private static Task<SignalBatch> NextAsync(IAsyncEnumerator<SignalBatch> batches) =>
+        NextAsync(batches, DateTime.UtcNow + KestrelGateway.HangGuard, () => "the next batch");
+
+    /// <summary>Next batch before <paramref name="deadline"/>, shared by a whole search; the failure names what is missing.</summary>
+    private static async Task<SignalBatch> NextAsync(IAsyncEnumerator<SignalBatch> batches, DateTime deadline, Func<string> missing)
     {
-        Assert.True(await batches.MoveNextAsync().AsTask().WaitAsync(KestrelGateway.HangGuard, Ct), "The subscription ended unexpectedly.");
+        var remaining = deadline - DateTime.UtcNow;
+        if (remaining <= TimeSpan.Zero)
+        {
+            Assert.Fail($"Not received within {KestrelGateway.HangGuard}: {missing()}.");
+        }
+
+        bool more;
+        try
+        {
+            more = await batches.MoveNextAsync().AsTask().WaitAsync(remaining, Ct);
+        }
+        catch (TimeoutException)
+        {
+            Assert.Fail($"Not received within {KestrelGateway.HangGuard}: {missing()}.");
+            throw;
+        }
+
+        Assert.True(more, $"The subscription ended before {missing()} arrived.");
         return batches.Current;
     }
 }

@@ -1,13 +1,16 @@
 using System.Collections.Concurrent;
+using System.Collections.Frozen;
 using System.Globalization;
 using System.Net.Http.Headers;
 using System.Runtime.CompilerServices;
 using System.Text.RegularExpressions;
 using Microsoft.AspNetCore.SignalR;
 using Microsoft.AspNetCore.SignalR.Client;
+using Microsoft.AspNetCore.SignalR.Protocol;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Options;
 using Moav.Client.Internal;
 using Moav.Contracts.Catalog;
 using Moav.Contracts.Errors;
@@ -27,19 +30,29 @@ namespace Moav.Client;
 /// </summary>
 /// <remarks>
 /// <para>Retries: safe REST calls (GET and the idempotent current-state query) make up to
-/// <see cref="CommunicationClientOptions.MaxRetryAttempts"/> attempts on transport errors, 408, 429 and 5xx other than 501,
-/// with jittered exponential backoff, honouring <c>Retry-After</c>, all inside one
-/// <see cref="CommunicationClientOptions.RequestTimeout"/> and the caller's token. 4xx responses are never retried.</para>
-/// <para>Reconnect: a lost real-time connection is re-established automatically after 0, 1, 2, 5, 10 and then every 30 seconds
-/// (with jitter) until <see cref="DisconnectAsync"/> or disposal. Subscriptions are not restored in this version: they become
-/// <see cref="SubscriptionStatus.Interrupted"/> when the connection drops, and callers subscribe again once
-/// <see cref="Status"/> is <see cref="ConnectionStatus.Connected"/>.</para>
+/// <see cref="CommunicationClientOptions.MaxRetryAttempts"/> (at most three) attempts on transport errors, 408, 429, 502, 503 and
+/// 504, with jittered exponential backoff, honouring <c>Retry-After</c>, all inside one
+/// <see cref="CommunicationClientOptions.RequestTimeout"/> and the caller's token. Other 4xx and 5xx responses are never retried.</para>
+/// <para>Connection: <see cref="ConnectAsync"/> verifies compatibility, then retries transient failures immediately and after 1, 2,
+/// 5, 10 and 30 seconds (with jitter, or later when the gateway sends <c>Retry-After</c>) within
+/// <see cref="CommunicationClientOptions.ConnectTimeout"/>; the connect loop is the only retry owner for these requests. A lost
+/// connection is re-established on the same schedule, then every 30 seconds, until <see cref="DisconnectAsync"/> or disposal;
+/// after each reconnect compatibility is verified again (retried on the same schedule) before the client reports
+/// <see cref="ConnectionStatus.Connected"/> or accepts subscriptions, and an incompatible gateway stops reconnecting
+/// (<see cref="ConnectionStatus.Incompatible"/>). Subscriptions are not restored in this version: they become
+/// <see cref="SubscriptionStatus.Interrupted"/> when the connection drops and <see cref="SubscriptionStatus.Faulted"/> once the
+/// reconnect outcome is known; callers subscribe again.</para>
+/// <para>Release: a subscription ID stays reserved until the gateway confirmed its release (or the connection it belonged to
+/// closed), so a later subscription with the same ID is never removed by an earlier release.</para>
 /// </remarks>
 public sealed partial class CommunicationClient : ICommunicationClient, IDisposable
 {
     private static readonly Regex HubErrorCode = HubErrorCodePattern();
+    private static readonly FrozenSet<string> EventTargets =
+        new[] { HubNames.SubscriptionAck, HubNames.Snapshot, HubNames.SnapshotComplete, HubNames.SignalBatch, HubNames.DeliveryGap }.ToFrozenSet(StringComparer.Ordinal);
 
     private readonly CommunicationClientOptions options;
+    private readonly TimeProvider time;
     private readonly HttpClient http;
     private readonly bool ownsHttp;
     private readonly ILogger logger;
@@ -48,12 +61,25 @@ public sealed partial class CommunicationClient : ICommunicationClient, IDisposa
     private readonly CancellationTokenSource lifetime = new();
     private readonly SemaphoreSlim lifecycle = new(1, 1);
     private readonly Lock gate = new();
-    private readonly ConcurrentDictionary<string, SignalSubscription> subscriptions = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, SignalSubscription> entries = new(StringComparer.Ordinal);
     private readonly CachedCatalog?[] catalogCache = new CachedCatalog?[2];
+    private readonly ConditionalWeakTable<HubConnection, OrderedEventsProtocol> orderings = new();
+
+    // Guarded by gate.
     private HubConnection? hub;
-    private Task? connecting;
     private ConnectAttempt? attempt;
     private SystemInfo? connectedInfo;
+    private MoavCompatibilityException? incompatible;
+    private TaskCompletionSource verification = Completed();
+    private CancellationTokenSource? verifyLoop;
+    private Task? disposal;
+    private Task stopping = Task.CompletedTask;
+    private long epoch;
+    private CancellationTokenSource epochEnded = new();
+    private string? transportId;
+    private bool transportLost;
+
+    private long unroutedEvents;
     private int disposed;
 
     /// <summary>Creates a client.</summary>
@@ -65,6 +91,7 @@ public sealed partial class CommunicationClient : ICommunicationClient, IDisposa
         ArgumentNullException.ThrowIfNull(options);
         options.Validate();
         this.options = options.Clone();
+        time = this.options.TimeProvider;
         this.logger = (ILogger?)logger ?? NullLogger.Instance;
         if (httpClient is null)
         {
@@ -93,17 +120,17 @@ public sealed partial class CommunicationClient : ICommunicationClient, IDisposa
 
             lock (gate)
             {
-                if (connecting is not null)
+                if (attempt is not null)
                 {
                     return ConnectionStatus.Connecting;
                 }
 
                 return hub?.State switch
                 {
-                    HubConnectionState.Connected => ConnectionStatus.Connected,
+                    HubConnectionState.Connected => IsVerifiedLocked() ? ConnectionStatus.Connected : ConnectionStatus.Reconnecting,
                     HubConnectionState.Connecting => ConnectionStatus.Connecting,
                     HubConnectionState.Reconnecting => ConnectionStatus.Reconnecting,
-                    _ => ConnectionStatus.Disconnected,
+                    _ => incompatible is null ? ConnectionStatus.Disconnected : ConnectionStatus.Incompatible,
                 };
             }
         }
@@ -122,8 +149,20 @@ public sealed partial class CommunicationClient : ICommunicationClient, IDisposa
         }
     }
 
-    /// <summary>Subscription handles that are pending or live on this client. Diagnostic.</summary>
-    public int ActiveSubscriptionCount => subscriptions.Count;
+    /// <summary>
+    /// Subscription IDs in use on this client: live or interrupted handles, and released handles whose release the gateway has
+    /// not confirmed yet. Diagnostic.
+    /// </summary>
+    public int ActiveSubscriptionCount => entries.Count;
+
+    /// <summary>Test seam: awaited when SignalR reports Reconnecting, before the client processes the loss.</summary>
+    internal Func<Task>? ConnectionLostHookForTests { get; set; }
+
+    /// <summary>Test seam: awaited after a reconnect verification read <c>/system/info</c>, before its outcome is applied.</summary>
+    internal Func<Task>? VerificationReadHookForTests { get; set; }
+
+    /// <summary>Hub events that named no subscription of this client's current connection and were discarded. Diagnostic.</summary>
+    public long UnroutedEvents => Interlocked.Read(ref unroutedEvents);
 
     /// <inheritdoc />
     public Task<SystemInfo> GetSystemInfoAsync(CancellationToken cancellationToken = default) =>
@@ -207,36 +246,112 @@ public sealed partial class CommunicationClient : ICommunicationClient, IDisposa
     {
         ThrowIfDisposed();
         cancellationToken.ThrowIfCancellationRequested();
-        Task shared;
-        lock (gate)
+        var waitStarted = time.GetUtcNow();
+        while (true)
         {
-            if (connecting is null && hub is { State: HubConnectionState.Connected or HubConnectionState.Reconnecting })
+            Task wait;
+            bool joinedAttempt;
+            ReconcileCurrent();
+            lock (gate)
+            {
+                joinedAttempt = !(attempt is null && hub is { State: HubConnectionState.Connected or HubConnectionState.Reconnecting });
+                if (joinedAttempt)
+                {
+                    wait = StartAttempt();
+                }
+                else
+                {
+                    // Connected only when the transport the client verified is the one SignalR has connected.
+                    if (IsVerifiedLocked())
+                    {
+                        return;
+                    }
+
+                    // Wait for the current reconnect's outcome. The transport may have changed again since it was reconciled
+                    // (the verification then still shows success): look again shortly.
+                    var verified = verification.Task;
+                    wait = verified.IsCompletedSuccessfully ? Task.Delay(TimeSpan.FromMilliseconds(50), time, cancellationToken) : verified;
+                }
+            }
+
+            await WaitConnectedAsync(wait, joinedAttempt ? null : waitStarted, cancellationToken).ConfigureAwait(false);
+            if (joinedAttempt)
             {
                 return;
             }
+        }
+    }
 
-            // One shared attempt, bounded by ConnectTimeout; one waiting caller giving up does not cancel it for the others.
-            shared = connecting ??= Task.Run(ConnectCoreAsync, CancellationToken.None);
+    /// <summary>Starts or joins the connection attempt. Callers hold <see cref="gate"/>.</summary>
+    private Task StartAttempt()
+    {
+        if (attempt is null)
+        {
+            // Publish the attempt and its cancellation together, so DisconnectAsync always sees and cancels it.
+            incompatible = null;
+            var created = new ConnectAttempt(CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token));
+            created.Task = Task.Run(() => ConnectCoreAsync(created), CancellationToken.None);
+            attempt = created;
         }
 
-        await shared.WaitAsync(cancellationToken).ConfigureAwait(false);
+        // One shared attempt, bounded by ConnectTimeout; a waiting caller giving up does not cancel it for the others.
+        return attempt.Task;
+    }
+
+    /// <summary>
+    /// Waits for a connection attempt (bounded itself) or, when <paramref name="reconnectWaitStarted"/> is set, for a reconnect
+    /// outcome within ConnectTimeout counted from then.
+    /// </summary>
+    private async Task WaitConnectedAsync(Task wait, DateTimeOffset? reconnectWaitStarted, CancellationToken cancellationToken)
+    {
+        try
+        {
+            if (reconnectWaitStarted is not { } since || options.ConnectTimeout == Timeout.InfiniteTimeSpan)
+            {
+                await wait.WaitAsync(cancellationToken).ConfigureAwait(false);
+                return;
+            }
+
+            var remaining = options.ConnectTimeout - (time.GetUtcNow() - since);
+            if (remaining <= TimeSpan.Zero)
+            {
+                throw new TimeoutException();
+            }
+
+            await wait.WaitAsync(remaining, time, cancellationToken).ConfigureAwait(false);
+        }
+        catch (TimeoutException ex)
+        {
+            throw new MoavConnectionException($"The connection to {hubUri} was not re-established and verified within {options.ConnectTimeout}.", ex);
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested && lifetime.IsCancellationRequested)
+        {
+            throw DisposedError();
+        }
     }
 
     /// <inheritdoc />
+    /// <remarks>
+    /// Cancels and awaits a connection attempt in progress, then stops the connection. Cancelling the token stops waiting;
+    /// the stop itself continues and a later <see cref="ConnectAsync"/> waits for it.
+    /// </remarks>
     public async Task DisconnectAsync(CancellationToken cancellationToken = default)
     {
         ThrowIfDisposed();
         cancellationToken.ThrowIfCancellationRequested();
-        CancelPendingConnect();
+        await CancelAttemptAsync(cancellationToken).ConfigureAwait(false);
         await lifecycle.WaitAsync(cancellationToken).ConfigureAwait(false);
+        Task stop;
         try
         {
-            await TearDownAsync().ConfigureAwait(false);
+            stop = BeginTearDown(null, SubscriptionStatus.Closed, null);
         }
         finally
         {
             lifecycle.Release();
         }
+
+        await stop.WaitAsync(cancellationToken).ConfigureAwait(false);
     }
 
     /// <inheritdoc />
@@ -262,6 +377,10 @@ public sealed partial class CommunicationClient : ICommunicationClient, IDisposa
     }
 
     /// <inheritdoc />
+    /// <remarks>
+    /// Closes the handle and waits until the gateway confirmed the release (or the connection closed). Cancelling the token stops
+    /// waiting, not the release: it continues in the background and the subscription ID stays reserved until it finishes.
+    /// </remarks>
     public async Task UnsubscribeAsync(ISignalSubscription subscription, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(subscription);
@@ -272,37 +391,55 @@ public sealed partial class CommunicationClient : ICommunicationClient, IDisposa
             throw new ArgumentException("The subscription belongs to another client.", nameof(subscription));
         }
 
-        await ReleaseAsync(owned, throwOnError: true, cancellationToken).ConfigureAwait(false);
+        Close(owned, SubscriptionStatus.Closed, null);
+        await StartRelease(owned).WaitAsync(cancellationToken).ConfigureAwait(false);
     }
 
     /// <summary>
-    /// Closes subscriptions and the connection, stops automatic reconnect, cancels in-flight calls and disposes the owned
-    /// HttpClient. Idempotent.
+    /// Closes subscriptions and the connection, stops connection attempts and automatic reconnect, cancels in-flight calls and
+    /// disposes the owned HttpClient. Idempotent.
     /// </summary>
-    public async ValueTask DisposeAsync()
+    /// <remarks>Concurrent and repeated calls share one disposal and all complete only once it has finished.</remarks>
+    public ValueTask DisposeAsync()
     {
-        if (Interlocked.Exchange(ref disposed, 1) == 1)
+        Task shared;
+        lock (gate)
         {
-            return;
+            if (disposal is null)
+            {
+                Volatile.Write(ref disposed, 1);
+                disposal = Task.Run(DisposeCoreAsync, CancellationToken.None);
+            }
+
+            shared = disposal;
         }
 
-        CancelPendingConnect();
+        return new ValueTask(shared);
+    }
+
+    private async Task DisposeCoreAsync()
+    {
         await lifetime.CancelAsync().ConfigureAwait(false);
+        await CancelAttemptAsync(CancellationToken.None).ConfigureAwait(false);
         await lifecycle.WaitAsync(CancellationToken.None).ConfigureAwait(false);
+        Task stop;
         try
         {
-            await TearDownAsync().ConfigureAwait(false);
+            stop = BeginTearDown(null, SubscriptionStatus.Closed, null);
         }
         finally
         {
             lifecycle.Release();
         }
 
-        foreach (var subscription in subscriptions.Values)
+        await stop.ConfigureAwait(false);
+        foreach (var subscription in entries.Values)
         {
+            subscription.TakeRegistration();
             Close(subscription, SubscriptionStatus.Closed, null);
         }
 
+        entries.Clear();
         if (ownsHttp)
         {
             http.Dispose();
@@ -321,46 +458,73 @@ public sealed partial class CommunicationClient : ICommunicationClient, IDisposa
             : (ErrorCodes.InternalError, message);
     }
 
-    /// <summary>Releases a subscription: closes the handle and, if the gateway may still hold it, unsubscribes once.</summary>
-    internal async ValueTask ReleaseAsync(SignalSubscription subscription, bool throwOnError, CancellationToken cancellationToken)
+    /// <summary>Handle disposal: close it and wait (bounded by RequestTimeout) for the gateway to confirm the release.</summary>
+    internal async ValueTask DisposeSubscriptionAsync(SignalSubscription subscription)
     {
         Close(subscription, SubscriptionStatus.Closed, null);
-        if (!subscription.TakeRegistration())
-        {
-            return;
-        }
-
-        var connection = subscription.Connection;
-        if (connection.State != HubConnectionState.Connected)
-        {
-            // The gateway releases every subscription of a closed connection.
-            return;
-        }
-
+        var release = StartRelease(subscription);
         try
         {
-            await InvokeAsync<bool>(connection, HubNames.Unsubscribe, subscription.SubscriptionId, cancellationToken).ConfigureAwait(false);
+            await release.WaitAsync(options.RequestTimeout, time, CancellationToken.None).ConfigureAwait(false);
         }
-        catch (Exception ex) when (!throwOnError && ex is MoavException or OperationCanceledException or ObjectDisposedException)
+        catch (TimeoutException)
         {
-            LogReleaseFailed(logger, subscription.SubscriptionId, ex);
+            // The release continues in the background and keeps the ID reserved until it finishes.
+            LogReleasePending(logger, subscription.SubscriptionId);
         }
     }
 
-    /// <summary>Called on the receive loop when a <see cref="SubscriptionOverflowPolicy.Fault"/> buffer is full.</summary>
+    /// <summary>Called when a <see cref="SubscriptionOverflowPolicy.Fault"/> buffer (or the pre-acknowledgement hold) is full.</summary>
     internal void OnSubscriptionOverflow(SignalSubscription subscription)
     {
         var error = new MoavSubscriptionException(
             subscription.SubscriptionId,
             MoavSubscriptionException.BufferOverflowCode,
             $"Subscription '{subscription.SubscriptionId}' was stopped: its buffer of {subscription.BufferCapacity} batches is full because the consumer reads too slowly.");
+        // It may overflow while held before the acknowledgement, with the subscribe invocation still in flight.
+        MarkIfPossiblyRegistered(subscription);
         if (Close(subscription, SubscriptionStatus.Faulted, error))
         {
             LogOverflow(logger, subscription.SubscriptionId, subscription.BufferCapacity);
-
-            // Release on the gateway without blocking the receive loop.
-            _ = Task.Run(() => ReleaseAsync(subscription, throwOnError: false, CancellationToken.None).AsTask(), CancellationToken.None);
+            _ = StartRelease(subscription);
         }
+    }
+
+    /// <summary>Called when a <c>DeliveryGap</c> with <c>closed: true</c> was accepted: the gateway closed the subscription.</summary>
+    internal void OnGatewayClosedSubscription(SignalSubscription subscription, DeliveryGap gap)
+    {
+        subscription.TakeRegistration();
+        Close(
+            subscription,
+            SubscriptionStatus.Faulted,
+            new MoavSubscriptionException(
+                gap.SubscriptionId,
+                MoavSubscriptionException.DeliveryGapCode,
+                $"The gateway lost {gap.Lost} observations of subscription '{gap.SubscriptionId}' after batch {gap.AfterBatchSequence} ({gap.Reason}) and closed it. Subscribe again with a snapshot.",
+                gap: gap));
+        _ = StartRelease(subscription);
+    }
+
+    /// <summary>Handles a <c>DeliveryGap</c> event of <paramref name="connection"/>. Internal for tests.</summary>
+    internal void OnDeliveryGap(HubConnection connection, DeliveryGap gap)
+    {
+        if (Route(connection, gap.SubscriptionId) is not { } subscription)
+        {
+            return;
+        }
+
+        LogGap(logger, gap.SubscriptionId, gap.Lost, gap.Reason, gap.Closed);
+        if (subscription.OnGap(gap))
+        {
+            OnGatewayClosedSubscription(subscription, gap);
+        }
+    }
+
+    private static TaskCompletionSource Completed()
+    {
+        var source = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        source.SetResult();
+        return source;
     }
 
     private async Task<ISignalSubscription> SubscribeCoreAsync(SubscribeSignalsRequest request, int? capacity, SubscriptionOverflowPolicy? policy, CancellationToken cancellationToken)
@@ -379,93 +543,232 @@ public sealed partial class CommunicationClient : ICommunicationClient, IDisposa
             request = request with { SubscriptionId = "sub-" + Guid.NewGuid().ToString("N") };
         }
 
+        var started = time.GetUtcNow();
+        using var deadline = options.RequestTimeout == Timeout.InfiniteTimeSpan ? new CancellationTokenSource() : new CancellationTokenSource(options.RequestTimeout, time);
+        using var bounded = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, lifetime.Token, deadline.Token);
+        SignalSubscription subscription;
         HubConnection connection;
-        lock (gate)
+        while (true)
         {
-            connection = hub is { State: HubConnectionState.Connected } current
-                ? current
-                : throw new InvalidOperationException("The client is not connected. Call ConnectAsync first.");
+            (connection, var connectionEpoch) = await AcquireConnectionAsync(bounded.Token, cancellationToken).ConfigureAwait(false);
+            subscription = new SignalSubscription(this, connection, connectionEpoch, request, bufferCapacity, policy ?? options.SubscriptionOverflowPolicy);
+            await ReserveAsync(subscription, bounded.Token, cancellationToken).ConfigureAwait(false);
+
+            // The reservation may have waited through a reconnect: invoke only on the same verified connection epoch, else
+            // start over with the current one.
+            if (IsCurrent(connection, connectionEpoch))
+            {
+                break;
+            }
+
+            entries.TryRemove(new KeyValuePair<string, SignalSubscription>(subscription.SubscriptionId, subscription));
         }
 
-        var subscription = new SignalSubscription(this, connection, request, bufferCapacity, policy ?? options.SubscriptionOverflowPolicy);
-
-        // Route before invoking: SubscriptionAck, Snapshot and SnapshotComplete events precede the invocation result.
-        if (!subscriptions.TryAdd(request.SubscriptionId, subscription))
-        {
-            throw new MoavSubscriptionException(request.SubscriptionId, ErrorCodes.DuplicateSubscription, $"Subscription '{request.SubscriptionId}' is already active on this client.");
-        }
-
-        SubscriptionAck ack;
+        // Routed before invoking: the SubscriptionAck event drives the handle; the invocation result only confirms or rejects.
+        // Any release started meanwhile (overflow, protocol error) waits until the invocation's outcome is settled.
+        subscription.BeginInvocation();
+        SubscriptionAck result;
         try
         {
-            ack = await InvokeAsync<SubscriptionAck>(connection, HubNames.SubscribeSignals, request, cancellationToken).ConfigureAwait(false);
-        }
-        catch (MoavSubscriptionException)
-        {
-            Discard(subscription);
-            throw;
-        }
-        catch (Exception ex) when (ex is MoavConnectionException or OperationCanceledException or ObjectDisposedException)
-        {
-            // The gateway may have registered it anyway. Invocations of one connection run in order on the gateway, so this
-            // unsubscribe follows the subscribe and releases it.
-            Discard(subscription);
-            ReleaseAbandoned(connection, request.SubscriptionId);
-            throw;
-        }
+            try
+            {
+                result = await InvokeAsync<SubscriptionAck>(connection, HubNames.SubscribeSignals, request, cancellationToken).ConfigureAwait(false);
+            }
+            catch (MoavSubscriptionException)
+            {
+                // Request-level rejection: nothing was registered.
+                Discard(subscription);
+                throw;
+            }
+            catch (Exception ex) when (ex is MoavConnectionException or OperationCanceledException or ObjectDisposedException)
+            {
+                // The gateway may have registered it anyway. Invocations of one connection run in order, so the release follows the
+                // subscribe on the gateway; the ID stays reserved until then.
+                Abandon(subscription);
+                throw;
+            }
 
-        if (!ack.Accepted)
-        {
-            Discard(subscription);
-            var code = ack.Rejections.Count > 0 && ack.Rejections.All(r => r.Code == ack.Rejections[0].Code) ? ack.Rejections[0].Code : ErrorCodes.ValidationFailed;
-            var reasons = string.Join("; ", ack.Rejections.Select(r => $"{r.Stream}: {r.Code} ({r.Detail})"));
-            throw new MoavSubscriptionException(request.SubscriptionId, code, $"Subscription '{request.SubscriptionId}' was rejected: {reasons}.", ack.Rejections);
-        }
+            if (!result.Accepted && subscription.EventAck is not { Accepted: true })
+            {
+                // The gateway sends no SubscriptionAck event for a rejected subscription: nothing was registered.
+                Discard(subscription);
+                var code = result.Rejections.Count > 0 && result.Rejections.All(r => r.Code == result.Rejections[0].Code) ? result.Rejections[0].Code : ErrorCodes.ValidationFailed;
+                var reasons = string.Join("; ", result.Rejections.Select(r => $"{r.Stream}: {r.Code} ({r.Detail})"));
+                throw new MoavSubscriptionException(request.SubscriptionId, code, $"Subscription '{request.SubscriptionId}' was rejected: {reasons}.", result.Rejections);
+            }
 
-        subscription.Accept(ack);
-        if (subscription.IsTerminal)
+            // Accepted: wait (within the request deadline) for the SubscriptionAck event if it follows the result, then compare.
+            string? violation;
+            try
+            {
+                violation = await subscription.ConfirmAsync(result, RemainingRequestTime(started), time, cancellationToken).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException)
+            {
+                Abandon(subscription);
+                throw;
+            }
+
+            if (violation is not null)
+            {
+                BindToCurrentEpoch(subscription);
+                OnProtocolViolation(subscription, violation);
+                throw subscription.Failure!;
+            }
+
+            if (subscription.IsTerminal || subscription.Status == SubscriptionStatus.Interrupted || subscription.Epoch != Interlocked.Read(ref epoch))
+            {
+                // Closed, faulted or interrupted while the invocation was in flight.
+                var failure = subscription.Failure;
+                Abandon(subscription);
+                ThrowIfDisposed();
+                throw failure as MoavException
+                    ?? new MoavSubscriptionException(request.SubscriptionId, MoavSubscriptionException.ClosedCode, $"Subscription '{request.SubscriptionId}' was closed before it became live.");
+            }
+        }
+        finally
         {
-            // Closed while the acknowledgement was in flight (connection lost, delivery gap, overflow, disposal). Releasing an
-            // already released ID is harmless.
-            subscriptions.TryRemove(new KeyValuePair<string, SignalSubscription>(request.SubscriptionId, subscription));
-            ReleaseAbandoned(connection, request.SubscriptionId);
-            ThrowIfDisposed();
-            throw subscription.Failure as MoavException ?? new MoavSubscriptionException(request.SubscriptionId, MoavSubscriptionException.ClosedCode, $"Subscription '{request.SubscriptionId}' was closed before it became live.");
+            subscription.EndInvocation();
         }
 
         if (request.IncludeSnapshot)
         {
             try
             {
-                using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, lifetime.Token);
-                if (options.RequestTimeout != Timeout.InfiniteTimeSpan)
-                {
-                    timeout.CancelAfter(options.RequestTimeout);
-                }
-
-                await subscription.SnapshotReady.WaitAsync(timeout.Token).ConfigureAwait(false);
+                await subscription.SnapshotReady.WaitAsync(bounded.Token).ConfigureAwait(false);
             }
             catch (Exception ex) when (ex is OperationCanceledException or MoavException)
             {
-                await ReleaseAsync(subscription, throwOnError: false, CancellationToken.None).ConfigureAwait(false);
+                Abandon(subscription);
                 cancellationToken.ThrowIfCancellationRequested();
                 ThrowIfDisposed();
                 throw ex as MoavException ?? new MoavConnectionException($"The snapshot of subscription '{request.SubscriptionId}' did not complete within {options.RequestTimeout}.", ex);
             }
         }
 
-        LogSubscribed(logger, request.SubscriptionId, request.Streams.Count, ack.Generation);
+        LogSubscribed(logger, request.SubscriptionId, request.Streams.Count, result.Generation);
         return subscription;
+    }
+
+    /// <summary>
+    /// Called when the gateway violated the subscription protocol (missing or contradictory acknowledgement, invalid snapshot):
+    /// faults the handle with <see cref="MoavSubscriptionException.ProtocolErrorCode"/> and releases it on the gateway.
+    /// </summary>
+    internal void OnProtocolViolation(SignalSubscription subscription, string violation)
+    {
+        var error = new MoavSubscriptionException(subscription.SubscriptionId, MoavSubscriptionException.ProtocolErrorCode, $"Protocol error: {violation}. The subscription was released.");
+        MarkIfPossiblyRegistered(subscription);
+
+        if (Close(subscription, SubscriptionStatus.Faulted, error))
+        {
+            LogProtocolViolation(logger, subscription.SubscriptionId, violation);
+        }
+
+        _ = StartRelease(subscription);
+    }
+
+    /// <summary>Time left of the RequestTimeout budget that started at <paramref name="started"/>.</summary>
+    private TimeSpan RemainingRequestTime(DateTimeOffset started)
+    {
+        if (options.RequestTimeout == Timeout.InfiniteTimeSpan)
+        {
+            return Timeout.InfiniteTimeSpan;
+        }
+
+        var left = options.RequestTimeout - (time.GetUtcNow() - started);
+        return left > TimeSpan.Zero ? left : TimeSpan.Zero;
+    }
+
+    /// <summary>The connected, verified hub connection and its epoch; waits for a reconnect verification in progress.</summary>
+    private async Task<(HubConnection Connection, long Epoch)> AcquireConnectionAsync(CancellationToken bounded, CancellationToken caller)
+    {
+        while (true)
+        {
+            Task verifying;
+            ReconcileCurrent();
+            lock (gate)
+            {
+                if (hub is null)
+                {
+                    if (incompatible is { } error)
+                    {
+                        throw new MoavCompatibilityException(error.ServerApiVersion, error.ClientApiVersion);
+                    }
+
+                    throw new InvalidOperationException("The client is not connected. Call ConnectAsync first.");
+                }
+
+                if (hub.State is not (HubConnectionState.Connected or HubConnectionState.Reconnecting))
+                {
+                    throw new MoavConnectionException($"The real-time connection is {hub.State}; subscribe again once it is connected.");
+                }
+
+                // While reconnecting or verifying, wait (within the request deadline) for a verified connection.
+                if (IsVerifiedLocked())
+                {
+                    return (hub, epoch);
+                }
+
+                // The transport changed again since it was reconciled: look again shortly.
+                verifying = verification.Task;
+                if (verifying.IsCompletedSuccessfully)
+                {
+                    verifying = Task.Delay(TimeSpan.FromMilliseconds(50), time, bounded);
+                }
+            }
+
+            try
+            {
+                // Faults with the verification outcome: incompatible, or the connection ended before it was verified.
+                await verifying.WaitAsync(bounded).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException ex) when (!caller.IsCancellationRequested && !lifetime.IsCancellationRequested)
+            {
+                throw new MoavConnectionException("The reconnected gateway was not verified in time; subscribe again once the client is connected.", ex);
+            }
+        }
+    }
+
+    /// <summary>Reserves the subscription ID, waiting for an earlier release of the same ID to finish.</summary>
+    private async Task ReserveAsync(SignalSubscription subscription, CancellationToken bounded, CancellationToken caller)
+    {
+        var id = subscription.SubscriptionId;
+        while (!entries.TryAdd(id, subscription))
+        {
+            if (!entries.TryGetValue(id, out var existing))
+            {
+                continue;
+            }
+
+            if (!existing.IsTerminal)
+            {
+                throw new MoavSubscriptionException(id, ErrorCodes.DuplicateSubscription, $"Subscription '{id}' is already active on this client.");
+            }
+
+            try
+            {
+                if (existing.Cleanup is { } release)
+                {
+                    await release.WaitAsync(bounded).ConfigureAwait(false);
+                }
+                else
+                {
+                    // Being removed right now.
+                    await Task.Yield();
+                    bounded.ThrowIfCancellationRequested();
+                }
+            }
+            catch (OperationCanceledException) when (!caller.IsCancellationRequested && !lifetime.IsCancellationRequested)
+            {
+                throw new MoavSubscriptionException(id, ErrorCodes.DuplicateSubscription, $"Subscription '{id}' is still being released on the gateway.");
+            }
+        }
     }
 
     private async Task<T> InvokeAsync<T>(HubConnection connection, string method, object argument, CancellationToken cancellationToken)
     {
-        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, lifetime.Token);
-        if (options.RequestTimeout != Timeout.InfiniteTimeSpan)
-        {
-            timeout.CancelAfter(options.RequestTimeout);
-        }
-
+        using var deadline = options.RequestTimeout == Timeout.InfiniteTimeSpan ? new CancellationTokenSource() : new CancellationTokenSource(options.RequestTimeout, time);
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, lifetime.Token, deadline.Token);
         try
         {
             return await connection.InvokeAsync<T>(method, argument, timeout.Token).ConfigureAwait(false);
@@ -478,7 +781,7 @@ public sealed partial class CommunicationClient : ICommunicationClient, IDisposa
         {
             throw DisposedError();
         }
-        catch (OperationCanceledException ex) when (timeout.IsCancellationRequested)
+        catch (OperationCanceledException ex) when (deadline.IsCancellationRequested)
         {
             throw new MoavConnectionException($"{method} timed out after {options.RequestTimeout}.", ex);
         }
@@ -501,44 +804,97 @@ public sealed partial class CommunicationClient : ICommunicationClient, IDisposa
         }
     }
 
-    private void ReleaseAbandoned(HubConnection connection, string subscriptionId)
+    /// <summary>
+    /// Starts (once) the gateway release of a closed subscription. It retries until the gateway confirms the release, the
+    /// connection epoch it belonged to ends (the gateway released it with the connection) or the client is disposed; the ID stays
+    /// reserved until then. Never faults.
+    /// </summary>
+    private Task StartRelease(SignalSubscription subscription)
     {
-        if (connection.State != HubConnectionState.Connected)
+        if (subscription.Cleanup is { } existing)
         {
-            return;
+            return existing;
         }
 
-        _ = Task.Run(
-            async () =>
-            {
-                try
-                {
-                    await connection.InvokeAsync<bool>(HubNames.Unsubscribe, subscriptionId, CancellationToken.None)
-                        .WaitAsync(options.RequestTimeout, CancellationToken.None)
-                        .ConfigureAwait(false);
-                }
-                catch (Exception ex) when (ex is not OutOfMemoryException)
-                {
-                    LogReleaseFailed(logger, subscriptionId, ex);
-                }
-            },
-            CancellationToken.None);
+        var completion = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var winner = subscription.SetCleanup(completion.Task);
+        if (!ReferenceEquals(winner, completion.Task))
+        {
+            return winner;
+        }
+
+        _ = Task.Run(() => ReleaseUntilConfirmedAsync(subscription, completion), CancellationToken.None);
+        return completion.Task;
     }
 
-    private async Task ConnectCoreAsync()
+    private async Task ReleaseUntilConfirmedAsync(SignalSubscription subscription, TaskCompletionSource completion)
     {
-        var current = new ConnectAttempt(CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token));
-        lock (gate)
+        try
         {
-            attempt = current;
-        }
+            // Decide only once the subscribe invocation's outcome (and the epoch it may be registered in) is settled.
+            await subscription.InvocationSettled.ConfigureAwait(false);
+            if (!subscription.TakeRegistration())
+            {
+                return;
+            }
 
+            for (var retry = 1; !lifetime.IsCancellationRequested; retry++)
+            {
+                var connection = subscription.Connection;
+                if (connection.State != HubConnectionState.Connected || Interlocked.Read(ref epoch) != subscription.Epoch)
+                {
+                    // The connection it was registered on is gone; the gateway released it with that connection.
+                    return;
+                }
+
+                try
+                {
+                    // True or false: either way the gateway no longer holds it. Events it sent before the result may still be
+                    // queued for dispatch: free the ID only after them, so they never reach a later subscription with this ID.
+                    await InvokeAsync<bool>(connection, HubNames.Unsubscribe, subscription.SubscriptionId, CancellationToken.None).ConfigureAwait(false);
+                    await DrainEventsAsync(connection).ConfigureAwait(false);
+                    return;
+                }
+                catch (Exception ex) when (ex is MoavException or ObjectDisposedException)
+                {
+                    // A failed invocation does not prove the release: keep the ID reserved and retry on the reconnect schedule
+                    // (then every 30 s) until confirmed, or until the connection ends.
+                    LogReleaseFailed(logger, subscription.SubscriptionId, retry, ex);
+                }
+
+                // Wake early when the epoch ends: the gateway then released it with that connection.
+                using var wake = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token, EpochEndedToken());
+                try
+                {
+                    await Task.Delay(ReconnectPolicy.NextDelay(retry), time, wake.Token).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException) when (!lifetime.IsCancellationRequested)
+                {
+                    // Checked at the top of the loop.
+                }
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            // Disposed: stopping the connection releases everything on the gateway.
+        }
+        finally
+        {
+            entries.TryRemove(new KeyValuePair<string, SignalSubscription>(subscription.SubscriptionId, subscription));
+            completion.TrySetResult();
+        }
+    }
+
+    private async Task ConnectCoreAsync(ConnectAttempt current)
+    {
         var abort = current.Abort;
+        Exception? last = null;
         try
         {
             await lifecycle.WaitAsync(abort.Token).ConfigureAwait(false);
             try
             {
+                Task previousStop;
                 HubConnection? stale;
                 lock (gate)
                 {
@@ -547,45 +903,42 @@ public sealed partial class CommunicationClient : ICommunicationClient, IDisposa
                         return;
                     }
 
+                    previousStop = stopping;
                     stale = hub;
                     hub = null;
                 }
 
+                await previousStop.WaitAsync(abort.Token).ConfigureAwait(false);
                 if (stale is not null)
                 {
                     await stale.DisposeAsync().ConfigureAwait(false);
                 }
 
-                if (options.ConnectTimeout != Timeout.InfiniteTimeSpan)
+                using var deadline = options.ConnectTimeout == Timeout.InfiniteTimeSpan ? new CancellationTokenSource() : new CancellationTokenSource(options.ConnectTimeout, time);
+                using var linked = CancellationTokenSource.CreateLinkedTokenSource(abort.Token, deadline.Token);
+                var token = linked.Token;
+                var started = time.GetUtcNow();
+                for (var retry = 0; ; retry++)
                 {
-                    abort.CancelAfter(options.ConnectTimeout);
-                }
+                    try
+                    {
+                        await ConnectOnceAsync(current, token).ConfigureAwait(false);
+                        return;
+                    }
+                    catch (Exception ex) when (!token.IsCancellationRequested && IsTransientConnectFailure(ex))
+                    {
+                        last = ex;
+                    }
 
-                // Compatibility first: never open the hub against an incompatible gateway.
-                var info = await rest.GetAsync<SystemInfo>("system/info", abort.Token).ConfigureAwait(false);
-                if (!ApiVersions.IsCompatible(info.ApiVersion))
-                {
-                    throw new MoavCompatibilityException(info.ApiVersion, ApiVersions.Current);
-                }
+                    var delay = RetryDelay(retry, last);
+                    if (options.ConnectTimeout != Timeout.InfiniteTimeSpan && time.GetUtcNow() - started + delay >= options.ConnectTimeout)
+                    {
+                        throw new MoavConnectionException($"Connecting to {hubUri} failed after {retry + 1} attempts within {options.ConnectTimeout}: {last.Message}", last);
+                    }
 
-                var connection = BuildHubConnection();
-                try
-                {
-                    await connection.StartAsync(abort.Token).ConfigureAwait(false);
+                    LogConnectRetry(logger, retry + 1, delay.TotalMilliseconds, last.Message);
+                    await Task.Delay(delay, time, token).ConfigureAwait(false);
                 }
-                catch
-                {
-                    await connection.DisposeAsync().ConfigureAwait(false);
-                    throw;
-                }
-
-                lock (gate)
-                {
-                    hub = connection;
-                    connectedInfo = info;
-                }
-
-                LogConnected(logger, hubUri, info.GatewaySessionId);
             }
             finally
             {
@@ -600,8 +953,10 @@ public sealed partial class CommunicationClient : ICommunicationClient, IDisposa
             }
 
             throw new MoavConnectionException(
-                current.CancelledByDisconnect ? "The connection attempt was cancelled by DisconnectAsync." : $"Connecting to {hubUri} timed out after {options.ConnectTimeout}.",
-                ex);
+                current.CancelledByDisconnect
+                    ? "The connection attempt was cancelled by DisconnectAsync."
+                    : $"Connecting to {hubUri} timed out after {options.ConnectTimeout}{(last is null ? string.Empty : ": " + last.Message)}.",
+                last ?? ex);
         }
         catch (Exception ex) when (ex is not MoavException and not ObjectDisposedException)
         {
@@ -611,152 +966,85 @@ public sealed partial class CommunicationClient : ICommunicationClient, IDisposa
         {
             lock (gate)
             {
-                connecting = null;
-                attempt = null;
+                if (ReferenceEquals(attempt, current))
+                {
+                    attempt = null;
+                }
             }
 
             abort.Dispose();
         }
     }
 
-    private HubConnection BuildHubConnection()
+    /// <summary>One attempt: compatibility first, then the hub handshake. Never leaves a started connection unpublished.</summary>
+    private async Task ConnectOnceAsync(ConnectAttempt current, CancellationToken token)
     {
-        var connection = new HubConnectionBuilder()
-            .WithUrl(hubUri, connectionOptions =>
+        // Single attempt: the connect loop owns the retries.
+        var info = await rest.GetOnceAsync<SystemInfo>("system/info", token).ConfigureAwait(false);
+        if (!ApiVersions.IsCompatible(info.ApiVersion))
+        {
+            var error = new MoavCompatibilityException(info.ApiVersion, ApiVersions.Current);
+            lock (gate)
             {
-                if (options.ApplicationId is { } applicationId)
-                {
-                    connectionOptions.Headers[RestTransport.ApplicationIdHeader] = applicationId;
-                }
-            })
-            .AddJsonProtocol(protocol => MoavJson.Configure(protocol.PayloadSerializerOptions))
-            .WithAutomaticReconnect(new ReconnectPolicy())
-            .Build();
-
-        // Handlers are synchronous and never block the receive loop.
-        connection.On<SubscriptionAck>(HubNames.SubscriptionAck, ack => Route(connection, ack.SubscriptionId)?.Accept(ack));
-        connection.On<SnapshotChunk>(HubNames.Snapshot, chunk => Route(connection, chunk.SubscriptionId)?.OnSnapshot(chunk));
-        connection.On<SnapshotComplete>(HubNames.SnapshotComplete, complete => Route(connection, complete.SubscriptionId)?.OnSnapshotComplete(complete));
-        connection.On<SignalBatch>(HubNames.SignalBatch, batch => Route(connection, batch.SubscriptionId)?.OnBatch(batch));
-        connection.On<DeliveryGap>(HubNames.DeliveryGap, gap => OnDeliveryGap(connection, gap));
-        connection.Reconnecting += error =>
-        {
-            LogReconnecting(logger, error?.Message);
-            Interrupt(connection, error);
-            return Task.CompletedTask;
-        };
-        connection.Reconnected += _ =>
-        {
-            LogReconnected(logger);
-            return Task.CompletedTask;
-        };
-        connection.Closed += error =>
-        {
-            Interrupt(connection, error);
-            return Task.CompletedTask;
-        };
-        return connection;
-    }
-
-    /// <summary>Handles a <c>DeliveryGap</c> event of <paramref name="connection"/>. Internal for tests.</summary>
-    internal void OnDeliveryGap(HubConnection connection, DeliveryGap gap)
-    {
-        if (Route(connection, gap.SubscriptionId) is not { } subscription)
-        {
-            return;
-        }
-
-        LogGap(logger, gap.SubscriptionId, gap.Lost, gap.Reason, gap.Closed);
-        if (subscription.OnGap(gap))
-        {
-            // The gateway closed the subscription: nothing left to unsubscribe.
-            subscription.TakeRegistration();
-            Close(
-                subscription,
-                SubscriptionStatus.Faulted,
-                new MoavSubscriptionException(
-                    gap.SubscriptionId,
-                    MoavSubscriptionException.DeliveryGapCode,
-                    $"The gateway lost {gap.Lost} observations of subscription '{gap.SubscriptionId}' after batch {gap.AfterBatchSequence} ({gap.Reason}) and closed it. Subscribe again with a snapshot.",
-                    gap: gap));
-        }
-    }
-
-    private SignalSubscription? Route(HubConnection connection, string? subscriptionId) =>
-        subscriptionId is not null && subscriptions.TryGetValue(subscriptionId, out var subscription) && ReferenceEquals(subscription.Connection, connection)
-            ? subscription
-            : null;
-
-    private void Interrupt(HubConnection connection, Exception? cause)
-    {
-        foreach (var subscription in subscriptions.Values)
-        {
-            if (ReferenceEquals(subscription.Connection, connection))
-            {
-                // The gateway released it together with the connection; nothing to unsubscribe.
-                subscription.TakeRegistration();
-                Close(
-                    subscription,
-                    SubscriptionStatus.Interrupted,
-                    new MoavConnectionException(
-                        $"The real-time connection was lost; subscription '{subscription.SubscriptionId}' is not restored after reconnect. Subscribe again once connected.",
-                        cause));
+                incompatible = error;
             }
-        }
-    }
 
-    private async Task TearDownAsync()
-    {
-        HubConnection? connection;
-        lock (gate)
-        {
-            connection = hub;
-            hub = null;
-            connectedInfo = null;
+            throw error;
         }
 
-        if (connection is null)
-        {
-            return;
-        }
-
-        foreach (var subscription in subscriptions.Values)
-        {
-            if (ReferenceEquals(subscription.Connection, connection))
-            {
-                // Stopping the connection releases every subscription on the gateway.
-                subscription.TakeRegistration();
-                Close(subscription, SubscriptionStatus.Closed, null);
-            }
-        }
-
+        var connection = BuildHubConnection();
+        var published = false;
         try
         {
-            await connection.StopAsync(CancellationToken.None).ConfigureAwait(false);
-        }
-        catch (Exception ex) when (ex is not OutOfMemoryException)
-        {
-            LogStopFailed(logger, ex);
+            await connection.StartAsync(token).ConfigureAwait(false);
+            lock (gate)
+            {
+                // A disconnect or disposal that cancelled this attempt wins, even if the handshake just completed.
+                if (!current.Abort.IsCancellationRequested)
+                {
+                    hub = connection;
+                    connectedInfo = info;
+                    incompatible = null;
+                    verification = Completed();
+                    transportId = connection.ConnectionId;
+                    transportLost = false;
+                    AdvanceEpoch();
+                    published = true;
+                }
+            }
+
+            // Events raised before the connection was published were ignored: catch up with a loss that happened meanwhile.
+            Reconcile(connection, null);
+
+            current.Abort.Token.ThrowIfCancellationRequested();
+            LogConnected(logger, hubUri, info.GatewaySessionId);
         }
         finally
         {
-            await connection.DisposeAsync().ConfigureAwait(false);
+            if (!published)
+            {
+                await connection.DisposeAsync().ConfigureAwait(false);
+            }
         }
     }
 
-    private bool Close(SignalSubscription subscription, SubscriptionStatus status, Exception? error)
+    /// <summary>Transient: network errors and timeouts, 408, 429, 502, 503 and 504. Incompatibility and other statuses are permanent.</summary>
+    private static bool IsTransientConnectFailure(Exception error) => error switch
     {
-        subscriptions.TryRemove(new KeyValuePair<string, SignalSubscription>(subscription.SubscriptionId, subscription));
-        return subscription.Terminate(status, error);
+        MoavCompatibilityException or ObjectDisposedException => false,
+        MoavApiException api => RestTransport.IsTransient(api.Status),
+        HttpRequestException { StatusCode: { } status } => RestTransport.IsTransient(status),
+        _ => true,
+    };
+
+    /// <summary>The reconnect schedule delay for <paramref name="retry"/>, or the gateway's longer <c>Retry-After</c>.</summary>
+    private static TimeSpan RetryDelay(int retry, Exception? failure)
+    {
+        var delay = ReconnectPolicy.NextDelay(retry);
+        return failure is MoavApiException { RetryAfter: { } server } && server > delay ? server : delay;
     }
 
-    private void Discard(SignalSubscription subscription)
-    {
-        subscription.TakeRegistration();
-        Close(subscription, SubscriptionStatus.Closed, null);
-    }
-
-    private void CancelPendingConnect()
+    private async Task CancelAttemptAsync(CancellationToken cancellationToken)
     {
         ConnectAttempt? pending;
         lock (gate)
@@ -772,11 +1060,569 @@ public sealed partial class CommunicationClient : ICommunicationClient, IDisposa
         pending.CancelledByDisconnect = true;
         try
         {
-            pending.Abort.Cancel();
+            await pending.Abort.CancelAsync().ConfigureAwait(false);
         }
         catch (ObjectDisposedException)
         {
             // The attempt finished meanwhile.
+        }
+
+        try
+        {
+            await pending.Task.WaitAsync(cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (!cancellationToken.IsCancellationRequested && ex is MoavException or ObjectDisposedException or OperationCanceledException)
+        {
+            // The cancelled attempt's own outcome belongs to its ConnectAsync callers.
+        }
+    }
+
+    private HubConnection BuildHubConnection()
+    {
+        var json = new JsonHubProtocolOptions();
+        MoavJson.Configure(json.PayloadSerializerOptions);
+        var ordering = new OrderedEventsProtocol(new JsonHubProtocol(Options.Create(json)), EventTargets);
+        var builder = new HubConnectionBuilder()
+            .WithUrl(hubUri, connectionOptions =>
+            {
+                if (options.ApplicationId is { } applicationId)
+                {
+                    connectionOptions.Headers[RestTransport.ApplicationIdHeader] = applicationId;
+                }
+            })
+            .WithAutomaticReconnect(new ReconnectPolicy());
+        builder.Services.AddSingleton<IHubProtocol>(ordering);
+        var connection = builder.Build();
+        orderings.AddOrUpdate(connection, ordering);
+
+        // Handlers are synchronous and never block the receive loop. Each counts its dispatch (see OrderedEventsProtocol).
+        connection.On<SubscriptionAck>(HubNames.SubscriptionAck, ack => Dispatch(ordering, () => Route(connection, ack.SubscriptionId)?.Accept(ack)));
+        connection.On<SnapshotChunk>(HubNames.Snapshot, chunk => Dispatch(ordering, () => Route(connection, chunk.SubscriptionId)?.OnSnapshot(chunk)));
+        connection.On<SnapshotComplete>(HubNames.SnapshotComplete, complete => Dispatch(ordering, () => Route(connection, complete.SubscriptionId)?.OnSnapshotComplete(complete)));
+        connection.On<SignalBatch>(HubNames.SignalBatch, batch => Dispatch(ordering, () => Route(connection, batch.SubscriptionId)?.OnBatch(batch)));
+        connection.On<DeliveryGap>(HubNames.DeliveryGap, gap => Dispatch(ordering, () => OnDeliveryGap(connection, gap)));
+        connection.Reconnecting += async error =>
+        {
+            if (ConnectionLostHookForTests is { } hook)
+            {
+                await hook().ConfigureAwait(false);
+            }
+
+            LogReconnecting(logger, error?.Message);
+            Reconcile(connection, error);
+        };
+        connection.Reconnected += newConnectionId =>
+        {
+            Reconcile(connection, null);
+            return Task.CompletedTask;
+        };
+        connection.Closed += error =>
+        {
+            ordering.Reset();
+            OnConnectionClosed(connection, error);
+            return Task.CompletedTask;
+        };
+        return connection;
+    }
+
+    private static void Dispatch(OrderedEventsProtocol ordering, Action handle)
+    {
+        try
+        {
+            handle();
+        }
+        finally
+        {
+            ordering.MarkDispatched();
+        }
+    }
+
+    /// <summary>
+    /// Waits (bounded by RequestTimeout) until every event received on <paramref name="connection"/> so far has been dispatched,
+    /// so events sent before an invocation result are applied before the caller acts on that result.
+    /// </summary>
+    private async Task DrainEventsAsync(HubConnection connection)
+    {
+        if (!orderings.TryGetValue(connection, out var ordering))
+        {
+            return;
+        }
+
+        try
+        {
+            await ordering.WhenDrainedAsync().WaitAsync(options.RequestTimeout, time, lifetime.Token).ConfigureAwait(false);
+        }
+        catch (TimeoutException)
+        {
+            LogDrainTimeout(logger);
+        }
+    }
+
+    private SignalSubscription? Route(HubConnection connection, string? subscriptionId)
+    {
+        if (subscriptionId is not null && entries.TryGetValue(subscriptionId, out var subscription) && ReferenceEquals(subscription.Connection, connection))
+        {
+            return subscription;
+        }
+
+        Interlocked.Increment(ref unroutedEvents);
+        return null;
+    }
+
+    /// <summary>
+    /// Brings the client's view of <paramref name="connection"/> in line with SignalR's. SignalR raises Reconnecting, Reconnected
+    /// and Closed without awaiting them, so their handlers can run late or in any order. Instead of trusting the order, every
+    /// handler, and every caller that needs a verified connection, compares SignalR's state and connection ID with the transport
+    /// the client last processed: a lost transport is processed once (new epoch, interrupted handles, a fresh unverified
+    /// completion source), and a new connected transport starts exactly one verification.
+    /// </summary>
+    private void Reconcile(HubConnection connection, Exception? cause)
+    {
+        CancellationTokenSource? superseded = null;
+        CancellationTokenSource? loop = null;
+        TaskCompletionSource? pending = null;
+        string? verifying = null;
+        long? lostEpoch = null;
+        lock (gate)
+        {
+            if (!ReferenceEquals(hub, connection))
+            {
+                return;
+            }
+
+            var (state, id) = Observe(connection);
+            if (!transportLost && (state != HubConnectionState.Connected || id != transportId))
+            {
+                lostEpoch = epoch;
+                transportLost = true;
+                AdvanceEpoch();
+                superseded = verifyLoop;
+                verifyLoop = null;
+
+                // Unverified until the reconnected gateway proves compatible. A fresh completion source per loss, so a
+                // superseded verification can never complete the current one; waiters on a superseded one get the current outcome.
+                var fresh = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                if (!verification.Task.IsCompleted)
+                {
+                    Forward(fresh.Task, verification);
+                }
+
+                verification = fresh;
+            }
+
+            if (transportLost && state == HubConnectionState.Connected && id is not null && !verification.Task.IsCompleted
+                && !lifetime.IsCancellationRequested)
+            {
+                transportId = id;
+                transportLost = false;
+                verifying = id;
+                loop = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
+                verifyLoop = loop;
+                pending = verification;
+            }
+        }
+
+        Cancel(superseded);
+        if (lostEpoch is { } ended)
+        {
+            if (orderings.TryGetValue(connection, out var ordering))
+            {
+                ordering.Reset();
+            }
+
+            // Only handles of the lost transport: a later transport may already be verified and carry new subscriptions.
+            foreach (var subscription in Of(connection).Where(subscription => subscription.Epoch <= ended))
+            {
+                subscription.Interrupt(new MoavConnectionException($"The real-time connection was lost; subscription '{subscription.SubscriptionId}' was released by the gateway.", cause));
+            }
+        }
+
+        if (loop is not null)
+        {
+            _ = Task.Run(() => VerifyAfterReconnectAsync(connection, verifying!, pending!, loop), CancellationToken.None);
+        }
+    }
+
+    /// <summary>Reconciles the client's current connection, if any (see <see cref="Reconcile"/>).</summary>
+    private void ReconcileCurrent()
+    {
+        HubConnection? current;
+        lock (gate)
+        {
+            current = hub;
+        }
+
+        if (current is not null)
+        {
+            Reconcile(current, null);
+        }
+    }
+
+    /// <summary>SignalR's state and transport ID, read consistently: an ID that changed while reading counts as not connected.</summary>
+    private static (HubConnectionState State, string? Id) Observe(HubConnection connection)
+    {
+        var id = connection.ConnectionId;
+        var state = connection.State;
+        return state == HubConnectionState.Connected && id is not null && id == connection.ConnectionId
+            ? (state, id)
+            : (state == HubConnectionState.Connected ? HubConnectionState.Reconnecting : state, null);
+    }
+
+    /// <summary>
+    /// True when SignalR has the transport the client verified connected and nothing superseded that verification. Callers hold
+    /// <see cref="gate"/>.
+    /// </summary>
+    private bool IsVerifiedLocked() =>
+        hub is not null
+        && !transportLost
+        && verification.Task.IsCompletedSuccessfully
+        && Observe(hub) is (HubConnectionState.Connected, var id)
+        && id == transportId;
+
+    /// <summary>
+    /// Verifies compatibility of a reconnected gateway, retrying transient failures on the reconnect schedule until it succeeds,
+    /// the connection is lost again, closed or stopped. Only a compatible answer completes the verification successfully;
+    /// incompatibility or a permanent failure stops the connection and faults the verification and the handles.
+    /// </summary>
+    private async Task VerifyAfterReconnectAsync(HubConnection connection, string transport, TaskCompletionSource pending, CancellationTokenSource loop)
+    {
+        try
+        {
+            for (var retry = 0; ; retry++)
+            {
+                Exception failure;
+                try
+                {
+                    var info = await rest.GetOnceAsync<SystemInfo>("system/info", loop.Token).ConfigureAwait(false);
+                    if (!ApiVersions.IsCompatible(info.ApiVersion))
+                    {
+                        LogIncompatible(logger, info.ApiVersion);
+                        await FailVerificationAsync(connection, pending, loop, new MoavCompatibilityException(info.ApiVersion, ApiVersions.Current)).ConfigureAwait(false);
+                        return;
+                    }
+
+                    if (VerificationReadHookForTests is { } hook)
+                    {
+                        await hook().ConfigureAwait(false);
+                    }
+
+                    if (!OwnsVerification(connection, loop))
+                    {
+                        return;
+                    }
+
+                    // The gateway released every subscription with the lost connection; this version does not restore them.
+                    // Fault them before reporting Connected, so their IDs are free when callers resubscribe. An entry whose
+                    // subscribe invocation is still in flight stays reserved until that subscribe releases it.
+                    foreach (var subscription in Of(connection))
+                    {
+                        if (subscription.Status == SubscriptionStatus.Interrupted)
+                        {
+                            Close(
+                                subscription,
+                                SubscriptionStatus.Faulted,
+                                new MoavConnectionException(
+                                    $"The connection was re-established but subscription '{subscription.SubscriptionId}' is not restored in this version. Subscribe again.",
+                                    subscription.Failure));
+                            if (subscription.InvocationSettled.IsCompleted)
+                            {
+                                entries.TryRemove(new KeyValuePair<string, SignalSubscription>(subscription.SubscriptionId, subscription));
+                            }
+                        }
+                    }
+
+                    // Ownership check and completion are atomic: a verification superseded by another loss never authorizes.
+                    lock (gate)
+                    {
+                        if (!ReferenceEquals(verifyLoop, loop) || !ReferenceEquals(hub, connection) || !ReferenceEquals(verification, pending)
+                            || transportLost || transportId != transport || Observe(connection) != (HubConnectionState.Connected, transport))
+                        {
+                            return;
+                        }
+
+                        connectedInfo = info;
+                        pending.TrySetResult();
+                    }
+
+                    LogReconnected(logger);
+                    return;
+                }
+                catch (Exception ex) when (!loop.IsCancellationRequested && IsTransientConnectFailure(ex))
+                {
+                    failure = ex;
+                }
+
+                var delay = RetryDelay(retry, failure);
+                LogVerifyRetry(logger, retry + 1, delay.TotalMilliseconds, failure);
+                await Task.Delay(delay, time, loop.Token).ConfigureAwait(false);
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            // Superseded by another loss, closed, disconnected or disposed; whoever cancelled decides the outcome.
+        }
+        catch (MoavException ex)
+        {
+            // Permanent: the gateway cannot be verified (for example it no longer serves the API).
+            await FailVerificationAsync(
+                connection,
+                pending,
+                loop,
+                new MoavConnectionException($"The reconnected gateway could not be verified: {ex.Message}", ex)).ConfigureAwait(false);
+        }
+        finally
+        {
+            lock (gate)
+            {
+                if (ReferenceEquals(verifyLoop, loop))
+                {
+                    verifyLoop = null;
+                }
+            }
+
+            loop.Dispose();
+        }
+    }
+
+    /// <summary>Starts a new connection epoch and wakes everything waiting on the old one. Callers hold <see cref="gate"/>.</summary>
+    private void AdvanceEpoch()
+    {
+        epoch++;
+        var ended = epochEnded;
+        epochEnded = new CancellationTokenSource();
+
+        // Callbacks run asynchronously, never inline under the gate.
+        _ = ended.CancelAsync();
+    }
+
+    /// <summary>A token cancelled when the current connection epoch ends.</summary>
+    private CancellationToken EpochEndedToken()
+    {
+        lock (gate)
+        {
+            return epochEnded.Token;
+        }
+    }
+
+    private bool OwnsVerification(HubConnection connection, CancellationTokenSource loop)
+    {
+        lock (gate)
+        {
+            return ReferenceEquals(verifyLoop, loop) && ReferenceEquals(hub, connection);
+        }
+    }
+
+    /// <summary>Stops <paramref name="connection"/> (no more reconnects), faults its handles and the pending verification.</summary>
+    private async Task FailVerificationAsync(HubConnection connection, TaskCompletionSource pending, CancellationTokenSource loop, Exception error)
+    {
+        try
+        {
+            await lifecycle.WaitAsync(loop.Token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+            return;
+        }
+
+        try
+        {
+            lock (gate)
+            {
+                if (!ReferenceEquals(verifyLoop, loop))
+                {
+                    return;
+                }
+            }
+
+            _ = BeginTearDown(connection, SubscriptionStatus.Faulted, error);
+        }
+        finally
+        {
+            lifecycle.Release();
+        }
+
+        Fail(pending, error);
+    }
+
+    /// <summary>Completes <paramref name="superseded"/> with the outcome of <paramref name="current"/>.</summary>
+    private static void Forward(Task current, TaskCompletionSource superseded) =>
+        current.ContinueWith(
+            static (outcome, state) =>
+            {
+                var target = (TaskCompletionSource)state!;
+                if (outcome.Exception is { } error)
+                {
+                    Fail(target, error.InnerException ?? error);
+                }
+                else
+                {
+                    target.TrySetResult();
+                }
+            },
+            superseded,
+            CancellationToken.None,
+            TaskContinuationOptions.ExecuteSynchronously,
+            TaskScheduler.Default);
+
+    private static void Cancel(CancellationTokenSource? source)
+    {
+        try
+        {
+            source?.Cancel();
+        }
+        catch (ObjectDisposedException)
+        {
+            // Its loop already ended.
+        }
+    }
+
+    /// <summary>Faults <paramref name="source"/> and observes the fault, so an unawaited verification never reports it as unobserved.</summary>
+    private static void Fail(TaskCompletionSource source, Exception error)
+    {
+        if (source.TrySetException(error))
+        {
+            _ = source.Task.Exception;
+        }
+    }
+
+    private void OnConnectionClosed(HubConnection connection, Exception? cause)
+    {
+        CancellationTokenSource? superseded = null;
+        lock (gate)
+        {
+            if (ReferenceEquals(hub, connection))
+            {
+                // Processed as lost here, so a late Reconnecting handler does not replace the failed verification.
+                transportLost = true;
+                AdvanceEpoch();
+                superseded = verifyLoop;
+                verifyLoop = null;
+                Fail(verification, new MoavConnectionException("The real-time connection closed before the gateway was verified.", cause));
+            }
+        }
+
+        Cancel(superseded);
+        foreach (var subscription in Of(connection))
+        {
+            subscription.TakeRegistration();
+            if (!subscription.IsTerminal)
+            {
+                Close(subscription, SubscriptionStatus.Faulted, new MoavConnectionException($"The real-time connection closed; subscription '{subscription.SubscriptionId}' ended.", cause));
+                entries.TryRemove(new KeyValuePair<string, SignalSubscription>(subscription.SubscriptionId, subscription));
+            }
+        }
+    }
+
+    /// <summary>
+    /// Detaches the current connection (or <paramref name="expected"/> only), ends its subscriptions and starts stopping it.
+    /// Callers hold <see cref="lifecycle"/>. Returns the pending stop, which never faults.
+    /// </summary>
+    private Task BeginTearDown(HubConnection? expected, SubscriptionStatus status, Exception? error)
+    {
+        HubConnection? connection;
+        CancellationTokenSource? superseded;
+        lock (gate)
+        {
+            connection = hub;
+            if (connection is null || (expected is not null && !ReferenceEquals(connection, expected)))
+            {
+                return stopping;
+            }
+
+            hub = null;
+            connectedInfo = null;
+            AdvanceEpoch();
+            if (error is MoavCompatibilityException compatibility)
+            {
+                incompatible = compatibility;
+            }
+
+            superseded = verifyLoop;
+            verifyLoop = null;
+            Fail(verification, error ?? new MoavConnectionException("The connection was closed by DisconnectAsync or disposal."));
+        }
+
+        Cancel(superseded);
+
+        // Stopping the connection releases every subscription on the gateway.
+        foreach (var subscription in Of(connection))
+        {
+            subscription.TakeRegistration();
+            Close(subscription, status, error);
+            entries.TryRemove(new KeyValuePair<string, SignalSubscription>(subscription.SubscriptionId, subscription));
+        }
+
+        lock (gate)
+        {
+            stopping = StopAsync(stopping, connection);
+            return stopping;
+        }
+    }
+
+    private async Task StopAsync(Task previous, HubConnection connection)
+    {
+        await previous.ConfigureAwait(false);
+        try
+        {
+            await connection.StopAsync(CancellationToken.None).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            LogStopFailed(logger, ex);
+        }
+        finally
+        {
+            await connection.DisposeAsync().ConfigureAwait(false);
+        }
+    }
+
+    private List<SignalSubscription> Of(HubConnection connection) =>
+        [.. entries.Values.Where(subscription => ReferenceEquals(subscription.Connection, connection))];
+
+    private static bool Close(SignalSubscription subscription, SubscriptionStatus status, Exception? error) => subscription.Terminate(status, error);
+
+    /// <summary>Nothing was registered on the gateway: close and free the ID now.</summary>
+    private void Discard(SignalSubscription subscription)
+    {
+        subscription.TakeRegistration();
+        Close(subscription, SubscriptionStatus.Closed, null);
+        entries.TryRemove(new KeyValuePair<string, SignalSubscription>(subscription.SubscriptionId, subscription));
+    }
+
+    /// <summary>The outcome on the gateway is unknown: close, release in the background and keep the ID reserved until then.</summary>
+    private void Abandon(SignalSubscription subscription)
+    {
+        // Whichever transport carried the invocation may hold the registration: release it on the current connection epoch
+        // (an Unsubscribe of an unknown ID is harmless; a later loss releases it on the gateway anyway).
+        BindToCurrentEpoch(subscription);
+        Close(subscription, SubscriptionStatus.Closed, null);
+        _ = StartRelease(subscription);
+    }
+
+    private void BindToCurrentEpoch(SignalSubscription subscription)
+    {
+        subscription.Rebind(Interlocked.Read(ref epoch));
+        subscription.MarkPossiblyRegistered();
+    }
+
+    /// <summary>True when <paramref name="connection"/> is still the client's connection, in <paramref name="connectionEpoch"/>, connected and verified.</summary>
+    private bool IsCurrent(HubConnection connection, long connectionEpoch)
+    {
+        lock (gate)
+        {
+            return ReferenceEquals(hub, connection) && epoch == connectionEpoch && IsVerifiedLocked();
+        }
+    }
+
+    /// <summary>
+    /// Marks that the gateway may hold the subscription (its invocation may still be in flight) while its connection epoch is
+    /// current; the release then unsubscribes, which the gateway processes after the subscribe on the same connection.
+    /// </summary>
+    private void MarkIfPossiblyRegistered(SignalSubscription subscription)
+    {
+        if (subscription.Status != SubscriptionStatus.Interrupted && subscription.Epoch == Interlocked.Read(ref epoch))
+        {
+            subscription.MarkPossiblyRegistered();
         }
     }
 
@@ -811,6 +1657,8 @@ public sealed partial class CommunicationClient : ICommunicationClient, IDisposa
             var page = await GetPageAsync<T>(path, providerId, pageSize, cursor, cancellationToken).ConfigureAwait(false);
             foreach (var item in page.Items)
             {
+                // Checked per item, not only per page.
+                cancellationToken.ThrowIfCancellationRequested();
                 yield return item;
             }
 
@@ -829,11 +1677,20 @@ public sealed partial class CommunicationClient : ICommunicationClient, IDisposa
     [LoggerMessage(Level = LogLevel.Information, Message = "Connected to {HubUri} (gateway session {GatewaySessionId})")]
     private static partial void LogConnected(ILogger logger, Uri hubUri, string gatewaySessionId);
 
+    [LoggerMessage(Level = LogLevel.Information, Message = "Connection attempt {Attempt} failed; retrying in {DelayMs} ms: {Reason}")]
+    private static partial void LogConnectRetry(ILogger logger, int attempt, double delayMs, string reason);
+
     [LoggerMessage(Level = LogLevel.Warning, Message = "Real-time connection lost, reconnecting: {Reason}. Subscriptions are interrupted.")]
     private static partial void LogReconnecting(ILogger logger, string? reason);
 
-    [LoggerMessage(Level = LogLevel.Information, Message = "Real-time connection re-established; interrupted subscriptions must be renewed")]
+    [LoggerMessage(Level = LogLevel.Information, Message = "Real-time connection re-established and verified; interrupted subscriptions must be renewed")]
     private static partial void LogReconnected(ILogger logger);
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "Compatibility check {Attempt} after reconnect failed; retrying in {DelayMs} ms")]
+    private static partial void LogVerifyRetry(ILogger logger, int attempt, double delayMs, Exception exception);
+
+    [LoggerMessage(Level = LogLevel.Error, Message = "The gateway came back with incompatible API version {ApiVersion}; reconnecting stopped")]
+    private static partial void LogIncompatible(ILogger logger, string? apiVersion);
 
     [LoggerMessage(Level = LogLevel.Debug, Message = "Subscribed {SubscriptionId} to {StreamCount} streams (generation {Generation})")]
     private static partial void LogSubscribed(ILogger logger, string subscriptionId, int streamCount, long generation);
@@ -844,8 +1701,17 @@ public sealed partial class CommunicationClient : ICommunicationClient, IDisposa
     [LoggerMessage(Level = LogLevel.Warning, Message = "Delivery gap on {SubscriptionId}: {Lost} observations lost ({Reason}), closed={Closed}")]
     private static partial void LogGap(ILogger logger, string subscriptionId, long lost, string reason, bool closed);
 
-    [LoggerMessage(Level = LogLevel.Debug, Message = "Releasing subscription {SubscriptionId} on the gateway failed")]
-    private static partial void LogReleaseFailed(ILogger logger, string subscriptionId, Exception exception);
+    [LoggerMessage(Level = LogLevel.Warning, Message = "Releasing subscription {SubscriptionId} on the gateway failed (attempt {Attempt}); retrying")]
+    private static partial void LogReleaseFailed(ILogger logger, string subscriptionId, int attempt, Exception exception);
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "Subscription {SubscriptionId} faulted on a protocol error and was released: {Violation}")]
+    private static partial void LogProtocolViolation(ILogger logger, string subscriptionId, string violation);
+
+    [LoggerMessage(Level = LogLevel.Debug, Message = "Release of subscription {SubscriptionId} is still pending; it continues in the background")]
+    private static partial void LogReleasePending(ILogger logger, string subscriptionId);
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "Events received before an invocation result were not dispatched within the request timeout")]
+    private static partial void LogDrainTimeout(ILogger logger);
 
     [LoggerMessage(Level = LogLevel.Debug, Message = "Stopping the hub connection failed")]
     private static partial void LogStopFailed(ILogger logger, Exception exception);
@@ -854,8 +1720,16 @@ public sealed partial class CommunicationClient : ICommunicationClient, IDisposa
 
     private sealed class ConnectAttempt(CancellationTokenSource abort)
     {
+        private int cancelledByDisconnect;
+
         public CancellationTokenSource Abort { get; } = abort;
 
-        public volatile bool CancelledByDisconnect;
+        public Task Task { get; set; } = Task.CompletedTask;
+
+        public bool CancelledByDisconnect
+        {
+            get => Volatile.Read(ref cancelledByDisconnect) == 1;
+            set => Volatile.Write(ref cancelledByDisconnect, value ? 1 : 0);
+        }
     }
 }

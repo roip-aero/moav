@@ -39,6 +39,16 @@ internal sealed partial class RestTransport
     /// <summary>A sent request's outcome: the parsed body, or "not modified" for a conditional GET.</summary>
     public readonly record struct Response<T>(T? Value, bool NotModified, EntityTagHeaderValue? ETag);
 
+    /// <summary>
+    /// One GET attempt without retries, for callers that own the retry schedule (connect and reconnect verification). Failures
+    /// carry <see cref="MoavApiException.RetryAfter"/>; the per-attempt budget is <see cref="CommunicationClientOptions.RequestTimeout"/>.
+    /// </summary>
+    public async Task<T> GetOnceAsync<T>(string relative, CancellationToken cancellationToken)
+    {
+        var response = await SendAsync<T>(HttpMethod.Get, relative, body: null, ifNoneMatch: null, cancellationToken, maxAttempts: 1).ConfigureAwait(false);
+        return response.Value!;
+    }
+
     public async Task<T> GetAsync<T>(string relative, CancellationToken cancellationToken)
     {
         var response = await SendAsync<T>(HttpMethod.Get, relative, body: null, ifNoneMatch: null, cancellationToken).ConfigureAwait(false);
@@ -57,17 +67,15 @@ internal sealed partial class RestTransport
     /// <see cref="CommunicationClientOptions.RequestTimeout"/> budget. Caller cancellation surfaces as
     /// <see cref="OperationCanceledException"/>; the SDK's own timeout as <see cref="MoavConnectionException"/>.
     /// </summary>
-    public async Task<Response<T>> SendAsync<T>(HttpMethod method, string relative, byte[]? body, EntityTagHeaderValue? ifNoneMatch, CancellationToken cancellationToken)
+    public async Task<Response<T>> SendAsync<T>(HttpMethod method, string relative, byte[]? body, EntityTagHeaderValue? ifNoneMatch, CancellationToken cancellationToken, int? maxAttempts = null)
     {
+        var attempts = maxAttempts ?? options.MaxRetryAttempts;
         cancellationToken.ThrowIfCancellationRequested();
         var uri = new Uri(apiRoot, relative);
-        using var budget = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        if (options.RequestTimeout != Timeout.InfiniteTimeSpan)
-        {
-            budget.CancelAfter(options.RequestTimeout);
-        }
-
-        var started = DateTimeOffset.UtcNow;
+        var time = options.TimeProvider;
+        using var deadline = options.RequestTimeout == Timeout.InfiniteTimeSpan ? new CancellationTokenSource() : new CancellationTokenSource(options.RequestTimeout, time);
+        using var budget = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, deadline.Token);
+        var started = time.GetUtcNow();
         for (var attempt = 1; ; attempt++)
         {
             TimeSpan? retryAfter = null;
@@ -110,13 +118,12 @@ internal sealed partial class RestTransport
                     }
                 }
 
-                failure = await ReadProblemAsync(response, budget.Token).ConfigureAwait(false);
+                retryAfter = RetryAfter(response, time);
+                failure = await ReadProblemAsync(response, retryAfter, budget.Token).ConfigureAwait(false);
                 if (!IsTransient(response.StatusCode))
                 {
                     throw failure;
                 }
-
-                retryAfter = RetryAfter(response);
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
             {
@@ -130,8 +137,9 @@ internal sealed partial class RestTransport
             {
                 throw new MoavConnectionException($"The gateway returned an unreadable body for {method} {uri.AbsolutePath}.", ex);
             }
-            catch (HttpRequestException ex)
+            catch (Exception ex) when (ex is HttpRequestException or IOException)
             {
+                // Sending, or reading a body that arrives after the headers (ResponseHeadersRead), failed: transient.
                 failure = new MoavConnectionException($"{method} {uri.AbsolutePath} failed: {ex.Message}", ex);
             }
             catch (OperationCanceledException ex)
@@ -140,13 +148,13 @@ internal sealed partial class RestTransport
                 failure = new MoavConnectionException($"{method} {uri.AbsolutePath} timed out.", ex);
             }
 
-            if (attempt >= options.MaxRetryAttempts)
+            if (attempt >= attempts)
             {
                 throw failure;
             }
 
             var delay = Backoff(attempt, retryAfter);
-            if (options.RequestTimeout != Timeout.InfiniteTimeSpan && DateTimeOffset.UtcNow - started + delay >= options.RequestTimeout)
+            if (options.RequestTimeout != Timeout.InfiniteTimeSpan && time.GetUtcNow() - started + delay >= options.RequestTimeout)
             {
                 // Waiting would exceed the caller's budget: fail now with the real cause instead of a timeout.
                 throw failure;
@@ -155,7 +163,7 @@ internal sealed partial class RestTransport
             LogRetry(logger, method.Method, uri.AbsolutePath, attempt, delay.TotalMilliseconds, failure.Message);
             try
             {
-                await Task.Delay(delay, budget.Token).ConfigureAwait(false);
+                await Task.Delay(delay, time, budget.Token).ConfigureAwait(false);
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
             {
@@ -168,12 +176,12 @@ internal sealed partial class RestTransport
         }
     }
 
-    /// <summary>Transient statuses: 408, 429 and 5xx except 501 Not Implemented.</summary>
+    /// <summary>Transient statuses: 408, 429, 502, 503 and 504. Every other 4xx and 5xx (including 500 and 501) is permanent.</summary>
     public static bool IsTransient(HttpStatusCode status) =>
         status is HttpStatusCode.RequestTimeout or HttpStatusCode.TooManyRequests
-        || ((int)status >= 500 && status != HttpStatusCode.NotImplemented);
+            or HttpStatusCode.BadGateway or HttpStatusCode.ServiceUnavailable or HttpStatusCode.GatewayTimeout;
 
-    private static TimeSpan? RetryAfter(HttpResponseMessage response)
+    private static TimeSpan? RetryAfter(HttpResponseMessage response, TimeProvider time)
     {
         if (response.Headers.RetryAfter is not { } header)
         {
@@ -185,7 +193,7 @@ internal sealed partial class RestTransport
             return delta;
         }
 
-        return header.Date is { } date ? date - DateTimeOffset.UtcNow : null;
+        return header.Date is { } date ? date - time.GetUtcNow() : null;
     }
 
     private TimeSpan Backoff(int attempt, TimeSpan? retryAfter)
@@ -196,7 +204,7 @@ internal sealed partial class RestTransport
         return retryAfter is { } server && server > jittered ? server : jittered;
     }
 
-    private static async Task<MoavApiException> ReadProblemAsync(HttpResponseMessage response, CancellationToken cancellationToken)
+    private static async Task<MoavApiException> ReadProblemAsync(HttpResponseMessage response, TimeSpan? retryAfter, CancellationToken cancellationToken)
     {
         string? code = null, title = null, detail = null, traceId = null;
         JsonElement? errors = null;
@@ -231,7 +239,7 @@ internal sealed partial class RestTransport
             }
         }
 
-        return new MoavApiException(response.StatusCode, code, title ?? response.ReasonPhrase, detail, traceId, errors, rejections);
+        return new MoavApiException(response.StatusCode, code, title ?? response.ReasonPhrase, detail, traceId, errors, rejections) { RetryAfter = retryAfter };
     }
 
     private static List<StreamRejection>? TryReadRejections(JsonElement errors)

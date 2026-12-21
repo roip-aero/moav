@@ -18,11 +18,21 @@ public enum ConnectionStatus
     /// <summary>Connected; subscriptions can be made.</summary>
     Connected,
 
-    /// <summary>The connection was lost and automatic reconnect is running. Existing subscriptions are interrupted.</summary>
+    /// <summary>
+    /// The connection was lost and automatic reconnect is running, or it was re-established and compatibility is being verified.
+    /// Existing subscriptions are interrupted.
+    /// </summary>
     Reconnecting,
 
     /// <summary>The client was disposed.</summary>
     Disposed,
+
+    /// <summary>
+    /// The gateway's API version is not compatible (found by <see cref="ICommunicationClient.ConnectAsync"/> or after an automatic
+    /// reconnect). Automatic reconnect has stopped; subscribing throws <see cref="MoavCompatibilityException"/>.
+    /// <see cref="ICommunicationClient.ConnectAsync"/> checks again.
+    /// </summary>
+    Incompatible,
 }
 
 /// <summary>
@@ -89,27 +99,39 @@ public interface ICommunicationClient : IAsyncDisposable
     Task<CurrentSignalsResult> QueryCurrentSignalsAsync(IReadOnlyList<StreamKey> streams, CancellationToken cancellationToken = default);
 
     /// <summary>
-    /// Starts real-time communication after checking API compatibility with <c>/system/info</c>. Concurrent calls share one
-    /// attempt; returns immediately when already connected (or reconnecting automatically).
+    /// Starts real-time communication after checking API compatibility with <c>/system/info</c>. Transient failures (network
+    /// errors, 408, 429, 502, 503, 504) are retried immediately and after 1, 2, 5, 10 and 30 seconds, or after a longer
+    /// <c>Retry-After</c>, within the connect timeout; other statuses fail at once. Concurrent calls share one attempt. Returns
+    /// immediately when connected and verified; while an automatic reconnect or its compatibility check is in progress it waits
+    /// for the outcome, within the connect timeout.
     /// </summary>
     /// <exception cref="MoavCompatibilityException">The gateway's API major differs.</exception>
-    /// <exception cref="MoavConnectionException">The gateway is unreachable or the attempt timed out.</exception>
+    /// <exception cref="MoavApiException">The gateway answered with a permanent error status.</exception>
+    /// <exception cref="MoavConnectionException">The gateway is unreachable, the attempt timed out or the reconnect was not verified.</exception>
     Task ConnectAsync(CancellationToken cancellationToken = default);
 
-    /// <summary>Closes every subscription and the real-time connection. The client can connect again.</summary>
+    /// <summary>
+    /// Cancels a connection attempt in progress, closes every subscription and the real-time connection. The client can connect
+    /// again. Cancelling the token stops waiting; the stop continues.
+    /// </summary>
     Task DisconnectAsync(CancellationToken cancellationToken = default);
 
     /// <summary>
-    /// Subscribes to explicit signal streams. Returns once the gateway accepted the subscription and, when requested, the
-    /// snapshot is complete. A null or empty <see cref="SubscribeSignalsRequest.SubscriptionId"/> is replaced by a generated ID.
+    /// Subscribes to explicit signal streams. Returns once the <c>SubscriptionAck</c> event accepted the subscription, the
+    /// invocation result confirmed it and, when requested, a complete and valid snapshot arrived. While reconnecting it first waits
+    /// for a verified connection. A null or empty <see cref="SubscribeSignalsRequest.SubscriptionId"/> is replaced by a generated ID.
     /// </summary>
     /// <exception cref="InvalidOperationException">Not connected.</exception>
-    /// <exception cref="MoavSubscriptionException">Rejected streams (see <see cref="MoavSubscriptionException.Rejections"/>) or a request-level code.</exception>
+    /// <exception cref="MoavCompatibilityException">The gateway was found incompatible.</exception>
+    /// <exception cref="MoavSubscriptionException">Rejected streams (see <see cref="MoavSubscriptionException.Rejections"/>), a request-level code, or <see cref="MoavSubscriptionException.ProtocolErrorCode"/>.</exception>
     Task<ISignalSubscription> SubscribeSignalsAsync(SubscribeSignalsRequest request, CancellationToken cancellationToken = default);
 
     /// <summary>Subscribes to explicit signal streams with optional settings.</summary>
     Task<ISignalSubscription> SubscribeSignalsAsync(IReadOnlyList<StreamKey> streams, SignalSubscriptionOptions? options = null, CancellationToken cancellationToken = default);
 
-    /// <summary>Releases a subscription on the gateway and closes the handle. Idempotent.</summary>
+    /// <summary>
+    /// Closes the handle and releases the subscription on the gateway, waiting for the gateway's confirmation. Idempotent.
+    /// Cancelling the token stops waiting, not the release; its ID stays reserved until the release finishes.
+    /// </summary>
     Task UnsubscribeAsync(ISignalSubscription subscription, CancellationToken cancellationToken = default);
 }

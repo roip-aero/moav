@@ -25,7 +25,13 @@ internal sealed class ReconnectPolicy : IRetryPolicy
     public TimeSpan? NextRetryDelay(RetryContext retryContext)
     {
         ArgumentNullException.ThrowIfNull(retryContext);
-        var index = (int)Math.Min(retryContext.PreviousRetryCount, Delays.Count - 1);
+        return NextDelay(retryContext.PreviousRetryCount);
+    }
+
+    /// <summary>Delay before attempt <paramref name="previousRetryCount"/> + 1; also used for initial connection attempts.</summary>
+    public static TimeSpan NextDelay(long previousRetryCount)
+    {
+        var index = (int)Math.Min(Math.Max(previousRetryCount, 0), Delays.Count - 1);
         var nominal = Delays[index];
         if (nominal == TimeSpan.Zero)
         {

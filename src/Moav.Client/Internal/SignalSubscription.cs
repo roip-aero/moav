@@ -8,31 +8,53 @@ using Moav.Contracts.Subscriptions;
 namespace Moav.Client.Internal;
 
 /// <summary>
-/// One subscription. Created and routed before the subscribe invocation so events that precede the acknowledgement (snapshot
-/// chunks, SnapshotComplete and possibly the first batches) are kept; discarded if the request is rejected.
+/// One subscription. Created and routed before the subscribe invocation. State is driven only by hub events: the
+/// <c>SubscriptionAck</c> event accepts it, and the invocation result only confirms (<see cref="ConfirmAsync"/>) or rejects.
+/// Every event is validated against the accepted acknowledgement (gateway session, connection generation, subscription ID and
+/// revision); events that arrive before it are held, bounded, and validated once it is known. A snapshot is published only when
+/// it holds exactly one state for every selected stream. Protocol violations are reported to the owner, which faults and
+/// releases the subscription. All state changes happen under one lock.
 /// </summary>
 internal sealed class SignalSubscription : ISignalSubscription
 {
+    /// <summary>Upper bound of events held before the acknowledgement, in addition to the batch buffer capacity.</summary>
+    internal const int MaxEarlyEvents = 1024;
+
     private readonly CommunicationClient owner;
     private readonly Channel<SignalBatch> buffer;
     private readonly Lock sync = new();
+    private readonly HashSet<StreamKey> selected;
+    private readonly List<object> early = [];
     private readonly List<CurrentSignalState> snapshotStates = [];
+    private readonly HashSet<StreamKey> snapshotStreams = [];
+    private readonly TaskCompletionSource acknowledged = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly TaskCompletionSource<SignalSnapshot?> snapshotReady = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly TaskCompletionSource completion = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private SubscriptionAck? ack;
+    private SubscriptionAck? eventAck;
+    private string? violation;
+    private int violationReported;
     private SignalSnapshot? snapshot;
+    private long? boundary;
+    private long lastBatchSequence;
     private int status = (int)SubscriptionStatus.Pending;
     private long dropped;
+    private long discarded;
     private long lostObservations;
     private int registered;
+    private long epoch;
+    private TaskCompletionSource? invocation;
+    private Task? cleanup;
 
-    public SignalSubscription(CommunicationClient owner, HubConnection connection, SubscribeSignalsRequest request, int capacity, SubscriptionOverflowPolicy policy)
+    public SignalSubscription(CommunicationClient owner, HubConnection connection, long epoch, SubscribeSignalsRequest request, int capacity, SubscriptionOverflowPolicy policy)
     {
         this.owner = owner;
         Connection = connection;
+        this.epoch = epoch;
         Request = request;
         BufferCapacity = capacity;
         OverflowPolicy = policy;
+        selected = [.. request.Streams];
         var channelOptions = new BoundedChannelOptions(capacity)
         {
             SingleWriter = false,
@@ -44,15 +66,34 @@ internal sealed class SignalSubscription : ISignalSubscription
             ? Channel.CreateBounded<SignalBatch>(channelOptions, _ => Interlocked.Increment(ref dropped))
             : Channel.CreateBounded<SignalBatch>(channelOptions);
 
-        // Observe the task so an unobserved fault never reaches TaskScheduler.UnobservedTaskException.
+        // Observe the tasks so an unobserved fault never reaches TaskScheduler.UnobservedTaskException.
         _ = completion.Task.ContinueWith(static t => _ = t.Exception, CancellationToken.None, TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
         _ = snapshotReady.Task.ContinueWith(static t => _ = t.Exception, CancellationToken.None, TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
     }
 
-    /// <summary>The hub connection the subscription was made on. Events from any other connection are ignored.</summary>
+    public event EventHandler? StatusChanged;
+
+    /// <summary>The hub connection the subscription was made on.</summary>
     public HubConnection Connection { get; }
 
+    /// <summary>Connection epoch (the client increments it on every connection loss) the subscription belongs to.</summary>
+    public long Epoch => Volatile.Read(ref epoch);
+
+    /// <summary>Completes once the subscribe invocation's outcome is settled; a release waits for it.</summary>
+    public Task InvocationSettled => Volatile.Read(ref invocation)?.Task ?? Task.CompletedTask;
+
+    /// <summary>Binds the subscription to <paramref name="current"/>, the epoch whose connection may hold its registration.</summary>
+    public void Rebind(long current) => Volatile.Write(ref epoch, current);
+
+    /// <summary>The subscribe invocation is about to be sent: releases wait until <see cref="EndInvocation"/>.</summary>
+    public void BeginInvocation() => Volatile.Write(ref invocation, new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously));
+
+    /// <summary>The subscribe invocation's outcome (and whether the gateway may hold the registration) is settled.</summary>
+    public void EndInvocation() => Volatile.Read(ref invocation)?.TrySetResult();
+
     public SubscribeSignalsRequest Request { get; }
+
+    public CommunicationClient Owner => owner;
 
     public string SubscriptionId => Request.SubscriptionId;
 
@@ -76,68 +117,193 @@ internal sealed class SignalSubscription : ISignalSubscription
 
     public long DroppedBatches => Interlocked.Read(ref dropped);
 
-    public long LostObservations
+    public long DiscardedEvents => Interlocked.Read(ref discarded);
+
+    public long LostObservations => Interlocked.Read(ref lostObservations);
+
+    public DeliveryGap? LastDeliveryGap { get; private set; }
+
+    public bool IsTerminal => Status is SubscriptionStatus.Closed or SubscriptionStatus.Faulted;
+
+    /// <summary>Completes at SnapshotComplete (with null when no snapshot was requested and the acknowledgement arrived).</summary>
+    public Task<SignalSnapshot?> SnapshotReady => snapshotReady.Task;
+
+    /// <summary>The shared gateway release of this subscription, once started.</summary>
+    public Task? Cleanup => Volatile.Read(ref cleanup);
+
+    /// <summary>Installs <paramref name="candidate"/> as the release task unless one exists; returns the winner.</summary>
+    public Task SetCleanup(Task candidate) => Interlocked.CompareExchange(ref cleanup, candidate, null) ?? candidate;
+
+    /// <summary>The first <c>SubscriptionAck</c> event for this subscription ID (accepted or not), if any.</summary>
+    public SubscriptionAck? EventAck
     {
         get
         {
             lock (sync)
             {
-                return lostObservations;
+                return eventAck;
             }
         }
     }
-
-    public DeliveryGap? LastDeliveryGap { get; private set; }
-
-    public CommunicationClient Owner => owner;
-
-    public bool IsTerminal => Status is SubscriptionStatus.Interrupted or SubscriptionStatus.Closed or SubscriptionStatus.Faulted;
-
-    /// <summary>Completes at SnapshotComplete (or with null when no snapshot was requested and the ack arrived).</summary>
-    public Task<SignalSnapshot?> SnapshotReady => snapshotReady.Task;
 
     /// <summary>
-    /// Records the acceptance from the <c>SubscriptionAck</c> event or the invocation result, whichever arrives first. From now
-    /// on the registration must be released on the gateway. Ignored once terminal.
+    /// Applies a <c>SubscriptionAck</c> event, then validates and applies held events. A repeated event must carry the same
+    /// identity. Returns false when it does not belong to this subscription, is not accepted, or contradicts the first one.
     /// </summary>
-    public void Accept(SubscriptionAck acknowledgement)
+    public bool Accept(SubscriptionAck acknowledgement)
     {
+        var changed = false;
+        DeliveryGap? closingGap = null;
         lock (sync)
         {
-            if (IsTerminal || !acknowledgement.Accepted)
+            if (!string.Equals(acknowledgement.SubscriptionId, SubscriptionId, StringComparison.Ordinal))
             {
-                return;
-            }
-
-            ack ??= acknowledgement;
-            Volatile.Write(ref registered, 1);
-            if (Status == SubscriptionStatus.Pending)
-            {
-                Volatile.Write(ref status, (int)(Request.IncludeSnapshot && snapshot is null ? SubscriptionStatus.Initializing : SubscriptionStatus.Live));
-            }
-        }
-
-        if (!Request.IncludeSnapshot)
-        {
-            snapshotReady.TrySetResult(null);
-        }
-    }
-
-    /// <summary>Records a delivery gap. Returns true when the gateway closed the subscription because of it.</summary>
-    public bool OnGap(DeliveryGap gap)
-    {
-        lock (sync)
-        {
-            if (IsTerminal || !IsCurrent(gap.Generation))
-            {
+                Interlocked.Increment(ref discarded);
                 return false;
             }
 
-            LastDeliveryGap = gap;
-            lostObservations += gap.Lost;
-            return gap.Closed;
+            eventAck ??= acknowledgement;
+            acknowledged.TrySetResult();
+            if (!acknowledgement.Accepted)
+            {
+                Interlocked.Increment(ref discarded);
+                return false;
+            }
+
+            if (ack is not null)
+            {
+                var same = string.Equals(ack.GatewaySessionId, acknowledgement.GatewaySessionId, StringComparison.Ordinal)
+                    && ack.Generation == acknowledgement.Generation
+                    && ack.Revision == acknowledgement.Revision;
+                if (!same)
+                {
+                    Interlocked.Increment(ref discarded);
+                }
+
+                return same;
+            }
+
+            if (IsTerminal || Status == SubscriptionStatus.Interrupted)
+            {
+                return true;
+            }
+
+            ack = acknowledgement;
+            Volatile.Write(ref registered, 1);
+            changed = SetStatus(Request.IncludeSnapshot ? SubscriptionStatus.Initializing : SubscriptionStatus.Live);
+            if (!Request.IncludeSnapshot)
+            {
+                snapshotReady.TrySetResult(null);
+            }
+
+            var held = early.ToArray();
+            early.Clear();
+            foreach (var item in held)
+            {
+                switch (item)
+                {
+                    case SnapshotChunk chunk:
+                        ApplySnapshot(chunk);
+                        break;
+                    case SnapshotComplete complete:
+                        changed |= ApplySnapshotComplete(complete);
+                        break;
+                    case SignalBatch batch:
+                        ApplyBatch(batch);
+                        break;
+                    case DeliveryGap gap when ApplyGap(gap):
+                        closingGap ??= gap;
+                        break;
+                }
+            }
         }
+
+        if (changed)
+        {
+            RaiseStatusChanged();
+        }
+
+        if (closingGap is not null)
+        {
+            owner.OnGatewayClosedSubscription(this, closingGap);
+        }
+
+        ReportViolation();
+        return true;
     }
+
+    /// <summary>
+    /// Confirms the accepted invocation <paramref name="result"/> against the <c>SubscriptionAck</c> event, waiting up to
+    /// <paramref name="timeout"/> for an event that has not arrived yet. Returns null when they agree (or the handle ended while
+    /// waiting), otherwise the protocol violation. Caller cancellation throws <see cref="OperationCanceledException"/>.
+    /// </summary>
+    public async Task<string?> ConfirmAsync(SubscriptionAck result, TimeSpan timeout, TimeProvider time, CancellationToken cancellationToken)
+    {
+        try
+        {
+            await acknowledged.Task.WaitAsync(timeout, time, cancellationToken).ConfigureAwait(false);
+        }
+        catch (TimeoutException)
+        {
+            return $"the gateway accepted subscription '{SubscriptionId}' but sent no SubscriptionAck event within {timeout}";
+        }
+
+        SubscriptionAck? received;
+        lock (sync)
+        {
+            received = eventAck;
+        }
+
+        if (received is null)
+        {
+            // Ended (closed, faulted or interrupted) before any acknowledgement; the caller reports the handle's outcome.
+            return null;
+        }
+
+        var contradictions = new List<string>();
+        if (!string.Equals(received.SubscriptionId, result.SubscriptionId, StringComparison.Ordinal))
+        {
+            contradictions.Add($"subscriptionId {received.SubscriptionId} vs {result.SubscriptionId}");
+        }
+
+        if (!string.Equals(received.GatewaySessionId, result.GatewaySessionId, StringComparison.Ordinal))
+        {
+            contradictions.Add($"gatewaySessionId {received.GatewaySessionId} vs {result.GatewaySessionId}");
+        }
+
+        if (received.Generation != result.Generation)
+        {
+            contradictions.Add($"generation {received.Generation} vs {result.Generation}");
+        }
+
+        if (received.Revision != result.Revision)
+        {
+            contradictions.Add($"revision {received.Revision} vs {result.Revision}");
+        }
+
+        if (received.Accepted != result.Accepted)
+        {
+            contradictions.Add($"accepted {received.Accepted} vs {result.Accepted}");
+        }
+
+        // The result repeats the acknowledgement payload: compare the rest by value too.
+        if (!Equals(received.Effective, result.Effective))
+        {
+            contradictions.Add($"effective {Describe(received.Effective)} vs {Describe(result.Effective)}");
+        }
+
+        if (!(received.Rejections ?? []).SequenceEqual(result.Rejections ?? []))
+        {
+            contradictions.Add($"rejections ({received.Rejections?.Count ?? 0}) vs ({result.Rejections?.Count ?? 0})");
+        }
+
+        return contradictions.Count == 0
+            ? null
+            : $"the SubscriptionAck event of subscription '{SubscriptionId}' contradicts the invocation result ({string.Join(", ", contradictions)})";
+    }
+
+    /// <summary>Marks that the gateway may hold the registration (an invocation whose outcome is unknown).</summary>
+    public void MarkPossiblyRegistered() => Volatile.Write(ref registered, 1);
 
     /// <summary>Returns true exactly once if the gateway may still hold this registration, so it is released only once.</summary>
     public bool TakeRegistration() => Interlocked.Exchange(ref registered, 0) == 1;
@@ -146,48 +312,57 @@ internal sealed class SignalSubscription : ISignalSubscription
     {
         lock (sync)
         {
-            if (!IsCurrent(chunk.Generation) || snapshot is not null)
+            if (Hold(chunk))
             {
                 return;
             }
 
-            snapshotStates.AddRange(chunk.States);
+            ApplySnapshot(chunk);
         }
+
+        ReportViolation();
     }
 
     public void OnSnapshotComplete(SnapshotComplete complete)
     {
-        SignalSnapshot result;
+        bool changed;
         lock (sync)
         {
-            if (!IsCurrent(complete.Generation) || snapshot is not null)
+            if (Hold(complete))
             {
                 return;
             }
 
-            result = new SignalSnapshot(complete.GatewaySessionId, complete.Generation, complete.SubscriptionRevision, complete.BoundarySequence, [.. snapshotStates]);
-            snapshotStates.Clear();
-            Volatile.Write(ref snapshot, result);
-            if (Status == SubscriptionStatus.Initializing)
-            {
-                Volatile.Write(ref status, (int)SubscriptionStatus.Live);
-            }
+            changed = ApplySnapshotComplete(complete);
         }
 
-        snapshotReady.TrySetResult(result);
+        if (changed)
+        {
+            RaiseStatusChanged();
+        }
+
+        ReportViolation();
     }
 
     public void OnBatch(SignalBatch batch)
     {
-        if (IsTerminal || !IsCurrent(batch.Generation))
+        lock (sync)
         {
-            return;
-        }
+            if (Hold(batch))
+            {
+                return;
+            }
 
-        // Never blocks the connection's receive loop: DropOldest always succeeds; Fault fails the handle when full.
-        if (!buffer.Writer.TryWrite(batch) && OverflowPolicy == SubscriptionOverflowPolicy.Fault && !IsTerminal)
+            ApplyBatch(batch);
+        }
+    }
+
+    /// <summary>Records a delivery gap. Returns true when the gateway closed the subscription because of it.</summary>
+    public bool OnGap(DeliveryGap gap)
+    {
+        lock (sync)
         {
-            owner.OnSubscriptionOverflow(this);
+            return !Hold(gap) && ApplyGap(gap);
         }
     }
 
@@ -197,11 +372,39 @@ internal sealed class SignalSubscription : ISignalSubscription
         var reader = buffer.Reader;
         while (await reader.WaitToReadAsync(cancellationToken).ConfigureAwait(false))
         {
+            // A continuously filled buffer must not delay cancellation: check before every batch.
+            cancellationToken.ThrowIfCancellationRequested();
             while (reader.TryRead(out var batch))
             {
                 yield return batch;
+                cancellationToken.ThrowIfCancellationRequested();
             }
         }
+    }
+
+    /// <summary>
+    /// The connection was lost and the gateway released the subscription with it. Not terminal: buffered batches stay readable
+    /// and the outcome is decided when reconnect completes or the client stops. Returns false when already terminal.
+    /// </summary>
+    public bool Interrupt(Exception cause)
+    {
+        lock (sync)
+        {
+            if (IsTerminal || Status == SubscriptionStatus.Interrupted)
+            {
+                return false;
+            }
+
+            Volatile.Write(ref registered, 0);
+            Failure = cause;
+            SetStatus(SubscriptionStatus.Interrupted);
+            early.Clear();
+        }
+
+        acknowledged.TrySetResult();
+        snapshotReady.TrySetException(cause);
+        RaiseStatusChanged();
+        return true;
     }
 
     /// <summary>Moves to a terminal status once. Returns false when already terminal.</summary>
@@ -215,9 +418,11 @@ internal sealed class SignalSubscription : ISignalSubscription
             }
 
             Failure = error;
-            Volatile.Write(ref status, (int)terminal);
+            SetStatus(terminal);
+            early.Clear();
         }
 
+        acknowledged.TrySetResult();
         buffer.Writer.TryComplete(error);
         if (error is null)
         {
@@ -230,11 +435,182 @@ internal sealed class SignalSubscription : ISignalSubscription
             snapshotReady.TrySetException(error);
         }
 
+        RaiseStatusChanged();
         return true;
     }
 
-    public ValueTask DisposeAsync() => owner.ReleaseAsync(this, throwOnError: false, CancellationToken.None);
+    public ValueTask DisposeAsync() => owner.DisposeSubscriptionAsync(this);
 
-    // Events of a different connection generation (never expected on one connection) are stale and ignored.
-    private bool IsCurrent(long generation) => ack is null || ack.Generation == generation;
+    private static string Describe(EffectiveDelivery? effective) =>
+        effective is null ? "none" : $"{effective.Delivery}/{effective.IntervalMs?.ToString(System.Globalization.CultureInfo.InvariantCulture) ?? "-"}/{effective.QualityPolicy}/{effective.IncludeSnapshot}";
+
+    private void ReportViolation()
+    {
+        string? found;
+        lock (sync)
+        {
+            found = violation;
+        }
+
+        if (found is not null && Interlocked.Exchange(ref violationReported, 1) == 0)
+        {
+            owner.OnProtocolViolation(this, found);
+        }
+    }
+
+    private bool SetStatus(SubscriptionStatus next) => (SubscriptionStatus)Interlocked.Exchange(ref status, (int)next) != next;
+
+    private void RaiseStatusChanged()
+    {
+        if (StatusChanged is { } handler)
+        {
+            ThreadPool.QueueUserWorkItem(_ => handler(this, EventArgs.Empty));
+        }
+    }
+
+    /// <summary>
+    /// True when the event was consumed without being applied: held until the acknowledgement, or discarded because the handle
+    /// no longer receives.
+    /// </summary>
+    private bool Hold(object item)
+    {
+        if (IsTerminal || Status == SubscriptionStatus.Interrupted)
+        {
+            Interlocked.Increment(ref discarded);
+            return true;
+        }
+
+        if (ack is not null)
+        {
+            return false;
+        }
+
+        if (early.Count >= MaxEarlyEvents + BufferCapacity)
+        {
+            Interlocked.Increment(ref discarded);
+            owner.OnSubscriptionOverflow(this);
+            return true;
+        }
+
+        early.Add(item);
+        return true;
+    }
+
+    private bool Matches(string gatewaySessionId, long generation, string subscriptionId, int revision)
+    {
+        var matches = ack is not null
+            && string.Equals(gatewaySessionId, ack.GatewaySessionId, StringComparison.Ordinal)
+            && generation == ack.Generation
+            && string.Equals(subscriptionId, SubscriptionId, StringComparison.Ordinal)
+            && revision == ack.Revision;
+        if (!matches)
+        {
+            Interlocked.Increment(ref discarded);
+        }
+
+        return matches;
+    }
+
+    private void ApplySnapshot(SnapshotChunk chunk)
+    {
+        if (!Matches(chunk.GatewaySessionId, chunk.Generation, chunk.SubscriptionId, chunk.SubscriptionRevision))
+        {
+            return;
+        }
+
+        // All chunks of one snapshot share one boundary; nothing follows SnapshotComplete.
+        if (!Request.IncludeSnapshot || snapshot is not null || (boundary is { } known && known != chunk.BoundarySequence))
+        {
+            Interlocked.Increment(ref discarded);
+            return;
+        }
+
+        boundary = chunk.BoundarySequence;
+        foreach (var state in chunk.States)
+        {
+            var stream = new StreamKey(state.ProviderId, state.EntityId, state.SignalId);
+            if (!selected.Contains(stream))
+            {
+                violation ??= $"the snapshot of subscription '{SubscriptionId}' contains a state for {stream}, which is not selected";
+            }
+            else if (!snapshotStreams.Add(stream))
+            {
+                violation ??= $"the snapshot of subscription '{SubscriptionId}' contains more than one state for {stream}";
+            }
+            else
+            {
+                snapshotStates.Add(state);
+            }
+        }
+    }
+
+    private bool ApplySnapshotComplete(SnapshotComplete complete)
+    {
+        if (!Matches(complete.GatewaySessionId, complete.Generation, complete.SubscriptionId, complete.SubscriptionRevision))
+        {
+            return false;
+        }
+
+        if (!Request.IncludeSnapshot || snapshot is not null || (boundary is { } known && known != complete.BoundarySequence))
+        {
+            Interlocked.Increment(ref discarded);
+            return false;
+        }
+
+        if (violation is not null)
+        {
+            return false;
+        }
+
+        // The gateway sends one state per selected stream, absent ones included (Latest null, freshness neverReceived).
+        if (snapshotStreams.Count != selected.Count)
+        {
+            var missing = string.Join(", ", selected.Where(stream => !snapshotStreams.Contains(stream)));
+            violation = $"the snapshot of subscription '{SubscriptionId}' has no state for {missing}";
+            return false;
+        }
+
+        var result = new SignalSnapshot(complete.GatewaySessionId, complete.Generation, complete.SubscriptionRevision, complete.BoundarySequence, [.. snapshotStates]);
+        snapshotStates.Clear();
+        boundary = complete.BoundarySequence;
+        Volatile.Write(ref snapshot, result);
+        snapshotReady.TrySetResult(result);
+        return SetStatus(SubscriptionStatus.Live);
+    }
+
+    private void ApplyBatch(SignalBatch batch)
+    {
+        if (!Matches(batch.GatewaySessionId, batch.Generation, batch.SubscriptionId, batch.SubscriptionRevision))
+        {
+            return;
+        }
+
+        // Batches follow SnapshotComplete, increase in sequence, and carry only selected streams.
+        var foreign = batch.Observations.Any(o => !selected.Contains(new StreamKey(o.ProviderId, o.EntityId, o.SignalId)));
+        if ((Request.IncludeSnapshot && snapshot is null) || batch.BatchSequence <= lastBatchSequence || foreign)
+        {
+            Interlocked.Increment(ref discarded);
+            return;
+        }
+
+        lastBatchSequence = batch.BatchSequence;
+
+        // Never blocks the receive loop: DropOldest always succeeds; Fault fails the handle when full.
+        if (!buffer.Writer.TryWrite(batch) && OverflowPolicy == SubscriptionOverflowPolicy.Fault && !IsTerminal)
+        {
+            owner.OnSubscriptionOverflow(this);
+        }
+    }
+
+    private bool ApplyGap(DeliveryGap gap)
+    {
+        if (!Matches(gap.GatewaySessionId, gap.Generation, gap.SubscriptionId, gap.SubscriptionRevision))
+        {
+            return false;
+        }
+
+        LastDeliveryGap = gap;
+        Interlocked.Add(ref lostObservations, gap.Lost);
+        return gap.Closed;
+    }
 }

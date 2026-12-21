@@ -54,6 +54,9 @@ public sealed class MoavApiException : MoavException
     /// <summary>W3C trace ID of the failed request, for correlation with gateway telemetry.</summary>
     public string? TraceId { get; }
 
+    /// <summary>Server-requested delay from a <c>Retry-After</c> header of a transient failure, if any.</summary>
+    public TimeSpan? RetryAfter { get; internal init; }
+
     /// <summary>Raw <c>errors</c> extension (field errors or stream rejections), if any.</summary>
     public JsonElement? Errors { get; }
 
@@ -109,6 +112,12 @@ public sealed class MoavSubscriptionException : MoavException
 
     /// <summary>Code used when a subscription is closed before its snapshot completed.</summary>
     public const string ClosedCode = "CLOSED";
+
+    /// <summary>
+    /// The gateway violated the subscription protocol (a missing or contradictory acknowledgement, or an invalid snapshot). The
+    /// subscription was released.
+    /// </summary>
+    public const string ProtocolErrorCode = "PROTOCOL_ERROR";
 
     /// <summary>Creates an exception.</summary>
     public MoavSubscriptionException(string subscriptionId, string code, string message, IReadOnlyList<StreamRejection>? rejections = null, Exception? innerException = null, DeliveryGap? gap = null)

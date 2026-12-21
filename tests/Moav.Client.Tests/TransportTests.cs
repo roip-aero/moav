@@ -2,6 +2,7 @@ using System.Net;
 using System.Net.Http.Headers;
 using Microsoft.AspNetCore.SignalR.Client;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Time.Testing;
 using Moav.Client.Internal;
 using Moav.Contracts.Errors;
 using Moav.Contracts.Identity;
@@ -40,7 +41,8 @@ public sealed class TransportTests
         Assert.Equal("1.0", error.ClientApiVersion);
         var request = Assert.Single(handler.Requests);
         Assert.Equal("/api/v1/system/info", request.Uri.AbsolutePath);
-        Assert.Equal(ConnectionStatus.Disconnected, client.Status);
+        Assert.Equal(ConnectionStatus.Incompatible, client.Status);
+        await Assert.ThrowsAsync<MoavCompatibilityException>(() => client.SubscribeSignalsAsync([Level], null, Ct));
     }
 
     [Fact]
@@ -76,6 +78,7 @@ public sealed class TransportTests
     [Theory]
     [InlineData(HttpStatusCode.BadRequest)]
     [InlineData(HttpStatusCode.NotFound)]
+    [InlineData(HttpStatusCode.InternalServerError)]
     [InlineData(HttpStatusCode.NotImplemented)]
     public async Task Non_transient_errors_are_not_retried(HttpStatusCode status)
     {
@@ -92,8 +95,9 @@ public sealed class TransportTests
     [Theory]
     [InlineData(HttpStatusCode.RequestTimeout)]
     [InlineData(HttpStatusCode.TooManyRequests)]
-    [InlineData(HttpStatusCode.InternalServerError)]
     [InlineData(HttpStatusCode.BadGateway)]
+    [InlineData(HttpStatusCode.ServiceUnavailable)]
+    [InlineData(HttpStatusCode.GatewayTimeout)]
     public async Task Transient_errors_stop_after_three_attempts(HttpStatusCode status)
     {
         var (client, handler, http) = Create((_, _) => FakeHandler.Problem(status, ErrorCodes.InternalError));
@@ -158,31 +162,276 @@ public sealed class TransportTests
     [Fact]
     public async Task A_short_retry_after_is_honoured_before_the_next_attempt()
     {
-        var stamps = new List<DateTime>();
-        var (client, _, http) = Create(
+        var clock = new FakeTimeProvider();
+        var (client, handler, http) = Create(
             (_, attempt) =>
             {
-                lock (stamps)
-                {
-                    stamps.Add(DateTime.UtcNow);
-                }
-
                 if (attempt > 1)
                 {
                     return FakeHandler.Json(HttpStatusCode.OK, FakeHandler.SystemInfo("1.0"));
                 }
 
                 var response = new HttpResponseMessage(HttpStatusCode.ServiceUnavailable);
-                response.Headers.RetryAfter = new RetryConditionHeaderValue(TimeSpan.FromSeconds(1));
+                response.Headers.RetryAfter = new RetryConditionHeaderValue(TimeSpan.FromSeconds(10));
                 return response;
+            },
+            options => options.TimeProvider = clock);
+        await using var _ = client;
+        using var __ = http;
+
+        var call = client.GetSystemInfoAsync(Ct);
+        await Eventually.TrueAsync(() => handler.Count == 1, "the first attempt");
+
+        // The jittered backoff is milliseconds; Retry-After (10 s of manual time) wins.
+        clock.Advance(TimeSpan.FromSeconds(9.9));
+        Assert.False(call.IsCompleted);
+        Assert.Equal(1, handler.Count);
+        clock.Advance(TimeSpan.FromSeconds(0.1));
+
+        Assert.Equal("1.0", (await call.WaitAsync(KestrelGateway.HangGuard, Ct)).ApiVersion);
+        Assert.Equal(2, handler.Count);
+    }
+
+    [Fact]
+    public async Task Initial_connection_failures_are_retried_on_the_schedule_and_incompatibility_stops_them()
+    {
+        var clock = new FakeTimeProvider();
+        var (client, handler, http) = Create(
+            (_, attempt) => attempt <= 2 ? throw new HttpRequestException("refused") : FakeHandler.Json(HttpStatusCode.OK, FakeHandler.SystemInfo("2.0")),
+            options => options.TimeProvider = clock);
+        await using var _ = client;
+        using var __ = http;
+
+        var connect = client.ConnectAsync(Ct);
+
+        // One retry owner: the REST layer makes single attempts (MaxRetryAttempts 3 does not multiply them). Attempt 1 fails,
+        // attempt 2 follows immediately, attempt 3 after about one second.
+        await Eventually.TrueAsync(() => handler.Count == 2, "the immediate second attempt");
+        await Task.Delay(TimeSpan.FromMilliseconds(100), Ct);
+        Assert.Equal(2, handler.Count);
+        clock.Advance(TimeSpan.FromSeconds(0.85));
+        Assert.Equal(2, handler.Count);
+        await AdvanceUntilAsync(clock, connect);
+        await Assert.ThrowsAsync<MoavCompatibilityException>(() => connect);
+        Assert.Equal(3, handler.Count);
+        Assert.Equal(ConnectionStatus.Incompatible, client.Status);
+    }
+
+    [Fact]
+    public async Task Initial_connection_retries_end_at_the_connect_deadline()
+    {
+        var clock = new FakeTimeProvider();
+        var (client, handler, http) = Create(
+            (_, _) => throw new HttpRequestException("refused"),
+            options =>
+            {
+                options.TimeProvider = clock;
+                options.ConnectTimeout = TimeSpan.FromSeconds(4);
             });
         await using var _ = client;
         using var __ = http;
 
-        await client.GetSystemInfoAsync(Ct);
+        var connect = client.ConnectAsync(Ct);
+        await AdvanceUntilAsync(clock, connect);
 
-        Assert.Equal(2, stamps.Count);
-        Assert.True(stamps[1] - stamps[0] >= TimeSpan.FromMilliseconds(900), $"Retried after {stamps[1] - stamps[0]}.");
+        var error = await Assert.ThrowsAsync<MoavConnectionException>(() => connect);
+        Assert.Contains("attempts within", error.Message, StringComparison.Ordinal);
+        Assert.IsType<MoavConnectionException>(error.InnerException);
+        Assert.InRange(handler.Count, 3, 4);
+        Assert.Equal(ConnectionStatus.Disconnected, client.Status);
+    }
+
+    [Fact]
+    public async Task Connect_honours_a_retry_after_longer_than_the_request_budget_within_the_connect_deadline()
+    {
+        var clock = new FakeTimeProvider();
+        var (client, handler, http) = Create(
+            (_, attempt) =>
+            {
+                if (attempt > 1)
+                {
+                    return FakeHandler.Json(HttpStatusCode.OK, FakeHandler.SystemInfo("2.0"));
+                }
+
+                var response = FakeHandler.Problem(HttpStatusCode.ServiceUnavailable, ErrorCodes.ProviderUnavailable);
+                response.Headers.RetryAfter = new RetryConditionHeaderValue(TimeSpan.FromSeconds(20));
+                return response;
+            },
+            options =>
+            {
+                options.TimeProvider = clock;
+                options.RequestTimeout = TimeSpan.FromSeconds(5);
+                options.ConnectTimeout = TimeSpan.FromSeconds(60);
+            });
+        await using var _ = client;
+        using var __ = http;
+
+        var connect = client.ConnectAsync(Ct);
+        await Eventually.TrueAsync(() => handler.Count == 1, "the first attempt");
+
+        // The schedule says about one second; the gateway asked for 20 s, beyond the 5 s request budget.
+        await AdvanceAsync(clock, TimeSpan.FromSeconds(19.9));
+        Assert.Equal(1, handler.Count);
+        Assert.False(connect.IsCompleted);
+        await AdvanceUntilAsync(clock, connect);
+
+        await Assert.ThrowsAsync<MoavCompatibilityException>(() => connect);
+        Assert.Equal(2, handler.Count);
+    }
+
+    [Fact]
+    public async Task Connect_fails_at_once_when_retry_after_exceeds_the_connect_deadline()
+    {
+        var clock = new FakeTimeProvider();
+        var (client, handler, http) = Create(
+            (_, _) =>
+            {
+                var response = FakeHandler.Problem(HttpStatusCode.TooManyRequests, ErrorCodes.InternalError);
+                response.Headers.RetryAfter = new RetryConditionHeaderValue(TimeSpan.FromSeconds(120));
+                return response;
+            },
+            options =>
+            {
+                options.TimeProvider = clock;
+                options.ConnectTimeout = TimeSpan.FromSeconds(60);
+            });
+        await using var _ = client;
+        using var __ = http;
+
+        var error = await Assert.ThrowsAsync<MoavConnectionException>(() => client.ConnectAsync(Ct).WaitAsync(KestrelGateway.HangGuard, Ct));
+
+        Assert.Equal(HttpStatusCode.TooManyRequests, Assert.IsType<MoavApiException>(error.InnerException).Status);
+        Assert.Equal(1, handler.Count);
+    }
+
+    [Theory]
+    [InlineData(HttpStatusCode.BadRequest)]
+    [InlineData(HttpStatusCode.InternalServerError)]
+    [InlineData(HttpStatusCode.NotImplemented)]
+    [InlineData(HttpStatusCode.HttpVersionNotSupported)]
+    public async Task Connect_does_not_retry_permanent_statuses(HttpStatusCode status)
+    {
+        var clock = new FakeTimeProvider();
+        var (client, handler, http) = Create((_, _) => FakeHandler.Problem(status, ErrorCodes.InternalError), options => options.TimeProvider = clock);
+        await using var _ = client;
+        using var __ = http;
+
+        var error = await Assert.ThrowsAsync<MoavApiException>(() => client.ConnectAsync(Ct).WaitAsync(KestrelGateway.HangGuard, Ct));
+
+        Assert.Equal(status, error.Status);
+        Assert.Equal(1, handler.Count);
+        Assert.Equal(ConnectionStatus.Disconnected, client.Status);
+    }
+
+    [Fact]
+    public async Task A_response_body_that_fails_after_the_headers_is_retried_as_a_transport_failure()
+    {
+        var (client, handler, http) = Create((_, attempt) => attempt == 1
+            ? FailingBody()
+            : FakeHandler.Json(HttpStatusCode.OK, FakeHandler.SystemInfo("1.0")));
+        await using var _ = client;
+        using var __ = http;
+
+        var info = await client.GetSystemInfoAsync(Ct);
+
+        Assert.Equal("1.0", info.ApiVersion);
+        Assert.Equal(2, handler.Count);
+    }
+
+    [Fact]
+    public async Task A_response_body_that_keeps_failing_surfaces_as_a_connection_exception_after_the_retry_budget()
+    {
+        var (client, handler, http) = Create((_, _) => FailingBody());
+        await using var _ = client;
+        using var __ = http;
+
+        var error = await Assert.ThrowsAsync<MoavConnectionException>(() => client.GetSignalsAsync(cancellationToken: Ct));
+
+        Assert.IsType<IOException>(error.InnerException);
+        Assert.Equal(3, handler.Count);
+    }
+
+    [Fact]
+    public async Task Cancellation_while_reading_a_response_body_stays_cancellation()
+    {
+        using var cancel = CancellationTokenSource.CreateLinkedTokenSource(Ct);
+        var (client, handler, http) = Create((_, _) => FailingBody(() => cancel.Cancel()));
+        await using var _ = client;
+        using var __ = http;
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => client.GetSystemInfoAsync(cancel.Token));
+        Assert.Equal(1, handler.Count);
+    }
+
+    [Fact]
+    public async Task Concurrent_disposals_share_one_teardown_and_block_reuse()
+    {
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var http = new HttpClient(new StuckHandler(started, release.Task));
+        var client = new CommunicationClient(new CommunicationClientOptions { BaseAddress = Base }, http);
+        var connect = client.ConnectAsync(Ct);
+        await started.Task.WaitAsync(KestrelGateway.HangGuard, Ct);
+
+        // The connection attempt ignores cancellation, so teardown cannot finish until it is released.
+        var first = Task.Run(async () => await client.DisposeAsync(), Ct);
+        var second = Task.Run(async () => await client.DisposeAsync(), Ct);
+        await Task.Delay(TimeSpan.FromMilliseconds(200), Ct);
+        Assert.False(first.IsCompleted);
+        Assert.False(second.IsCompleted);
+        Assert.Equal(ConnectionStatus.Disposed, client.Status);
+        await Assert.ThrowsAsync<ObjectDisposedException>(() => client.ConnectAsync(Ct));
+
+        release.SetResult();
+        await Task.WhenAll(first, second).WaitAsync(KestrelGateway.HangGuard, Ct);
+        await client.DisposeAsync();
+        await Assert.ThrowsAsync<ObjectDisposedException>(() => connect.WaitAsync(KestrelGateway.HangGuard, Ct));
+        await Assert.ThrowsAsync<ObjectDisposedException>(() => client.GetSystemInfoAsync(Ct));
+        await Assert.ThrowsAsync<ObjectDisposedException>(() => client.SubscribeSignalsAsync([Level], null, Ct));
+        await Assert.ThrowsAsync<ObjectDisposedException>(() => client.DisconnectAsync(Ct));
+    }
+
+    [Fact]
+    public async Task Disconnect_cancels_a_pending_connect_and_its_wait_is_cancellable()
+    {
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var http = new HttpClient(new StuckHandler(started, release.Task));
+        await using var client = new CommunicationClient(new CommunicationClientOptions { BaseAddress = Base }, http);
+
+        var connect = client.ConnectAsync(Ct);
+        await started.Task.WaitAsync(KestrelGateway.HangGuard, Ct);
+        Assert.Equal(ConnectionStatus.Connecting, client.Status);
+
+        // The attempt ignores cancellation while stuck, so the disconnect waits for it; its own token ends the wait.
+        using var impatient = CancellationTokenSource.CreateLinkedTokenSource(Ct);
+        impatient.CancelAfter(TimeSpan.FromMilliseconds(100));
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => client.DisconnectAsync(impatient.Token).WaitAsync(KestrelGateway.HangGuard, Ct));
+
+        release.SetResult();
+        var error = await Assert.ThrowsAsync<MoavConnectionException>(() => connect.WaitAsync(KestrelGateway.HangGuard, Ct));
+        Assert.Contains("DisconnectAsync", error.Message, StringComparison.Ordinal);
+        await client.DisconnectAsync(Ct).WaitAsync(KestrelGateway.HangGuard, Ct);
+        Assert.Equal(ConnectionStatus.Disconnected, client.Status);
+    }
+
+    [Fact]
+    public async Task Enumeration_checks_cancellation_before_every_item()
+    {
+        var (client, handler, http) = Create((_, _) => FakeHandler.Json(
+            HttpStatusCode.OK,
+            """{"items":[{"providerId":"p.x","id":"e1","displayName":"E1"},{"providerId":"p.x","id":"e2","displayName":"E2"},{"providerId":"p.x","id":"e3","displayName":"E3"}],"hasMore":false}"""));
+        await using var _ = client;
+        using var __ = http;
+        using var cancel = CancellationTokenSource.CreateLinkedTokenSource(Ct);
+
+        await using var items = client.EnumerateEntitiesAsync(cancellationToken: cancel.Token).GetAsyncEnumerator(cancel.Token);
+        Assert.True(await items.MoveNextAsync());
+        Assert.Equal("e1", items.Current.Id);
+        await cancel.CancelAsync();
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(async () => await items.MoveNextAsync());
+        Assert.Equal(1, handler.Count);
     }
 
     [Fact]
@@ -358,6 +607,7 @@ public sealed class TransportTests
     public void Options_reject_out_of_range_settings()
     {
         Assert.Throws<ArgumentException>(() => new CommunicationClient(new CommunicationClientOptions { BaseAddress = Base, MaxRetryAttempts = 0 }));
+        Assert.Throws<ArgumentException>(() => new CommunicationClient(new CommunicationClientOptions { BaseAddress = Base, MaxRetryAttempts = 4 }));
         Assert.Throws<ArgumentException>(() => new CommunicationClient(new CommunicationClientOptions { BaseAddress = Base, RequestTimeout = TimeSpan.Zero }));
         Assert.Throws<ArgumentException>(() => new CommunicationClient(new CommunicationClientOptions { BaseAddress = Base, SubscriptionBufferCapacity = 0 }));
         Assert.Throws<ArgumentException>(() => new CommunicationClient(new CommunicationClientOptions { BaseAddress = Base, ApplicationId = " " }));
@@ -399,6 +649,100 @@ public sealed class TransportTests
         }
 
         Assert.Equal(ConnectionStatus.Disposed, client.Status);
+    }
+
+    /// <summary>Advances manual time in small steps, letting continuations run between them.</summary>
+    private static async Task AdvanceAsync(FakeTimeProvider clock, TimeSpan total)
+    {
+        var step = TimeSpan.FromMilliseconds(100);
+        for (var advanced = TimeSpan.Zero; advanced < total; advanced += step)
+        {
+            clock.Advance(total - advanced < step ? total - advanced : step);
+            await Task.Delay(TimeSpan.FromMilliseconds(2), Ct);
+        }
+    }
+
+    private static async Task AdvanceUntilAsync(FakeTimeProvider clock, Task task)
+    {
+        var deadline = DateTime.UtcNow + KestrelGateway.HangGuard;
+        while (!task.IsCompleted)
+        {
+            Assert.True(DateTime.UtcNow < deadline, "The operation did not finish while manual time advanced.");
+            clock.Advance(TimeSpan.FromMilliseconds(100));
+            await Task.Delay(TimeSpan.FromMilliseconds(5), Ct);
+        }
+    }
+
+    /// <summary>A 200 whose JSON body fails with an IOException after the headers (and a few bytes) arrived.</summary>
+    private static HttpResponseMessage FailingBody(Action? beforeFailure = null)
+    {
+        var content = new StreamContent(new FailingStream(beforeFailure));
+        content.Headers.ContentType = new MediaTypeHeaderValue("application/json");
+        return new HttpResponseMessage(HttpStatusCode.OK) { Content = content };
+    }
+
+    private sealed class FailingStream(Action? beforeFailure) : Stream
+    {
+        private bool started;
+
+        public override bool CanRead => true;
+
+        public override bool CanSeek => false;
+
+        public override bool CanWrite => false;
+
+        public override long Length => throw new NotSupportedException();
+
+        public override long Position { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
+
+        public override int Read(byte[] buffer, int offset, int count) => Read(buffer.AsSpan(offset, count));
+
+        public override int Read(Span<byte> buffer)
+        {
+            if (!started)
+            {
+                started = true;
+                buffer[0] = (byte)'{';
+                return 1;
+            }
+
+            beforeFailure?.Invoke();
+            throw new IOException("The connection was reset while reading the body.");
+        }
+
+        public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            if (started)
+            {
+                beforeFailure?.Invoke();
+                cancellationToken.ThrowIfCancellationRequested();
+            }
+
+            return ValueTask.FromResult(Read(buffer.Span));
+        }
+
+        public override Task<int> ReadAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken) =>
+            ReadAsync(buffer.AsMemory(offset, count), cancellationToken).AsTask();
+
+        public override void Flush()
+        {
+        }
+
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+
+        public override void SetLength(long value) => throw new NotSupportedException();
+
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+    }
+
+    private sealed class StuckHandler(TaskCompletionSource started, Task release) : HttpMessageHandler
+    {
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            started.TrySetResult();
+            await release;
+            return FakeHandler.Json(HttpStatusCode.OK, FakeHandler.SystemInfo("1.0"));
+        }
     }
 
     private sealed class SlowHandler : HttpMessageHandler

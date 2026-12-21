@@ -1,0 +1,13 @@
+- **`src/Moav.Application/Catalog/SchemaComplexity.cs` — Recursive fan-out can bypass the complexity guard.** `MaxAtOneLocation` assumes named properties and `additionalProperties` never overlap. Across separate `allOf` branches, `{"allOf":[{"properties":{"child":{"$ref":"#"}}},{"additionalProperties":{"$ref":"#"}}]}` applies the root twice to every nested `child`, allowing exponential validation work to stall the ordered processor. Track exclusions per enclosing subschema or conservatively reject overlapping recursive branches. Add a regression test.
+
+- **`src/Moav.Application/Catalog/SchemaPathChecker.cs` — Deep pointers can exhaust the stack during catalog compilation.** `Walk` recursively follows structural references for each pointer token. A shallow recursive schema with thousands of `/child` tokens can overflow the stack before the 10,000-visit budget is reached. Reject pointers exceeding the configured payload depth before traversal and bound the traversal stack independently. Test rejection of an excessively deep pointer against a recursive schema.
+
+- **`src/Moav.Application/Catalog/CatalogCompiler.cs` and `src/Moav.Application/Ingestion/IngestionProcessor.cs` — Nonfinite expected-range bounds can terminate ingestion.** Catalog compilation accepts `NaN` and infinity bounds. The first applicable numeric observation then throws in `ExactDecimal.FromDouble` after duplicate detection has already recorded its identity. Reject nonfinite bounds before readiness and add compilation tests covering both bounds and all nonfinite values.
+
+- **`src/Moav.Application/Catalog/SchemaPathChecker.cs` and `src/Moav.Application/Catalog/SchemaComplexity.cs` — Local named references bypass startup checks.** `ReportSchema.Inspect` permits local references such as `#inner`, but both checkers only resolve `#` and `#/…`. Consequently, an anchored schema can conceal an impossible extraction path or recursive reference from validation. Resolve named anchors consistently in both checkers or reject unsupported reference forms during catalog compilation. Add tests for an incompatible anchored target and an anchored reference cycle.
+
+## Notes (non-blocking)
+
+The deterministic snapshot barrier test covers the required initialization race and verifies registration cleanup. The admission timestamp, independent state, freshness, backpressure and dependency-direction implementations align with the binding decisions.
+
+Review was static and read-only. No files were edited or tests executed.

@@ -7,8 +7,8 @@ namespace Moav.Provider.SyntheticUavA;
 
 /// <summary>
 /// Generates <c>a.overview</c> payloads for one entity. All state is per entity and per session, and every random draw comes
-/// from a stream derived from the stable generator ID <c>providerId/entityId/reportId</c>, so entities are independent and a
-/// sequence depends only on the seed and the slots it is sampled at.
+/// from a stream derived from the stable generator ID <c>providerId/entityId/reportId</c>, so entities are independent. The
+/// session samples every slot in order, so the n-th report of an entity is a pure function of the seed and slot n.
 /// </summary>
 /// <remarks>
 /// <list type="bullet">
@@ -55,14 +55,10 @@ internal sealed class EntityGenerator
 
     public string EntityId { get; }
 
-    /// <summary>Slot of the latest emitted report, or -1 before the first one. Used to serve deferred entities first.</summary>
-    public long LastSlot { get; private set; } = -1;
-
     /// <summary>Produces the next report, sampled at <paramref name="slot"/> (time <paramref name="sourceTimestamp"/>).</summary>
     public IncomingReport Next(string sourceSessionId, long slot, DateTimeOffset sourceTimestamp)
     {
         sequence++;
-        LastSlot = slot;
 
         level = Reflect(level + random.NextInt(9) - 4);
         var sampleLevel = random.NextDouble() < 0.01 ? Math.Min(SchemaMaximum, level + 101 + random.NextInt(300)) : level;

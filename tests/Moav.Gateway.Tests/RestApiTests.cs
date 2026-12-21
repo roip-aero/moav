@@ -22,6 +22,42 @@ public sealed class RestApiTests(ProviderGatewayFactory factory) : IClassFixture
 
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
 
+    [Fact]
+    public async Task Posting_to_catalog_returns_a_complete_method_not_allowed_problem()
+    {
+        using var response = await client.PostAsync(new Uri("/api/v1/catalog", UriKind.Relative), null, Ct);
+
+        var problem = await Problems.AssertAsync(response, HttpStatusCode.MethodNotAllowed, "METHOD_NOT_ALLOWED");
+        Assert.Equal("https://tools.ietf.org/html/rfc9110#section-15.5.6", problem.GetProperty("type").GetString());
+        Assert.Equal("Method Not Allowed", problem.GetProperty("title").GetString());
+        Assert.Equal("The requested HTTP method is not supported for this resource.", problem.GetProperty("detail").GetString());
+    }
+
+    private sealed class OtherInstanceFactory() : ProviderGatewayFactory(new() { ["Provider:InstanceId"] = "synthetic-other" });
+
+    [Theory]
+    [InlineData("/api/v1/catalog")]
+    [InlineData("/api/v1/catalog?view=full")]
+    public async Task Catalog_etag_changes_with_the_provider_instance(string path)
+    {
+        var uri = new Uri(path, UriKind.Relative);
+        using var original = await client.GetAsync(uri, Ct);
+        await using var other = new OtherInstanceFactory();
+        await other.WaitUntilReadyAsync();
+        using var otherClient = other.CreateClient();
+        using var conditional = new HttpRequestMessage(HttpMethod.Get, uri);
+        conditional.Headers.IfNoneMatch.Add(Assert.IsType<EntityTagHeaderValue>(original.Headers.ETag));
+
+        using var response = await otherClient.SendAsync(conditional, Ct);
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.NotNull(response.Headers.ETag);
+        Assert.NotEqual(original.Headers.ETag, response.Headers.ETag);
+        var manifest = await response.Content.ReadFromJsonAsync<CatalogManifest>(MoavJson.Options, Ct);
+        Assert.Equal("synthetic-other", manifest!.AdapterInstanceId);
+        Assert.Equal(Revision, manifest.Revision);
+    }
+
     public async ValueTask InitializeAsync() => await factory.WaitUntilReadyAsync();
 
     public ValueTask DisposeAsync()
@@ -64,7 +100,7 @@ public sealed class RestApiTests(ProviderGatewayFactory factory) : IClassFixture
         using var response = await client.GetAsync(new Uri("/api/v1/catalog", UriKind.Relative), Ct);
 
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
-        Assert.Equal($"\"{Revision}\"", response.Headers.ETag?.Tag);
+        var etag = Assert.IsType<EntityTagHeaderValue>(response.Headers.ETag);
         var text = await response.Content.ReadAsStringAsync(Ct);
         var manifest = JsonSerializer.Deserialize<CatalogManifest>(text, MoavJson.Options)!;
         Assert.Equal(Revision, manifest.Revision);
@@ -74,10 +110,10 @@ public sealed class RestApiTests(ProviderGatewayFactory factory) : IClassFixture
         Assert.Null(manifest.Schemas);
 
         using var conditional = new HttpRequestMessage(HttpMethod.Get, new Uri("/api/v1/catalog", UriKind.Relative));
-        conditional.Headers.IfNoneMatch.Add(new EntityTagHeaderValue($"\"{Revision}\""));
+        conditional.Headers.IfNoneMatch.Add(etag);
         using var notModified = await client.SendAsync(conditional, Ct);
         Assert.Equal(HttpStatusCode.NotModified, notModified.StatusCode);
-        Assert.Equal($"\"{Revision}\"", notModified.Headers.ETag?.Tag);
+        Assert.Equal(etag, notModified.Headers.ETag);
 
         using var stale = new HttpRequestMessage(HttpMethod.Get, new Uri("/api/v1/catalog", UriKind.Relative));
         stale.Headers.IfNoneMatch.Add(new EntityTagHeaderValue("\"other-revision\""));
@@ -226,7 +262,7 @@ public sealed class RestApiTests(ProviderGatewayFactory factory) : IClassFixture
     [Fact]
     public async Task Current_query_uses_the_shared_wire_contract()
     {
-        const string body = "{\"streams\":[{\"providerId\":\"demo.uav-a\",\"entityId\":\"unit-a\",\"id\":\"a.level\"}]}";
+        const string body = "{\"streams\":[{\"providerId\":\"demo.uav-a\",\"entityId\":\"unit-a\",\"signalId\":\"a.level\"}]}";
         JsonElement latest = default;
 
         await Eventually.TrueAsync(async () =>
@@ -269,7 +305,7 @@ public sealed class RestApiTests(ProviderGatewayFactory factory) : IClassFixture
         Assert.Equal(
             [ErrorCodes.UnknownStream, ErrorCodes.AmbiguousTarget, ErrorCodes.InvalidIdentifier],
             errors.Select(e => e.GetProperty("code").GetString()));
-        Assert.Equal("a.missing", errors[0].GetProperty("stream").GetProperty("id").GetString());
+        Assert.Equal("a.missing", errors[0].GetProperty("stream").GetProperty("signalId").GetString());
         Assert.False(errors[1].GetProperty("stream").TryGetProperty("entityId", out _));
         Assert.All(errors, e => Assert.False(string.IsNullOrEmpty(e.GetProperty("detail").GetString())));
     }

@@ -140,7 +140,8 @@ export interface ReportObservation {
 /**
  * One measurement extracted from a report occurrence. `value` is present on the wire for `availability: "present"`
  * (any JSON value) and `"null"` (`value: null`); it is omitted for `"absent"`. Use the presence helpers
- * (`valuePresence`, `hasValueKey`) instead of comparing `value` with `undefined`.
+ * (`valuePresence`, `hasValueKey`) instead of comparing `value` with `undefined`. A JSON number that a double cannot
+ * represent exactly (e.g. `9007199254740993`) arrives as a `LosslessNumber` holding the exact text, also when nested.
  */
 export interface SignalObservation {
   readonly providerId: string;

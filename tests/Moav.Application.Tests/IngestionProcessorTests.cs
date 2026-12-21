@@ -145,6 +145,31 @@ public class IngestionProcessorTests
     }
 
     [Fact]
+    public void Late_duplicate_carries_duplicate_and_out_of_order_flags_without_touching_state()
+    {
+        var f = new TestFixture();
+        var early = TestFixture.Make("unit-a", 3, TestFixture.Start, "o1");
+        f.Processor.Process(early);
+        var current = f.Processor.Process(TestFixture.Make("unit-a", 10, TestFixture.Start.AddSeconds(5), "o2"));
+        f.Time.Advance(TimeSpan.FromSeconds(3));
+
+        var replay = f.Processor.Process(early);
+
+        Assert.True(replay.Accepted);
+        const ObservationFlags both = ObservationFlags.Duplicate | ObservationFlags.OutOfOrder;
+        Assert.Equal(both, replay.Report!.Flags & both);
+        Assert.All(replay.Signals, s => Assert.Equal(both, s.Flags & both));
+
+        var state = f.Live.Query([LevelA]).Single();
+        Assert.Equal(current.Report!.ObservationRef, state.Latest!.ObservationRef);
+        Assert.Equal(current.Report.ObservationRef, f.Live.QueryReport(TestFixture.ProviderId, "unit-a", "a.overview")!.ObservationRef);
+
+        // Freshness still counts from the current measurement's receipt: 3 s + 2.001 s exceeds the 5 s threshold.
+        f.Time.Advance(TimeSpan.FromMilliseconds(2001));
+        Assert.Equal(Freshness.Stale, f.Live.Query([LevelA]).Single().Freshness);
+    }
+
+    [Fact]
     public void Same_values_without_repeated_identity_are_not_duplicates()
     {
         var f = new TestFixture();

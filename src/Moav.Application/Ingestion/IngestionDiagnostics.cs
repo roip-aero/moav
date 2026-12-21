@@ -37,13 +37,22 @@ public static class IngestionCodes
     /// <summary>Payload violates the report schema.</summary>
     public const string SchemaViolation = "SCHEMA_VIOLATION";
 
+    /// <summary>A declared signal value contradicts its descriptor's logical type.</summary>
+    public const string InvalidValue = "INVALID_VALUE";
+
+    /// <summary>A declared per-signal timestamp is present but not a valid UTC timestamp.</summary>
+    public const string InvalidTimestamp = "INVALID_TIMESTAMP";
+
     /// <summary>A repeated observation identity carried different content.</summary>
     public const string IdentityConflict = "IDENTITY_CONFLICT";
 }
 
-/// <summary>Thread-safe bounded ring of recent diagnostics.</summary>
+/// <summary>Thread-safe bounded ring of recent diagnostics. Retained identifiers and detail are truncated to <see cref="MaxFieldLength"/>.</summary>
 public sealed class IngestionDiagnostics
 {
+    /// <summary>Maximum retained length of each identifier and of the detail text.</summary>
+    public const int MaxFieldLength = 256;
+
     private readonly object sync = new();
     private readonly Queue<IngestionDiagnostic> recent = new();
     private readonly int capacity;
@@ -62,7 +71,14 @@ public sealed class IngestionDiagnostics
     public void Record(IngestionDiagnostic diagnostic)
     {
         ArgumentNullException.ThrowIfNull(diagnostic);
-        var bounded = diagnostic.Detail.Length <= 256 ? diagnostic : diagnostic with { Detail = diagnostic.Detail[..256] };
+        var bounded = diagnostic with
+        {
+            ProviderId = Bound(diagnostic.ProviderId),
+            ReportId = Bound(diagnostic.ReportId),
+            EntityId = BoundOptional(diagnostic.EntityId),
+            ObservationId = BoundOptional(diagnostic.ObservationId),
+            Detail = Bound(diagnostic.Detail),
+        };
         lock (sync)
         {
             if (recent.Count >= capacity)
@@ -74,6 +90,10 @@ public sealed class IngestionDiagnostics
             Total++;
         }
     }
+
+    private static string Bound(string value) => value.Length <= MaxFieldLength ? value : value[..MaxFieldLength];
+
+    private static string? BoundOptional(string? value) => value is null ? null : Bound(value);
 
     /// <summary>Most recent diagnostics, oldest first.</summary>
     public IReadOnlyList<IngestionDiagnostic> Recent()

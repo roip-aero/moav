@@ -12,6 +12,8 @@ internal sealed class HubRecorder
 
     public HubRecorder(HubConnection connection)
     {
+        connection.On<SubscriptionAck>(HubNames.SubscriptionAck, ack => Record(ack.SubscriptionId, ack));
+        connection.On<DeliveryGap>(HubNames.DeliveryGap, gap => Record(gap.SubscriptionId, gap));
         connection.On<SnapshotChunk>(HubNames.Snapshot, chunk => Record(chunk.SubscriptionId, chunk));
         connection.On<SnapshotComplete>(HubNames.SnapshotComplete, complete => Record(complete.SubscriptionId, complete));
         connection.On<SignalBatch>(HubNames.SignalBatch, batch => Record(batch.SubscriptionId, batch));
@@ -25,8 +27,13 @@ internal sealed class HubRecorder
         return Assert.IsType<T>(next);
     }
 
+    /// <summary>Next event of <paramref name="subscriptionId"/>, whatever its type.</summary>
+    public async Task<object> NextAnyAsync(string subscriptionId) =>
+        await For(subscriptionId).Reader.ReadAsync(TestContext.Current.CancellationToken).AsTask()
+            .WaitAsync(ProviderGatewayFactory.HangGuard, TestContext.Current.CancellationToken);
+
     /// <summary>True when an event of <paramref name="subscriptionId"/> is already waiting.</summary>
-    public bool HasPending(string subscriptionId) => For(subscriptionId).Reader.Count > 0;
+    public bool HasPending(string subscriptionId) => For(subscriptionId).Reader.TryPeek(out _);
 
     private void Record(string subscriptionId, object item) => For(subscriptionId).Writer.TryWrite(item);
 

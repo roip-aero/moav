@@ -1,0 +1,3668 @@
+WARNING: This thread is configured to ask a human for approval. `codex exec` runs non-interactively and immediately rejects approval requests it receives.
+- To review requests yourself, run this turn from the TUI.
+- To change the thread's saved reviewer, pass `--config 'approvals_reviewer="auto_review"'` to `codex exec resume`.
+- To disable approval prompts for this and future turns, pass `--config 'approval_policy="never"'` to `codex exec resume`.
+OpenAI Codex v0.179.0
+--------
+workdir: C:\Workspaces\wt-T-10
+model: gpt-6.3-astra
+provider: openai
+approval: on-request
+sandbox: read-only
+reasoning effort: medium
+reasoning summaries: none
+session id: 01a298dd-6420-7031-a8da-934f8d5d12b1
+--------
+user
+REVIEW ONLY - DO NOT EDIT ANY FILES.
+Review task T-10: M1 Vue reference app with Playwright checks, in the Moav repository (current directory is the task worktree; you may read any file).
+Check it against C:/Workspaces/moav/.agents/GOAL.md and C:/Workspaces/moav/.agents/context/architecture.md (absolute paths in the main checkout; "Orchestrator decisions" are binding and newer than any copy in the worktree) and the ADR/spec references: docs/decisions/README.md#ADR-010, docs/decisions/README.md#ADR-015, docs/specification/sdk.md#reference-consumers.
+Acceptance criteria:
+- Vue 3 + Vite + TS + Vuetify 3 + Pinia; consumes @moav/client via the npm workspace only; no direct fetch/SignalR calls and no hardcoded fixture IDs
+- Discovers sources, entities and numeric signals from the catalog, lets the user pick one and shows live values with providerId, entityId, timestamp and quality
+- Shows connection state; a gateway stop/disconnect is visibly indicated
+- Playwright test (against a real gateway) verifies a numeric stream is discoverable by its descriptor, live values update, and disconnect is visible
+- npm run lint/format:check/test/build pass
+The full diff against the base branch is provided on stdin / below and is complete: review primarily from it. Read at most a few additional files (for example a spec section or an interface the diff uses), never whole directories, to stay within API rate limits.
+Output ONLY Markdown. If there are blockers, output a bulleted list of blockers (bugs, edge cases, ADR/spec violations, unmet acceptance criteria, missing tests), each with file path and a concrete fix. Do not list style nits or optional suggestions as blockers; put non-blocking notes under a final "Notes (non-blocking)" heading.
+If there are ZERO blockers, the first line of your output must be exactly: APPROVED
+
+----- DIFF -----
+diff --git a/apps/demo/README.md b/apps/demo/README.md
+new file mode 100644
+index 0000000..da5c818
+--- /dev/null
++++ b/apps/demo/README.md
+@@ -0,0 +1,79 @@
++# @moav/demo
++
++Vue reference application for the Moav gateway (roadmap M1). Vue 3, Vite, TypeScript, Vuetify 3 and Pinia. It reaches
++the gateway only through the workspace package `@moav/client`. It discovers sources, entities and numeric signals
++(`int32`, `uint32`, `int64`, `uint64`, `float32`, `float64`, `decimal`) from the catalog and shows live values of the selected stream with
++their identity, timestamps, quality and unit. It also shows the real-time connection state.
++
++## Run against a local gateway
++
++From the repository root, in two terminals:
++
++```sh
++dotnet run --project src/Moav.Gateway
++npm run build --workspace @moav/client && npm run dev --workspace @moav/demo
++```
++
++The first command starts the gateway with its launch profile: Development environment, synthetic provider A, on
++`http://127.0.0.1:5080`.
++
++Open <http://127.0.0.1:5173>. The Vite dev server (and `vite preview`) proxies `/api` and `/hubs` (WebSocket included)
++to the gateway, so the browser talks only to its own origin and the gateway needs no CORS. Set `MOAV_GATEWAY_URL` to
++proxy to another gateway, for example `MOAV_GATEWAY_URL=http://127.0.0.1:5081 npm run dev --workspace @moav/demo`.
++
++The application uses `window.location.origin` as the gateway base URL. `VITE_MOAV_BASE_URL` overrides it at build time,
++but then the gateway must accept the page's origin.
++
++## Behaviour
++
++- One shared `CommunicationClient` lives in the Pinia store (`src/stores/moav.ts`). It is created on start-up and
++  disposed on `pagehide`. When the browser restores the page from its back/forward cache (`pageshow` with
++  `persisted`), the store waits for that teardown, then creates a new client and subscribes the selected stream again.
++- The live panel subscribes to the selected stream with a snapshot. It releases the subscription when the selection
++  changes or the panel unmounts.
++- Timestamps are shown exactly as the SDK delivers them. A local-time rendering appears next to them. Values are shown
++  as exact text: 64-bit integers and decimals are decimal strings and are never converted to `number`.
++- When a subscription ends (interruption, delivery gap, failure), the last value stays visible but is marked stale.
++  Every new subscription clears it first, so nothing from a previous subscription or gateway session appears live; the
++  new snapshot and batches fill it again.
++- A `DeliveryGap` shows "Delivery gap …, resubscribing" and subscribes once more. A repeated gap, or any other
++  subscription error, is shown with a Resubscribe button.
++- The connection chip shows `connecting`, `connected`, `interrupted` (the SDK is reconnecting; M1 subscriptions are not
++  recovered) or `disconnected`. Subscription errors update it at once. The SDK has no connection-state event, so the
++  store also reads `connectionState` every 500 ms. The catalog counts as current only for the connection
++  it was loaded on: a lost connection, a failed attempt or a new attempt makes it outdated (only the first attempt
++  shares the start-up load). After every successful connect the store revalidates the catalog and reconciles the
++  selection, and only then subscribes again, so new values never show outdated metadata. Responses to catalog requests
++  from an earlier connection or client are ignored. If the revalidation fails, the panel shows the error with Retry and
++  does not subscribe.
++- Selection rule: after any revalidation, if the exact stream key that was chosen (provider, entity, signal) is not a
++  numeric stream of the new catalog, for whatever reason (removed signal, entity or source, changed type, a report that
++  became entity-scoped or unscoped), the signal selection is cleared, the stream is released and the panel says so. A
++  new key is never derived from what remains of the selection; the user picks again. A sole source or entity is
++  auto-selected only on the first catalog load.
++
++## Checks
++
++```sh
++npm test --workspace @moav/demo       # builds @moav/client, then unit tests (SDK mocked at the module boundary)
++npm run build --workspace @moav/demo  # vue-tsc type check and vite build (build @moav/client first)
++npm run test:e2e --workspace @moav/demo
++```
++
++`test/source-rules.test.ts` fails when anything under `src/` uses `fetch`, `XMLHttpRequest`, `EventSource`, `WebSocket`
++or `@microsoft/signalr` directly, or hardcodes an identity from the shared fixture catalog.
++
++`test:e2e` builds `@moav/client` and the application. Playwright then starts the real gateway (`dotnet run`, synthetic
++provider A, ephemeral loopback port) and `vite preview` proxying to it. Two tests run against it:
++
++- The published descriptor: the `a.level` display name and unit from `GET /api/v1/catalog` appear in the signal select,
++  and live values update. At least two distinct finite numeric values and two distinct deliveries appear, always with
++  the matching provider, entity and signal IDs and the unit.
++- A changed descriptor: `page.route` fetches the real catalog response and changes the signal's display name and unit.
++  Everything else stays real. The select shows the changed label, and live values from the gateway's hub keep updating
++  with the changed unit. Then the test kills the gateway, and the connection chip must be visible with `interrupted` or
++  `disconnected` within 15 s.
++
++Set `MOAV_E2E_SERVER=dev` to run the same tests against the Vite dev server instead of `vite preview`. The test kills
++the process trees they started. They need the .NET SDK and uses the installed Microsoft Edge
++(`channel: 'msedge'`), so no Playwright browser download is needed.
+diff --git a/apps/demo/e2e/live-signal.spec.ts b/apps/demo/e2e/live-signal.spec.ts
+new file mode 100644
+index 0000000..8e61157
+--- /dev/null
++++ b/apps/demo/e2e/live-signal.spec.ts
+@@ -0,0 +1,171 @@
++import { expect, test } from '@playwright/test';
++import type { Page } from '@playwright/test';
++import { startGateway, startAppServer } from './processes';
++import type { OwnedProcess } from './processes';
++
++// The tests may use fixture knowledge to decide what to look for; the application itself discovers everything.
++const LEVEL_SIGNAL_ID = 'a.level';
++
++interface CatalogSignal {
++  readonly providerId: string;
++  readonly id: string;
++  readonly displayName: string;
++  readonly unit?: string;
++}
++
++interface Catalog {
++  readonly sources: readonly { readonly providerId: string; readonly displayName: string }[];
++  readonly entities: readonly { readonly providerId: string; readonly id: string; readonly displayName: string }[];
++  readonly signals: readonly CatalogSignal[];
++}
++
++interface Target {
++  readonly source: string;
++  readonly entity: { readonly id: string; readonly displayName: string };
++  readonly signal: CatalogSignal;
++}
++
++let gateway: OwnedProcess | undefined;
++let app: OwnedProcess | undefined;
++let target: Target | undefined;
++
++test.describe.configure({ mode: 'serial' });
++
++test.beforeAll(async () => {
++  test.setTimeout(240_000);
++  gateway = await startGateway();
++  app = await startAppServer(gateway.url);
++
++  // The descriptor as the real gateway publishes it.
++  const response = await fetch(`${gateway.url}/api/v1/catalog`);
++  expect(response.status).toBe(200);
++  const catalog = (await response.json()) as Catalog;
++  const signal = catalog.signals.find((s) => s.id === LEVEL_SIGNAL_ID);
++  const entity = catalog.entities.find((e) => e.providerId === signal?.providerId);
++  const source = catalog.sources.find((s) => s.providerId === signal?.providerId);
++  if (!signal?.unit || !entity || !source) {
++    throw new Error('The catalog lacks the level signal with a unit, its entity or its source.');
++  }
++  target = { source: source.displayName, entity, signal };
++});
++
++test.afterAll(async () => {
++  await app?.stop();
++  await gateway?.stop();
++});
++
++function setup(): { gateway: OwnedProcess; app: OwnedProcess; target: Target } {
++  if (!gateway || !app || !target) {
++    throw new Error('setup failed');
++  }
++  return { gateway, app, target };
++}
++
++function labelOf(signal: CatalogSignal): string {
++  return `${signal.displayName} (${signal.unit ?? ''})`;
++}
++
++async function pick(page: Page, testId: string, option: string): Promise<void> {
++  await page.getByTestId(testId).click();
++  const item = page.getByRole('option', { name: option, exact: true });
++  await expect(item).toBeVisible();
++  await item.click();
++  await expect(page.getByRole('listbox')).toBeHidden();
++}
++
++/** Opens the app, waits for the connection and selects the target stream by the label the picker must show. */
++async function selectStream(page: Page, url: string, t: Target, label: string): Promise<void> {
++  await page.goto(url);
++  await expect(page.getByTestId('connection-state').filter({ hasText: /^\s*connected\s*$/ })).toBeVisible({
++    timeout: 30_000,
++  });
++  await pick(page, 'source-select', t.source);
++  await pick(page, 'entity-select', t.entity.displayName);
++  await page.getByTestId('signal-select').click();
++  await expect(page.getByRole('option', { name: label, exact: true })).toBeVisible();
++  await page.getByRole('option', { name: label, exact: true }).click();
++  await expect(page.getByTestId('signal-select')).toContainText(label);
++}
++
++/**
++ * Samples the live row until at least two distinct finite numeric values and two distinct deliveries have been shown.
++ * Every sample must belong to the selected stream and carry `unit`.
++ */
++async function expectLiveValues(page: Page, t: Target, unit: string): Promise<void> {
++  await expect(page.getByTestId('stream-status')).toHaveText('live');
++  const unitSuffix = ` ${unit}`;
++  const deliveries = new Set<string>();
++  const values = new Set<number>();
++  await expect
++    .poll(
++      async () => {
++        const text = async (id: string): Promise<string> => (await page.getByTestId(id).textContent()) ?? '';
++        const [provider, entityId, signalId, value, received, sequence] = await Promise.all([
++          text('provider-id'),
++          text('entity-id'),
++          text('signal-id'),
++          text('value'),
++          text('received-timestamp'),
++          text('ingestion-sequence'),
++        ]);
++        expect([provider, entityId, signalId]).toEqual([t.signal.providerId, t.entity.id, t.signal.id]);
++        expect(value.endsWith(unitSuffix), `value '${value}' ends with '${unitSuffix}'`).toBe(true);
++        const numeric = Number(value.slice(0, -unitSuffix.length));
++        expect(Number.isFinite(numeric), `value '${value}' is a finite number`).toBe(true);
++        values.add(numeric);
++        deliveries.add(`${received}#${sequence}`);
++        return Math.min(values.size, deliveries.size);
++      },
++      { timeout: 20_000, intervals: [200] },
++    )
++    .toBeGreaterThanOrEqual(2);
++  await expect(page.getByTestId('received-timestamp')).toHaveText(/^\d{4}-\d{2}-\d{2}T/);
++}
++
++test('discovers the published descriptor and shows live values', async ({ page }) => {
++  const { app: server, target: t } = setup();
++  await selectStream(page, server.url, t, labelOf(t.signal));
++  await expectLiveValues(page, t, t.signal.unit ?? '');
++});
++
++test('discovers a changed descriptor, keeps the live stream and makes a gateway stop visible', async ({ page }) => {
++  const { app: server, gateway: gw, target: t } = setup();
++  const changed: CatalogSignal = {
++    ...t.signal,
++    displayName: `${t.signal.displayName} (revised)`,
++    unit: `e2e-${t.signal.unit ?? ''}`,
++  };
++
++  // Only the catalog response is changed: the real gateway answers it, and live data still comes from its hub.
++  let rewritten = 0;
++  await page.route(/\/api\/v1\/catalog(?:\?.*)?$/, async (route) => {
++    const response = await route.fetch();
++    if (response.status() !== 200) {
++      await route.fulfill({ response });
++      return;
++    }
++    const body = (await response.json()) as Catalog;
++    const signals = body.signals.map((s) =>
++      s.providerId === t.signal.providerId && s.id === t.signal.id
++        ? { ...s, displayName: changed.displayName, unit: changed.unit }
++        : s,
++    );
++    rewritten++;
++    await route.fulfill({ response, json: { ...body, signals } });
++  });
++
++  await test.step('the picker shows the changed display name and unit', async () => {
++    await selectStream(page, server.url, t, labelOf(changed));
++    expect(rewritten).toBeGreaterThan(0);
++  });
++
++  await test.step('live values from the real gateway keep updating with the changed unit', async () => {
++    await expectLiveValues(page, t, changed.unit ?? '');
++  });
++
++  await test.step('killing the gateway shows a visible interrupted or disconnected state within 15 s', async () => {
++    await gw.stop();
++    const down = page.getByTestId('connection-state').filter({ hasText: /^\s*(interrupted|disconnected)\s*$/ });
++    await expect(down).toBeVisible({ timeout: 15_000 });
++  });
++});
+diff --git a/apps/demo/e2e/processes.ts b/apps/demo/e2e/processes.ts
+new file mode 100644
+index 0000000..66bcb18
+--- /dev/null
++++ b/apps/demo/e2e/processes.ts
+@@ -0,0 +1,204 @@
++import { execFileSync, spawn } from 'node:child_process';
++import type { ChildProcess } from 'node:child_process';
++import { createRequire } from 'node:module';
++import { createServer } from 'node:net';
++import path from 'node:path';
++import { fileURLToPath } from 'node:url';
++
++/** Repository root (apps/demo/e2e → ../../..). */
++export const repoRoot = fileURLToPath(new URL('../../../', import.meta.url));
++/** The demo application directory. */
++export const appRoot = fileURLToPath(new URL('../', import.meta.url));
++
++/** A process tree started by this suite. Only these trees are ever killed. */
++export interface OwnedProcess {
++  readonly url: string;
++  readonly pid: number | undefined;
++  /** Kills the process tree. Idempotent. */
++  stop(): Promise<void>;
++  output(): string;
++}
++
++const GATEWAY_LISTENING = /Now listening on:\s*(http:\/\/127\.0\.0\.1:\d+)/;
++
++/**
++ * Starts the real gateway with synthetic provider A on an ephemeral loopback port and waits for `/health/ready`
++ * (same command as the SDK integration tests).
++ */
++export async function startGateway(timeoutMs = 120_000): Promise<OwnedProcess> {
++  const child = spawn(
++    'dotnet',
++    ['run', '--project', 'src/Moav.Gateway/Moav.Gateway.csproj', '-c', 'Release', '--no-launch-profile'],
++    {
++      cwd: repoRoot,
++      env: {
++        ...process.env,
++        ASPNETCORE_URLS: 'http://127.0.0.1:0',
++        ASPNETCORE_ENVIRONMENT: 'Production',
++        Provider__Type: 'SyntheticUavA',
++        Provider__IntervalMs: '200',
++        DOTNET_CLI_TELEMETRY_OPTOUT: '1',
++        DOTNET_NOLOGO: '1',
++        // Build nodes and the compiler server would outlive the killed tree; keep every process inside it.
++        MSBUILDDISABLENODEREUSE: '1',
++        UseSharedCompilation: 'false',
++      },
++      stdio: ['ignore', 'pipe', 'pipe'],
++      detached: process.platform !== 'win32',
++      windowsHide: true,
++    },
++  );
++  const owned = own(child);
++  try {
++    const url = await owned.waitFor(GATEWAY_LISTENING, timeoutMs, 'Gateway');
++    await waitForHttp(`${url}/health/ready`, timeoutMs);
++    return owned.as(url);
++  } catch (error) {
++    await owned.stop();
++    throw new Error(`${error instanceof Error ? error.message : String(error)}\n${owned.output()}`, { cause: error });
++  }
++}
++
++/**
++ * Starts the application server on a free loopback port, proxying `/api` and `/hubs` to `gatewayUrl`: `vite preview`
++ * of the built application by default (run `vite build` first; the `test:e2e` script does it), or the Vite dev server
++ * when `MOAV_E2E_SERVER=dev`.
++ */
++export async function startAppServer(gatewayUrl: string, timeoutMs = 60_000): Promise<OwnedProcess> {
++  const command = process.env.MOAV_E2E_SERVER === 'dev' ? 'dev' : 'preview';
++  const port = await freePort();
++  const vite = path.join(path.dirname(createRequire(import.meta.url).resolve('vite/package.json')), 'bin', 'vite.js');
++  const child = spawn(
++    process.execPath,
++    [vite, command, '--host', '127.0.0.1', '--port', String(port), '--strictPort'],
++    {
++      cwd: appRoot,
++      env: { ...process.env, MOAV_GATEWAY_URL: gatewayUrl, NO_COLOR: '1', FORCE_COLOR: '0' },
++      stdio: ['ignore', 'pipe', 'pipe'],
++      detached: process.platform !== 'win32',
++      windowsHide: true,
++    },
++  );
++  const owned = own(child);
++  const url = `http://127.0.0.1:${port}`;
++  try {
++    await Promise.race([waitForHttp(url, timeoutMs), owned.exited()]);
++    return owned.as(url);
++  } catch (error) {
++    await owned.stop();
++    throw new Error(`${error instanceof Error ? error.message : String(error)}\n${owned.output()}`, { cause: error });
++  }
++}
++
++function own(child: ChildProcess) {
++  let output = '';
++  let stopped = false;
++  const collect = (chunk: Buffer): void => {
++    output += chunk.toString('utf8');
++  };
++  child.stdout?.on('data', collect);
++  child.stderr?.on('data', collect);
++  const onExit = (): void => killTree(child);
++  process.once('exit', onExit);
++
++  const stop = async (): Promise<void> => {
++    if (stopped) {
++      return;
++    }
++    stopped = true;
++    process.removeListener('exit', onExit);
++    if (child.exitCode === null && child.signalCode === null) {
++      const exited = new Promise<void>((resolve) => child.once('exit', () => resolve()));
++      killTree(child);
++      await Promise.race([exited, new Promise((resolve) => setTimeout(resolve, 10_000))]);
++    }
++  };
++
++  return {
++    stop,
++    output: () => output,
++    exited: () =>
++      new Promise<never>((_, reject) => {
++        child.once('exit', (code) =>
++          reject(new Error(`Process ${String(child.pid)} exited with code ${String(code)}.`)),
++        );
++        child.once('error', reject);
++      }),
++    waitFor: (pattern: RegExp, timeoutMs: number, what: string) =>
++      new Promise<string>((resolve, reject) => {
++        const timer = setTimeout(
++          () => reject(new Error(`${what} did not report its URL within ${timeoutMs} ms.`)),
++          timeoutMs,
++        );
++        const check = (): void => {
++          const match = pattern.exec(output);
++          if (match?.[1]) {
++            clearTimeout(timer);
++            resolve(match[1]);
++          }
++        };
++        child.stdout?.on('data', check);
++        child.stderr?.on('data', check);
++        child.once('error', (error) => {
++          clearTimeout(timer);
++          reject(error);
++        });
++        child.once('exit', (code) => {
++          clearTimeout(timer);
++          reject(new Error(`${what} exited early with code ${String(code)}.`));
++        });
++      }),
++    as: (url: string): OwnedProcess => ({ url, pid: child.pid, stop, output: () => output }),
++  };
++}
++
++async function waitForHttp(url: string, timeoutMs: number): Promise<void> {
++  const deadline = Date.now() + timeoutMs;
++  let last = '';
++  while (Date.now() < deadline) {
++    try {
++      const response = await fetch(url, { signal: AbortSignal.timeout(2_000) });
++      last = `HTTP ${response.status}`;
++      await response.body?.cancel();
++      if (response.status === 200) {
++        return;
++      }
++    } catch (error) {
++      last = error instanceof Error ? error.message : String(error);
++    }
++    await new Promise((resolve) => setTimeout(resolve, 250));
++  }
++  throw new Error(`${url} did not answer 200 within ${timeoutMs} ms (last: ${last}).`);
++}
++
++function freePort(): Promise<number> {
++  return new Promise((resolve, reject) => {
++    const server = createServer();
++    server.once('error', reject);
++    server.listen(0, '127.0.0.1', () => {
++      const address = server.address();
++      server.close(() => {
++        if (address && typeof address === 'object') {
++          resolve(address.port);
++        } else {
++          reject(new Error('Could not allocate a port.'));
++        }
++      });
++    });
++  });
++}
++
++function killTree(child: ChildProcess): void {
++  if (child.pid === undefined || child.exitCode !== null || child.signalCode !== null) {
++    return;
++  }
++  try {
++    if (process.platform === 'win32') {
++      execFileSync('taskkill', ['/pid', String(child.pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true });
++    } else {
++      process.kill(-child.pid, 'SIGKILL');
++    }
++  } catch {
++    // Already gone.
++  }
++}
+diff --git a/apps/demo/index.html b/apps/demo/index.html
+new file mode 100644
+index 0000000..cd04fbc
+--- /dev/null
++++ b/apps/demo/index.html
+@@ -0,0 +1,12 @@
++<!doctype html>
++<html lang="en">
++  <head>
++    <meta charset="UTF-8" />
++    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
++    <title>Moav live signals</title>
++  </head>
++  <body>
++    <div id="app"></div>
++    <script type="module" src="/src/main.ts"></script>
++  </body>
++</html>
+diff --git a/apps/demo/package.json b/apps/demo/package.json
+new file mode 100644
+index 0000000..c48fd04
+--- /dev/null
++++ b/apps/demo/package.json
+@@ -0,0 +1,30 @@
++{
++  "name": "@moav/demo",
++  "version": "0.1.0",
++  "private": true,
++  "description": "Vue reference application for the Moav gateway: discovers numeric signals and shows live values through @moav/client",
++  "license": "UNLICENSED",
++  "type": "module",
++  "scripts": {
++    "dev": "vite",
++    "build": "vue-tsc -p tsconfig.json --noEmit && vue-tsc -p tsconfig.node.json --noEmit && vite build",
++    "preview": "vite preview",
++    "test": "npm run build --workspace @moav/client && vitest run",
++    "test:e2e": "npm run build --workspace @moav/client && vite build && playwright test"
++  },
++  "dependencies": {
++    "@moav/client": "*",
++    "pinia": "~3.0.4",
++    "vue": "~3.5.48",
++    "vuetify": "~3.13.8"
++  },
++  "devDependencies": {
++    "@playwright/test": "~1.66.1",
++    "@types/node": "~20.19.43",
++    "@vitejs/plugin-vue": "~6.1.2",
++    "typescript": "^5.9.3",
++    "vite": "~8.4.4",
++    "vitest": "~4.1.12",
++    "vue-tsc": "~3.4.4"
++  }
++}
+diff --git a/apps/demo/playwright.config.ts b/apps/demo/playwright.config.ts
+new file mode 100644
+index 0000000..3335528
+--- /dev/null
++++ b/apps/demo/playwright.config.ts
+@@ -0,0 +1,18 @@
++import { defineConfig } from '@playwright/test';
++
++// The e2e suite starts its own gateway and preview server (see e2e/helpers.ts). It uses the system Microsoft Edge, so
++// no browser download is needed.
++export default defineConfig({
++  testDir: 'e2e',
++  fullyParallel: false,
++  workers: 1,
++  retries: 0,
++  timeout: 240_000,
++  expect: { timeout: 15_000 },
++  reporter: [['list']],
++  use: {
++    channel: 'msedge',
++    headless: true,
++    trace: 'retain-on-failure',
++  },
++});
+diff --git a/apps/demo/src/App.vue b/apps/demo/src/App.vue
+new file mode 100644
+index 0000000..9d9354a
+--- /dev/null
++++ b/apps/demo/src/App.vue
+@@ -0,0 +1,22 @@
++<script setup lang="ts">
++import ConnectionStatus from './components/ConnectionStatus.vue';
++import LiveSignal from './components/LiveSignal.vue';
++import StreamPicker from './components/StreamPicker.vue';
++</script>
++
++<template>
++  <v-app>
++    <v-app-bar color="primary" density="comfortable">
++      <v-app-bar-title>Moav live signals</v-app-bar-title>
++      <template #append>
++        <ConnectionStatus />
++      </template>
++    </v-app-bar>
++    <v-main>
++      <v-container max-width="1000">
++        <StreamPicker class="mb-4" />
++        <LiveSignal />
++      </v-container>
++    </v-main>
++  </v-app>
++</template>
+diff --git a/apps/demo/src/catalog.ts b/apps/demo/src/catalog.ts
+new file mode 100644
+index 0000000..cd255fd
+--- /dev/null
++++ b/apps/demo/src/catalog.ts
+@@ -0,0 +1,160 @@
++import { sameStream } from '@moav/client';
++import type { CatalogManifest, LogicalValueType, SignalDescriptor, StreamKey } from '@moav/client';
++
++/**
++ * Logical value types the application treats as numeric streams (contracts.md "Value semantics"). 64-bit integers and
++ * `decimal` arrive as exact decimal strings and are displayed without conversion to `number`.
++ */
++export const NUMERIC_VALUE_TYPES: readonly LogicalValueType[] = [
++  'int32',
++  'uint32',
++  'int64',
++  'uint64',
++  'float32',
++  'float64',
++  'decimal',
++];
++
++/** A select option: `title` is shown, `value` is the identifier. */
++export interface Option {
++  readonly title: string;
++  readonly value: string;
++}
++
++/** What the user picked. `null` means "nothing selected". */
++export interface Selection {
++  readonly providerId: string | null;
++  readonly entityId: string | null;
++  readonly signalId: string | null;
++}
++
++export const EMPTY_SELECTION: Selection = { providerId: null, entityId: null, signalId: null };
++
++export function isNumericSignal(signal: SignalDescriptor): boolean {
++  return NUMERIC_VALUE_TYPES.includes(signal.valueType);
++}
++
++/** Label of a signal built from its descriptor: display name, plus the unit when the descriptor has one. */
++export function signalLabel(signal: SignalDescriptor): string {
++  return signal.unit ? `${signal.displayName} (${signal.unit})` : signal.displayName;
++}
++
++/** Sources declared by the catalog, plus any provider that only appears through its signals. */
++export function sourceOptions(catalog: CatalogManifest): Option[] {
++  const options: Option[] = catalog.sources.map((s) => ({ title: s.displayName || s.providerId, value: s.providerId }));
++  const known = new Set(options.map((o) => o.value));
++  for (const signal of catalog.signals) {
++    if (!known.has(signal.providerId)) {
++      known.add(signal.providerId);
++      options.push({ title: signal.providerId, value: signal.providerId });
++    }
++  }
++  return options;
++}
++
++export function entityOptions(catalog: CatalogManifest, providerId: string | null): Option[] {
++  if (providerId === null) {
++    return [];
++  }
++  return catalog.entities
++    .filter((e) => e.providerId === providerId)
++    .map((e) => ({ title: e.displayName || e.id, value: e.id }));
++}
++
++export function numericSignals(catalog: CatalogManifest, providerId: string | null): SignalDescriptor[] {
++  return providerId === null ? [] : catalog.signals.filter((s) => s.providerId === providerId && isNumericSignal(s));
++}
++
++export function signalOptions(catalog: CatalogManifest, providerId: string | null): Option[] {
++  return numericSignals(catalog, providerId).map((s) => ({ title: signalLabel(s), value: s.id }));
++}
++
++export function findSignal(catalog: CatalogManifest, providerId: string | null, signalId: string | null) {
++  return catalog.signals.find((s) => s.providerId === providerId && s.id === signalId);
++}
++
++/**
++ * Whether a signal's stream key needs an entity: true when its report is entity-scoped. A signal whose report is not
++ * in the catalog is treated as entity-scoped when its provider declares entities.
++ */
++export function requiresEntity(catalog: CatalogManifest, signal: SignalDescriptor): boolean {
++  const report = catalog.reports.find((r) => r.providerId === signal.providerId && r.id === signal.reportId);
++  if (report) {
++    return report.entityScoped;
++  }
++  return catalog.entities.some((e) => e.providerId === signal.providerId);
++}
++
++export interface ReconcileOptions {
++  /** Fill an empty source or entity when it is the only option. Only for the first catalog load. */
++  readonly autoSelect?: boolean;
++}
++
++/**
++ * Drops selections the catalog no longer contains. When the selected stream is no longer valid (its source, its entity
++ * for an entity-scoped signal, or the numeric signal itself is gone), the signal is cleared so the user has to pick
++ * again; a replacement is never chosen for an existing selection. With `autoSelect` (first load only), an empty source
++ * or entity is filled when it is the only option. A signal is never auto-selected.
++ */
++export function reconcileSelection(
++  catalog: CatalogManifest,
++  selection: Selection,
++  options: ReconcileOptions = {},
++): Selection {
++  const autoSelect = options.autoSelect ?? false;
++  const sources = sourceOptions(catalog);
++  const providerLost = selection.providerId !== null && !sources.some((o) => o.value === selection.providerId);
++  let providerId = providerLost ? null : selection.providerId;
++  if (providerId === null && !providerLost && autoSelect && sources.length === 1) {
++    providerId = sources[0]?.value ?? null;
++  }
++
++  const entities = entityOptions(catalog, providerId);
++  const entityLost =
++    selection.entityId !== null && (providerLost || !entities.some((o) => o.value === selection.entityId));
++  let entityId = entityLost ? null : selection.entityId;
++  if (entityId === null && !entityLost && autoSelect && entities.length === 1) {
++    entityId = entities[0]?.value ?? null;
++  }
++
++  const signal = providerLost
++    ? undefined
++    : numericSignals(catalog, providerId).find((s) => s.id === selection.signalId);
++  const signalId = signal && !(entityLost && requiresEntity(catalog, signal)) ? signal.id : null;
++  return { providerId, entityId, signalId };
++}
++
++/** Whether `key` still names a numeric stream of the catalog. */
++export function streamInCatalog(catalog: CatalogManifest, key: StreamKey): boolean {
++  const resolved = resolveStream(catalog, {
++    providerId: key.providerId,
++    entityId: key.entityId ?? null,
++    signalId: key.signalId,
++  });
++  return resolved !== undefined && sameStream(resolved, key);
++}
++
++/** Stream key of a complete selection, or `undefined` while something required is missing. */
++export function resolveStream(catalog: CatalogManifest, selection: Selection): StreamKey | undefined {
++  const signal = findSignal(catalog, selection.providerId, selection.signalId);
++  if (!signal || !isNumericSignal(signal)) {
++    return undefined;
++  }
++  if (!requiresEntity(catalog, signal)) {
++    return { providerId: signal.providerId, signalId: signal.id };
++  }
++  if (
++    selection.entityId === null ||
++    !catalog.entities.some((e) => e.providerId === signal.providerId && e.id === selection.entityId)
++  ) {
++    return undefined;
++  }
++  return { providerId: signal.providerId, entityId: selection.entityId, signalId: signal.id };
++}
++
++/** Orders two decimal int64 strings (ingestion sequences) without losing precision. */
++export function compareSequence(a: string, b: string): number {
++  const x = BigInt(a);
++  const y = BigInt(b);
++  return x < y ? -1 : x > y ? 1 : 0;
++}
+diff --git a/apps/demo/src/components/ConnectionStatus.vue b/apps/demo/src/components/ConnectionStatus.vue
+new file mode 100644
+index 0000000..e65c03a
+--- /dev/null
++++ b/apps/demo/src/components/ConnectionStatus.vue
+@@ -0,0 +1,39 @@
++<script setup lang="ts">
++import { computed } from 'vue';
++import { useMoavStore } from '../stores/moav';
++import type { LinkStatus } from '../stores/moav';
++
++const store = useMoavStore();
++
++const COLORS: Record<LinkStatus, string> = {
++  connecting: 'info',
++  connected: 'success',
++  interrupted: 'warning',
++  disconnected: 'error',
++};
++
++const color = computed(() => COLORS[store.linkStatus]);
++</script>
++
++<template>
++  <div class="d-flex align-center ga-2 mr-2">
++    <v-chip
++      :color="color"
++      variant="flat"
++      data-testid="connection-state"
++      :data-sdk-state="store.connectionState"
++      :title="`SDK connection state: ${store.connectionState}`"
++    >
++      {{ store.linkStatus }}
++    </v-chip>
++    <v-btn
++      v-if="store.baseUrl !== null && store.linkStatus === 'disconnected'"
++      variant="outlined"
++      size="small"
++      data-testid="reconnect"
++      @click="store.reconnect()"
++    >
++      Reconnect
++    </v-btn>
++  </div>
++</template>
+diff --git a/apps/demo/src/components/LiveSignal.vue b/apps/demo/src/components/LiveSignal.vue
+new file mode 100644
+index 0000000..fe93497
+--- /dev/null
++++ b/apps/demo/src/components/LiveSignal.vue
+@@ -0,0 +1,116 @@
++<script setup lang="ts">
++import { streamKeyToString } from '@moav/client';
++import { computed } from 'vue';
++import { followSelectedStream } from '../composables/followSelectedStream';
++import { formatLocalTime, formatValue } from '../format';
++import { useMoavStore } from '../stores/moav';
++
++const store = useMoavStore();
++
++// This view owns the subscription: it follows the selection and releases it when unmounted.
++followSelectedStream(store);
++
++interface Row {
++  readonly label: string;
++  readonly testId: string;
++  readonly value: string;
++  readonly detail?: string;
++}
++
++const rows = computed<Row[]>(() => {
++  const o = store.latest;
++  if (!o) {
++    return [];
++  }
++  const state = store.snapshotState;
++  return [
++    { label: 'Provider', testId: 'provider-id', value: o.providerId },
++    { label: 'Entity', testId: 'entity-id', value: o.entityId ?? '(none)' },
++    { label: 'Signal', testId: 'signal-id', value: o.signalId },
++    { label: 'Value', testId: 'value', value: formatValue(o, store.streamSignal?.unit) },
++    {
++      label: 'Source timestamp',
++      testId: 'source-timestamp',
++      value: o.sourceTimestamp ?? '(not provided)',
++      detail: formatLocalTime(o.sourceTimestamp),
++    },
++    {
++      label: 'Received timestamp',
++      testId: 'received-timestamp',
++      value: o.receivedTimestamp,
++      detail: formatLocalTime(o.receivedTimestamp),
++    },
++    { label: 'Ingestion sequence', testId: 'ingestion-sequence', value: o.ingestionSequence },
++    { label: 'Availability', testId: 'availability', value: o.availability },
++    { label: 'Validity', testId: 'validity', value: o.validity },
++    {
++      label: 'Freshness',
++      testId: 'freshness',
++      value: state?.freshness ?? 'unknown',
++      ...(state ? { detail: `at snapshot, evaluated ${state.evaluatedAt}` } : {}),
++    },
++    { label: 'Flags', testId: 'flags', value: o.flags.length ? o.flags.join(', ') : 'none' },
++  ];
++});
++</script>
++
++<template>
++  <v-card>
++    <v-card-title class="d-flex align-center ga-2">
++      Live value
++      <v-chip size="small" data-testid="stream-status">{{ store.streamStatus }}</v-chip>
++      <v-chip v-if="store.stale" size="small" color="warning" data-testid="stale">
++        stale: last value before the subscription ended
++      </v-chip>
++      <span v-if="store.stream" class="text-body-2 text-medium-emphasis ml-auto" data-testid="stream-key">
++        {{ streamKeyToString(store.stream) }}
++      </span>
++    </v-card-title>
++    <v-card-text>
++      <v-alert v-if="store.notice" type="info" variant="tonal" class="mb-3" data-testid="stream-notice">
++        {{ store.notice }}
++      </v-alert>
++      <v-alert
++        v-if="store.streamStatus === 'waitingForCatalog'"
++        type="warning"
++        variant="tonal"
++        class="mb-3"
++        data-testid="catalog-pending"
++      >
++        Waiting for the catalog to be revalidated before subscribing again{{
++          store.catalogError ? `: ${store.catalogError}` : '.'
++        }}
++        <template #append>
++          <v-btn variant="text" @click="store.retryCatalog()">Retry</v-btn>
++        </template>
++      </v-alert>
++      <v-alert v-if="store.streamError" type="error" variant="tonal" class="mb-3" data-testid="stream-error">
++        {{ store.streamError }}
++        <template #append>
++          <v-btn variant="text" @click="store.retryStream()">Resubscribe</v-btn>
++        </template>
++      </v-alert>
++      <p v-if="!store.stream" class="text-medium-emphasis" data-testid="no-stream">
++        Pick a source, an entity and a numeric signal to see live values.
++      </p>
++      <p v-else-if="rows.length === 0" class="text-medium-emphasis" data-testid="waiting">Waiting for data…</p>
++      <v-table v-else density="compact">
++        <tbody>
++          <tr v-for="row in rows" :key="row.testId">
++            <th scope="row" class="text-left">{{ row.label }}</th>
++            <td>
++              <code :data-testid="row.testId">{{ row.value }}</code>
++              <span v-if="row.detail" class="ml-2 text-medium-emphasis">{{ row.detail }}</span>
++            </td>
++          </tr>
++          <tr>
++            <th scope="row" class="text-left">Updates received</th>
++            <td>
++              <code data-testid="update-count">{{ store.updates }}</code>
++            </td>
++          </tr>
++        </tbody>
++      </v-table>
++    </v-card-text>
++  </v-card>
++</template>
+diff --git a/apps/demo/src/components/StreamPicker.vue b/apps/demo/src/components/StreamPicker.vue
+new file mode 100644
+index 0000000..1a15960
+--- /dev/null
++++ b/apps/demo/src/components/StreamPicker.vue
+@@ -0,0 +1,68 @@
++<script setup lang="ts">
++import { useMoavStore } from '../stores/moav';
++
++const store = useMoavStore();
++
++function asId(value: unknown): string | null {
++  return typeof value === 'string' ? value : null;
++}
++</script>
++
++<template>
++  <v-card>
++    <v-card-title class="d-flex align-center">
++      Stream
++      <v-chip v-if="store.catalog" class="ml-auto" size="small" data-testid="catalog-revision">
++        catalog {{ store.catalog.revision }}
++      </v-chip>
++    </v-card-title>
++    <v-card-text>
++      <v-alert v-if="store.catalogError" type="error" variant="tonal" class="mb-3" data-testid="catalog-error">
++        Catalog unavailable: {{ store.catalogError }}
++        <template #append>
++          <v-btn variant="text" @click="store.retryCatalog()">Retry</v-btn>
++        </template>
++      </v-alert>
++      <v-alert v-if="store.connectionError" type="warning" variant="tonal" class="mb-3" data-testid="connection-error">
++        {{ store.connectionError }}
++      </v-alert>
++      <v-row>
++        <v-col cols="12" md="4">
++          <v-select
++            label="Source"
++            :items="store.sources"
++            :model-value="store.selection.providerId"
++            :disabled="!store.catalog"
++            no-data-text="No sources in the catalog"
++            data-testid="source-select"
++            @update:model-value="store.selectSource(asId($event))"
++          />
++        </v-col>
++        <v-col cols="12" md="4">
++          <v-select
++            label="Entity"
++            :items="store.entities"
++            :model-value="store.selection.entityId"
++            :disabled="!store.catalog || !store.entityRequired"
++            :hint="store.entityRequired ? '' : 'This signal is not entity-scoped'"
++            persistent-hint
++            no-data-text="No entities for this source"
++            data-testid="entity-select"
++            @update:model-value="store.selectEntity(asId($event))"
++          />
++        </v-col>
++        <v-col cols="12" md="4">
++          <v-select
++            label="Numeric signal"
++            :items="store.signals"
++            :model-value="store.selection.signalId"
++            :disabled="!store.catalog"
++            no-data-text="No numeric signals for this source"
++            data-testid="signal-select"
++            @update:model-value="store.selectSignal(asId($event))"
++          />
++        </v-col>
++      </v-row>
++    </v-card-text>
++  </v-card>
++</template>
+diff --git a/apps/demo/src/composables/followSelectedStream.ts b/apps/demo/src/composables/followSelectedStream.ts
+new file mode 100644
+index 0000000..390378b
+--- /dev/null
++++ b/apps/demo/src/composables/followSelectedStream.ts
+@@ -0,0 +1,21 @@
++import type { StreamKey } from '@moav/client';
++import { onScopeDispose, watch } from 'vue';
++
++/** What the follower needs from the store. */
++export interface StreamFollowerStore {
++  readonly selectedStream: StreamKey | null;
++  watchStream(key: StreamKey | null): void;
++}
++
++/**
++ * Makes the calling component (or effect scope) own the live subscription: it follows the selected stream and releases
++ * it when the scope ends (component unmount).
++ */
++export function followSelectedStream(store: StreamFollowerStore): void {
++  watch(
++    () => store.selectedStream,
++    (key) => store.watchStream(key),
++    { immediate: true },
++  );
++  onScopeDispose(() => store.watchStream(null));
++}
+diff --git a/apps/demo/src/config.ts b/apps/demo/src/config.ts
+new file mode 100644
+index 0000000..6bd8f5a
+--- /dev/null
++++ b/apps/demo/src/config.ts
+@@ -0,0 +1,12 @@
++/** Application identifier sent to the gateway with every request (`X-Moav-Application-Id`). */
++export const APPLICATION_ID = 'moav-demo';
++
++/**
++ * Gateway base URL. By default the application talks to its own origin, where the Vite dev or preview server proxies
++ * `/api` and `/hubs` to the gateway, so the browser never needs CORS. `VITE_MOAV_BASE_URL` overrides it at build time
++ * (the gateway must then accept the page's origin).
++ */
++export function resolveBaseUrl(configured: string | undefined, origin: string): string {
++  const value = configured?.trim();
++  return value ? value : origin;
++}
+diff --git a/apps/demo/src/env.d.ts b/apps/demo/src/env.d.ts
+new file mode 100644
+index 0000000..4a3a470
+--- /dev/null
++++ b/apps/demo/src/env.d.ts
+@@ -0,0 +1,10 @@
++/// <reference types="vite/client" />
++
++interface ImportMetaEnv {
++  /** Optional gateway base URL. Defaults to the page's origin, which the dev and preview servers proxy. */
++  readonly VITE_MOAV_BASE_URL?: string;
++}
++
++interface ImportMeta {
++  readonly env: ImportMetaEnv;
++}
+diff --git a/apps/demo/src/format.ts b/apps/demo/src/format.ts
+new file mode 100644
+index 0000000..24c07ae
+--- /dev/null
++++ b/apps/demo/src/format.ts
+@@ -0,0 +1,70 @@
++import { MoavApiError, MoavSubscriptionError, observationValue } from '@moav/client';
++import type { SignalObservation } from '@moav/client';
++
++/**
++ * Exact text of a JSON value, never converted through `number`: strings (int64, uint64 and decimal values are exact
++ * decimal strings) are shown as they are; a lossless-number object (`{ isLosslessNumber: true, value: '…' }`, as
++ * produced by lossless JSON parsers) shows its digits; anything else is shown as JSON.
++ */
++export function exactText(value: unknown): string {
++  if (typeof value === 'string') {
++    return value;
++  }
++  if (isLosslessNumber(value)) {
++    return value.value;
++  }
++  return JSON.stringify(value);
++}
++
++function isLosslessNumber(value: unknown): value is { readonly isLosslessNumber: true; readonly value: string } {
++  return (
++    typeof value === 'object' &&
++    value !== null &&
++    (value as { isLosslessNumber?: unknown }).isLosslessNumber === true &&
++    typeof (value as { value?: unknown }).value === 'string'
++  );
++}
++
++/**
++ * Displays an observation's value exactly as received, keeping an explicit `null` apart from a missing value.
++ */
++export function formatValue(observation: SignalObservation, unit: string | undefined): string {
++  const value = observationValue(observation);
++  switch (value.kind) {
++    case 'absent':
++      return '(absent)';
++    case 'null':
++      return 'null';
++    case 'present': {
++      const text = exactText(value.value);
++      return unit ? `${text} ${unit}` : text;
++    }
++  }
++}
++
++/**
++ * Local-time rendering of an ISO 8601 timestamp, shown next to the exact string. Returns `''` when the string does not
++ * parse. The exact string is never replaced.
++ */
++export function formatLocalTime(timestamp: string | undefined): string {
++  if (timestamp === undefined) {
++    return '';
++  }
++  const parsed = new Date(timestamp);
++  return Number.isNaN(parsed.getTime()) ? '' : parsed.toLocaleString();
++}
++
++/** Human-readable description of an SDK or unexpected error. */
++export function describeError(error: unknown): string {
++  if (error instanceof MoavApiError) {
++    return `${error.message}${error.traceId ? ` (trace ${error.traceId})` : ''}`;
++  }
++  if (error instanceof MoavSubscriptionError) {
++    const rejections = error.rejections.map((r) => `${r.code}: ${r.detail}`).join('; ');
++    return rejections ? `${error.message} (${rejections})` : error.message;
++  }
++  if (error instanceof Error) {
++    return error.message || error.name;
++  }
++  return String(error);
++}
+diff --git a/apps/demo/src/lifecycle.ts b/apps/demo/src/lifecycle.ts
+new file mode 100644
+index 0000000..dc965ba
+--- /dev/null
++++ b/apps/demo/src/lifecycle.ts
+@@ -0,0 +1,28 @@
++import type { StartOptions } from './stores/moav';
++
++/** What the page lifecycle needs from the store. */
++export interface LifecycleStore {
++  stop(): Promise<void>;
++  resume(options: StartOptions): Promise<void>;
++}
++
++/** The window events used here (a structural subset of `Window`, so tests can pass an `EventTarget`). */
++export interface LifecycleTarget {
++  addEventListener(type: 'pagehide' | 'pageshow', listener: (event: Event) => void): void;
++}
++
++/**
++ * Releases the subscription and disposes the client when the page is hidden (`pagehide`), and starts both again when
++ * the browser restores the page from its back/forward cache (`pageshow` with `persisted`). The restart waits for the
++ * pending teardown.
++ */
++export function installPageLifecycle(target: LifecycleTarget, store: LifecycleStore, options: StartOptions): void {
++  target.addEventListener('pagehide', () => {
++    void store.stop();
++  });
++  target.addEventListener('pageshow', (event) => {
++    if ((event as PageTransitionEvent).persisted) {
++      void store.resume(options);
++    }
++  });
++}
+diff --git a/apps/demo/src/main.ts b/apps/demo/src/main.ts
+new file mode 100644
+index 0000000..bdd31b5
+--- /dev/null
++++ b/apps/demo/src/main.ts
+@@ -0,0 +1,17 @@
++import { createPinia } from 'pinia';
++import { createApp } from 'vue';
++import App from './App.vue';
++import { resolveBaseUrl } from './config';
++import { installPageLifecycle } from './lifecycle';
++import { vuetify } from './plugins/vuetify';
++import { useMoavStore } from './stores/moav';
++
++const app = createApp(App);
++app.use(createPinia());
++app.use(vuetify);
++app.mount('#app');
++
++const store = useMoavStore();
++const options = { baseUrl: resolveBaseUrl(import.meta.env.VITE_MOAV_BASE_URL, window.location.origin) };
++void store.start(options);
++installPageLifecycle(window, store, options);
+diff --git a/apps/demo/src/plugins/vuetify.ts b/apps/demo/src/plugins/vuetify.ts
+new file mode 100644
+index 0000000..723fe37
+--- /dev/null
++++ b/apps/demo/src/plugins/vuetify.ts
+@@ -0,0 +1,35 @@
++import 'vuetify/styles';
++import { createVuetify } from 'vuetify';
++import { VAlert } from 'vuetify/components/VAlert';
++import { VApp } from 'vuetify/components/VApp';
++import { VAppBar, VAppBarTitle } from 'vuetify/components/VAppBar';
++import { VBtn } from 'vuetify/components/VBtn';
++import { VCard, VCardText, VCardTitle } from 'vuetify/components/VCard';
++import { VChip } from 'vuetify/components/VChip';
++import { VCol, VContainer, VRow } from 'vuetify/components/VGrid';
++import { VMain } from 'vuetify/components/VMain';
++import { VSelect } from 'vuetify/components/VSelect';
++import { VTable } from 'vuetify/components/VTable';
++import { aliases, mdi } from 'vuetify/iconsets/mdi-svg';
++
++/** Vuetify with only the components this application uses, and the built-in SVG icon aliases (no icon font). */
++export const vuetify = createVuetify({
++  components: {
++    VAlert,
++    VApp,
++    VAppBar,
++    VAppBarTitle,
++    VBtn,
++    VCard,
++    VCardText,
++    VCardTitle,
++    VChip,
++    VCol,
++    VContainer,
++    VMain,
++    VRow,
++    VSelect,
++    VTable,
++  },
++  icons: { defaultSet: 'mdi', aliases, sets: { mdi } },
++});
+diff --git a/apps/demo/src/stores/moav.ts b/apps/demo/src/stores/moav.ts
+new file mode 100644
+index 0000000..0c8b3e5
+--- /dev/null
++++ b/apps/demo/src/stores/moav.ts
+@@ -0,0 +1,658 @@
++import {
++  CommunicationClient,
++  MoavConnectionError,
++  MoavDeliveryGapError,
++  sameStream,
++  streamKeyToString,
++} from '@moav/client';
++import type {
++  CatalogManifest,
++  ConnectionState,
++  CurrentSignalState,
++  SignalObservation,
++  SignalSubscription,
++  StreamKey,
++  SubscriptionState,
++} from '@moav/client';
++import { defineStore } from 'pinia';
++import { computed, ref, shallowRef } from 'vue';
++import {
++  compareSequence,
++  EMPTY_SELECTION,
++  entityOptions,
++  findSignal,
++  reconcileSelection,
++  requiresEntity,
++  resolveStream,
++  streamInCatalog,
++  signalOptions,
++  sourceOptions,
++} from '../catalog';
++import type { Selection } from '../catalog';
++import { APPLICATION_ID } from '../config';
++import { describeError } from '../format';
++
++/** Connection state shown to the user. */
++export type LinkStatus = 'connecting' | 'connected' | 'interrupted' | 'disconnected';
++
++/** State of the live stream panel: the SDK handle state, plus states owned by the application. */
++export type StreamStatus =
++  'idle' | 'waitingForConnection' | 'waitingForCatalog' | 'resubscribing' | 'failed' | SubscriptionState;
++
++/**
++ * The SDK has no connection-state event, so the store reads `connectionState` on this interval. Handle events
++ * (interruption, delivery gap) update the state immediately; polling covers the time without a subscription.
++ */
++export const CONNECTION_POLL_MS = 500;
++
++/** How many times a delivery gap triggers a new subscription before the stream is reported as failed. */
++export const GAP_RESUBSCRIBE_LIMIT = 1;
++
++export interface StartOptions {
++  readonly baseUrl: string;
++  readonly applicationId?: string;
++}
++
++export function linkStatusOf(state: ConnectionState): LinkStatus {
++  switch (state) {
++    case 'connecting':
++      return 'connecting';
++    case 'connected':
++      return 'connected';
++    case 'reconnecting':
++      return 'interrupted';
++    case 'disconnected':
++    case 'disposed':
++      return 'disconnected';
++  }
++}
++
++interface ActiveSubscription {
++  readonly epoch: number;
++  readonly key: StreamKey;
++  readonly abort: AbortController;
++  handle?: SignalSubscription;
++}
++
++/** One shared SDK client for the whole application, plus catalog, selection and live stream state. */
++export const useMoavStore = defineStore('moav', () => {
++  // Not reactive: the client and handles are owned here and never exposed to templates.
++  let client: CommunicationClient | undefined;
++  let poll: ReturnType<typeof setInterval> | undefined;
++  let active: ActiveSubscription | undefined;
++  let desired: StreamKey | undefined;
++  let epoch = 0;
++  let gapResubscribes = 0;
++  /** True while `catalog` is known to match the connected gateway. Cleared whenever the connection drops. */
++  let catalogCurrent = false;
++  /** Incremented whenever the catalog may be outdated; a load started before that never marks it current. */
++  let catalogEpoch = 0;
++  /** Connection attempts made by the current client; only the first one shares the start-up catalog load. */
++  let connectAttempts = 0;
++  let catalogLoading:
++    { readonly epoch: number; readonly owner: CommunicationClient; readonly promise: Promise<boolean> } | undefined;
++  let stopping: Promise<void> | undefined;
++  let lastOptions: StartOptions | undefined;
++
++  const baseUrl = ref<string | null>(null);
++  const started = ref(false);
++  const connectionState = ref<ConnectionState>('disconnected');
++  const connectionError = ref<string | null>(null);
++  const catalog = shallowRef<CatalogManifest | null>(null);
++  const catalogError = ref<string | null>(null);
++  const selection = ref<Selection>(EMPTY_SELECTION);
++  const stream = shallowRef<StreamKey | null>(null);
++  const streamStatus = ref<StreamStatus>('idle');
++  const streamError = ref<string | null>(null);
++  const notice = ref<string | null>(null);
++  const latest = shallowRef<SignalObservation | null>(null);
++  const snapshotState = shallowRef<CurrentSignalState | null>(null);
++  const updates = ref(0);
++  /** True while the shown observation belongs to a subscription that has ended (interrupted, gap or failure). */
++  const stale = ref(false);
++
++  const linkStatus = computed<LinkStatus>(() => linkStatusOf(connectionState.value));
++  const sources = computed(() => (catalog.value ? sourceOptions(catalog.value) : []));
++  const entities = computed(() => (catalog.value ? entityOptions(catalog.value, selection.value.providerId) : []));
++  const signals = computed(() => (catalog.value ? signalOptions(catalog.value, selection.value.providerId) : []));
++  const selectedSignal = computed(() =>
++    catalog.value ? findSignal(catalog.value, selection.value.providerId, selection.value.signalId) : undefined,
++  );
++  /** Descriptor of the stream being shown (for its unit), looked up from the catalog. */
++  const streamSignal = computed(() =>
++    catalog.value && stream.value
++      ? findSignal(catalog.value, stream.value.providerId, stream.value.signalId)
++      : undefined,
++  );
++  const entityRequired = computed(() =>
++    catalog.value && selectedSignal.value ? requiresEntity(catalog.value, selectedSignal.value) : true,
++  );
++  const selectedStream = computed<StreamKey | null>(() =>
++    catalog.value ? (resolveStream(catalog.value, selection.value) ?? null) : null,
++  );
++
++  // ---- Lifecycle ----------------------------------------------------------------------------------------------------
++
++  /**
++   * Creates the shared client, loads the catalog and opens the real-time connection. Idempotent. Waits for a pending
++   * `stop()` first, so a restart never reuses a client that is being disposed.
++   */
++  async function start(options: StartOptions): Promise<void> {
++    lastOptions = options;
++    if (stopping) {
++      await stopping;
++    }
++    if (client) {
++      return;
++    }
++    baseUrl.value = options.baseUrl;
++    connectAttempts = 0;
++    client = new CommunicationClient({
++      baseUrl: options.baseUrl,
++      applicationId: options.applicationId ?? APPLICATION_ID,
++    });
++    started.value = true;
++    poll = setInterval(refreshConnectionState, CONNECTION_POLL_MS);
++    const owner = client;
++    await Promise.all([loadCatalog(), connect()]);
++    if (client === owner && owner.connectionState !== 'connected' && catalog.value === null && !catalogError.value) {
++      // The failed connect invalidated the start-up catalog load; load it again so the catalog can still be browsed.
++      await loadCatalog();
++    }
++  }
++
++  /**
++   * Starts again after `stop()` (for example when the page is restored from the back/forward cache): waits for the
++   * pending teardown, recreates the client and subscribes the selected stream again.
++   */
++  async function resume(options?: StartOptions): Promise<void> {
++    const startOptions = options ?? lastOptions;
++    if (!startOptions) {
++      return;
++    }
++    if (stopping) {
++      await stopping;
++    }
++    const key = selectedStream.value;
++    const starting = start(startOptions);
++    if (key) {
++      watchStream(key);
++    }
++    await starting;
++  }
++
++  /** Releases the subscription and disposes the client. Concurrent calls share one teardown. */
++  function stop(): Promise<void> {
++    if (!stopping) {
++      const teardown = teardownClient().finally(() => {
++        if (stopping === teardown) {
++          stopping = undefined;
++        }
++      });
++      stopping = teardown;
++    }
++    return stopping;
++  }
++
++  async function teardownClient(): Promise<void> {
++    const mine = ++epoch;
++    desired = undefined;
++    const current = client;
++    client = undefined;
++    started.value = false;
++    invalidateCatalog();
++    if (poll !== undefined) {
++      clearInterval(poll);
++      poll = undefined;
++    }
++    await release();
++    if (current) {
++      await current.dispose();
++    }
++    connectionState.value = 'disconnected';
++    if (mine === epoch) {
++      // Only when no stream was requested during the teardown (that request now waits for the next client).
++      stream.value = null;
++      streamStatus.value = 'idle';
++      clearData();
++    }
++  }
++
++  /**
++   * Loads (or revalidates, with the SDK's ETag cache) the catalog and reconciles the selection. Concurrent calls share
++   * one request. Resolves to whether the catalog is now current.
++   */
++  function loadCatalog(): Promise<boolean> {
++    const owner = client;
++    if (!owner) {
++      return Promise.resolve(false);
++    }
++    if (catalogLoading?.epoch === catalogEpoch && catalogLoading.owner === owner) {
++      return catalogLoading.promise;
++    }
++    const epochAtStart = catalogEpoch;
++    // A response (or error) belongs to the client and connection epoch that requested it; a stale one changes nothing.
++    const stillCurrent = (): boolean => client === owner && catalogEpoch === epochAtStart;
++    const promise = (async (): Promise<boolean> => {
++      let manifest: CatalogManifest;
++      try {
++        manifest = await owner.getCatalog();
++      } catch (error) {
++        if (stillCurrent()) {
++          catalogError.value = describeError(error);
++        }
++        return false;
++      }
++      if (!stillCurrent()) {
++        return false;
++      }
++      applyCatalog(manifest);
++      return true;
++    })().finally(() => {
++      if (catalogLoading?.promise === promise) {
++        catalogLoading = undefined;
++      }
++    });
++    catalogLoading = { epoch: epochAtStart, owner, promise };
++    return promise;
++  }
++
++  /**
++   * Applies a current catalog. Auto-selection happens only on the first load. A wanted stream that the catalog no longer
++   * has is released here, synchronously, before the view's selection watcher runs, so nothing can replace it with
++   * another stream; the user has to pick again.
++   */
++  function applyCatalog(manifest: CatalogManifest): void {
++    const previous = catalog.value;
++    const before = selection.value;
++    // The exact stream the user chose: the wanted stream, or the key the selection resolved to under the old catalog.
++    const chosen = desired ?? (previous ? resolveStream(previous, before) : undefined);
++    catalog.value = manifest;
++    catalogError.value = null;
++    catalogCurrent = true;
++    let next = reconcileSelection(manifest, before, { autoSelect: previous === null });
++    // Rule: if that exact key (provider, entity, signal) is not a numeric stream of the new catalog, for whatever reason
++    // (signal, entity or source removed, type changed, report scope changed), the signal selection is cleared. A new
++    // key is never derived from what remains of the selection; the user picks again.
++    const lost = chosen && !streamInCatalog(manifest, chosen) ? chosen : undefined;
++    if (lost) {
++      next = { ...next, signalId: null };
++    }
++    selection.value = next;
++    if (lost) {
++      // Release synchronously, before the view's selection watcher runs.
++      watchStream(null);
++      notice.value = `${streamKeyToString(lost)} is no longer a numeric stream in the catalog; pick another stream`;
++    } else if (before.signalId !== null && next.signalId === null) {
++      notice.value = 'The selected stream is no longer in the catalog; pick another stream';
++    }
++  }
++
++  function invalidateCatalog(): void {
++    catalogCurrent = false;
++    catalogEpoch++;
++  }
++
++  /** Retry button for the catalog: loads it and resumes the selected stream once it is current. */
++  async function retryCatalog(): Promise<void> {
++    const owner = client;
++    await loadCatalog();
++    if (client === owner) {
++      resumeStream();
++    }
++  }
++
++  /** Opens the real-time connection (again). Subscribes the selected stream once connected. */
++  async function connect(): Promise<void> {
++    if (!client) {
++      return;
++    }
++    const owner = client;
++    if (connectAttempts++ > 0) {
++      // A new attempt may reach a restarted gateway: the catalog must be revalidated once it connects.
++      invalidateCatalog();
++    }
++    const attempt = owner.connect();
++    refreshConnectionState();
++    let failure: string | null = null;
++    try {
++      await attempt;
++    } catch (error) {
++      failure = describeError(error);
++    }
++    if (client !== owner) {
++      // Stopped (or restarted) meanwhile: this attempt's outcome is stale.
++      return;
++    }
++    connectionError.value = failure;
++    if (failure !== null) {
++      invalidateCatalog();
++    }
++    refreshConnectionState();
++  }
++
++  /**
++   * Reconnect button: reloads a missing catalog and reopens the connection. After `stop()` (page hidden, then
++   * restored) it starts the client again with the last options.
++   */
++  async function reconnect(): Promise<void> {
++    if (!client) {
++      await resume();
++      return;
++    }
++    // A successful connect revalidates the catalog (onConnected). If it fails, still try to load a missing catalog.
++    await connect();
++    if (client && client.connectionState !== 'connected' && catalog.value === null) {
++      await loadCatalog();
++    }
++  }
++
++  function refreshConnectionState(): void {
++    if (!client) {
++      return;
++    }
++    const previous = connectionState.value;
++    const state = client.connectionState;
++    connectionState.value = state;
++    if (state !== previous && (state === 'reconnecting' || state === 'disconnected' || state === 'disposed')) {
++      // Connection lost or attempt failed: the gateway may come back as a new session with another catalog revision.
++      invalidateCatalog();
++    }
++    if (state === 'connected' && previous !== 'connected') {
++      void onConnected();
++    }
++  }
++
++  /**
++   * After a (re)connect: revalidate the catalog first, then resume the selected stream with current metadata. Never
++   * subscribes with a catalog that may belong to a previous gateway session.
++   */
++  async function onConnected(): Promise<void> {
++    const owner = client;
++    if (!catalogCurrent) {
++      await loadCatalog();
++    }
++    if (client === owner) {
++      resumeStream();
++    }
++  }
++
++  /**
++   * Subscribes the wanted stream again if it has no subscription, the connection is up and the catalog is current.
++   * Decides from the state at call time, never from the outcome of an earlier request.
++   */
++  function resumeStream(): void {
++    if (!client || client.connectionState !== 'connected' || !desired || active) {
++      return;
++    }
++    if (!catalogCurrent || !catalog.value) {
++      streamStatus.value = 'waitingForCatalog';
++      return;
++    }
++    if (!streamInCatalog(catalog.value, desired)) {
++      // applyCatalog releases such a stream; kept as a guard.
++      const lost = desired;
++      watchStream(null);
++      notice.value = `${streamKeyToString(lost)} is no longer a numeric stream in the catalog; pick another stream`;
++      return;
++    }
++    void resubscribe();
++  }
++
++  // ---- Selection ----------------------------------------------------------------------------------------------------
++
++  function select(change: Partial<Selection>): void {
++    const next = { ...selection.value, ...change };
++    selection.value = catalog.value ? reconcileSelection(catalog.value, next) : next;
++  }
++
++  function selectSource(providerId: string | null): void {
++    select({ providerId, entityId: null, signalId: null });
++  }
++
++  function selectEntity(entityId: string | null): void {
++    select({ entityId });
++  }
++
++  function selectSignal(signalId: string | null): void {
++    select({ signalId });
++  }
++
++  /** Resubscribe button: subscribes the current stream again after a failure. */
++  function retryStream(): void {
++    gapResubscribes = 0;
++    streamError.value = null;
++    void resubscribe();
++  }
++
++  // ---- Live stream --------------------------------------------------------------------------------------------------
++
++  /**
++   * Shows `key` live: releases the previous subscription and subscribes with a snapshot. `null` releases the current
++   * subscription (selection cleared or the view unmounted).
++   */
++  function watchStream(key: StreamKey | null): void {
++    if (key ? desired && sameStream(key, desired) : !desired) {
++      return;
++    }
++    desired = key ?? undefined;
++    gapResubscribes = 0;
++    notice.value = null;
++    streamError.value = null;
++    clearData();
++    void resubscribe();
++  }
++
++  /** Forgets the shown observation; a new subscription delivers current state through its snapshot. */
++  function clearData(): void {
++    latest.value = null;
++    snapshotState.value = null;
++    updates.value = 0;
++    stale.value = false;
++  }
++
++  async function resubscribe(): Promise<void> {
++    const mine = ++epoch;
++    await release();
++    if (mine !== epoch) {
++      return;
++    }
++    const key = desired;
++    stream.value = key ?? null;
++    // Nothing from a previous subscription (or gateway session) may be shown as live under the new one.
++    clearData();
++    if (!key) {
++      streamStatus.value = 'idle';
++      return;
++    }
++    if (!client || client.connectionState !== 'connected' || !catalogCurrent) {
++      // onConnected / retryCatalog subscribe once the connection is up and the catalog revalidated.
++      streamStatus.value = client?.connectionState === 'connected' ? 'waitingForCatalog' : 'waitingForConnection';
++      return;
++    }
++    await subscribe(client, mine, key);
++  }
++
++  async function subscribe(owner: CommunicationClient, mine: number, key: StreamKey): Promise<void> {
++    const subscription: ActiveSubscription = { epoch: mine, key, abort: new AbortController() };
++    active = subscription;
++    if (streamStatus.value !== 'resubscribing') {
++      streamStatus.value = 'pending';
++    }
++    let handle: SignalSubscription;
++    try {
++      handle = await owner.subscribeSignals({
++        streams: [key],
++        delivery: 'everyObservation',
++        includeSnapshot: true,
++        signal: subscription.abort.signal,
++      });
++    } catch (error) {
++      if (subscription.abort.signal.aborted) {
++        return;
++      }
++      if (active === subscription) {
++        active = undefined;
++      }
++      if (mine === epoch) {
++        if (error instanceof MoavConnectionError) {
++          streamStatus.value = 'waitingForConnection';
++          refreshConnectionState();
++        } else {
++          streamStatus.value = 'failed';
++          streamError.value = describeError(error);
++        }
++      }
++      return;
++    }
++    if (active !== subscription) {
++      await handle.unsubscribe();
++      return;
++    }
++    subscription.handle = handle;
++    attach(subscription, handle);
++  }
++
++  function attach(subscription: ActiveSubscription, handle: SignalSubscription): void {
++    const current = (): boolean => active === subscription;
++    handle.onBatch((batch) => {
++      if (!current()) {
++        return;
++      }
++      for (const observation of batch.observations) {
++        if (sameStream(observation, subscription.key)) {
++          accept(observation);
++          gapResubscribes = 0;
++        }
++      }
++      streamStatus.value = handle.state;
++    });
++    handle.onError((error) => {
++      if (current()) {
++        onStreamError(handle, error);
++      }
++    });
++    handle.snapshot.then(
++      (states) => {
++        if (!current()) {
++          return;
++        }
++        const state = states.find((s) => sameStream(s, subscription.key)) ?? null;
++        snapshotState.value = state;
++        if (state?.latest) {
++          accept(state.latest);
++        }
++        streamStatus.value = handle.state;
++      },
++      () => undefined,
++    );
++    void handle.closed.then((info) => {
++      if (current()) {
++        active = undefined;
++        streamStatus.value = info.state;
++        stale.value = latest.value !== null;
++      }
++    });
++    streamStatus.value = handle.state;
++    if (notice.value?.endsWith('resubscribing')) {
++      notice.value = notice.value.replace(/resubscribing$/, 'resubscribed');
++    }
++  }
++
++  function accept(observation: SignalObservation): void {
++    const previous = latest.value;
++    if (
++      previous &&
++      previous.gatewaySessionId === observation.gatewaySessionId &&
++      compareSequence(observation.ingestionSequence, previous.ingestionSequence) <= 0
++    ) {
++      return;
++    }
++    latest.value = observation;
++    stale.value = false;
++    updates.value++;
++  }
++
++  function onStreamError(handle: SignalSubscription, error: Error): void {
++    if (active?.handle === handle) {
++      active = undefined;
++    }
++    stale.value = latest.value !== null;
++    if (error instanceof MoavDeliveryGapError) {
++      if (gapResubscribes < GAP_RESUBSCRIBE_LIMIT) {
++        gapResubscribes++;
++        notice.value = `Delivery gap (${error.gap.lost} observations lost), resubscribing`;
++        streamStatus.value = 'resubscribing';
++        void resubscribe();
++      } else {
++        notice.value = `Delivery gap (${error.gap.lost} observations lost)`;
++        streamStatus.value = 'failed';
++        streamError.value = `The subscription lost observations again after resubscribing: ${describeError(error)}`;
++      }
++      return;
++    }
++    if (error instanceof MoavConnectionError) {
++      // The connection dropped; M1 handles do not recover. Subscribe again when the connection is back.
++      streamStatus.value = 'interrupted';
++      refreshConnectionState();
++      return;
++    }
++    streamStatus.value = 'failed';
++    streamError.value = describeError(error);
++  }
++
++  async function release(): Promise<void> {
++    const current = active;
++    active = undefined;
++    if (!current) {
++      return;
++    }
++    current.abort.abort();
++    if (current.handle) {
++      try {
++        await current.handle.unsubscribe();
++      } catch {
++        // The handle is already gone (connection lost or client disposed).
++      }
++    }
++  }
++
++  return {
++    baseUrl,
++    started,
++    connectionState,
++    connectionError,
++    catalog,
++    catalogError,
++    selection,
++    stream,
++    streamStatus,
++    streamError,
++    notice,
++    latest,
++    snapshotState,
++    updates,
++    stale,
++    linkStatus,
++    sources,
++    entities,
++    signals,
++    selectedSignal,
++    streamSignal,
++    entityRequired,
++    selectedStream,
++    start,
++    resume,
++    stop,
++    loadCatalog,
++    retryCatalog,
++    connect,
++    reconnect,
++    refreshConnectionState,
++    selectSource,
++    selectEntity,
++    selectSignal,
++    watchStream,
++    retryStream,
++  };
++});
+diff --git a/apps/demo/test/catalog-fixture.ts b/apps/demo/test/catalog-fixture.ts
+new file mode 100644
+index 0000000..ebbabb2
+--- /dev/null
++++ b/apps/demo/test/catalog-fixture.ts
+@@ -0,0 +1,91 @@
++import type { CatalogManifest, SignalDescriptor, SignalObservation, StreamKey } from '@moav/client';
++
++/** Invented catalog for unit tests: two sources, one with entity-scoped reports and one without entities. */
++export function signal(
++  providerId: string,
++  id: string,
++  valueType: SignalDescriptor['valueType'],
++  extra: Partial<SignalDescriptor> = {},
++): SignalDescriptor {
++  return {
++    providerId,
++    id,
++    reportId: `${providerId}.report`,
++    valuePath: `/${id}`,
++    valueType,
++    displayName: `Signal ${id}`,
++    categoryPath: [],
++    tags: [],
++    ...extra,
++  };
++}
++
++export const CATALOG: CatalogManifest = {
++  apiVersion: '1.0',
++  revision: 'test-r1',
++  adapterInstanceId: 'adapter-1',
++  sources: [
++    { providerId: 'p.one', displayName: 'Source one', revision: 'r1', capabilities: [] },
++    { providerId: 'p.two', displayName: 'Source two', revision: 'r1', capabilities: [] },
++  ],
++  entities: [
++    { providerId: 'p.one', id: 'e1', displayName: 'Entity one' },
++    { providerId: 'p.one', id: 'e2', displayName: 'Entity two' },
++  ],
++  reports: [
++    {
++      providerId: 'p.one',
++      id: 'p.one.report',
++      displayName: 'Report one',
++      schemaId: 's1',
++      schemaVersion: 1,
++      entityScoped: true,
++      categoryPath: [],
++      tags: [],
++    },
++    {
++      providerId: 'p.two',
++      id: 'p.two.report',
++      displayName: 'Report two',
++      schemaId: 's2',
++      schemaVersion: 1,
++      entityScoped: false,
++      categoryPath: [],
++      tags: [],
++    },
++  ],
++  signals: [
++    signal('p.one', 'depth', 'int32', { displayName: 'Depth', unit: 'm' }),
++    signal('p.one', 'ratio', 'float64', { displayName: 'Ratio' }),
++    signal('p.one', 'counter', 'uint64', { displayName: 'Counter', unit: 'events' }),
++    signal('p.one', 'mode', 'enum', { displayName: 'Mode', enumValues: ['a', 'b'] }),
++    signal('p.one', 'ok', 'boolean', { displayName: 'OK' }),
++    signal('p.one', 'small', 'float32', { displayName: 'Small' }),
++    signal('p.one', 'price', 'decimal', { displayName: 'Price', unit: 'credits' }),
++    signal('p.one', 'label', 'string', { displayName: 'Label' }),
++    signal('p.two', 'speed', 'float64', { displayName: 'Speed', unit: 'm/s' }),
++  ],
++};
++
++export function observation(
++  key: StreamKey,
++  sequence: string,
++  extra: Partial<SignalObservation> = {},
++): SignalObservation {
++  return {
++    ...key,
++    reportId: `${key.providerId}.report`,
++    observationRef: `ref-${sequence}`,
++    catalogRevision: 'test-r1',
++    gatewaySessionId: 'session-1',
++    ingestionSequence: sequence,
++    sourceTimestamp: `2026-01-01T00:00:0${sequence.slice(-1)}.1234567Z`,
++    receivedTimestamp: `2026-01-01T00:00:0${sequence.slice(-1)}.2345678Z`,
++    effectiveTimestamp: `2026-01-01T00:00:0${sequence.slice(-1)}.1234567Z`,
++    value: Number(sequence),
++    availability: 'present',
++    validity: 'valid',
++    flags: [],
++    ...extra,
++  };
++}
+diff --git a/apps/demo/test/catalog.test.ts b/apps/demo/test/catalog.test.ts
+new file mode 100644
+index 0000000..48b3f4f
+--- /dev/null
++++ b/apps/demo/test/catalog.test.ts
+@@ -0,0 +1,127 @@
++import { describe, expect, it } from 'vitest';
++import {
++  compareSequence,
++  EMPTY_SELECTION,
++  entityOptions,
++  isNumericSignal,
++  reconcileSelection,
++  resolveStream,
++  signalLabel,
++  signalOptions,
++  sourceOptions,
++  streamInCatalog,
++} from '../src/catalog';
++import { CATALOG, signal } from './catalog-fixture';
++
++describe('catalog selection logic', () => {
++  it('treats exactly the integer, float and decimal logical types as numeric', () => {
++    const numeric = ['int32', 'int64', 'uint32', 'uint64', 'float32', 'float64', 'decimal'] as const;
++    for (const type of numeric) {
++      expect(isNumericSignal(signal('p', 'x', type))).toBe(true);
++    }
++    for (const type of ['boolean', 'string', 'enum', 'timestamp', 'array', 'object'] as const) {
++      expect(isNumericSignal(signal('p', 'x', type))).toBe(false);
++    }
++  });
++
++  it('labels signals from the descriptor display name and unit', () => {
++    expect(signalLabel(signal('p', 'x', 'int32', { displayName: 'Depth', unit: 'm' }))).toBe('Depth (m)');
++    expect(signalLabel(signal('p', 'x', 'int32', { displayName: 'Ratio' }))).toBe('Ratio');
++  });
++
++  it('lists sources, entities and numeric signals per provider', () => {
++    expect(sourceOptions(CATALOG)).toEqual([
++      { title: 'Source one', value: 'p.one' },
++      { title: 'Source two', value: 'p.two' },
++    ]);
++    expect(entityOptions(CATALOG, 'p.one').map((o) => o.value)).toEqual(['e1', 'e2']);
++    expect(entityOptions(CATALOG, 'p.two')).toEqual([]);
++    expect(entityOptions(CATALOG, null)).toEqual([]);
++    expect(signalOptions(CATALOG, 'p.one')).toEqual([
++      { title: 'Depth (m)', value: 'depth' },
++      { title: 'Ratio', value: 'ratio' },
++      { title: 'Counter (events)', value: 'counter' },
++      { title: 'Small', value: 'small' },
++      { title: 'Price (credits)', value: 'price' },
++    ]);
++    expect(signalOptions(CATALOG, 'p.two')).toEqual([{ title: 'Speed (m/s)', value: 'speed' }]);
++  });
++
++  it('adds providers that only appear through signals', () => {
++    const catalog = { ...CATALOG, signals: [...CATALOG.signals, signal('p.three', 'z', 'int64')] };
++    expect(sourceOptions(catalog).map((o) => o.value)).toEqual(['p.one', 'p.two', 'p.three']);
++  });
++
++  it('auto-selects a sole source or entity on the first load only, and never a signal', () => {
++    const single = { ...CATALOG, sources: CATALOG.sources.slice(0, 1), entities: CATALOG.entities.slice(0, 1) };
++    const onlyOne = { ...single, signals: single.signals.filter((s) => s.providerId === 'p.one') };
++    expect(reconcileSelection(onlyOne, EMPTY_SELECTION)).toEqual(EMPTY_SELECTION);
++    expect(reconcileSelection(onlyOne, EMPTY_SELECTION, { autoSelect: true })).toEqual({
++      providerId: 'p.one',
++      entityId: 'e1',
++      signalId: null,
++    });
++    expect(reconcileSelection(CATALOG, EMPTY_SELECTION, { autoSelect: true })).toEqual(EMPTY_SELECTION);
++  });
++
++  it('clears the signal instead of choosing a replacement when the selected entity disappears', () => {
++    const onlyE2 = { ...CATALOG, entities: CATALOG.entities.filter((e) => e.id !== 'e1') };
++    const selected = { providerId: 'p.one', entityId: 'e1', signalId: 'depth' };
++    for (const autoSelect of [false, true]) {
++      expect(reconcileSelection(onlyE2, selected, { autoSelect })).toEqual({
++        providerId: 'p.one',
++        entityId: null,
++        signalId: null,
++      });
++    }
++    // A provider that disappears takes everything with it, even when another single source remains.
++    const onlyTwo = { ...CATALOG, sources: CATALOG.sources.filter((src) => src.providerId === 'p.two') };
++    const withoutOne = { ...onlyTwo, signals: onlyTwo.signals.filter((sig) => sig.providerId === 'p.two') };
++    expect(reconcileSelection(withoutOne, selected, { autoSelect: true })).toEqual(EMPTY_SELECTION);
++    // An entity that disappears does not invalidate a signal that is not entity-scoped.
++    expect(reconcileSelection(CATALOG, { providerId: 'p.two', entityId: 'gone', signalId: 'speed' })).toEqual({
++      providerId: 'p.two',
++      entityId: null,
++      signalId: 'speed',
++    });
++  });
++
++  it('tells whether a stream key is still in the catalog', () => {
++    expect(streamInCatalog(CATALOG, { providerId: 'p.one', entityId: 'e1', signalId: 'depth' })).toBe(true);
++    expect(streamInCatalog(CATALOG, { providerId: 'p.one', entityId: 'e9', signalId: 'depth' })).toBe(false);
++    expect(streamInCatalog(CATALOG, { providerId: 'p.one', entityId: 'e1', signalId: 'mode' })).toBe(false);
++    expect(streamInCatalog(CATALOG, { providerId: 'p.two', signalId: 'speed' })).toBe(true);
++  });
++
++  it('drops selections that the catalog does not contain or that are not numeric', () => {
++    expect(reconcileSelection(CATALOG, { providerId: 'p.one', entityId: 'gone', signalId: 'mode' })).toEqual({
++      providerId: 'p.one',
++      entityId: null,
++      signalId: null,
++    });
++    expect(reconcileSelection(CATALOG, { providerId: 'unknown', entityId: 'e1', signalId: 'depth' })).toEqual(
++      EMPTY_SELECTION,
++    );
++  });
++
++  it('resolves a stream key only when the selection is complete', () => {
++    expect(resolveStream(CATALOG, { providerId: 'p.one', entityId: null, signalId: 'depth' })).toBeUndefined();
++    expect(resolveStream(CATALOG, { providerId: 'p.one', entityId: 'e2', signalId: 'depth' })).toEqual({
++      providerId: 'p.one',
++      entityId: 'e2',
++      signalId: 'depth',
++    });
++    expect(resolveStream(CATALOG, { providerId: 'p.one', entityId: 'e2', signalId: 'mode' })).toBeUndefined();
++    // Not entity-scoped: the key has no entity.
++    expect(resolveStream(CATALOG, { providerId: 'p.two', entityId: null, signalId: 'speed' })).toEqual({
++      providerId: 'p.two',
++      signalId: 'speed',
++    });
++  });
++
++  it('compares 64-bit sequences without precision loss', () => {
++    expect(compareSequence('9007199254740993', '9007199254740992')).toBe(1);
++    expect(compareSequence('2', '10')).toBe(-1);
++    expect(compareSequence('5', '5')).toBe(0);
++  });
++});
+diff --git a/apps/demo/test/format.test.ts b/apps/demo/test/format.test.ts
+new file mode 100644
+index 0000000..5428f11
+--- /dev/null
++++ b/apps/demo/test/format.test.ts
+@@ -0,0 +1,44 @@
++import { MoavSubscriptionError } from '@moav/client';
++import type { SignalObservation } from '@moav/client';
++import { describe, expect, it } from 'vitest';
++import { describeError, exactText, formatLocalTime, formatValue } from '../src/format';
++import { observation } from './catalog-fixture';
++
++const KEY = { providerId: 'p.one', entityId: 'e1', signalId: 'depth' };
++
++describe('formatting', () => {
++  it('shows values exactly, with the unit, and keeps null apart from absence', () => {
++    expect(formatValue(observation(KEY, '1', { value: 12.5 }), 'm')).toBe('12.5 m');
++    expect(formatValue(observation(KEY, '1', { value: '9007199254740993' }), undefined)).toBe('9007199254740993');
++    expect(formatValue(observation(KEY, '1', { value: null, availability: 'null' }), 'm')).toBe('null');
++    const absent: Record<string, unknown> = { ...observation(KEY, '1', { availability: 'absent' }) };
++    delete absent['value'];
++    expect(formatValue(absent as unknown as SignalObservation, 'm')).toBe('(absent)');
++  });
++
++  it('shows decimal values with every digit and never through number', () => {
++    const digits = '12345678901234567890.123456789012345678';
++    expect(formatValue(observation(KEY, '1', { value: digits }), 'credits')).toBe(`${digits} credits`);
++    expect(formatValue(observation(KEY, '1', { value: '0.10' }), undefined)).toBe('0.10');
++    // A lossless-number object (lossless JSON parsers) shows its exact digits.
++    expect(exactText({ isLosslessNumber: true, value: '9007199254740993.000000000001' })).toBe(
++      '9007199254740993.000000000001',
++    );
++    expect(exactText(1.5)).toBe('1.5');
++    expect(exactText({ a: 1 })).toBe('{"a":1}');
++  });
++
++  it('renders a local time without touching invalid input', () => {
++    expect(formatLocalTime('2026-01-01T10:00:00.1234567Z')).not.toBe('');
++    expect(formatLocalTime('not a time')).toBe('');
++    expect(formatLocalTime(undefined)).toBe('');
++  });
++
++  it('describes subscription rejections', () => {
++    const error = new MoavSubscriptionError('INVALID_REQUEST', 'Rejected.', 'sub-1', [
++      { stream: KEY, code: 'UNKNOWN_STREAM', detail: 'unknown' },
++    ]);
++    expect(describeError(error)).toBe('Rejected. (UNKNOWN_STREAM: unknown)');
++    expect(describeError('plain')).toBe('plain');
++  });
++});
+diff --git a/apps/demo/test/source-rules.test.ts b/apps/demo/test/source-rules.test.ts
+new file mode 100644
+index 0000000..baace4d
+--- /dev/null
++++ b/apps/demo/test/source-rules.test.ts
+@@ -0,0 +1,97 @@
++import { readdirSync, readFileSync } from 'node:fs';
++import path from 'node:path';
++import { fileURLToPath } from 'node:url';
++import { describe, expect, it } from 'vitest';
++
++// Enforces the reference-application rules on everything under src/:
++// 1. the gateway is reached only through @moav/client (no direct HTTP, WebSocket, SSE or SignalR usage);
++// 2. no fixture identities are hardcoded; everything is discovered from the catalog at runtime.
++
++const appRoot = fileURLToPath(new URL('../', import.meta.url));
++const srcRoot = path.join(appRoot, 'src');
++const fixtureCatalog = path.join(appRoot, '../../contracts/fixtures/a-overview/catalog.json');
++
++const FORBIDDEN_ACCESS: readonly { readonly name: string; readonly pattern: RegExp }[] = [
++  { name: 'fetch()', pattern: /\bfetch\s*\(/ },
++  { name: 'XMLHttpRequest', pattern: /\bXMLHttpRequest\b/ },
++  { name: 'EventSource', pattern: /\bEventSource\b/ },
++  { name: 'WebSocket', pattern: /\bWebSocket\b/ },
++  { name: 'navigator.sendBeacon', pattern: /\bsendBeacon\b/ },
++  { name: '@microsoft/signalr', pattern: /@microsoft\/signalr/ },
++  { name: 'HTTP client libraries', pattern: /from\s+['"](?:axios|ky|ofetch|undici)['"]/ },
++  { name: 'gateway paths', pattern: /['"`/]api\/v1\b|\/hubs\/v1\b/ },
++];
++
++/** Fixture identities named by the task, plus every identity of the shared M1 fixture catalog. */
++function fixtureIdentities(): string[] {
++  const ids = new Set(['demo.uav-a', 'unit-a', 'a.level', 'a.overview', 'demo-a']);
++  const catalog = JSON.parse(readFileSync(fixtureCatalog, 'utf8')) as {
++    revision: string;
++    sources: { providerId: string; revision: string }[];
++    entities: { id: string }[];
++    reports: { id: string; schemaId: string }[];
++    signals: { id: string }[];
++  };
++  ids.add(catalog.revision);
++  catalog.sources.forEach((s) => ids.add(s.providerId).add(s.revision));
++  catalog.entities.forEach((e) => ids.add(e.id));
++  catalog.reports.forEach((r) => ids.add(r.id).add(r.schemaId));
++  catalog.signals.forEach((s) => ids.add(s.id));
++  return [...ids];
++}
++
++function escape(text: string): string {
++  return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
++}
++
++/** Matches an identity as a whole token: not as part of a longer identifier such as `data.level`. */
++function identityPattern(id: string): RegExp {
++  return new RegExp(`(?<![A-Za-z0-9_.-])${escape(id)}(?![A-Za-z0-9_])`);
++}
++
++function sourceFiles(dir: string): string[] {
++  return readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
++    const full = path.join(dir, entry.name);
++    return entry.isDirectory()
++      ? sourceFiles(full)
++      : /\.(?:ts|vue|js|mjs|html|css|json)$/.test(entry.name)
++        ? [full]
++        : [];
++  });
++}
++
++function violations(text: string): string[] {
++  const found = FORBIDDEN_ACCESS.filter((rule) => rule.pattern.test(text)).map((rule) => rule.name);
++  for (const id of fixtureIdentities()) {
++    if (identityPattern(id).test(text)) {
++      found.push(`fixture identity '${id}'`);
++    }
++  }
++  return found;
++}
++
++describe('source rules', () => {
++  const files = [...sourceFiles(srcRoot), path.join(appRoot, 'index.html')];
++
++  it('scans the application sources', () => {
++    expect(files.some((f) => f.endsWith('.vue'))).toBe(true);
++    expect(files.some((f) => f.endsWith('.ts'))).toBe(true);
++    expect(fixtureIdentities()).toEqual(expect.arrayContaining(['demo.uav-a', 'unit-a', 'unit-a2', 'a.level']));
++  });
++
++  it('detects forbidden access and fixture identities', () => {
++    expect(violations("const r = await fetch('/x');")).toContain('fetch()');
++    expect(violations("import * as signalR from '@microsoft/signalr';")).toContain('@microsoft/signalr');
++    expect(violations('new EventSource(url); new WebSocket(url); new XMLHttpRequest();')).toHaveLength(3);
++    expect(violations("const id = 'a.level';")).toContain("fixture identity 'a.level'");
++    expect(violations('const path = `/api/v1/catalog`;')).toContain('gateway paths');
++    expect(violations('const level = data.level; client.getCatalog();')).toEqual([]);
++  });
++
++  it.each(files.map((f) => [path.relative(appRoot, f), f] as const))(
++    '%s uses only @moav/client and hardcodes no fixture identity',
++    (_name, file) => {
++      expect(violations(readFileSync(file, 'utf8'))).toEqual([]);
++    },
++  );
++});
+diff --git a/apps/demo/test/store.test.ts b/apps/demo/test/store.test.ts
+new file mode 100644
+index 0000000..3c7dfba
+--- /dev/null
++++ b/apps/demo/test/store.test.ts
+@@ -0,0 +1,743 @@
++import { MoavConnectionError, MoavDeliveryGapError, MoavSubscriptionError } from '@moav/client';
++import type {
++  CatalogManifest,
++  ConnectionState,
++  CurrentSignalState,
++  SignalBatch,
++  SignalObservation,
++  StreamKey,
++  SubscribeSignalsOptions,
++  SubscriptionCloseInfo,
++  SubscriptionState,
++} from '@moav/client';
++import type * as Sdk from '@moav/client';
++import { createPinia, setActivePinia } from 'pinia';
++import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
++import { effectScope } from 'vue';
++import { followSelectedStream } from '../src/composables/followSelectedStream';
++import { formatValue } from '../src/format';
++import { installPageLifecycle } from '../src/lifecycle';
++import { CONNECTION_POLL_MS, linkStatusOf, useMoavStore } from '../src/stores/moav';
++import { CATALOG, observation } from './catalog-fixture';
++
++// The SDK is mocked at the module boundary: only CommunicationClient is replaced; error classes and helpers are real.
++const fakes = vi.hoisted(() => {
++  class FakeHandle {
++    state: SubscriptionState = 'live';
++    readonly subscriptionId: string;
++    readonly batchCallbacks = new Set<(batch: SignalBatch) => void>();
++    readonly errorCallbacks = new Set<(error: Error) => void>();
++    readonly snapshot: Promise<readonly CurrentSignalState[]>;
++    readonly closed: Promise<SubscriptionCloseInfo>;
++    resolveSnapshot!: (states: readonly CurrentSignalState[]) => void;
++    resolveClosed!: (info: SubscriptionCloseInfo) => void;
++    sequence = 0;
++    readonly unsubscribe = vi.fn(async () => {
++      this.end({ state: 'closed' });
++    });
++
++    constructor(readonly options: SubscribeSignalsOptions) {
++      this.subscriptionId = `sub-${String(FakeHandle.count++)}`;
++      this.snapshot = new Promise((resolve) => (this.resolveSnapshot = resolve));
++      this.closed = new Promise((resolve) => (this.resolveClosed = resolve));
++    }
++
++    static count = 1;
++
++    onBatch(callback: (batch: SignalBatch) => void): () => void {
++      this.batchCallbacks.add(callback);
++      return () => this.batchCallbacks.delete(callback);
++    }
++
++    onError(callback: (error: Error) => void): () => void {
++      this.errorCallbacks.add(callback);
++      return () => this.errorCallbacks.delete(callback);
++    }
++
++    emit(observations: readonly SignalObservation[]): void {
++      const batch: SignalBatch = {
++        gatewaySessionId: 'session-1',
++        generation: '1',
++        subscriptionId: this.subscriptionId,
++        subscriptionRevision: 1,
++        batchSequence: String(++this.sequence),
++        observations,
++      };
++      for (const callback of this.batchCallbacks) {
++        callback(batch);
++      }
++    }
++
++    fail(state: 'interrupted' | 'faulted', error: Error): void {
++      this.state = state;
++      for (const callback of this.errorCallbacks) {
++        callback(error);
++      }
++      this.end({ state, error });
++    }
++
++    end(info: SubscriptionCloseInfo): void {
++      if (this.state === 'live' || this.state === 'pending') {
++        this.state = info.state;
++      }
++      this.resolveClosed(info);
++    }
++
++    dispose(): Promise<void> {
++      return this.unsubscribe();
++    }
++  }
++
++  class FakeClient {
++    static instances: FakeClient[] = [];
++    static catalog: CatalogManifest | undefined;
++    /** Makes the next connect() fail with this error. */
++    static connectFailure: Error | undefined;
++    /** When set, a failing connect() waits for this promise before it rejects. */
++    static connectFailureDelay: Promise<void> | undefined;
++    connectionState: ConnectionState = 'disconnected';
++    catalog: CatalogManifest | undefined = FakeClient.catalog;
++    readonly handles: FakeHandle[] = [];
++    subscribeError: Error | undefined;
++    readonly getCatalog = vi.fn(async () => {
++      if (!this.catalog) {
++        throw new Error('catalog not set');
++      }
++      return this.catalog;
++    });
++    readonly connect = vi.fn(async () => {
++      const failure = FakeClient.connectFailure;
++      if (failure) {
++        FakeClient.connectFailure = undefined;
++        await FakeClient.connectFailureDelay;
++        this.connectionState = 'disconnected';
++        throw failure;
++      }
++      this.connectionState = 'connected';
++    });
++    readonly subscribeSignals = vi.fn(async (options: SubscribeSignalsOptions) => {
++      if (this.subscribeError) {
++        throw this.subscribeError;
++      }
++      const handle = new FakeHandle(options);
++      this.handles.push(handle);
++      return handle;
++    });
++    readonly dispose = vi.fn(async () => {
++      this.connectionState = 'disposed';
++    });
++
++    constructor(readonly options: { baseUrl: string; applicationId?: string }) {
++      FakeClient.instances.push(this);
++    }
++  }
++
++  return { FakeClient, FakeHandle };
++});
++
++vi.mock('@moav/client', async (importOriginal) => ({
++  ...(await importOriginal<typeof Sdk>()),
++  CommunicationClient: fakes.FakeClient,
++}));
++
++type FakeClient = InstanceType<typeof fakes.FakeClient>;
++
++const DEPTH_E1: StreamKey = { providerId: 'p.one', entityId: 'e1', signalId: 'depth' };
++const DEPTH_E2: StreamKey = { providerId: 'p.one', entityId: 'e2', signalId: 'depth' };
++
++/** Lets pending promise callbacks run. */
++async function settle(): Promise<void> {
++  for (let i = 0; i < 10; i++) {
++    await Promise.resolve();
++  }
++}
++
++async function started(): Promise<{ store: ReturnType<typeof useMoavStore>; client: FakeClient }> {
++  const store = useMoavStore();
++  const pending = store.start({ baseUrl: 'http://gateway.test' });
++  const client = fakes.FakeClient.instances.at(-1);
++  if (!client) {
++    throw new Error('no client created');
++  }
++  await pending;
++  await settle();
++  return { store, client };
++}
++
++function lastHandle(client: FakeClient): InstanceType<typeof fakes.FakeHandle> {
++  const handle = client.handles.at(-1);
++  if (!handle) {
++    throw new Error('no subscription');
++  }
++  return handle;
++}
++
++describe('moav store', () => {
++  beforeEach(() => {
++    vi.useFakeTimers();
++    setActivePinia(createPinia());
++    fakes.FakeClient.instances.length = 0;
++    fakes.FakeClient.catalog = CATALOG;
++    fakes.FakeClient.connectFailureDelay = undefined;
++  });
++
++  afterEach(async () => {
++    await useMoavStore().stop();
++    vi.useRealTimers();
++  });
++
++  it('creates one client from the configured base URL, loads the catalog and connects', async () => {
++    const { store, client } = await started();
++    expect(fakes.FakeClient.instances).toHaveLength(1);
++    expect(client.options).toEqual({ baseUrl: 'http://gateway.test', applicationId: 'moav-demo' });
++    expect(client.connect).toHaveBeenCalledTimes(1);
++    expect(store.catalog?.revision).toBe('test-r1');
++    expect(store.linkStatus).toBe('connected');
++    await store.start({ baseUrl: 'http://other.test' });
++    expect(fakes.FakeClient.instances).toHaveLength(1);
++  });
++
++  it('exposes discovered options and resolves the selected stream', async () => {
++    const { store } = await started();
++    expect(store.sources.map((o) => o.value)).toEqual(['p.one', 'p.two']);
++    store.selectSource('p.one');
++    expect(store.signals.map((o) => o.title)).toEqual([
++      'Depth (m)',
++      'Ratio',
++      'Counter (events)',
++      'Small',
++      'Price (credits)',
++    ]);
++    store.selectSignal('depth');
++    expect(store.selectedStream).toBeNull();
++    store.selectEntity('e1');
++    expect(store.selectedStream).toEqual(DEPTH_E1);
++    store.selectSource('p.two');
++    expect(store.selection).toEqual({ providerId: 'p.two', entityId: null, signalId: null });
++  });
++
++  it('subscribes with a snapshot and shows the latest observation of the selected stream only', async () => {
++    const { store, client } = await started();
++    store.watchStream(DEPTH_E1);
++    await settle();
++    const handle = lastHandle(client);
++    expect(handle.options).toMatchObject({ streams: [DEPTH_E1], includeSnapshot: true });
++
++    const snapshotLatest = observation(DEPTH_E1, '3');
++    handle.resolveSnapshot([
++      { ...DEPTH_E1, latest: snapshotLatest, freshness: 'fresh', evaluatedAt: '2026-01-01T00:00:00Z' },
++    ]);
++    await settle();
++    expect(store.latest).toEqual(snapshotLatest);
++    expect(store.snapshotState?.freshness).toBe('fresh');
++
++    handle.emit([observation(DEPTH_E1, '4'), observation(DEPTH_E2, '5')]);
++    expect(store.latest?.ingestionSequence).toBe('4');
++    expect(store.latest?.sourceTimestamp).toBe('2026-01-01T00:00:04.1234567Z');
++    // An older observation never replaces a newer one.
++    handle.emit([observation(DEPTH_E1, '2')]);
++    expect(store.latest?.ingestionSequence).toBe('4');
++    expect(store.updates).toBe(2);
++    expect(store.streamStatus).toBe('live');
++  });
++
++  it('releases the subscription when the selection changes and when the view goes away', async () => {
++    const { store, client } = await started();
++    store.watchStream(DEPTH_E1);
++    await settle();
++    const first = lastHandle(client);
++    store.watchStream({ ...DEPTH_E1 });
++    await settle();
++    expect(client.subscribeSignals).toHaveBeenCalledTimes(1);
++
++    store.watchStream(DEPTH_E2);
++    await settle();
++    expect(first.unsubscribe).toHaveBeenCalled();
++    const second = lastHandle(client);
++    expect(second).not.toBe(first);
++    expect(second.options.streams).toEqual([DEPTH_E2]);
++    // Late batches of the released handle are ignored.
++    first.emit([observation(DEPTH_E1, '9')]);
++    expect(store.latest).toBeNull();
++
++    store.watchStream(null);
++    await settle();
++    expect(second.unsubscribe).toHaveBeenCalled();
++    expect(store.stream).toBeNull();
++    expect(store.streamStatus).toBe('idle');
++  });
++
++  it('resubscribes once after a delivery gap, then reports a repeated gap as an error', async () => {
++    const { store, client } = await started();
++    store.watchStream(DEPTH_E1);
++    await settle();
++    const gap = {
++      gatewaySessionId: 'session-1',
++      generation: '1',
++      subscriptionId: 'x',
++      subscriptionRevision: 1,
++      afterBatchSequence: '4',
++      lost: '7',
++      reason: 'queueOverflow',
++      closed: true,
++    };
++    lastHandle(client).fail('faulted', new MoavDeliveryGapError(gap));
++    expect(store.notice).toMatch(/delivery gap.*resubscribing/i);
++    await settle();
++    expect(client.subscribeSignals).toHaveBeenCalledTimes(2);
++    expect(store.notice).toMatch(/resubscribed$/);
++
++    lastHandle(client).fail('faulted', new MoavDeliveryGapError(gap));
++    await settle();
++    expect(client.subscribeSignals).toHaveBeenCalledTimes(2);
++    expect(store.streamStatus).toBe('failed');
++    expect(store.streamError).toMatch(/again/);
++
++    store.retryStream();
++    await settle();
++    expect(client.subscribeSignals).toHaveBeenCalledTimes(3);
++    expect(store.streamError).toBeNull();
++  });
++
++  it('shows other subscription failures', async () => {
++    const { store, client } = await started();
++    client.subscribeError = new MoavSubscriptionError('INVALID_REQUEST', 'rejected', 'sub-x', [
++      { stream: DEPTH_E1, code: 'UNKNOWN_STREAM', detail: 'no such stream' },
++    ]);
++    store.watchStream(DEPTH_E1);
++    await settle();
++    expect(store.streamStatus).toBe('failed');
++    expect(store.streamError).toContain('UNKNOWN_STREAM');
++  });
++
++  it('shows an interruption at once and subscribes again when the connection is back', async () => {
++    const { store, client } = await started();
++    store.watchStream(DEPTH_E1);
++    await settle();
++    client.connectionState = 'reconnecting';
++    lastHandle(client).fail('interrupted', new MoavConnectionError('interrupted'));
++    expect(store.linkStatus).toBe('interrupted');
++    expect(store.streamStatus).toBe('interrupted');
++
++    client.connectionState = 'connected';
++    await vi.advanceTimersByTimeAsync(CONNECTION_POLL_MS);
++    await settle();
++    expect(store.linkStatus).toBe('connected');
++    expect(client.subscribeSignals).toHaveBeenCalledTimes(2);
++    expect(client.getCatalog).toHaveBeenCalledTimes(2);
++  });
++
++  it('notices a lost connection by polling when nothing is subscribed', async () => {
++    const { store, client } = await started();
++    client.connectionState = 'disconnected';
++    expect(store.linkStatus).toBe('connected');
++    await vi.advanceTimersByTimeAsync(CONNECTION_POLL_MS);
++    expect(store.linkStatus).toBe('disconnected');
++  });
++
++  it('waits for the connection before subscribing', async () => {
++    fakes.FakeClient.connectFailure = new MoavConnectionError('gateway unreachable');
++    const store = useMoavStore();
++    const pending = store.start({ baseUrl: 'http://gateway.test' });
++    const client = fakes.FakeClient.instances.at(-1) as FakeClient;
++    await pending;
++    expect(store.connectionError).toBe('gateway unreachable');
++    expect(store.linkStatus).toBe('disconnected');
++    store.watchStream(DEPTH_E1);
++    await settle();
++    expect(store.streamStatus).toBe('waitingForConnection');
++    expect(client.subscribeSignals).not.toHaveBeenCalled();
++
++    await store.reconnect();
++    await settle();
++    expect(store.linkStatus).toBe('connected');
++    expect(client.subscribeSignals).toHaveBeenCalledTimes(1);
++  });
++
++  it('disposes the client on stop', async () => {
++    const { store, client } = await started();
++    store.watchStream(DEPTH_E1);
++    await settle();
++    const handle = lastHandle(client);
++    await store.stop();
++    expect(handle.unsubscribe).toHaveBeenCalled();
++    expect(client.dispose).toHaveBeenCalled();
++    expect(store.linkStatus).toBe('disconnected');
++  });
++
++  it('never shows the previous session as live after a reconnect with an empty snapshot', async () => {
++    const { store, client } = await started();
++    store.watchStream(DEPTH_E1);
++    await settle();
++    lastHandle(client).resolveSnapshot([]);
++    lastHandle(client).emit([observation(DEPTH_E1, '7')]);
++    expect(store.latest?.ingestionSequence).toBe('7');
++    expect(store.stale).toBe(false);
++
++    client.connectionState = 'reconnecting';
++    lastHandle(client).fail('interrupted', new MoavConnectionError('interrupted'));
++    // The last value stays visible, marked stale, while the connection is down.
++    expect(store.latest?.ingestionSequence).toBe('7');
++    expect(store.stale).toBe(true);
++
++    // The gateway restarted: a new session whose snapshot has no state for the stream yet.
++    client.connectionState = 'connected';
++    await vi.advanceTimersByTimeAsync(CONNECTION_POLL_MS);
++    await settle();
++    expect(client.subscribeSignals).toHaveBeenCalledTimes(2);
++    expect(store.latest).toBeNull();
++    expect(store.stale).toBe(false);
++    lastHandle(client).resolveSnapshot([]);
++    await settle();
++    expect(store.latest).toBeNull();
++    expect(store.snapshotState).toBeNull();
++    expect(store.updates).toBe(0);
++    expect(store.streamStatus).toBe('live');
++
++    lastHandle(client).emit([observation(DEPTH_E1, '1', { gatewaySessionId: 'session-2' })]);
++    expect(store.latest?.gatewaySessionId).toBe('session-2');
++  });
++
++  it('shows changed descriptor metadata after the catalog is revalidated on reconnect', async () => {
++    const { store, client } = await started();
++    store.selectSource('p.one');
++    expect(store.signals.find((o) => o.value === 'depth')?.title).toBe('Depth (m)');
++    client.catalog = {
++      ...CATALOG,
++      revision: 'test-r2',
++      signals: CATALOG.signals.map((s) => (s.id === 'depth' ? { ...s, displayName: 'Water depth', unit: 'ft' } : s)),
++    };
++    client.connectionState = 'reconnecting';
++    await vi.advanceTimersByTimeAsync(CONNECTION_POLL_MS);
++    client.connectionState = 'connected';
++    await vi.advanceTimersByTimeAsync(CONNECTION_POLL_MS);
++    await settle();
++    expect(store.catalog?.revision).toBe('test-r2');
++    expect(store.signals.find((o) => o.value === 'depth')?.title).toBe('Water depth (ft)');
++  });
++
++  it('restarts the client and the selected subscription when the page is restored from the bfcache', async () => {
++    const { store, client } = await started();
++    store.selectSource('p.one');
++    store.selectEntity('e1');
++    store.selectSignal('depth');
++    store.watchStream(store.selectedStream);
++    await settle();
++    const first = lastHandle(client);
++
++    const page = new EventTarget();
++    installPageLifecycle(page, store, { baseUrl: 'http://gateway.test' });
++    page.dispatchEvent(new Event('pagehide'));
++    // Restored while the teardown is still pending.
++    const restored = Object.assign(new Event('pageshow'), { persisted: true });
++    page.dispatchEvent(restored);
++    await settle();
++    await settle();
++
++    expect(first.unsubscribe).toHaveBeenCalled();
++    expect(client.dispose).toHaveBeenCalled();
++    expect(fakes.FakeClient.instances).toHaveLength(2);
++    const second = fakes.FakeClient.instances[1] as FakeClient;
++    expect(second.connect).toHaveBeenCalledTimes(1);
++    expect(store.linkStatus).toBe('connected');
++    expect(lastHandle(second).options.streams).toEqual([DEPTH_E1]);
++    expect(store.stream).toEqual(DEPTH_E1);
++
++    // A pageshow that is not a bfcache restore does nothing.
++    page.dispatchEvent(new Event('pageshow'));
++    await settle();
++    expect(fakes.FakeClient.instances).toHaveLength(2);
++  });
++
++  it('keeps Reconnect usable after the client was stopped', async () => {
++    const { store } = await started();
++    await store.stop();
++    expect(store.linkStatus).toBe('disconnected');
++    expect(store.baseUrl).toBe('http://gateway.test');
++    await store.reconnect();
++    await settle();
++    expect(fakes.FakeClient.instances).toHaveLength(2);
++    expect(store.linkStatus).toBe('connected');
++  });
++
++  it('revalidates the catalog before subscribing again after a reconnect', async () => {
++    const { store, client } = await started();
++    store.watchStream(DEPTH_E1);
++    await settle();
++    client.connectionState = 'reconnecting';
++    lastHandle(client).fail('interrupted', new MoavConnectionError('interrupted'));
++
++    let resolveCatalog!: (catalog: CatalogManifest) => void;
++    client.getCatalog.mockImplementationOnce(() => new Promise((resolve) => (resolveCatalog = resolve)));
++    client.connectionState = 'connected';
++    await vi.advanceTimersByTimeAsync(CONNECTION_POLL_MS * 4);
++    await settle();
++    // Connected again, but no subscription until the catalog revalidation has finished.
++    expect(store.linkStatus).toBe('connected');
++    expect(client.getCatalog).toHaveBeenCalledTimes(2);
++    expect(client.subscribeSignals).toHaveBeenCalledTimes(1);
++    // A selection or retry in the meantime does not bypass the revalidation either.
++    store.retryStream();
++    await settle();
++    expect(client.subscribeSignals).toHaveBeenCalledTimes(1);
++    expect(store.streamStatus).toBe('waitingForCatalog');
++
++    resolveCatalog({
++      ...CATALOG,
++      revision: 'test-r2',
++      signals: CATALOG.signals.map((s) => (s.id === 'depth' ? { ...s, unit: 'ft' } : s)),
++    });
++    await settle();
++    expect(client.subscribeSignals).toHaveBeenCalledTimes(2);
++    expect(store.catalog?.revision).toBe('test-r2');
++    expect(store.streamSignal?.unit).toBe('ft');
++  });
++
++  it('does not resubscribe when the catalog revalidation fails, and shows the error with Retry', async () => {
++    const { store, client } = await started();
++    store.watchStream(DEPTH_E1);
++    await settle();
++    lastHandle(client).emit([observation(DEPTH_E1, '4')]);
++    client.connectionState = 'reconnecting';
++    lastHandle(client).fail('interrupted', new MoavConnectionError('interrupted'));
++
++    client.getCatalog.mockRejectedValueOnce(new Error('catalog unavailable'));
++    client.connectionState = 'connected';
++    await vi.advanceTimersByTimeAsync(CONNECTION_POLL_MS);
++    await settle();
++    expect(client.subscribeSignals).toHaveBeenCalledTimes(1);
++    expect(store.catalogError).toBe('catalog unavailable');
++    expect(store.streamStatus).toBe('waitingForCatalog');
++    expect(store.stale).toBe(true);
++
++    await store.retryCatalog();
++    await settle();
++    expect(store.catalogError).toBeNull();
++    expect(client.subscribeSignals).toHaveBeenCalledTimes(2);
++    expect(store.latest).toBeNull();
++  });
++
++  it('drops the stream instead of resubscribing when the revalidated catalog no longer has it', async () => {
++    const { store, client } = await started();
++    store.selectSource('p.one');
++    store.selectEntity('e1');
++    store.selectSignal('depth');
++    store.watchStream(DEPTH_E1);
++    await settle();
++    client.connectionState = 'reconnecting';
++    lastHandle(client).fail('interrupted', new MoavConnectionError('interrupted'));
++    client.catalog = { ...CATALOG, signals: CATALOG.signals.filter((s) => s.id !== 'depth') };
++    client.connectionState = 'connected';
++    await vi.advanceTimersByTimeAsync(CONNECTION_POLL_MS);
++    await settle();
++    expect(client.subscribeSignals).toHaveBeenCalledTimes(1);
++    expect(store.selection.signalId).toBeNull();
++    expect(store.stream).toBeNull();
++    expect(store.notice).toMatch(/no longer/);
++  });
++
++  it('ignores an older catalog request that resolves after a newer one', async () => {
++    const { store, client } = await started();
++    store.watchStream(DEPTH_E1);
++    await settle();
++    const deferred: { resolve: (c: CatalogManifest) => void; reject: (e: Error) => void }[] = [];
++    client.getCatalog.mockImplementation(
++      () => new Promise<CatalogManifest>((resolve, reject) => deferred.push({ resolve, reject })),
++    );
++
++    // Request A starts while connected; the connection then drops and comes back, which starts request B.
++    const retry = store.retryCatalog();
++    client.connectionState = 'reconnecting';
++    lastHandle(client).fail('interrupted', new MoavConnectionError('interrupted'));
++    client.connectionState = 'connected';
++    await vi.advanceTimersByTimeAsync(CONNECTION_POLL_MS);
++    await settle();
++    expect(deferred).toHaveLength(2);
++    expect(client.subscribeSignals).toHaveBeenCalledTimes(1);
++
++    const unitOf = (catalog: CatalogManifest | null): string | undefined =>
++      catalog?.signals.find((s) => s.id === 'depth')?.unit;
++    const revised = (revision: string, unit: string): CatalogManifest => ({
++      ...CATALOG,
++      revision,
++      signals: CATALOG.signals.map((s) => (s.id === 'depth' ? { ...s, unit } : s)),
++    });
++    deferred[1]?.resolve(revised('test-new', 'ft'));
++    await settle();
++    expect(store.catalog?.revision).toBe('test-new');
++    expect(client.subscribeSignals).toHaveBeenCalledTimes(2);
++
++    // The stale request A answers last: neither its response nor an error may change anything.
++    deferred[0]?.resolve(revised('test-old', 'm'));
++    await retry;
++    await settle();
++    expect(store.catalog?.revision).toBe('test-new');
++    expect(unitOf(store.catalog)).toBe('ft');
++    expect(store.streamSignal?.unit).toBe('ft');
++    expect(client.subscribeSignals).toHaveBeenCalledTimes(2);
++
++    // Same with a stale failure.
++    const retry2 = store.retryCatalog();
++    client.connectionState = 'reconnecting';
++    await vi.advanceTimersByTimeAsync(CONNECTION_POLL_MS);
++    client.connectionState = 'connected';
++    await vi.advanceTimersByTimeAsync(CONNECTION_POLL_MS);
++    await settle();
++    expect(deferred).toHaveLength(4);
++    deferred[3]?.resolve(revised('test-newer', 'yd'));
++    await settle();
++    deferred[2]?.reject(new Error('stale failure'));
++    await retry2;
++    await settle();
++    expect(store.catalogError).toBeNull();
++    expect(store.catalog?.revision).toBe('test-newer');
++  });
++
++  it('never switches the watched stream to a replacement when its entity disappears (selection watcher active)', async () => {
++    const { store, client } = await started();
++    const scope = effectScope();
++    scope.run(() => followSelectedStream(store));
++    store.selectSource('p.one');
++    store.selectEntity('e1');
++    store.selectSignal('depth');
++    await settle();
++    expect(lastHandle(client).options.streams).toEqual([DEPTH_E1]);
++    lastHandle(client).emit([observation(DEPTH_E1, '3')]);
++
++    client.connectionState = 'reconnecting';
++    lastHandle(client).fail('interrupted', new MoavConnectionError('interrupted'));
++    // e1 is gone; e2 is now the only entity of the source.
++    client.catalog = { ...CATALOG, revision: 'test-r2', entities: CATALOG.entities.filter((e) => e.id !== 'e1') };
++    client.connectionState = 'connected';
++    await vi.advanceTimersByTimeAsync(CONNECTION_POLL_MS);
++    await settle();
++    await settle();
++
++    expect(store.catalog?.revision).toBe('test-r2');
++    expect(store.selection).toEqual({ providerId: 'p.one', entityId: null, signalId: null });
++    expect(client.subscribeSignals).toHaveBeenCalledTimes(1);
++    expect(store.stream).toBeNull();
++    expect(store.latest).toBeNull();
++    expect(store.notice).toMatch(/no longer a numeric stream in the catalog/);
++
++    // An explicit new choice subscribes again.
++    store.selectEntity('e2');
++    store.selectSignal('depth');
++    await settle();
++    expect(client.subscribeSignals).toHaveBeenCalledTimes(2);
++    expect(lastHandle(client).options.streams).toEqual([DEPTH_E2]);
++
++    scope.stop();
++    await settle();
++    expect(lastHandle(client).unsubscribe).toHaveBeenCalled();
++  });
++
++  it('revalidates the catalog after a failed initial connect before it subscribes', async () => {
++    let releaseFailure!: () => void;
++    fakes.FakeClient.connectFailureDelay = new Promise<void>((resolve) => (releaseFailure = resolve));
++    fakes.FakeClient.connectFailure = new MoavConnectionError('hub unavailable');
++    const store = useMoavStore();
++    const pending = store.start({ baseUrl: 'http://gateway.test' });
++    const client = fakes.FakeClient.instances.at(-1) as FakeClient;
++    await settle();
++    // The catalog arrives first; then the connection attempt fails.
++    expect(store.catalog?.revision).toBe('test-r1');
++    releaseFailure();
++    await pending;
++    await settle();
++    expect(store.linkStatus).toBe('disconnected');
++    expect(store.catalog?.revision).toBe('test-r1');
++    store.watchStream(DEPTH_E1);
++    await settle();
++    expect(store.streamStatus).toBe('waitingForConnection');
++
++    // The gateway comes back with a changed unit.
++    client.catalog = {
++      ...CATALOG,
++      revision: 'test-r2',
++      signals: CATALOG.signals.map((s) => (s.id === 'depth' ? { ...s, unit: 'ft' } : s)),
++    };
++    const catalogCalls = client.getCatalog.mock.calls.length;
++    await store.reconnect();
++    await settle();
++    expect(client.getCatalog).toHaveBeenCalledTimes(catalogCalls + 1);
++    expect(store.catalog?.revision).toBe('test-r2');
++    expect(client.subscribeSignals).toHaveBeenCalledTimes(1);
++    // Subscribed only after the revalidation request.
++    expect(client.subscribeSignals.mock.invocationCallOrder[0]).toBeGreaterThan(
++      client.getCatalog.mock.invocationCallOrder[catalogCalls] ?? Infinity,
++    );
++    lastHandle(client).emit([observation(DEPTH_E1, '5')]);
++    expect(store.latest && formatValue(store.latest, store.streamSignal?.unit)).toBe('5 ft');
++  });
++
++  it('requires an explicit choice when a report changes from entity-scoped to unscoped (selection watcher active)', async () => {
++    const { store, client } = await started();
++    const scope = effectScope();
++    scope.run(() => followSelectedStream(store));
++    store.selectSource('p.one');
++    store.selectEntity('e1');
++    store.selectSignal('depth');
++    await settle();
++    expect(lastHandle(client).options.streams).toEqual([DEPTH_E1]);
++
++    client.connectionState = 'reconnecting';
++    lastHandle(client).fail('interrupted', new MoavConnectionError('interrupted'));
++    client.catalog = {
++      ...CATALOG,
++      revision: 'test-r2',
++      reports: CATALOG.reports.map((r) => (r.id === 'p.one.report' ? { ...r, entityScoped: false } : r)),
++    };
++    client.connectionState = 'connected';
++    await vi.advanceTimersByTimeAsync(CONNECTION_POLL_MS);
++    await settle();
++    await settle();
++
++    // The old key (p.one/e1/depth) no longer exists; the unscoped key p.one/depth is never derived automatically.
++    expect(store.catalog?.revision).toBe('test-r2');
++    expect(store.selection).toEqual({ providerId: 'p.one', entityId: 'e1', signalId: null });
++    expect(store.selectedStream).toBeNull();
++    expect(client.subscribeSignals).toHaveBeenCalledTimes(1);
++    expect(store.stream).toBeNull();
++    expect(store.notice).toMatch(/p\.one\/e1\/depth is no longer a numeric stream/);
++
++    store.selectSignal('depth');
++    await settle();
++    expect(client.subscribeSignals).toHaveBeenCalledTimes(2);
++    expect(lastHandle(client).options.streams).toEqual([{ providerId: 'p.one', signalId: 'depth' }]);
++    scope.stop();
++  });
++
++  it('releases an unscoped stream whose report becomes entity-scoped', async () => {
++    const { store, client } = await started();
++    const scope = effectScope();
++    scope.run(() => followSelectedStream(store));
++    store.selectSource('p.two');
++    store.selectSignal('speed');
++    await settle();
++    expect(lastHandle(client).options.streams).toEqual([{ providerId: 'p.two', signalId: 'speed' }]);
++    client.connectionState = 'reconnecting';
++    lastHandle(client).fail('interrupted', new MoavConnectionError('interrupted'));
++    client.catalog = {
++      ...CATALOG,
++      entities: [...CATALOG.entities, { providerId: 'p.two', id: 'x1', displayName: 'X1' }],
++      reports: CATALOG.reports.map((r) => (r.id === 'p.two.report' ? { ...r, entityScoped: true } : r)),
++    };
++    client.connectionState = 'connected';
++    await vi.advanceTimersByTimeAsync(CONNECTION_POLL_MS);
++    await settle();
++    await settle();
++    expect(store.selection).toEqual({ providerId: 'p.two', entityId: null, signalId: null });
++    expect(client.subscribeSignals).toHaveBeenCalledTimes(1);
++    expect(store.notice).toMatch(/no longer a numeric stream/);
++    scope.stop();
++  });
++
++  it('maps SDK connection states to the displayed status', () => {
++    expect(linkStatusOf('connecting')).toBe('connecting');
++    expect(linkStatusOf('connected')).toBe('connected');
++    expect(linkStatusOf('reconnecting')).toBe('interrupted');
++    expect(linkStatusOf('disconnected')).toBe('disconnected');
++    expect(linkStatusOf('disposed')).toBe('disconnected');
++  });
++});
+diff --git a/apps/demo/tsconfig.json b/apps/demo/tsconfig.json
+new file mode 100644
+index 0000000..fd86226
+--- /dev/null
++++ b/apps/demo/tsconfig.json
+@@ -0,0 +1,11 @@
++{
++  "extends": "../../tsconfig.base.json",
++  "compilerOptions": {
++    "lib": ["ES2022", "DOM", "DOM.Iterable"],
++    "types": ["vite/client"],
++    "noEmit": true,
++    "declaration": false,
++    "declarationMap": false
++  },
++  "include": ["src/**/*.ts", "src/**/*.vue"]
++}
+diff --git a/apps/demo/tsconfig.node.json b/apps/demo/tsconfig.node.json
+new file mode 100644
+index 0000000..288d5be
+--- /dev/null
++++ b/apps/demo/tsconfig.node.json
+@@ -0,0 +1,11 @@
++{
++  "extends": "../../tsconfig.base.json",
++  "compilerOptions": {
++    "lib": ["ES2022", "DOM"],
++    "types": ["node", "vite/client"],
++    "noEmit": true,
++    "declaration": false,
++    "declarationMap": false
++  },
++  "include": ["vite.config.ts", "vitest.config.ts", "playwright.config.ts", "test/**/*.ts", "e2e/**/*.ts"]
++}
+diff --git a/apps/demo/vite.config.ts b/apps/demo/vite.config.ts
+new file mode 100644
+index 0000000..9a81e94
+--- /dev/null
++++ b/apps/demo/vite.config.ts
+@@ -0,0 +1,22 @@
++import vue from '@vitejs/plugin-vue';
++import { defineConfig } from 'vite';
++import type { ProxyOptions } from 'vite';
++
++/** Gateway that the dev and preview servers proxy to, so the browser only talks to its own origin (no CORS). */
++const DEFAULT_GATEWAY_URL = 'http://127.0.0.1:5080';
++
++export function gatewayProxy(target: string): Record<string, ProxyOptions> {
++  return {
++    '/api': { target, changeOrigin: true },
++    '/hubs': { target, changeOrigin: true, ws: true },
++  };
++}
++
++export default defineConfig(() => {
++  const target = process.env.MOAV_GATEWAY_URL || DEFAULT_GATEWAY_URL;
++  return {
++    plugins: [vue()],
++    server: { host: '127.0.0.1', port: 5173, proxy: gatewayProxy(target) },
++    preview: { host: '127.0.0.1', port: 4173, proxy: gatewayProxy(target) },
++  };
++});
+diff --git a/apps/demo/vitest.config.ts b/apps/demo/vitest.config.ts
+new file mode 100644
+index 0000000..9e75ccc
+--- /dev/null
++++ b/apps/demo/vitest.config.ts
+@@ -0,0 +1,9 @@
++import { defineConfig } from 'vitest/config';
++
++// `@moav/client` resolves through the npm workspace to its built package; the `test` script builds it first.
++export default defineConfig({
++  test: {
++    include: ['test/**/*.test.ts'],
++    environment: 'node',
++  },
++});
+
+codex
+I’m using the code-review skill to check the diff against the main checkout’s decisions and the cited specs. I’ll keep the review read-only.
+exec
+"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command "Get-Content .agents/skills/code-review/SKILL.md; Select-String -Path C:/Workspaces/moav/.agents/GOAL.md,C:/Workspaces/moav/.agents/context/architecture.md -Pattern '"'^#|T-10|Vue|npm|Playwright|demo'"' | ForEach-Object { "'$_.Line }; Select-String -Path docs/decisions/README.md,docs/specification/sdk.md -Pattern '"'"'^#+ .*?(ADR-010|ADR-015|Reference consumers)'"' -Context 0,8" in C:\Workspaces\wt-T-10
+ succeeded in 354ms:
+---
+name: code-review
+description: "Review the changes since a fixed point (commit, branch, tag, or merge-base) along two axes: Standards (does the code follow this repo's documented coding standards?) and Spec (does the code match what the originating issue/spec asked for?). Runs both reviews in parallel sub-agents and reports them side by side. Use when the user wants to review a branch, a PR, work-in-progress changes, or asks to \"review since X\"."
+---
+
+Two-axis review of the changes since a fixed point the user supplies:
+
+- **Standards**: does the code conform to this repo's documented coding standards?
+- **Spec**: does the code faithfully implement the originating issue / spec?
+
+Both axes run as **parallel sub-agents** so they don't pollute each other's context, then this skill aggregates their findings. Start every sub-agent with a fresh context window.
+
+The issue tracker should have been provided to you. If not, tell the user to run `/setup-matt-pocock-skills`.
+
+## Process
+
+### 1. Pin the fixed point
+
+Whatever the user said is the fixed point (a commit SHA, branch name, tag, `main`, `HEAD~5`, etc.). If they didn't specify one, ask for it.
+
+The diff is `git diff --merge-base <fixed-point>` plus the untracked files (`git ls-files --others --exclude-standard`). List the commits with `git log <fixed-point>..HEAD --oneline`.
+
+Before going further, confirm the fixed point resolves (`git rev-parse <fixed-point>`) and the diff is non-empty. A bad ref or empty diff should fail here, not inside two parallel sub-agents.
+
+### 2. Identify the spec source
+
+Look for the originating spec, in this order:
+
+1. Issue references in the commit messages (`#123`, `Closes #45`, GitLab `!67`, etc.), fetched via the workflow in the tracker doc.
+2. A path the user passed as an argument.
+3. A spec file under `docs/`, `specs/`, or `.scratch/` matching the branch name or feature.
+4. If nothing is found, ask the user where the spec is. If they say there isn't one, the **Spec** sub-agent will skip and report "no spec available".
+
+### 3. Identify the standards sources
+
+Search the repo for every file that documents how code should be written. When `CODING_STANDARDS.md` or `CONTRIBUTING.md` exists, it must be on the list.
+
+On top of whatever the repo documents, the Standards axis always carries the **smell baseline** below: a fixed set of Fowler code smells (_Refactoring_, ch.3) that applies even when a repo documents nothing. Two rules bind it:
+
+- **The repo overrides.** A documented repo standard always wins; where it endorses something the baseline would flag, suppress the smell.
+- **Always a judgement call.** Each smell is a labelled heuristic ("possible Feature Envy"), never a hard violation. Like any standard here, skip anything tooling already enforces.
+
+Each smell reads *what it is* �+' *how to fix*; match it against the diff:
+
+- **Mysterious Name**: a function, variable, or type whose name doesn't reveal what it does or holds. �+' rename it; if no honest name comes, the design's murky.
+- **Duplicated Code**: the same logic shape appears in more than one hunk or file in the change. �+' extract the shared shape, call it from both.
+- **Feature Envy**: a method that reaches into another object's data more than its own. �+' move the method onto the data it envies.
+- **Data Clumps**: the same few fields or params keep travelling together (a type wanting to be born). �+' bundle them into one type, pass that.
+- **Primitive Obsession**: a primitive or string standing in for a domain concept that deserves its own type. �+' give the concept its own small type.
+- **Repeated Switches**: the same `switch`/`if`-cascade on the same type recurs across the change. �+' replace with polymorphism, or one map both sites share.
+- **Shotgun Surgery**: one logical change forces scattered edits across many files in the diff. �+' gather what changes together into one module.
+- **Divergent Change**: one file or module is edited for several unrelated reasons. �+' split so each module changes for one reason.
+- **Speculative Generality**: abstraction, parameters, or hooks added for needs the spec doesn't have. �+' delete it; inline back until a real need shows.
+- **Message Chains**: long `a.b().c().d()` navigation the caller shouldn't depend on. �+' hide the walk behind one method on the first object.
+- **Middle Man**: a class or function that mostly just delegates onward. �+' cut it, call the real target direct.
+- **Refused Bequest**: a subclass or implementer that ignores or overrides most of what it inherits. �+' drop the inheritance, use composition.
+
+### 4. Spawn both sub-agents in parallel
+
+Issue both sub-agent calls together, in the foreground, and aggregate the reports they return.
+
+**Standards sub-agent prompt** should include:
+
+- Both diff commands and the commit list.
+- The list of standards-source files you found in step 3, **plus the smell baseline from step 3** pasted in full (the sub-agent has no other access to it).
+- The brief: "Report, per file/hunk where relevant, (a) every place the diff violates a documented standard: cite the standard (file + the rule); and (b) any baseline smell you spot: name it and quote the hunk. Distinguish hard violations from judgement calls: documented-standard breaches can be hard, but baseline smells are always judgement calls, and a documented repo standard overrides the baseline. Skip anything tooling enforces."
+
+**Spec sub-agent prompt** should include:
+
+- Both diff commands and the commit list.
+- The path or fetched contents of the spec.
+- The brief: "Report: (a) requirements the spec asked for that are missing or partial; (b) behaviour in the diff that wasn't asked for (scope creep); (c) requirements that look implemented but where the implementation looks wrong. Quote the spec line for each finding."
+
+If the spec is missing, skip the Spec sub-agent and note this in the final report.
+
+### 5. Aggregate
+
+Present the two reports under `## Standards` and `## Spec` headings, verbatim or lightly cleaned. Do **not** merge or rerank findings, because the two axes are deliberately separate (see _Why two axes_).
+
+End with a one-line summary: total findings per axis, and the worst issue _within each axis_ (if any). Don't pick a single winner across axes: that's the reranking the separation exists to prevent.
+
+## Why two axes
+
+A change can pass one axis and fail the other:
+
+- Code that follows every standard but implements the wrong thing �+' **Standards pass, Spec fail.**
+- Code that does exactly what the issue asked but breaks the project's conventions �+' **Spec pass, Standards fail.**
+
+Reporting them separately stops one axis from masking the other.
+# Goal � Implement roadmap M0 (Foundation) and M1 (First working vertical slice)
+## Done means
+TypeScript SDK and the Vue visualization with matching providerId, entityId, timestamp and value.
+One provider only (`demo.uav-a`). The three-source demo is M7-M8 and out of scope here.
+## Scope
+   `.editorconfig`, root `package.json` npm workspace with one lockfile, strict TypeScript,
+5. Vue 3 + Vite + TS app (`apps/demo`) consuming `@moav/client` through the workspace only.
+   Discover a numeric stream, show live values. Browser automation (Playwright) verifies a changed
+## Constraints
+- Gateway core, SDKs and consumers never branch on fixture names (`demo.uav-a`, `unit-a`, .).
+## Retry-cap policy (user decision, 2026-12-21)
+When a task reaches its 3-fix-round cap with blockers left, it gets ONE extra fix round. After that round, run Codex once more, then merge unless the review finds a crash or a data-correctness bug. Any other remaining findings go into the final report as follow-ups. This applies to T-05 (approved rounds 4-6), T-09 (round 4) and any later task that hits the cap (T-06, T-07, T-08, T-10, T-11).
+# Architecture context for M0 + M1
+## Target layout
+- **packages/client**: TypeScript npm package (`@moav/client`). References: None.
+- **apps/demo**: Vue 3 reference application. References: `@moav/client` (via workspace).
+## ADR map
+- **ADR-004**: Constrains M1. Uses exactly one provider (`demo.uav-a`) for the first slice.
+## Contracts in scope
+## Toolchain and commands
+- **Workspaces**: npm workspaces with a single `package-lock.json`.
+- **Verification**: `dotnet build`, `dotnet test`, `npm test`, `scripts/verify.*` (fast verification script).
+## Test obligations
+- **Playwright**: Browser automation must verify descriptor discovery and live value updates in the Vue app.
+- **E2E Smoke**: Full path (Source A -> Gateway -> SDK -> Vue) with matching values and timestamps.
+## Conflicts, ambiguities and risks
+- **Versioning**: Roadmap mentions "catalog revisions" and "API versions." **Ambiguity**: Is the catalog revision a hash or a GUID? **Resolution**: M1 uses the fixture ID `demo-r1` as the revision string.
+## Orchestrator decisions (Claude, binding for all tasks)
+- **Shared-file ownership (agent workflow only).** `Moav.slnx` and `Directory.Packages.props` are created by T-01 and afterwards edited ONLY by the orchestrator at merge time. A task adding a project builds/tests it by path; the orchestrator adds it to `Moav.slnx` in the merge commit. If a task needs a NuGet package not in `Directory.Packages.props`, it uses `VersionOverride` on its `PackageReference`; the orchestrator centralizes it on merge. `package.json` (root) workspaces are `packages/*` and `apps/*`, so npm tasks never edit the root file. This is a rule for concurrent agent tasks, not a repository convention: `docs/development.md` documents the permanent human workflow (add projects to `Moav.slnx`, versions to `Directory.Packages.props`) and must NOT mention agent ownership.
+- **Verification commands** (all tasks must leave these green): `dotnet build Moav.slnx -c Release`, `dotnet test Moav.slnx -c Release`, `dotnet format Moav.slnx --verify-no-changes`, `npm run lint`, `npm run format:check`, `npm test` - wrapped by `scripts/verify.sh` / `scripts/verify.ps1`.
+- **Fixture revision.** The a.overview fixture catalog revision is `demo-a-r1` (single-provider M1 fixture). `demo-r1` in the contracts.md example belongs to the future combined catalog; do not align them.
+- **Fixture names.** Only provider, fixture and test code may mention `demo.uav-a`, `unit-a`, `a.overview`. Gateway core, SDKs and the Vue app must discover them.
+### Decisions after the T-05/T-06/T-07 Codex reviews (2026-12-20, binding)
+### Decision after the T-09 round-3 review: OpenAPI-generated TS REST types are deferred
+
+> docs\specification\sdk.md:22:## Reference consumers
+  docs\specification\sdk.md:23:
+  docs\specification\sdk.md:24:- Vue 3, Vite, TypeScript, Vuetify 3 and Pinia use one shared SDK client. No direct 
+endpoint access anywhere. Discover all sources, entities, signals, nested reports and operations. Resolve scenarios by 
+capability. Accept schema-aware structured JSON input. Inspect lifecycle, results and cancellation. No JSONForms or 
+provider presentation metadata.
+  docs\specification\sdk.md:25:- Compare up to 20 numeric streams across sources with original units, quality and 
+timestamps. Support raw and aggregated investigation, state transitions, visible gaps, parent report drill-down and 
+export. Application-owned live window defaults to five minutes, 20,000 observations per stream and 200,000 total. 
+Disclose truncation. Persist only scoped, revalidated preferences. Release inactive interests. Keep health and active 
+request tracking independent.
+  docs\specification\sdk.md:26:- Reference ASP.NET Core BFF owns one long-lived SDK client per gateway instance. A 
+reusable optional manager shares only equivalent selections and delivery, quality, snapshot and recovery semantics. 
+Reference count independent consumers, isolate queues and release on last unsubscribe. Prove two consumers, local 
+transformation, background collection, upstream health, recovery and separate frontend contracts. Persist application 
+checkpoints only with corresponding local records.
+  docs\specification\sdk.md:27:- Supply runnable C# and TypeScript examples for discovery, signal and report 
+streaming, history and operations. Use public exports, deterministic cleanup and isolated package smoke tests. No 
+hardcoded fixture IDs in the reference applications.
+
+
+
+exec
+"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command "Get-Content C:/Workspaces/moav/.agents/GOAL.md; (Get-Content C:/Workspaces/moav/.agents/context/architecture.md -Raw) -split '## Orchestrator decisions' | Select-Object -Last 1; Select-String docs/decisions/README.md -Pattern '010|015' -Context 0,2; Get-Content package.json; Select-String package-lock.json -Pattern 'apps/demo|@moav/demo|node_modules/vuetify'" in C:\Workspaces\wt-T-10
+ succeeded in 426ms:
+# Goal A� Implement roadmap M0 (Foundation) and M1 (First working vertical slice)
+
+Source of truth: `docs/implementation/roadmap.md` (M0, M1), `docs/architecture/overview.md`,
+`docs/specification/*.md`, `docs/decisions/README.md` (ADR-001�?�ADR-015), `GLOSSARY.md`.
+Where this file and the docs disagree, the docs win.
+
+## Done means
+
+**M0 exit** A� A clean checkout can restore, build deterministically, lint/format-check, start the
+Gateway natively and through the Aspire AppHost, inspect `/health/live` and `/health/ready`,
+observe a traced HTTP request, and shut down cleanly. Fast tests pass with no distributed
+infrastructure and no OTLP exporter configured.
+
+**M1 exit** A� One generated observation from synthetic provider A reaches the C# SDK, the
+TypeScript SDK and the Vue visualization with matching providerId, entityId, timestamp and value.
+One provider only (`demo.uav-a`). The three-source demo is M7�?"M8 and out of scope here.
+
+## Scope
+
+M0
+1. `global.json` pinning the .NET 10 SDK, `Moav.slnx`, `Directory.Build.props` (nullable,
+   deterministic, analyzers, warnings as errors), `Directory.Packages.props` (central versions),
+   `.editorconfig`, root `package.json` npm workspace with one lockfile, strict TypeScript,
+   ESLint, Prettier.
+2. `src/Moav.ServiceDefaults`, `src/Moav.Gateway`, `src/Moav.AppHost`: liveness, readiness,
+   structured logging, metrics, tracing, safe HTTP defaults. Before a provider exists the gateway
+   exposes only host probes and clearly reports data services as unavailable.
+3. Fast repository verification script (`scripts/verify.*`), project dependency-direction checks,
+   documented prerequisites and exact commands. No empty future projects.
+
+M1
+1. Shared JSON fixture (`synthetic/` or `contracts/fixtures/`) for `a.overview`: two fictional A
+   entities, two numeric measurements, one boolean, one enum. Failing schema, stream-identity,
+   snapshot and cancellation tests first. Test doubles use manually controlled time (TimeProvider).
+2. Minimal immutable contracts (`Moav.Contracts`), provider ports (`Moav.Provider.Abstractions`),
+   deterministic source A (`providers/Moav.Provider.SyntheticUavA`). Validate the catalog and
+   prepare JSON Pointer extraction paths. Atomic rejection of an invalid report; independent
+   current state per entity.
+3. Bounded channel, single ordered processor, snapshot store (`Moav.Domain`/`Moav.Application`).
+   REST: `/api/v1/system/info`, `/api/v1/catalog`, `/api/v1/signals`, `/api/v1/current/signals/query`.
+   Thin SignalR hub `/hubs/v1/communication` (SubscribeSignals, Unsubscribe, Snapshot,
+   SnapshotComplete, SignalBatch). Test: an observation arriving during snapshot initialization is
+   neither lost nor applied twice.
+4. Minimal C# (`Moav.Client`) and TypeScript (`packages/client`, `@moav/client`) SDKs: discovery,
+   connect, subscribe, unsubscribe, dispose. Both run against a real local gateway with the same
+   fixtures. Zero leaked subscriptions.
+5. Vue 3 + Vite + TS app (`apps/demo`) consuming `@moav/client` through the workspace only.
+   Discover a numeric stream, show live values. Browser automation (Playwright) verifies a changed
+   descriptor is discoverable and disconnect is visible.
+6. Startup instructions, trace evidence, end-to-end smoke test. No history, operations, scenarios
+   or station controls.
+
+## Constraints
+
+- All data invented. No restricted ICDs, real logs, production addresses or network bridges (spec README "Scope and trust").
+- Gateway core, SDKs and consumers never branch on fixture names (`demo.uav-a`, `unit-a`, �?�).
+- Dependency direction per `docs/architecture/overview.md` "Proposed repository" table.
+- Keep every increment runnable. Update `docs/implementation/requirements.md` / roadmap exit notes with actual evidence and known limits.
+
+## Retry-cap policy (user decision, 2026-12-21)
+When a task reaches its 3-fix-round cap with blockers left, it gets ONE extra fix round. After that round, run Codex once more, then merge unless the review finds a crash or a data-correctness bug. Any other remaining findings go into the final report as follow-ups. This applies to T-05 (approved rounds 4�?"6), T-09 (round 4) and any later task that hits the cap (T-06, T-07, T-08, T-10, T-11).
+ (Claude, binding for all tasks)
+
+- **Corrections to the map above.** `IncomingReport` carries no gateway fields: the gateway stamps `receivedTimestamp`, `observationRef`, `ingestionSequence` and `gatewaySessionId` on admission and never trusts provider values (contracts.md "Processing order" 1). Provider supplies `providerId`, optional `entityId`, `reportId`, `schemaVersion`, optional `sourceSessionId`, optional `observationId`, optional `sourceTimestamp`, `data`. Signal observations carry `observationRef` (parent), `signalId`, stream key, logical `value`, `availability`, `validity`, `flags`, `sourceTimestamp?`, `receivedTimestamp`, `effectiveTimestamp`, `ingestionSequence` (decimal string). `/system/info` is added in M1 (T-07), not M0.
+- **Shared-file ownership (agent workflow only).** `Moav.slnx` and `Directory.Packages.props` are created by T-01 and afterwards edited ONLY by the orchestrator at merge time. A task adding a project builds/tests it by path; the orchestrator adds it to `Moav.slnx` in the merge commit. If a task needs a NuGet package not in `Directory.Packages.props`, it uses `VersionOverride` on its `PackageReference`; the orchestrator centralizes it on merge. `package.json` (root) workspaces are `packages/*` and `apps/*`, so npm tasks never edit the root file. This is a rule for concurrent agent tasks, not a repository convention: `docs/development.md` documents the permanent human workflow (add projects to `Moav.slnx`, versions to `Directory.Packages.props`) and must NOT mention agent ownership.
+- **Toolchain.** .NET SDK 10.0.405 is installed and pinned (`rollForward: latestFeature`). TFM `net10.0`. Node 24 LTS for development. The Node 20 compatibility floor applies to published/consumed packages (`@moav/client` declares `engines.node >= 20` and must avoid APIs newer than Node 20.0); the private root dev workspace may require newer Node for its tooling (`>= 20.19`, required by ESLint 9 dependencies). Testing on Node 20 is a separate matrix job scheduled for M9 (roadmap verification cadence) and is recorded as a known limit until then. Test framework: xUnit v3 + `Microsoft.Extensions.TimeProvider.Testing` (FakeTimeProvider). Packages shipped with the .NET 10 runtime/ASP.NET Core (Microsoft.AspNetCore.*, Microsoft.Extensions.* from dotnet/runtime) stay on 10.0.x. Packages from dotnet/extensions (Http.Resilience, ServiceDiscovery, TimeProvider.Testing, Diagnostics.Testing) use their own 10.N line, which targets net10.0. JSON Schema validation uses Corvus.Json.Validator (Apache-2.0, Draft 2020-12); JsonSchema.Net is excluded because of its OSMF EULA licence.
+- **Verification commands** (all tasks must leave these green): `dotnet build Moav.slnx -c Release`, `dotnet test Moav.slnx -c Release`, `dotnet format Moav.slnx --verify-no-changes`, `npm run lint`, `npm run format:check`, `npm test` �?" wrapped by `scripts/verify.sh` / `scripts/verify.ps1`.
+- **Fixture revision.** The a.overview fixture catalog revision is `demo-a-r1` (single-provider M1 fixture). `demo-r1` in the contracts.md example belongs to the future combined catalog; do not align them.
+- **Fixture names.** Only provider, fixture and test code may mention `demo.uav-a`, `unit-a`, `a.overview`. Gateway core, SDKs and the Vue app must discover them.
+- **Hosting decisions from T-02.** `/health/ready` returns 503 (provider entry Unhealthy, "no provider configured") until a provider is composed; T-07 turns it healthy once the catalog validates and the provider starts. Default dev URL is `http://127.0.0.1:5080` (launch profile only; Aspire/Compose set `ASPNETCORE_URLS`). `AllowedHosts` is limited to loopback names; Compose must override it. Known limit: Aspire 17 marks `Aspire.AppHost.Sdk` and `AddProject<T>` obsolete; the AppHost suppresses ASPIRE012/CS0618 locally. Migrating to `Aspire.Hosting.Dotnet`/`AddDotnetProject` is a follow-up, not M0/M1 scope.
+- **Test runner.** `dotnet test` runs in Microsoft.Testing.Platform mode (`global.json`). Use `dotnet test --project <csproj>` for one project and `dotnet test --solution Moav.slnx` for all. Test projects (name ends in `.Tests`) get xunit.v3 automatically; use `TestContext.Current.CancellationToken` and `FakeTimeProvider`.
+- **JSON Schema runtime compilation.** Corvus.Json.Validator compiles validators with Roslyn at runtime. Every entry project that loads catalogs through `Moav.Application` (Gateway, its test projects, any host) MUST set `<PreserveCompilationContext>true</PreserveCompilationContext>`; otherwise schema preparation fails with "type or namespace 'System' could not be found". Schema preparation is serialized and happens once per schema at catalog load (~0.5 s each).
+
+### Decisions after the T-05/T-06/T-07 Codex reviews (2026-12-20, binding)
+- **StreamKey wire name.** The third component of a signal stream key is `signalId` on the wire (api.md), C# property `Id`. Fixture `expected/extractions.json` uses `signalId`.
+- **Subscription acknowledgement ordering.** After an accepted `SubscribeSignals`, the gateway first sends the `SubscriptionAck` event (HubNames.SubscriptionAck, same payload as the invocation result) to the caller, then `Snapshot`* and `SnapshotComplete` (when requested), then live `SignalBatch`es. The event stream therefore follows api.md exactly; the invocation result repeats the ack. SDKs drive state from the events and treat the invocation result as confirmation/rejection.
+- **Loss is never silent.** When a subscription's bounded queue loses observations (overflow, including during snapshot initialization), the gateway sends `DeliveryGap` (lost count, last delivered batchSequence, reason `queueOverflow`, closed=true) and closes the subscription; the client must resubscribe with a snapshot. Full in-place reinitialization is a later milestone.
+- **No provider configured = host probes only** (as in M0): REST /api/v1 and the hub are not mapped; /health/live 200, /health/ready 503.
+- **Receipt time is stamped at admission** (when the pump takes a report from the provider), carried with the report through the bounded channel; the single processor assigns ingestion sequence and observationRef in channel order (= admission order with one pump per provider).
+- **Report value validation.** A report whose declared signal values contradict the descriptor's logical type (integer ranges, finite numbers, enum membership, boolean/string kinds) or whose declared per-signal timestamp is present but not a valid UTC timestamp is rejected atomically, before the duplicate window is touched.
+- **Freshness** uses the receipt time of the last eligible measurement (availability present or null); absences do not refresh it.
+- **Delivery modes.** `Latest` routes only observations that changed current state; `OnChange` delivers when value, availability, validity or quality flags (excluding duplicate) change per stream; `EveryObservation` delivers every eligible occurrence.
+- **Report state** (latest eligible occurrence per origin/entity/report) is maintained alongside signal state; REST exposure is a later milestone.
+- **--validate-config** is part of T-07: validates options and prepares the configured catalog, exits 0/1, never starts ingestion.
+- **Batching:** split by 500 items and 256 KiB serialized size; the 50 ms delay counts from the oldest pending eligible observation.
+- **Synthetic provider sessions** are unique per start (start time + random suffix) and excluded from determinism comparisons.
+
+### Decision after the T-09 round-3 review: OpenAPI-generated TS REST types are deferred
+- `sdk.md` asks for TypeScript REST types generated from OpenAPI, but M1 has no OpenAPI document: the gateway does not publish one, and no M0/M1 task owns one. For M1, `@moav/client` keeps hand-written REST wire types, backed by the runtime validation in `validate.ts`.
+- Follow-up after M1: the gateway publishes an OpenAPI document (Microsoft.AspNetCore.OpenApi, with a checked-in `contracts/openapi/v1.json` and a drift test), and the TS SDK generates its REST wire types from it, with a drift-check script. Reviewers must not block M1 tasks on this.
+
+
+> docs\decisions\README.md:16:| ADR-010 | Framework-independent SDKs allow diverse consumers | Share wire fixtures and 
+enforce behavioral parity |
+  docs\decisions\README.md:17:| ADR-011 | Support direct applications and application-owned BFFs | Domain logic, 
+downstream sessions and long-term records belong to consumers |
+  docs\decisions\README.md:18:| ADR-012 | Aspire and OpenTelemetry standardize service development | Native and 
+Compose paths remain independent of AppHost |
+> docs\decisions\README.md:21:| ADR-015 | Separate data validation from presentation | Generic JSON operation inputs 
+and outputs. No provider UI or JSONForms |
+{
+  "name": "moav",
+  "private": true,
+  "description": "Moav npm workspace: TypeScript SDK and Vue reference application",
+  "license": "UNLICENSED",
+  "type": "module",
+  "engines": {
+    "node": ">=20.19"
+  },
+  "workspaces": [
+    "packages/*",
+    "apps/*"
+  ],
+  "scripts": {
+    "build": "node scripts/workspaces.mjs build",
+    "test": "node scripts/workspaces.mjs test",
+    "lint": "eslint . --no-error-on-unmatched-pattern",
+    "format": "prettier --write . --ignore-unknown",
+    "format:check": "prettier --check . --ignore-unknown"
+  },
+  "devDependencies": {
+    "@eslint/js": "^9.39.5",
+    "eslint": "^9.39.5",
+    "eslint-config-prettier": "^10.2.0",
+    "prettier": "^3.10.3",
+    "typescript": "^5.9.3",
+    "typescript-eslint": "^8.76.0"
+  }
+}
+package-lock.json:25:    "apps/demo": {
+package-lock.json:26:      "name": "@moav/demo",
+package-lock.json:331:    "node_modules/@moav/demo": {
+package-lock.json:332:      "resolved": "apps/demo",
+package-lock.json:3398:    "node_modules/vuetify": {
+
+
+
+exec
+"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command "git show HEAD:package-lock.json | Select-String 'apps/demo|@moav/demo|node_modules/vuetify'; git status --short -- package-lock.json; Get-Content package-lock.json | Select-Object -Skip 24 -First 23; git log -2 --oneline" in C:\Workspaces\wt-T-10
+ succeeded in 514ms:
+
+    "apps/demo": {
+      "name": "@moav/demo",
+    "node_modules/@moav/demo": {
+      "resolved": "apps/demo",
+    "node_modules/vuetify": {
+    "apps/demo": {
+      "name": "@moav/demo",
+      "version": "0.1.0",
+      "license": "UNLICENSED",
+      "dependencies": {
+        "@moav/client": "*",
+        "pinia": "~3.0.4",
+        "vue": "~3.5.48",
+        "vuetify": "~3.13.8"
+      },
+      "devDependencies": {
+        "@playwright/test": "~1.66.1",
+        "@types/node": "~20.19.43",
+        "@vitejs/plugin-vue": "~6.1.2",
+        "typescript": "^5.9.3",
+        "vite": "~8.4.4",
+        "vitest": "~4.1.12",
+        "vue-tsc": "~3.4.4"
+      }
+    },
+    "node_modules/@babel/helper-string-parser": {
+      "version": "7.29.20",
+      "resolved": "https://registry.npmjs.org/@babel/helper-string-parser/-/helper-string-parser-7.29.20.tgz",
+58a9bad T-10: Vue reference app with Playwright e2e (pending review)
+8aac86c T-09: TypeScript SDK @moav/client (pending review)
+
+
+
+exec
+"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command "Select-String -Path packages/client/src/client.ts -Pattern 'MoavConnectionError|subscribeSignals|reconnecting|DeliveryGap' -Context 1,3; git diff --stat HEAD~1 HEAD -- package-lock.json" in C:\Workspaces\wt-T-10
+ succeeded in 411ms:
+
+  packages\client\src\client.ts:4:  MoavCompatibilityError,
+> packages\client\src\client.ts:5:  MoavConnectionError,
+  packages\client\src\client.ts:6:  MoavDisposedError,
+  packages\client\src\client.ts:7:  MoavSubscriptionError,
+  packages\client\src\client.ts:8:} from './errors.js';
+  packages\client\src\client.ts:19:  CurrentSignalsResult,
+> packages\client\src\client.ts:20:  DeliveryGap,
+  packages\client\src\client.ts:21:  DeliveryMode,
+  packages\client\src\client.ts:22:  EntityDescriptor,
+  packages\client\src\client.ts:23:  Page,
+  packages\client\src\client.ts:31:  StreamRejection,
+> packages\client\src\client.ts:32:  SubscribeSignalsRequest,
+  packages\client\src\client.ts:33:  SubscriptionAck,
+  packages\client\src\client.ts:34:  SystemInfo,
+  packages\client\src\client.ts:35:} from './types.js';
+  packages\client\src\client.ts:79:
+> packages\client\src\client.ts:80:export interface SubscribeSignalsOptions {
+  packages\client\src\client.ts:81:  /** Explicit signal stream keys. */
+  packages\client\src\client.ts:82:  readonly streams: readonly StreamKey[];
+  packages\client\src\client.ts:83:  /** Delivery mode, passed through unchanged. The gateway default for signals is 
+`latest`. */
+  packages\client\src\client.ts:102:
+> packages\client\src\client.ts:103:/** `disconnected`  `connecting`  `connected` (? `reconnecting`)  
+`disconnected`; `disposed` is final. */
+> packages\client\src\client.ts:104:export type ConnectionState = 'disconnected' | 'connecting' | 'connected' | 
+'reconnecting' | 'disposed';
+  packages\client\src\client.ts:105:
+  packages\client\src\client.ts:106:const DEFAULT_TIMEOUT_MS = 30_000;
+  packages\client\src\client.ts:107:const DEFAULT_RETRY: Required<RetryOptions> = { maxAttempts: 3, baseDelayMs: 250, 
+maxDelayMs: 10_000 };
+  packages\client\src\client.ts:255:   * Starts the real-time connection after checking API compatibility 
+(`MoavCompatibilityError` when the major differs).
+> packages\client\src\client.ts:256:   * Concurrent calls share one attempt; calling it while connected (or 
+reconnecting) is a no-op. Aborting `signal` only
+  packages\client\src\client.ts:257:   * stops this caller from waiting; the shared attempt continues and can be 
+stopped with `disconnect()`.
+  packages\client\src\client.ts:258:   */
+  packages\client\src\client.ts:259:  connect(options: CallOptions = {}): Promise<void> {
+  packages\client\src\client.ts:283:   * Subscribes to explicit signal streams. Resolves with a live handle once the 
+gateway acknowledges; rejects with
+> packages\client\src\client.ts:284:   * `MoavSubscriptionError` (code plus per-stream `rejections`) when the request 
+is rejected, or `MoavConnectionError`
+  packages\client\src\client.ts:285:   * when not connected. Requires `connect()` first.
+  packages\client\src\client.ts:286:   */
+> packages\client\src\client.ts:287:  async subscribeSignals(options: SubscribeSignalsOptions): 
+Promise<SignalSubscription> {
+  packages\client\src\client.ts:288:    this.#ensureNotDisposed();
+  packages\client\src\client.ts:289:    const { signal } = options;
+  packages\client\src\client.ts:290:    throwIfAborted(signal);
+  packages\client\src\client.ts:292:    if (!connection || this.#state !== 'connected') {
+> packages\client\src\client.ts:293:      throw new MoavConnectionError('The real-time connection is not established. 
+Call connect() first.');
+  packages\client\src\client.ts:294:    }
+  packages\client\src\client.ts:295:    if (!Array.isArray(options.streams) || options.streams.length === 0) {
+  packages\client\src\client.ts:296:      throw new TypeError('streams must list at least one stream key.');
+  packages\client\src\client.ts:318:
+> packages\client\src\client.ts:319:    const request: SubscribeSignalsRequest = {
+  packages\client\src\client.ts:320:      subscriptionId,
+  packages\client\src\client.ts:321:      streams: options.streams.map(wireKey),
+  packages\client\src\client.ts:322:      includeSnapshot,
+  packages\client\src\client.ts:326:    };
+> packages\client\src\client.ts:327:    const invocation = connection.invoke<SubscriptionAck>('SubscribeSignals', 
+request);
+  packages\client\src\client.ts:328:
+  packages\client\src\client.ts:329:    let ack: SubscriptionAck;
+  packages\client\src\client.ts:330:    try {
+  packages\client\src\client.ts:364:        handle.closeError ??
+> packages\client\src\client.ts:365:        new MoavConnectionError(`The connection ended before subscription 
+'${subscriptionId}' was acknowledged.`)
+  packages\client\src\client.ts:366:      );
+  packages\client\src\client.ts:367:    }
+  packages\client\src\client.ts:368:    if (!ack.accepted) {
+  packages\client\src\client.ts:471:      } catch (error) {
+> packages\client\src\client.ts:472:        throw new MoavConnectionError(`Could not start the real-time connection: 
+${describe(error)}`, { cause: error });
+  packages\client\src\client.ts:473:      }
+  packages\client\src\client.ts:474:      this.#ensureCurrent(epoch);
+  packages\client\src\client.ts:475:      this.#connection = connection;
+  packages\client\src\client.ts:492:    if (epoch !== this.#epoch) {
+> packages\client\src\client.ts:493:      throw new MoavConnectionError('disconnect() was called while connecting.');
+  packages\client\src\client.ts:494:    }
+  packages\client\src\client.ts:495:  }
+  packages\client\src\client.ts:496:
+  packages\client\src\client.ts:520:    });
+> packages\client\src\client.ts:521:    connection.on('DeliveryGap', (gap: DeliveryGap) => {
+  packages\client\src\client.ts:522:      const handle = route(gap.subscriptionId);
+  packages\client\src\client.ts:523:      if (handle) {
+> packages\client\src\client.ts:524:        handle.handleDeliveryGap(gap);
+  packages\client\src\client.ts:525:        if (handle.isTerminal) {
+  packages\client\src\client.ts:526:          // The gateway closed the subscription; stop routing its ID.
+  packages\client\src\client.ts:527:          this.#forget(handle);
+  packages\client\src\client.ts:530:    });
+> packages\client\src\client.ts:531:    connection.onreconnecting((error) => {
+  packages\client\src\client.ts:532:      if (this.#connection !== connection) {
+  packages\client\src\client.ts:533:        return;
+  packages\client\src\client.ts:534:      }
+> packages\client\src\client.ts:535:      this.#state = 'reconnecting';
+  packages\client\src\client.ts:536:      // Gateway subscriptions are connection-scoped and M1 does not restore them: 
+end every handle as interrupted.
+  packages\client\src\client.ts:537:      this.#closeAll(
+  packages\client\src\client.ts:538:        'interrupted',
+> packages\client\src\client.ts:539:        new MoavConnectionError('The real-time connection was interrupted; 
+subscriptions are not recovered in M1.', {
+  packages\client\src\client.ts:540:          cause: error,
+  packages\client\src\client.ts:541:        }),
+  packages\client\src\client.ts:542:      );
+  packages\client\src\client.ts:558:        'interrupted',
+> packages\client\src\client.ts:559:        new MoavConnectionError(`The real-time connection closed${error ? `: 
+${error.message}` : '.'}`, {
+  packages\client\src\client.ts:560:          cause: error,
+  packages\client\src\client.ts:561:        }),
+  packages\client\src\client.ts:562:      );
+  packages\client\src\client.ts:572:    }
+> packages\client\src\client.ts:573:    this.#closeAll('closed', new MoavConnectionError('The client disconnected.'));
+  packages\client\src\client.ts:574:    if (connection) {
+  packages\client\src\client.ts:575:      try {
+  packages\client\src\client.ts:576:        await connection.stop();
+  packages\client\src\client.ts:625:    if (this.#connection !== connection || connection.state !== 'Connected') {
+> packages\client\src\client.ts:626:      return new MoavConnectionError(`SubscribeSignals failed: 
+${describe(error)}`, { cause: error });
+  packages\client\src\client.ts:627:    }
+  packages\client\src\client.ts:628:    return new MoavSubscriptionError(
+  packages\client\src\client.ts:629:      'SUBSCRIPTION_FAILED',
+> packages\client\src\client.ts:630:      `SubscribeSignals failed: ${describe(error)}`,
+  packages\client\src\client.ts:631:      subscriptionId,
+  packages\client\src\client.ts:632:      [],
+  packages\client\src\client.ts:633:      { cause: error },
+  packages\client\src\client.ts:672:  if (body === undefined) {
+> packages\client\src\client.ts:673:    throw new MoavConnectionError('The gateway returned an empty response body.');
+  packages\client\src\client.ts:674:  }
+  packages\client\src\client.ts:675:  return body;
+  packages\client\src\client.ts:676:}
+ package-lock.json | 592 +++++++++++++++++++++++++++++++++++++++++++++++++++++-
+ 1 file changed, 585 insertions(+), 7 deletions(-)
+
+
+
+exec
+"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command 'Get-Content packages/client/src/client.ts | Select-Object -Skip 328 -First 52' in C:\Workspaces\wt-T-10
+ succeeded in 347ms:
+    let ack: SubscriptionAck;
+    try {
+      ack = await raceAbort(invocation, signal);
+    } catch (error) {
+      this.#forget(handle);
+      if (signal?.aborted && isAbortError(error)) {
+        const acceptedEarly = handle.isAcknowledged;
+        handle.terminate('closed');
+        // The gateway may accept the request anyway: release it once the acceptance is known.
+        if (acceptedEarly) {
+          this.#unsubscribeOnServer(connection, subscriptionId);
+        } else {
+          invocation.then(
+            (late) => {
+              if (late.accepted) {
+                this.#unsubscribeOnServer(connection, subscriptionId);
+              }
+            },
+            () => undefined,
+          );
+        }
+        throw abortReason(signal);
+      }
+      const mapped = this.#mapInvokeError(error, subscriptionId, connection);
+      handle.terminate('closed', mapped);
+      throw mapped;
+    }
+
+    if (handle.isTerminal) {
+      // Disconnected, interrupted, closed by a delivery gap or overflowed before the invocation returned.
+      this.#forget(handle);
+      if (ack.accepted && handle.state !== 'faulted') {
+        this.#unsubscribeOnServer(connection, subscriptionId);
+      }
+      throw (
+        handle.closeError ??
+        new MoavConnectionError(`The connection ended before subscription '${subscriptionId}' was acknowledged.`)
+      );
+    }
+    if (!ack.accepted) {
+      this.#forget(handle);
+      const error = rejectionError(subscriptionId, ack.rejections);
+      handle.terminate('closed', error);
+      throw error;
+    }
+
+    handle.activate(ack);
+    if (signal) {
+      const onAbort = (): void => {
+        void handle.unsubscribe();
+      };
+      signal.addEventListener('abort', onAbort, { once: true });
+
+codex
+- **`apps/demo/src/stores/moav.ts` — Delivery gaps during subscription initialization bypass recovery.** The SDK can reject `subscribeSignals()` with `MoavDeliveryGapError` before returning a handle (`packages/client/src/client.ts:356–367`). The store treats this as a generic failure, bypassing the required snapshot resubscription. Extract the gap recovery logic into a shared function called from both the subscription rejection handler and `onStreamError`. Add a regression test in `apps/demo/test/store.test.ts` covering an initial gap rejection and a repeated gap.
+- **`apps/demo/src/stores/moav.ts` — Catalog retry can bypass reconnect revalidation.** If the user retries a failed catalog request while the SDK is reconnecting, `applyCatalog()` sets `catalogCurrent = true`. When the connection returns, `onConnected()` skips revalidation and can subscribe using metadata from the previous gateway session. Only mark a catalog current for the connected session, and add a regression test that retries during reconnection, changes the descriptor before reconnection completes, and verifies the new metadata is loaded before subscribing.
+
+### Notes (non-blocking)
+
+- The workspace dependency, SDK-only application access, descriptor discovery, quality display and Playwright coverage satisfy the reviewed M1 requirements.
+- The committed root lockfile contains the demo dependencies despite its omission from the supplied diff.
+- Review was read-only. I did not run lint, formatting, tests or build, so their passing status remains unverified.
+tokens used
+47,437
+- **`apps/demo/src/stores/moav.ts` — Delivery gaps during subscription initialization bypass recovery.** The SDK can reject `subscribeSignals()` with `MoavDeliveryGapError` before returning a handle (`packages/client/src/client.ts:356–367`). The store treats this as a generic failure, bypassing the required snapshot resubscription. Extract the gap recovery logic into a shared function called from both the subscription rejection handler and `onStreamError`. Add a regression test in `apps/demo/test/store.test.ts` covering an initial gap rejection and a repeated gap.
+- **`apps/demo/src/stores/moav.ts` — Catalog retry can bypass reconnect revalidation.** If the user retries a failed catalog request while the SDK is reconnecting, `applyCatalog()` sets `catalogCurrent = true`. When the connection returns, `onConnected()` skips revalidation and can subscribe using metadata from the previous gateway session. Only mark a catalog current for the connected session, and add a regression test that retries during reconnection, changes the descriptor before reconnection completes, and verifies the new metadata is loaded before subscribing.
+
+### Notes (non-blocking)
+
+- The workspace dependency, SDK-only application access, descriptor discovery, quality display and Playwright coverage satisfy the reviewed M1 requirements.
+- The committed root lockfile contains the demo dependencies despite its omission from the supplied diff.
+- Review was read-only. I did not run lint, formatting, tests or build, so their passing status remains unverified.

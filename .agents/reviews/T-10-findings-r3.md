@@ -1,0 +1,8 @@
+- **`apps/demo/src/stores/moav.ts` — Stale catalog responses can overwrite current metadata.** `loadCatalog()` updates `catalog` and `selection` before checking `catalogEpoch`. A delayed response from an earlier connection can overwrite a newer catalog and display live values with incorrect units. Check both client ownership and epoch before applying successful responses or errors. Add a regression test that resolves overlapping catalog requests in reverse order.
+- **`apps/demo/src/catalog.ts`, `apps/demo/src/components/LiveSignal.vue` — Reconnection can silently switch the selected stream.** When the selected entity disappears and only one other entity remains, `reconcileSelection()` automatically selects the replacement while retaining the signal. The Vue watcher can then replace `desired` before `resumeStream()` validates the original stream. Clear the signal when an existing stream becomes invalid, preserve the missing-stream notice, and require explicit reselection. Add a regression test with the Vue watcher active.
+
+## Notes (non-blocking)
+
+- The application follows the required framework stack, workspace SDK boundary and descriptor-driven discovery. Playwright covers changed descriptors, live updates and visible gateway disconnection.
+- The committed root lockfile contains the demo workspace and its dependencies, despite its omission from the supplied diff.
+- Review was read-only. The npm checks and Playwright suite were not independently executed.

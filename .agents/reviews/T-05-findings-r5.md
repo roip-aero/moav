@@ -1,0 +1,7 @@
+- **Fake-time determinism** — `providers/Moav.Provider.SyntheticUavA/ProductionSession.cs`, `WaitUntilAsync`. The `Stopwatch.GetElapsedTime` comparison allows real execution speed to affect scheduling. If the fake clock advances one tick during timer registration, the timer can remain scheduled one tick beyond the deadline. Advancing exactly to the deadline then leaves both reports pending indefinitely. Restrict the real-time tolerance to the system clock and re-arm manually controlled timers whenever their clock advances during registration. Add a one-tick regression test in `tests/Moav.Provider.SyntheticUavA.Tests/TimerPrecisionTests.cs`.
+- **Unhandled health notification exception** — `providers/Moav.Provider.SyntheticUavA/ProductionSession.cs` and `providers/Moav.Provider.SyntheticUavA/SyntheticUavAProvider.cs`. A throwing `HealthChanged` subscriber during `OnSessionFaulted` propagates out of the raw thread-pool callback and can terminate the gateway process, defeating ADR-004 failure isolation. Contain subscriber exceptions during asynchronous fault notification, preserve the faulted health snapshot, and test that a throwing subscriber cannot prevent other subscribers from receiving the transition.
+
+## Notes (non-blocking)
+
+- The embedded fixture, independent seeded generators, bounded backpressure, dependency direction and randomized session identity align with the M1 scope and binding orchestrator decisions.
+- Static review only. No files were edited or tests executed.

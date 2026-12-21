@@ -37,7 +37,11 @@ public sealed class HubTests(ProviderGatewayFactory factory) : IClassFixture<Pro
         Assert.Empty(ack.Rejections);
         Assert.Equal(new EffectiveDelivery(DeliveryMode.EveryObservation, null, QualityPolicy.AllObservations, true), ack.Effective);
 
-        // Snapshot first, then SnapshotComplete at the same boundary.
+        // The SubscriptionAck event first (same payload as the result), then Snapshot and SnapshotComplete at one boundary.
+        var ackEvent = await recorder.NextAsync<SubscriptionAck>("live-1");
+        Assert.Equal(ack.SubscriptionId, ackEvent.SubscriptionId);
+        Assert.Equal(ack.Generation, ackEvent.Generation);
+        Assert.Equal(ack.Effective, ackEvent.Effective);
         var chunk = await recorder.NextAsync<SnapshotChunk>("live-1");
         var state = Assert.Single(chunk.States);
         Assert.Equal((LevelA.ProviderId, LevelA.EntityId, LevelA.Id), (state.ProviderId, state.EntityId, state.SignalId));
@@ -88,6 +92,22 @@ public sealed class HubTests(ProviderGatewayFactory factory) : IClassFixture<Pro
     }
 
     [Fact]
+    public async Task Events_follow_ack_snapshot_complete_batch_order()
+    {
+        await using var connection = factory.CreateHubConnection();
+        var recorder = new HubRecorder(connection);
+        await connection.StartAsync(Ct);
+
+        var ack = await SubscribeAsync(connection, new SubscribeSignalsRequest("order", [LevelA, LevelA2], DeliveryMode.EveryObservation, IncludeSnapshot: true));
+
+        Assert.True(ack.Accepted);
+        Assert.IsType<SubscriptionAck>(await recorder.NextAnyAsync("order"));
+        Assert.IsType<SnapshotChunk>(await recorder.NextAnyAsync("order"));
+        Assert.IsType<SnapshotComplete>(await recorder.NextAnyAsync("order"));
+        Assert.Equal(1, Assert.IsType<SignalBatch>(await recorder.NextAnyAsync("order")).BatchSequence);
+    }
+
+    [Fact]
     public async Task Without_a_snapshot_the_first_event_is_a_live_batch()
     {
         await using var connection = factory.CreateHubConnection();
@@ -97,6 +117,7 @@ public sealed class HubTests(ProviderGatewayFactory factory) : IClassFixture<Pro
         var ack = await SubscribeAsync(connection, new SubscribeSignalsRequest("live-only", [LevelA2], DeliveryMode.EveryObservation, IncludeSnapshot: false));
 
         Assert.True(ack.Accepted);
+        await recorder.NextAsync<SubscriptionAck>("live-only");
         var batch = await recorder.NextAsync<SignalBatch>("live-only");
         Assert.Equal(1, batch.BatchSequence);
         Assert.All(batch.Observations, o => Assert.Equal("unit-a2", o.EntityId));
@@ -154,6 +175,29 @@ public sealed class HubTests(ProviderGatewayFactory factory) : IClassFixture<Pro
     }
 
     [Fact]
+    public async Task A_maximal_selection_is_answered_without_closing_the_connection()
+    {
+        await using var connection = factory.CreateHubConnection();
+        await connection.StartAsync(Ct);
+
+        // 500 streams with 256-character identifiers: far above SignalR's default 32 KiB message limit.
+        static string Id(string prefix, int i) => (prefix + i.ToString(System.Globalization.CultureInfo.InvariantCulture) + "-").PadRight(256, 'x');
+        var maximal = Enumerable.Range(0, 500).Select(i => new StreamKey("p." + Id("p", i)[2..], Id("e", i), "s." + Id("s", i)[2..])).ToList();
+        Assert.All(maximal, k => Assert.Equal(256, k.ProviderId.Length));
+
+        var ack = await SubscribeAsync(connection, new SubscribeSignalsRequest("max", maximal, IncludeSnapshot: false));
+        Assert.False(ack.Accepted);
+        Assert.Equal(500, ack.Rejections.Count);
+        Assert.Equal(HubConnectionState.Connected, connection.State);
+
+        var tooMany = await Assert.ThrowsAsync<HubException>(() => SubscribeAsync(connection, new SubscribeSignalsRequest("max", [.. maximal, new StreamKey(ProviderA, "unit-a", "a.level")])));
+        Assert.Contains(ErrorCodes.LimitExceeded + ":", tooMany.Message, StringComparison.Ordinal);
+        Assert.Equal(HubConnectionState.Connected, connection.State);
+
+        Assert.True((await SubscribeAsync(connection, new SubscribeSignalsRequest("ok", [LevelA], IncludeSnapshot: false))).Accepted);
+    }
+
+    [Fact]
     public async Task Latest_delivery_coalesces_to_at_most_one_observation_per_stream_per_batch()
     {
         await using var connection = factory.CreateHubConnection();
@@ -162,6 +206,7 @@ public sealed class HubTests(ProviderGatewayFactory factory) : IClassFixture<Pro
 
         var ack = await SubscribeAsync(connection, new SubscribeSignalsRequest("latest", [LevelA, LevelA2], DeliveryMode.Latest, IntervalMs: 400, IncludeSnapshot: false));
         Assert.Equal(400, ack.Effective!.IntervalMs);
+        await recorder.NextAsync<SubscriptionAck>("latest");
 
         var sequencesOfA = new List<long>();
         for (var expectedSequence = 1L; expectedSequence <= 3; expectedSequence++)

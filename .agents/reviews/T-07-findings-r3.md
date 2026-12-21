@@ -1,0 +1,10 @@
+- **Incorrect loss accounting** — `src/Moav.Gateway/Hubs/SubscriptionDispatcher.cs:335–343,390–402`. Overflow reports only the dropped observations and the first 500 drained items. With 600 queued observations and one dropped, `DeliveryGap.Lost` reports 501 although 601 are discarded. Further observations can arrive while the gap is being sent. Atomically stop admission to the affected subscription, capture all outstanding losses and queued observations, then send the closing gap. Add an integration test with a queue larger than 500 and overflow during snapshot initialization.
+
+- **Latest delivery can exceed its configured interval** — `src/Moav.Gateway/Hubs/SubscriptionDispatcher.cs:322–331`. The dispatcher starts a fresh interval after waking, regardless of how long observations have already waited during snapshot transmission or a previous send. This can add an entire interval after an observation becomes eligible, violating the binding batching deadline. Calculate the remaining coalescing interval from the pending observation’s enqueue time and deliver immediately when overdue. Add a controlled-clock regression test covering delayed delivery.
+
+- **Invalid supplied configuration can silently select defaults** — `src/Moav.Gateway/Composition/ProviderOptions.cs:28–39,51–74`. Empty configuration values for nullable numeric settings such as `Provider__IntervalMs=` bind to `null` and pass validation, causing provider defaults to apply. The startup specification reserves defaults for omitted optional values. Validate explicitly supplied empty values against the underlying configuration and reject them with their option paths in both normal startup and `--validate-config`. Add tests for empty interval, capacity and seed settings.
+
+## Notes (non-blocking)
+
+- The provider composition boundary, probe-only mode, acknowledgement ordering, snapshot race coverage and real SignalR integration tests align with the binding orchestrator decisions.
+- Static review only. No files were edited, and builds and tests were not run.

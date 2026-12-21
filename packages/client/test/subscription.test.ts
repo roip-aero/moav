@@ -88,7 +88,8 @@ describe('connect', () => {
     await Promise.all([client.connect(), client.connect(), client.connect()]);
     await client.connect();
     expect(hubs).toHaveLength(1);
-    expect(fake.requests.filter((r) => r.url.endsWith('/system/info'))).toHaveLength(1);
+    // One compatibility check before the transport starts and one session read once it is up.
+    expect(fake.requests.filter((r) => r.url.endsWith('/system/info'))).toHaveLength(2);
     expect(client.connectionState).toBe('connected');
   });
 
@@ -427,10 +428,10 @@ describe('unsubscribe, abort and disposal', () => {
     await tick();
     controller.abort();
     await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
-    expect(client.activeSubscriptionCount).toBe(0);
     accept(ack(id));
     await tick();
     expect(hub.invocations.filter((i) => i.method === 'Unsubscribe').map((i) => i.args[0])).toEqual([id]);
+    expect(client.activeSubscriptionCount).toBe(0);
   });
 
   it('unsubscribes when the lifetime signal aborts after the acknowledgement', async () => {

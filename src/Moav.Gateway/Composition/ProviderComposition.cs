@@ -9,12 +9,22 @@ namespace Moav.Gateway.Composition;
 /// <param name="Lifecycle">Initialize, start, stop and release.</param>
 internal sealed record ComposedProvider(IMetadataProvider Metadata, IReportSource Reports, IProviderLifecycle Lifecycle);
 
+/// <summary>Creates the configured provider adapter. Replaceable in tests; production uses <see cref="ProviderComposition"/>.</summary>
+internal interface IProviderFactory
+{
+    /// <summary>Creates the configured provider, or null when <see cref="ProviderType.None"/> is configured.</summary>
+    ComposedProvider? Create(ProviderOptions options, TimeProvider time);
+}
+
 /// <summary>
 /// The single composition switch on <see cref="ProviderOptions.Type"/>. Provider-specific types appear only here; the rest of
 /// the gateway works with the provider ports and discovers sources, entities and signals from the catalog.
 /// </summary>
-internal static class ProviderComposition
+internal sealed class ProviderComposition : IProviderFactory
 {
+    /// <inheritdoc />
+    ComposedProvider? IProviderFactory.Create(ProviderOptions options, TimeProvider time) => Create(options, time);
+
     /// <summary>Creates the configured provider, or null when <see cref="ProviderType.None"/> is configured.</summary>
     public static ComposedProvider? Create(ProviderOptions options, TimeProvider time)
     {

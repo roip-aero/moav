@@ -1,0 +1,16 @@
+- **Integration tests mask a missing gateway acknowledgement.** `tests/Moav.Client.Tests/KestrelGateway.cs` — `HubSeams` injects `SubscriptionAck` for every accepted subscription, allowing the integration suite to pass against a gateway that cannot satisfy the SDK’s production protocol. Remove the synthetic acknowledgement from normal integration tests and run them against the T-07 gateway implementing the binding acknowledgement order. Restrict fault injection to dedicated negative tests.
+
+- **A reconnect can leak a subscription.** `src/Moav.Client/CommunicationClient.cs` — `SubscribeCoreAsync` captures the connection epoch before `ReserveAsync`, which can wait through a reconnect. The subsequent invocation can register on the new connection using the old epoch, causing `ReleaseUntilConfirmedAsync` to skip unsubscribe. Revalidate the connection, epoch and verification after reservation and before invocation. Add a regression test that reconnects during same-ID reservation and verifies zero gateway registrations after handle disposal.
+
+- **Stale verification can authorize an unverified gateway.** `src/Moav.Client/CommunicationClient.cs` — `VerifyAfterReconnectAsync` checks loop ownership, processes interrupted handles, then completes `pending` outside the lock. A second connection loss during that interval can reuse the same completion source, allowing the superseded verification to authorize the next connection. Check ownership and complete verification atomically under `gate`, with a regression test covering consecutive reconnects.
+
+- **`ConnectAsync` can succeed while reconnecting.** `src/Moav.Client/CommunicationClient.cs` — When SignalR has entered `Reconnecting` but `OnConnectionLost` has yet to replace the previous successful verification task, `ConnectAsync` returns immediately. Require both `Connected` transport state and successful verification before returning. Otherwise wait for the current reconnect outcome, respecting cancellation and the connect timeout.
+
+- **Acknowledgement confirmation accepts contradictory delivery settings.** `src/Moav.Client/Internal/SignalSubscription.cs` — `ConfirmAsync` compares identity and acceptance fields but ignores `Effective` and `Rejections`. The binding orchestrator decision requires the invocation result to repeat the acknowledgement payload. Compare the complete payload by value, fault and release contradictory subscriptions, and test mismatched effective delivery settings.
+
+- **REST response-stream failures bypass retry and exception mapping.** `src/Moav.Client/Internal/RestTransport.cs` — With `ResponseHeadersRead`, a connection failure while reading the response body can throw `IOException`. `SendAsync` does not catch it, so safe requests can fail without retries and expose raw transport exceptions. Handle response-stream I/O failures within the existing retry budget, preserve cancellation, and test a response stream that fails after headers arrive.
+
+## Notes (non-blocking)
+
+- `src/Moav.Client/CommunicationClientOptions.cs` — The `MaxRetryAttempts` documentation describes a broader set of retryable HTTP statuses than the implementation supports. Align it with `RestTransport.IsTransient`.
+- This was a read-only review of the supplied diff and referenced requirements. No files were changed and no tests were executed.

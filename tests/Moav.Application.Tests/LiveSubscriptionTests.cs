@@ -380,6 +380,58 @@ public class LiveSubscriptionTests
     }
 
     [Fact]
+    public void Latest_mode_counts_a_coalesced_stream_from_its_first_pending_observation()
+    {
+        var f = new TestFixture();
+        var x = new StreamKey(TestFixture.ProviderId, "unit-a", "a.reading-x");
+        var subscription = f.Live.Subscribe("c1", new SubscribeSignalsRequest("s1", [LevelA, x], DeliveryMode.Latest, 100, IncludeSnapshot: false)).Subscription!;
+
+        f.Processor.Process(TestFixture.Make("unit-a", 1, TestFixture.Start));
+        f.Time.Advance(TimeSpan.FromMilliseconds(30));
+        f.Processor.Process(TestFixture.Make("unit-a", 2, TestFixture.Start.AddSeconds(1)));
+        f.Time.Advance(TimeSpan.FromMilliseconds(30));
+        f.Processor.Process(TestFixture.Make("unit-a", 3, TestFixture.Start.AddSeconds(2)));
+
+        // Coalesced to the newest state per stream, still pending since the first one.
+        Assert.Equal(2, subscription.PendingCount);
+        Assert.Equal(TestFixture.Start, subscription.OldestPendingSince);
+        var drained = subscription.Drain(100).Observations;
+        Assert.Equal(3, drained.Single(o => o.SignalId == "a.level").Value!.Value.GetInt32());
+        Assert.Null(subscription.OldestPendingSince);
+
+        f.Time.Advance(TimeSpan.FromMilliseconds(5));
+        f.Processor.Process(TestFixture.Make("unit-a", 4, TestFixture.Start.AddSeconds(3)));
+        Assert.Equal(TestFixture.Start.AddMilliseconds(65), subscription.OldestPendingSince);
+    }
+
+    [Fact]
+    public void Seal_returns_every_outstanding_loss_and_admits_nothing_afterwards()
+    {
+        var f = new TestFixture(new IngestionOptions { SubscriptionQueueCapacity = 3 });
+        var x = new StreamKey(TestFixture.ProviderId, "unit-a", "a.reading-x");
+        var subscription = f.Live.Subscribe("c1", Request("s1", DeliveryMode.EveryObservation, LevelA, x)).Subscription!;
+
+        // Two observations per report: 8 routed into a queue of 3, so 5 are dropped and 3 remain queued.
+        for (var i = 0; i < 4; i++)
+        {
+            f.Processor.Process(TestFixture.Make("unit-a", i, TestFixture.Start.AddSeconds(i)));
+        }
+
+        var seal = subscription.Seal();
+        Assert.Equal(5, seal.Lost);
+        Assert.Equal(3, seal.Pending);
+        Assert.Equal(8, seal.Total);
+
+        f.Processor.Process(TestFixture.Make("unit-a", 9, TestFixture.Start.AddSeconds(9)));
+        Assert.Equal(0, subscription.PendingCount);
+        Assert.Null(subscription.OldestPendingSince);
+        var after = subscription.Drain(100);
+        Assert.Empty(after.Observations);
+        Assert.Equal(0, after.Lost);
+        Assert.Equal(new QueueSeal(0, 0), subscription.Seal());
+    }
+
+    [Fact]
     public void Stale_holder_cannot_release_a_replacement_with_the_same_id()
     {
         var f = new TestFixture();

@@ -25,7 +25,10 @@ public class CatalogSchemaPathTests
             "bounded": { "type": "array", "items": { "type": "number" }, "maxItems": 2 },
             "stamps": { "type": "array", "items": { "type": "string" }, "maxItems": 3 },
             "holes": { "type": "array", "prefixItems": [{ "type": "number" }, false], "items": { "type": "number" } },
-            "closed": { "type": "object", "additionalProperties": false, "properties": { "k": { "type": "string" } } }
+            "closed": { "type": "object", "additionalProperties": false, "properties": { "k": { "type": "string" } } },
+            "sensors": { "type": "object", "patternProperties": { "^sensor_": { "type": "number" }, "_at$": { "type": "string" } }, "additionalProperties": false },
+            "tagged": { "type": "object", "properties": { "n_fixed": { "type": "number" } }, "patternProperties": { "^n_": { "type": "number" } }, "additionalProperties": { "type": "string" } },
+            "overlap": { "type": "object", "properties": { "n_mixed": { "type": ["number", "string"] } }, "patternProperties": { "^n_": { "type": "string" } } }
           },
           "$defs": {
             "inner": { "type": "object", "additionalProperties": false, "properties": { "v": { "type": "integer" } } }
@@ -36,6 +39,10 @@ public class CatalogSchemaPathTests
     public static TheoryData<string, string, LogicalValueType, string?> CompatiblePaths() => new()
     {
         { "int32 on integer", "/level", LogicalValueType.Int32, null },
+        { "patternProperties match", "/sensors/sensor_1", LogicalValueType.Float64, null },
+        { "patternProperties match is unanchored", "/sensors/sensor_9", LogicalValueType.Float64, "/sensors/start_at" },
+        { "unmatched name falls to additionalProperties schema", "/tagged/other", LogicalValueType.String, "/tagged/zone" },
+        { "pattern applies alongside a declared property", "/tagged/n_fixed", LogicalValueType.Float64, null },
         { "int64 on string", "/label", LogicalValueType.Int64, null },
         { "uint64 on string", "/label", LogicalValueType.UInt64, null },
         { "decimal on string", "/label", LogicalValueType.Decimal, null },
@@ -59,6 +66,13 @@ public class CatalogSchemaPathTests
     public static TheoryData<string, string, LogicalValueType, string?, string> IncompatiblePaths() => new()
     {
         { "through a scalar", "/level/x", LogicalValueType.Int32, null, "cannot be resolved below it" },
+        { "name matching no pattern, additionalProperties false", "/sensors/missing", LogicalValueType.Float64, null, "matches no patternProperties pattern and additionalProperties is false" },
+        { "timestamp matching no pattern, additionalProperties false", "/level", LogicalValueType.Int32, "/sensors/missing", "matches no patternProperties pattern and additionalProperties is false" },
+        { "pattern schema type is checked", "/sensors/sensor_1", LogicalValueType.String, null, "incompatible with logical type" },
+        { "timestamp on a numeric pattern", "/level", LogicalValueType.Int32, "/sensors/sensor_2", "not a timestamp string" },
+        { "unmatched name uses the additionalProperties schema", "/tagged/other", LogicalValueType.Float64, null, "incompatible with logical type" },
+        { "timestamp on a matched numeric pattern", "/level", LogicalValueType.Int32, "/tagged/n_1", "not a timestamp string" },
+        { "matching pattern constrains a declared property", "/overlap/n_mixed", LogicalValueType.Float64, null, "incompatible with logical type" },
         { "undeclared closed property", "/closed/z", LogicalValueType.String, null, "additionalProperties is false" },
         { "undeclared property behind $ref", "/nested/w", LogicalValueType.Int32, null, "additionalProperties is false" },
         { "prefix index out of range", "/pair/2", LogicalValueType.String, null, "outside the 2 fixed prefixItems" },
@@ -111,6 +125,37 @@ public class CatalogSchemaPathTests
         var broken = c with { Signals = [.. c.Signals.Where(s => s.Id != "a.phase"), phase with { EnumValues = ["idle", "survey", "return", "landing"] }] };
         var ex = Assert.Throws<CatalogValidationException>(() => CatalogCompiler.Compile(broken, "example.adapter"));
         Assert.Contains(ex.Errors, e => e.Contains("landing", StringComparison.Ordinal));
+    }
+
+    [Theory]
+    [InlineData("""{"type":"object","properties":{"child":{"allOf":[{"$ref":"#"},{"$ref":"#"}]},"v":{"type":"integer"}}}""", "/v")]
+    [InlineData("""{"type":"object","properties":{"v":{"type":"integer"},"child":{"$ref":"#/$defs/node"}},"$defs":{"node":{"anyOf":[{"$ref":"#"},{"$ref":"#/$defs/alias"}]},"alias":{"$ref":"#"}}}""", "/v")]
+    [InlineData("""{"type":"object","properties":{"v":{"type":"integer"},"child":{"$ref":"#"}},"allOf":[{"$ref":"#/$defs/again"}],"$defs":{"again":{"properties":{"child":{"$ref":"#"}}}}}""", "/v")]
+    [InlineData("""{"type":"array","prefixItems":[{"type":"integer"}],"items":{"$ref":"#"},"contains":{"$ref":"#"}}""", "/0")]
+    public void Recursive_fan_out_is_rejected_as_too_complex(string schema, string path)
+    {
+        var ex = Assert.Throws<CatalogValidationException>(() => CatalogCompiler.Compile(WithSignal(path, LogicalValueType.Int32, null, null, schema), "example.adapter"));
+        Assert.Contains(ex.Errors, e => e.Contains(SchemaPathChecker.TooComplex, StringComparison.Ordinal) && e.Contains("recursive fan-out", StringComparison.Ordinal));
+    }
+
+    [Theory]
+    [InlineData("""{"type":"object","properties":{"v":{"type":"integer"},"left":{"$ref":"#"},"right":{"$ref":"#"}}}""", "/left/right/v")]
+    [InlineData("""{"type":"object","properties":{"v":{"type":"integer"},"kids":{"type":"array","items":{"$ref":"#"}}},"allOf":[{"required":["v"]}]}""", "/kids/3/v")]
+    [InlineData("""{"type":"object","properties":{"v":{"type":"integer"},"child":{"allOf":[{"$ref":"#"},{"required":["v"]}]}}}""", "/child/child/v")]
+    public void Plain_structural_recursion_is_accepted(string schema, string path)
+    {
+        var compiled = CatalogCompiler.Compile(WithSignal(path, LogicalValueType.Int32, null, null, schema), "example.adapter");
+        Assert.True(compiled.TryGetSignal(TestFixture.ProviderId, "a.probe", out _));
+    }
+
+    [Theory]
+    [InlineData("(unbalanced")]
+    [InlineData("[z-a]")]
+    public void Unsupported_patterns_are_rejected(string pattern)
+    {
+        var schema = "{\"type\":\"object\",\"properties\":{\"v\":{\"type\":\"integer\"}},\"patternProperties\":{" + JsonSerializer.Serialize(pattern) + ":{\"type\":\"string\"}}}";
+        var ex = Assert.Throws<CatalogValidationException>(() => CatalogCompiler.Compile(WithSignal("/v", LogicalValueType.Int32, null, null, schema), "example.adapter"));
+        Assert.Contains(ex.Errors, e => e.Contains("is not supported", StringComparison.Ordinal));
     }
 
     [Fact]

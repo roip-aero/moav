@@ -39,7 +39,10 @@ public sealed class LiveSubscription
     /// <summary>Queued, undelivered observations.</summary>
     public int PendingCount => queue.Count;
 
-    /// <summary>Gateway time at which the oldest pending observation was queued, or null when nothing is pending.</summary>
+    /// <summary>
+    /// Gateway time since which the oldest pending observation has waited (in <see cref="DeliveryMode.Latest"/>, since its
+    /// stream first became pending), or null when nothing is pending.
+    /// </summary>
     public DateTimeOffset? OldestPendingSince => queue.OldestEnqueuedAt;
 
     /// <summary>True after unsubscribe or connection removal.</summary>
@@ -50,6 +53,12 @@ public sealed class LiveSubscription
 
     /// <summary>Removes up to <paramref name="maxItems"/> queued observations.</summary>
     public DrainedBatch Drain(int maxItems) => queue.Drain(maxItems);
+
+    /// <summary>
+    /// Atomically and permanently stops admission to this subscription's queue and discards what it still holds. Used
+    /// before a closing delivery gap, so the gap can count every observation that is never delivered.
+    /// </summary>
+    public QueueSeal Seal() => queue.Seal();
 
     internal SubscriptionQueue Queue => queue;
 

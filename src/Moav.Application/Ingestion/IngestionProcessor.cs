@@ -132,7 +132,7 @@ public sealed class IngestionProcessor
         }
 
         var raw = report.Data.GetRawText();
-        if (Encoding.UTF8.GetByteCount(raw) > options.MaxReportBytes || Depth(report.Data, 0) > options.MaxDepth)
+        if (Encoding.UTF8.GetByteCount(raw) > options.MaxReportBytes || ExceedsDepth(report.Data, options.MaxDepth))
         {
             return Reject(report, receivedAt, IngestionCodes.PayloadTooLarge, $"Payload exceeds {options.MaxReportBytes} bytes or depth {options.MaxDepth}.");
         }
@@ -262,12 +262,14 @@ public sealed class IngestionProcessor
 
     private static bool IsOutsideExpectedRange(SignalDescriptor descriptor, JsonElement element)
     {
-        if (descriptor.ExpectedRange is not { } range || !SignalValueValidator.TryGetNumber(descriptor, element, out var number))
+        if (descriptor.ExpectedRange is not { } range || !SignalValueValidator.TryGetExactNumber(descriptor, element, out var number))
         {
             return false;
         }
 
-        return (range.Minimum is { } min && number < min) || (range.Maximum is { } max && number > max);
+        // Exact comparison: no conversion of the value to double (the bounds are exact binary values).
+        return (range.Minimum is { } min && number.CompareTo(ExactDecimal.FromDouble(min)) < 0) ||
+               (range.Maximum is { } max && number.CompareTo(ExactDecimal.FromDouble(max)) > 0);
     }
 
     private static string Fingerprint(string raw, DateTimeOffset? sourceTimestamp)
@@ -276,12 +278,46 @@ public sealed class IngestionProcessor
         return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(text)));
     }
 
-    private static int Depth(JsonElement element, int depth) => element.ValueKind switch
+    /// <summary>
+    /// True when <paramref name="root"/> nests containers deeper than <paramref name="maxDepth"/>. Iterative, and stops at
+    /// the first container beyond the limit, so an arbitrarily deep provider element can never exhaust the stack.
+    /// </summary>
+    private static bool ExceedsDepth(JsonElement root, int maxDepth)
     {
-        JsonValueKind.Object => element.EnumerateObject().Select(p => Depth(p.Value, depth + 1)).DefaultIfEmpty(depth + 1).Max(),
-        JsonValueKind.Array => element.EnumerateArray().Select(e => Depth(e, depth + 1)).DefaultIfEmpty(depth + 1).Max(),
-        _ => depth,
-    };
+        var pending = new Stack<(JsonElement Element, int Depth)>();
+        pending.Push((root, 0));
+        while (pending.TryPop(out var item))
+        {
+            var (element, depth) = item;
+            if (element.ValueKind is not (JsonValueKind.Object or JsonValueKind.Array))
+            {
+                continue;
+            }
+
+            // A container at this level makes the payload depth + 1 deep.
+            if (depth + 1 > maxDepth)
+            {
+                return true;
+            }
+
+            if (element.ValueKind == JsonValueKind.Object)
+            {
+                foreach (var property in element.EnumerateObject())
+                {
+                    pending.Push((property.Value, depth + 1));
+                }
+            }
+            else
+            {
+                foreach (var child in element.EnumerateArray())
+                {
+                    pending.Push((child, depth + 1));
+                }
+            }
+        }
+
+        return false;
+    }
 
     /// <summary>Metric label for an origin: undeclared provider IDs collapse to one value to bound cardinality.</summary>
     private string MetricLabel(string providerId) => catalog.HasSource(providerId) ? providerId : IngestionMetrics.UnknownProvider;

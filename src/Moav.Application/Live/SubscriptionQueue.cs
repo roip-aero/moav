@@ -12,13 +12,24 @@ namespace Moav.Application.Live;
 /// <param name="Lost">Observations dropped by overflow since the previous drain. Non-zero means a delivery gap.</param>
 public sealed record DrainedBatch(IReadOnlyList<SignalObservation> Observations, long Lost);
 
+/// <summary>What a sealed subscription queue still held: nothing of it is delivered.</summary>
+/// <param name="Lost">Observations dropped by overflow and not yet reported by a drain.</param>
+/// <param name="Pending">Observations still queued, now discarded.</param>
+public sealed record QueueSeal(long Lost, int Pending)
+{
+    /// <summary>Every observation the seal discarded or had already counted as dropped.</summary>
+    public long Total => Lost + Pending;
+}
+
 /// <summary>
 /// Isolated, bounded outbound queue of one subscription. <see cref="DeliveryMode.Latest"/> coalesces per stream;
 /// <see cref="DeliveryMode.OnChange"/> keeps an observation only when its value (compared semantically, so <c>3</c> equals
 /// <c>3.0</c> and object property order is irrelevant), availability, validity or quality flags (excluding duplicate) differ
 /// from the last one accepted for that stream, seeded by the snapshot; <see cref="DeliveryMode.EveryObservation"/> keeps
-/// every routed observation. Overflow drops the oldest item and counts it as lost (never silently). Each item records its
-/// enqueue time so delivery can bound batching delay from the oldest pending observation.
+/// every routed observation. Overflow drops the oldest item and counts it as lost (never silently). Each item records since
+/// when its stream has been pending (for <see cref="DeliveryMode.Latest"/>, from the first of its coalesced observations)
+/// so delivery can bound its delay from the oldest pending observation. <see cref="Seal"/> atomically stops admission and
+/// returns everything outstanding, so a delivery gap can report every observation that will never be delivered.
 /// </summary>
 internal sealed class SubscriptionQueue
 {
@@ -41,8 +52,8 @@ internal sealed class SubscriptionQueue
     }
 
     /// <summary>
-    /// Enqueue time of the oldest pending observation, or null when empty. Exact for FIFO modes; in
-    /// <see cref="DeliveryMode.Latest"/> a coalesced stream counts from its newest observation.
+    /// Since when the oldest pending observation has been waiting, or null when empty. In
+    /// <see cref="DeliveryMode.Latest"/> a coalesced stream counts from its first pending observation, not its newest.
     /// </summary>
     public DateTimeOffset? OldestEnqueuedAt
     {
@@ -50,7 +61,21 @@ internal sealed class SubscriptionQueue
         {
             lock (sync)
             {
-                return fifo.First?.Value.EnqueuedAt;
+                if (mode != DeliveryMode.Latest)
+                {
+                    return fifo.First?.Value.PendingSince;
+                }
+
+                DateTimeOffset? oldest = null;
+                foreach (var entry in fifo)
+                {
+                    if (oldest is null || entry.PendingSince < oldest)
+                    {
+                        oldest = entry.PendingSince;
+                    }
+                }
+
+                return oldest;
             }
         }
     }
@@ -85,9 +110,13 @@ internal sealed class SubscriptionQueue
                 lastAccepted[stream] = observation;
             }
 
+            var now = time.GetUtcNow();
+            var pendingSince = now;
             if (mode == DeliveryMode.Latest && latestByStream.TryGetValue(stream, out var existing))
             {
-                // Coalesce: keep the newest eligible state, at its newest position. Not a loss.
+                // Coalesce: keep the newest eligible state, at its newest position, pending since the stream first was.
+                // Not a loss.
+                pendingSince = existing.Value.PendingSince;
                 fifo.Remove(existing);
             }
             else if (fifo.Count >= capacity)
@@ -102,7 +131,7 @@ internal sealed class SubscriptionQueue
                 lost++;
             }
 
-            var node = fifo.AddLast(new Entry(observation, time.GetUtcNow()));
+            var node = fifo.AddLast(new Entry(observation, pendingSince));
             if (mode == DeliveryMode.Latest)
             {
                 latestByStream[stream] = node;
@@ -158,6 +187,24 @@ internal sealed class SubscriptionQueue
         }
     }
 
+    /// <summary>
+    /// Atomically stops admission for good and discards everything outstanding, returning what was lost. Later
+    /// <see cref="Enqueue"/> calls are ignored and later drains are empty.
+    /// </summary>
+    public QueueSeal Seal()
+    {
+        lock (sync)
+        {
+            var seal = new QueueSeal(lost, fifo.Count);
+            completed = true;
+            lost = 0;
+            fifo.Clear();
+            latestByStream.Clear();
+            lastAccepted.Clear();
+            return seal;
+        }
+    }
+
     public async ValueTask<bool> WaitAsync(CancellationToken cancellationToken)
     {
         try
@@ -193,5 +240,5 @@ internal sealed class SubscriptionQueue
 
     private static StreamKey Key(SignalObservation o) => new(o.ProviderId, o.EntityId, o.SignalId);
 
-    private readonly record struct Entry(SignalObservation Observation, DateTimeOffset EnqueuedAt);
+    private readonly record struct Entry(SignalObservation Observation, DateTimeOffset PendingSince);
 }

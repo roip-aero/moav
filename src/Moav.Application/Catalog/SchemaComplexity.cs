@@ -161,15 +161,16 @@ internal static class SchemaComplexity
     /// Largest number of re-entries that can apply to one child location. Slots: <c>p:name</c> (properties),
     /// <c>x:pattern</c> (patternProperties), <c>a</c> (additionalProperties), <c>i</c> (items), <c>e:n</c> (prefixItems),
     /// <c>c</c> (contains, any element), <c>n</c> (propertyNames). Patterns overlap a named property they match and are
-    /// assumed to overlap each other; additionalProperties overlaps neither.
+    /// assumed to overlap each other. Exclusions for additionalProperties and items are local to their own
+    /// subschema, so conservatively count them alongside named properties, patterns and prefix items across branches.
     /// </summary>
     private static long MaxAtOneLocation(Dictionary<string, long> slots)
     {
         long Get(string slot) => slots.GetValueOrDefault(slot);
         var patterns = slots.Where(s => s.Key.StartsWith("x:", StringComparison.Ordinal)).ToList();
-        var allPatterns = patterns.Sum(s => s.Value);
-        var contains = Get("c");
-        var max = Math.Max(Math.Max(Get("a"), Get("n")), Math.Max(allPatterns, contains + Get("i")));
+        var additional = Get("a");
+        var arrayApplications = Get("c") + Get("i");
+        var max = Math.Max(Get("n"), Math.Max(additional + patterns.Sum(s => s.Value), arrayApplications));
         foreach (var (slot, count) in slots)
         {
             if (slot.StartsWith("p:", StringComparison.Ordinal))
@@ -178,11 +179,11 @@ internal static class SchemaComplexity
                 var overlapping = patterns
                     .Where(p => !SchemaPatterns.TryCompile(p.Key[2..], out var regex, out _) || SchemaPatterns.IsMatch(regex!, name) != false)
                     .Sum(p => p.Value);
-                max = Math.Max(max, count + overlapping);
+                max = Math.Max(max, count + overlapping + additional);
             }
             else if (slot.StartsWith("e:", StringComparison.Ordinal))
             {
-                max = Math.Max(max, count + contains);
+                max = Math.Max(max, count + arrayApplications);
             }
         }
 

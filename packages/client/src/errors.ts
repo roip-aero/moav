@@ -104,6 +104,23 @@ export class MoavConnectionError extends MoavError {
   }
 }
 
+/**
+ * The gateway sent a body or hub envelope that violates the wire contract: a missing or mistyped field, an int64 that is
+ * not a decimal string, a malformed timestamp, an unknown enum string, or `value`/`availability` disagreement.
+ */
+export class MoavProtocolError extends MoavError {
+  /** JSON path of the offending element, e.g. `$.observations[0].ingestionSequence`. */
+  readonly path: string;
+  /** What was being read, e.g. `SignalBatch` or `GET system/info`. */
+  readonly context: string;
+
+  constructor(context: string, path: string, problem: string) {
+    super(`Invalid ${context} from the gateway: ${path} ${problem}.`);
+    this.context = context;
+    this.path = path;
+  }
+}
+
 /** The client or handle was disposed. */
 export class MoavDisposedError extends MoavError {
   constructor(what = 'CommunicationClient') {

@@ -1,38 +1,51 @@
-import { abortReason, isAbortError, linkSignals, raceAbort, throwIfAborted } from './abort.js';
+import { abortReason, delay, linkSignals, raceAbort, throwIfAborted } from './abort.js';
 import {
   MoavApiError,
   MoavCompatibilityError,
   MoavConnectionError,
   MoavDisposedError,
+  MoavError,
+  MoavProtocolError,
   MoavSubscriptionError,
 } from './errors.js';
-import { createSignalRConnection, HUB_PATH } from './hub.js';
+import { createSignalRConnection, HUB_PATH, retryDelay } from './hub.js';
 import type { HubConnectionFactory, HubConnectionLike } from './hub.js';
 import { APPLICATION_ID_HEADER, RestTransport } from './http.js';
 import type { FetchLike, RestRequest, RestResponse, RetryOptions } from './http.js';
 import type { MoavLogger } from './logger.js';
 import { isCompatibleApiVersion, streamKeyToString, SUPPORTED_API_MAJOR } from './presence.js';
-import { DEFAULT_BUFFER_CAPACITY, SubscriptionHandle } from './subscription.js';
+import { DEFAULT_BUFFER_CAPACITY, sameAcknowledgement, SubscriptionHandle } from './subscription.js';
 import type { OverflowPolicy, SignalSubscription } from './subscription.js';
 import type {
   CatalogManifest,
   CurrentSignalsResult,
-  DeliveryGap,
   DeliveryMode,
   EntityDescriptor,
   Page,
   QualityPolicy,
   ReportDescriptor,
-  SignalBatch,
   SignalDescriptor,
-  SnapshotChunk,
-  SnapshotComplete,
+  SignalObservation,
   StreamKey,
   StreamRejection,
   SubscribeSignalsRequest,
   SubscriptionAck,
   SystemInfo,
 } from './types.js';
+import {
+  checkObservationValue,
+  envelopeSubscriptionId,
+  streamIdentity,
+  validateCatalog,
+  validateCurrentSignals,
+  validateDeliveryGap,
+  validatePage,
+  validateSignalBatch,
+  validateSnapshotChunk,
+  validateSnapshotComplete,
+  validateSubscriptionAck,
+  validateSystemInfo,
+} from './validate.js';
 
 export interface CommunicationClientOptions {
   /** Gateway base URL, e.g. `http://127.0.0.1:5080`. `/api/v1/...` and `/hubs/v1/communication` are appended. */
@@ -43,11 +56,18 @@ export interface CommunicationClientOptions {
   readonly requestTimeoutMs?: number | undefined;
   /** Retry policy for safe REST calls (GET and the current-state query). Default: 3 attempts. */
   readonly retry?: RetryOptions | undefined;
+  /**
+   * Optional caller deadline (ms) for one `connect()`. Without it (the default) `connect()` retries transient failures
+   * until it succeeds, the attempt is stopped by `disconnect()`/`dispose()`, or the gateway is permanently incompatible
+   * (sdk.md "until stopped"). With it, the last failure is reported once the next retry would pass the deadline; 0
+   * tries once.
+   */
+  readonly connectTimeoutMs?: number | undefined;
   /** `fetch` implementation. Defaults to the global `fetch`. */
   readonly fetch?: FetchLike | undefined;
   /** Optional logger; the SDK is silent without one. */
   readonly logger?: MoavLogger | undefined;
-  /** Real-time connection factory. Defaults to `@microsoft/signalr` with automatic reconnect. */
+  /** Real-time connection factory. Defaults to `@microsoft/signalr` with the lossless JSON protocol. */
   readonly hubConnectionFactory?: HubConnectionFactory | undefined;
   /** Default per-subscription buffer capacity in batches. Default 1024. */
   readonly subscriptionBufferCapacity?: number | undefined;
@@ -94,8 +114,8 @@ export interface SubscribeSignalsOptions {
   /** Overflow policy of this handle. Default `dropOldest`. */
   readonly overflowPolicy?: OverflowPolicy | undefined;
   /**
-   * Aborting before the acknowledgement cancels the subscribe call (any late acceptance is released). Aborting after it
-   * unsubscribes the handle, so the signal bounds the subscription's lifetime.
+   * Aborting before the acknowledgement rejects with `signal.reason` and releases any later acceptance. Aborting after
+   * it unsubscribes the handle, so the signal bounds the subscription's lifetime.
    */
   readonly signal?: AbortSignal | undefined;
 }
@@ -105,6 +125,15 @@ export type ConnectionState = 'disconnected' | 'connecting' | 'connected' | 'rec
 
 const DEFAULT_TIMEOUT_MS = 30_000;
 const DEFAULT_RETRY: Required<RetryOptions> = { maxAttempts: 3, baseDelayMs: 250, maxDelayMs: 10_000 };
+
+/** One shared connection attempt. Teardown aborts `controller` and stops `connection` (the pending transport). */
+interface ConnectAttempt {
+  readonly controller: AbortController;
+  connection: HubConnectionLike | undefined;
+  /** Set when the attempt's transport started reconnecting before it was committed (its session read may be stale). */
+  interrupted: boolean;
+  promise: Promise<void>;
+}
 
 /**
  * Moav gateway client: REST discovery and current state, plus explicit real-time subscriptions. No global state;
@@ -118,13 +147,30 @@ export class CommunicationClient {
   readonly #logger: MoavLogger | undefined;
   readonly #factory: HubConnectionFactory;
   readonly #bufferCapacity: number;
+  readonly #connectTimeoutMs: number | undefined;
   readonly #lifetime = new AbortController();
   readonly #catalogCache = new Map<string, { etag: string; manifest: CatalogManifest }>();
+  /** Signal descriptors of the most recently fetched catalog, keyed by provider and signal. */
+  #descriptors: { readonly revision: string; readonly signals: ReadonlyMap<string, SignalDescriptor> } | undefined;
+  /** Shared lazy catalog fetch for value validation. */
+  #descriptorLoad: Promise<void> | undefined;
+  #unverified = 0;
   readonly #subscriptions = new Map<string, SubscriptionHandle>();
+  /** Handles whose gateway release is in flight (routing is kept until it is confirmed). */
+  readonly #releasing = new Set<SubscriptionHandle>();
   #state: ConnectionState = 'disconnected';
   #connection: HubConnectionLike | undefined;
-  #connecting: Promise<void> | undefined;
-  #epoch = 0;
+  /** Gateway session of the current connection (from /system/info at connect). */
+  #gatewaySessionId: string | undefined;
+  #attempt: ConnectAttempt | undefined;
+  /** Shared by connect() callers while an existing connection is reconnecting or being re-verified. */
+  #reconnectWait: Deferred | undefined;
+  /** Aborts the current post-reconnect verification; replaced (superseding the old one) on every reconnect event. */
+  #verification: AbortController | undefined;
+  /** In-flight transport stops, shared by every caller that needs the same connection stopped. */
+  readonly #stopping = new Map<HubConnectionLike, Promise<void>>();
+  /** Connections whose stop() failed while the transport still reported itself connected. */
+  readonly #unstopped = new Set<HubConnectionLike>();
   #disposing: Promise<void> | undefined;
 
   constructor(options: CommunicationClientOptions) {
@@ -150,6 +196,7 @@ export class CommunicationClient {
     this.#logger = options.logger;
     this.#factory = options.hubConnectionFactory ?? createSignalRConnection;
     this.#bufferCapacity = options.subscriptionBufferCapacity ?? DEFAULT_BUFFER_CAPACITY;
+    this.#connectTimeoutMs = options.connectTimeoutMs === undefined ? undefined : Math.max(0, options.connectTimeoutMs);
     this.#rest = new RestTransport({
       baseUrl: this.baseUrl,
       fetch: fetchImpl,
@@ -166,6 +213,14 @@ export class CommunicationClient {
     return this.#state;
   }
 
+  /**
+   * Observations (REST current state, snapshots and live batches) whose signal descriptor was unavailable (no catalog,
+   * another catalog revision, or a signal missing from it), so only their structure was validated.
+   */
+  get unverifiedObservations(): number {
+    return this.#unverified;
+  }
+
   /** Number of subscription handles routed on the current connection (pending or live). */
   get activeSubscriptionCount(): number {
     return this.#subscriptions.size;
@@ -175,10 +230,15 @@ export class CommunicationClient {
 
   /** `GET /api/v1/system/info`. */
   async getSystemInfo(options: CallOptions = {}): Promise<SystemInfo> {
-    return required(await this.#send<SystemInfo>({ method: 'GET', path: 'system/info', idempotent: true }, options));
+    const body = await this.#send({ method: 'GET', path: 'system/info', idempotent: true }, options);
+    return validateSystemInfo(body, 'GET system/info');
   }
 
-  /** `GET /api/v1/catalog`, revalidated with `If-None-Match`; a 304 returns the cached manifest. */
+  /**
+   * `GET /api/v1/catalog`, revalidated with `If-None-Match`; a 304 returns the cached manifest. Rejects with
+   * `MoavCompatibilityError` (and caches nothing) when the catalog's API major is not 1. The signal descriptors of the
+   * returned catalog are used to validate value representations.
+   */
   async getCatalog(options: CatalogOptions = {}): Promise<CatalogManifest> {
     const view = options.view ?? 'manifest';
     const cached = this.#catalogCache.get(view);
@@ -189,14 +249,20 @@ export class CommunicationClient {
       ...(view === 'full' ? { query: { view: 'full' } } : {}),
       ...(cached ? { headers: { 'If-None-Match': cached.etag } } : {}),
     };
-    const response = await this.#sendRaw<CatalogManifest>(request, options);
+    const response = await this.#sendRaw(request, options);
     if (response.status === 304) {
       if (!cached) {
         throw new MoavApiError(304, undefined, 'The gateway answered 304 Not Modified without a cached catalog.');
       }
+      this.#useDescriptors(cached.manifest);
       return cached.manifest;
     }
-    const manifest = required(response.body);
+    const manifest = validateCatalog(response.body, 'GET catalog');
+    if (!isCompatibleApiVersion(manifest.apiVersion)) {
+      this.#catalogCache.delete(view);
+      throw new MoavCompatibilityError(manifest.apiVersion, SUPPORTED_API_MAJOR);
+    }
+    this.#useDescriptors(manifest);
     const etag = response.headers.get('ETag');
     if (etag) {
       this.#catalogCache.set(view, { etag, manifest });
@@ -208,32 +274,32 @@ export class CommunicationClient {
 
   /** One page of `GET /api/v1/signals`. */
   getSignals(options: PageOptions = {}): Promise<Page<SignalDescriptor>> {
-    return this.#page<SignalDescriptor>('signals', options);
+    return this.#page('signals', options);
   }
 
   /** All signal descriptors, following cursors. */
   signals(options: IterateOptions = {}): AsyncGenerator<SignalDescriptor, void, undefined> {
-    return this.#iterate<SignalDescriptor>('signals', options);
+    return this.#iterate('signals', options);
   }
 
   /** One page of `GET /api/v1/entities`. */
   getEntities(options: PageOptions = {}): Promise<Page<EntityDescriptor>> {
-    return this.#page<EntityDescriptor>('entities', options);
+    return this.#page('entities', options);
   }
 
   /** All entity descriptors, following cursors. */
   entities(options: IterateOptions = {}): AsyncGenerator<EntityDescriptor, void, undefined> {
-    return this.#iterate<EntityDescriptor>('entities', options);
+    return this.#iterate('entities', options);
   }
 
   /** One page of `GET /api/v1/reports`. */
   getReports(options: PageOptions = {}): Promise<Page<ReportDescriptor>> {
-    return this.#page<ReportDescriptor>('reports', options);
+    return this.#page('reports', options);
   }
 
   /** All report descriptors, following cursors. */
   reports(options: IterateOptions = {}): AsyncGenerator<ReportDescriptor, void, undefined> {
-    return this.#iterate<ReportDescriptor>('reports', options);
+    return this.#iterate('reports', options);
   }
 
   /**
@@ -241,20 +307,28 @@ export class CommunicationClient {
    * whole query with a `MoavApiError` whose `rejections` lists every invalid stream. Safe to retry.
    */
   async queryCurrentSignals(streams: readonly StreamKey[], options: CallOptions = {}): Promise<CurrentSignalsResult> {
-    return required(
-      await this.#send<CurrentSignalsResult>(
-        { method: 'POST', path: 'current/signals/query', body: { streams: streams.map(wireKey) }, idempotent: true },
-        options,
-      ),
+    const body = await this.#send(
+      { method: 'POST', path: 'current/signals/query', body: { streams: streams.map(wireKey) }, idempotent: true },
+      options,
     );
+    const result = validateCurrentSignals(body);
+    this.#noteCatalogRevision(result.catalogRevision);
+    await this.#ensureDescriptors(options.signal);
+    this.#checkCurrentSignals(result, streams);
+    return result;
   }
 
   // ---- Real-time ----------------------------------------------------------------------------------------------------
 
   /**
    * Starts the real-time connection after checking API compatibility (`MoavCompatibilityError` when the major differs).
-   * Concurrent calls share one attempt; calling it while connected (or reconnecting) is a no-op. Aborting `signal` only
-   * stops this caller from waiting; the shared attempt continues and can be stopped with `disconnect()`.
+   * Transient failures (network, 5xx, transport start) are retried immediately, then after about 1, 2, 5, 10 and 30 s
+   * and every 30 s after that (jittered, never above 30 s), until it succeeds, `disconnect()`/`dispose()` stops it, the
+   * gateway answers a permanent error (incompatible API, other 4xx, protocol violation), or the optional
+   * `connectTimeoutMs` deadline passes. Concurrent calls share one attempt. While connected it resolves at once;
+   * while the connection is reconnecting (or re-verifying `/system/info` after a reconnect) every caller shares that
+   * wait, which resolves when the connection is verified again and rejects if it is stopped. Aborting `signal` only
+   * stops this caller from waiting.
    */
   connect(options: CallOptions = {}): Promise<void> {
     try {
@@ -264,25 +338,22 @@ export class CommunicationClient {
       return Promise.reject(error);
     }
     if (this.#connection) {
-      return Promise.resolve();
+      if (this.#state === 'connected') {
+        return Promise.resolve();
+      }
+      this.#reconnectWait ??= deferred();
+      return raceAbort(this.#reconnectWait.promise, options.signal);
     }
-    if (!this.#connecting) {
-      const attempt = this.#connect();
-      this.#connecting = attempt;
-      const clear = (): void => {
-        if (this.#connecting === attempt) {
-          this.#connecting = undefined;
-        }
-      };
-      attempt.then(clear, clear);
-    }
-    return raceAbort(this.#connecting, options.signal);
+    this.#attempt ??= this.#startAttempt();
+    return raceAbort(this.#attempt.promise, options.signal);
   }
 
   /**
    * Subscribes to explicit signal streams. Resolves with a live handle once the gateway acknowledges; rejects with
-   * `MoavSubscriptionError` (code plus per-stream `rejections`) when the request is rejected, or `MoavConnectionError`
-   * when not connected. Requires `connect()` first.
+   * `MoavSubscriptionError` (code plus per-stream `rejections`) when the request is rejected, `MoavProtocolError` when
+   * the confirmation is malformed or does not match the request, `MoavConnectionError` when not connected, or
+   * `signal.reason` when aborted. Requires `connect()` first. Whenever the call fails after the gateway accepted (by the
+   * `SubscriptionAck` event or the invocation result), that acceptance is released exactly once.
    */
   async subscribeSignals(options: SubscribeSignalsOptions): Promise<SignalSubscription> {
     this.#ensureNotDisposed();
@@ -295,6 +366,13 @@ export class CommunicationClient {
     if (!Array.isArray(options.streams) || options.streams.length === 0) {
       throw new TypeError('streams must list at least one stream key.');
     }
+    // Descriptors for value validation must be at hand before events can arrive (routing is synchronous).
+    await this.#ensureDescriptors(signal);
+    throwIfAborted(signal);
+    this.#ensureNotDisposed();
+    if (this.#connection !== connection || this.#state !== 'connected') {
+      throw new MoavConnectionError('The real-time connection was lost before the subscription was sent.');
+    }
     const subscriptionId = options.subscriptionId ?? randomId();
     if (this.#subscriptions.has(subscriptionId)) {
       throw new MoavSubscriptionError(
@@ -304,13 +382,17 @@ export class CommunicationClient {
       );
     }
     const includeSnapshot = options.includeSnapshot ?? true;
+    const session = this.#gatewaySessionId;
     const handle = new SubscriptionHandle({
       subscriptionId,
       includeSnapshot,
       bufferCapacity: options.bufferCapacity ?? this.#bufferCapacity,
       overflowPolicy: options.overflowPolicy ?? 'dropOldest',
-      release: (h) => this.#release(connection, h),
+      release: (h) => this.#releaseOnServer(connection, h),
       logger: this.#logger,
+      gatewaySessionId: session,
+      streams: options.streams,
+      inspect: this.#inspect,
     });
     // Route events by the client-generated ID before invoking: the SubscriptionAck event, snapshot events and live
     // batches can all arrive before the invocation result.
@@ -324,58 +406,59 @@ export class CommunicationClient {
       ...(options.intervalMs !== undefined ? { intervalMs: options.intervalMs } : {}),
       ...(options.qualityPolicy !== undefined ? { qualityPolicy: options.qualityPolicy } : {}),
     };
-    const invocation = connection.invoke<SubscriptionAck>('SubscribeSignals', request);
+    const invocation = connection.invoke<unknown>('SubscribeSignals', request);
+
+    let result: unknown;
+    try {
+      result = await raceAbort(invocation, signal);
+    } catch (error) {
+      if (signal?.aborted) {
+        // Cancellation is decided by the signal, whatever its reason (custom error, TimeoutError, ...).
+        throw this.#cancelSubscribe(connection, handle, invocation, signal);
+      }
+      const mapped = this.#mapInvokeError(error, subscriptionId, connection);
+      this.#abandon(connection, handle, undefined, mapped);
+      throw mapped;
+    }
+    if (signal?.aborted) {
+      // The abort landed after the result but before this continuation ran: the result is known, so release it now.
+      throw this.#cancelSubscribe(connection, handle, Promise.resolve(result), signal);
+    }
 
     let ack: SubscriptionAck;
     try {
-      ack = await raceAbort(invocation, signal);
+      ack = validateSubscriptionAck(result);
+      checkConfirmation(ack, subscriptionId, session, handle);
     } catch (error) {
-      this.#forget(handle);
-      if (signal?.aborted && isAbortError(error)) {
-        const acceptedEarly = handle.isAcknowledged;
-        handle.terminate('closed');
-        // The gateway may accept the request anyway: release it once the acceptance is known.
-        if (acceptedEarly) {
-          this.#unsubscribeOnServer(connection, subscriptionId);
-        } else {
-          invocation.then(
-            (late) => {
-              if (late.accepted) {
-                this.#unsubscribeOnServer(connection, subscriptionId);
-              }
-            },
-            () => undefined,
-          );
-        }
-        throw abortReason(signal);
-      }
-      const mapped = this.#mapInvokeError(error, subscriptionId, connection);
-      handle.terminate('closed', mapped);
-      throw mapped;
+      this.#abandon(connection, handle, result, error as Error);
+      throw error;
     }
 
     if (handle.isTerminal) {
-      // Disconnected, interrupted, closed by a delivery gap or overflowed before the invocation returned.
-      this.#forget(handle);
-      if (ack.accepted && handle.state !== 'faulted') {
-        this.#unsubscribeOnServer(connection, subscriptionId);
-      }
-      throw (
+      // Disconnected, interrupted, closed by a delivery gap or faulted before the invocation returned.
+      const error =
         handle.closeError ??
-        new MoavConnectionError(`The connection ended before subscription '${subscriptionId}' was acknowledged.`)
-      );
+        new MoavConnectionError(`The connection ended before subscription '${subscriptionId}' was acknowledged.`);
+      this.#abandon(connection, handle, ack, error);
+      throw error;
     }
     if (!ack.accepted) {
-      this.#forget(handle);
       const error = rejectionError(subscriptionId, ack.rejections);
-      handle.terminate('closed', error);
+      this.#abandon(connection, handle, ack, error);
       throw error;
     }
 
     handle.activate(ack);
+    if (handle.isTerminal) {
+      // A closing DeliveryGap held before the acknowledgement matched it and was replayed.
+      const error = handle.closeError ?? new MoavConnectionError(`Subscription '${subscriptionId}' ended.`);
+      this.#abandon(connection, handle, ack, error);
+      throw error;
+    }
     if (signal) {
+      // No await since the check above, so the signal cannot have aborted in between.
       const onAbort = (): void => {
-        void handle.unsubscribe();
+        handle.unsubscribe().catch(() => undefined);
       };
       signal.addEventListener('abort', onAbort, { once: true });
       void handle.closed.then(() => signal.removeEventListener('abort', onAbort));
@@ -384,8 +467,9 @@ export class CommunicationClient {
   }
 
   /**
-   * Stops the real-time connection and closes every subscription handle. REST keeps working and `connect()` may be
-   * called again.
+   * Stops the real-time connection (including an attempt still starting) and closes every subscription handle. Resolves
+   * once every outstanding transport stop has settled; rejects with `MoavConnectionError` if a transport could not be
+   * stopped and still reports itself connected. REST keeps working and `connect()` starts a fresh attempt.
    */
   async disconnect(options: CallOptions = {}): Promise<void> {
     this.#ensureNotDisposed();
@@ -393,8 +477,11 @@ export class CommunicationClient {
   }
 
   /**
-   * Disposes the client: aborts in-flight REST calls, stops the connection, closes every handle. Idempotent; afterwards
-   * every method rejects with `MoavDisposedError`.
+   * Disposes the client: aborts in-flight REST calls and connection attempts, stops the connection, closes every handle,
+   * and resolves only after every transport stop (including ones started earlier by `disconnect()` or a failed
+   * `Unsubscribe`) has settled. Rejects with `MoavConnectionError` if a transport could not be stopped and still reports
+   * itself connected. Idempotent: repeated calls share the same outcome; afterwards every method rejects with
+   * `MoavDisposedError`.
    */
   dispose(): Promise<void> {
     if (!this.#disposing) {
@@ -413,126 +500,307 @@ export class CommunicationClient {
     return this.#state === 'disposed';
   }
 
+  /** Drops cached descriptors of another catalog revision, so the next subscribe or query fetches the current one. */
+  #noteCatalogRevision(revision: string | undefined): void {
+    if (revision !== undefined && this.#descriptors && this.#descriptors.revision !== revision) {
+      this.#descriptors = undefined;
+    }
+  }
+
+  #useDescriptors(manifest: CatalogManifest): void {
+    const signals = new Map<string, SignalDescriptor>();
+    for (const descriptor of manifest.signals) {
+      signals.set(descriptorKey(descriptor.providerId, descriptor.id), descriptor);
+    }
+    this.#descriptors = { revision: manifest.revision, signals };
+  }
+
+  /**
+   * Loads the catalog once when no descriptors are cached. Only an incompatible catalog, an abort or disposal fails the
+   * caller; any other failure leaves values validated structurally (and counted in `unverifiedObservations`).
+   */
+  async #ensureDescriptors(signal: AbortSignal | undefined): Promise<void> {
+    if (this.#descriptors) {
+      return;
+    }
+    this.#descriptorLoad ??= this.getCatalog().then(
+      () => undefined,
+      (error: unknown) => {
+        if (error instanceof MoavCompatibilityError || error instanceof MoavDisposedError) {
+          throw error;
+        }
+        this.#logger?.warn?.(`moav: catalog unavailable for value validation: ${describe(error)}`);
+      },
+    );
+    const load = this.#descriptorLoad;
+    try {
+      await raceAbort(load, signal);
+    } finally {
+      if (this.#descriptorLoad === load) {
+        // Settled loads are not reused: a later call retries when the catalog was unavailable.
+        void load.then(
+          () => this.#clearLoad(load),
+          () => this.#clearLoad(load),
+        );
+      }
+    }
+  }
+
+  #clearLoad(load: Promise<void>): void {
+    if (this.#descriptorLoad === load) {
+      this.#descriptorLoad = undefined;
+    }
+  }
+
+  /** {@link ObservationInspector} over the cached descriptors (matched by provider, signal and catalog revision). */
+  readonly #inspect = (observation: SignalObservation, context: string, path: string): boolean => {
+    const catalog = this.#descriptors;
+    const descriptor =
+      catalog && catalog.revision === observation.catalogRevision
+        ? catalog.signals.get(descriptorKey(observation.providerId, observation.signalId))
+        : undefined;
+    if (!descriptor) {
+      this.#unverified++;
+      return false;
+    }
+    checkObservationValue(observation, descriptor, context, path);
+    return true;
+  };
+
+  /**
+   * Current-state answer: every state is a requested stream, its `latest`/`lastValid` belong to that stream and to the
+   * response's gateway session, and their values match the descriptors.
+   */
+  #checkCurrentSignals(result: CurrentSignalsResult, streams: readonly StreamKey[]): void {
+    const context = 'POST current/signals/query';
+    const requested = new Set(streams.map(streamIdentity));
+    result.items.forEach((state, i) => {
+      const path = `$.items[${i}]`;
+      const key = streamIdentity(state);
+      if (!requested.has(key)) {
+        throw new MoavProtocolError(context, path, 'must be one of the requested streams');
+      }
+      for (const field of ['latest', 'lastValid'] as const) {
+        const observation = state[field];
+        if (!observation) {
+          continue;
+        }
+        if (streamIdentity(observation) !== key) {
+          throw new MoavProtocolError(context, `${path}.${field}`, "must belong to its state's stream");
+        }
+        if (observation.gatewaySessionId !== result.gatewaySessionId) {
+          // M1 restores no state from earlier runtimes: another session's observation is not current data.
+          throw new MoavProtocolError(
+            context,
+            `${path}.${field}.gatewaySessionId`,
+            "must be the response's gatewaySessionId",
+          );
+        }
+        this.#inspect(observation, context, `${path}.${field}`);
+      }
+    });
+  }
+
   #ensureNotDisposed(): void {
     if (this.#isDisposed()) {
       throw new MoavDisposedError();
     }
   }
 
-  async #send<T>(request: RestRequest, options: CallOptions): Promise<T | undefined> {
-    return (await this.#sendRaw<T>(request, options)).body;
+  async #send(request: RestRequest, options: CallOptions): Promise<unknown> {
+    return (await this.#sendRaw(request, options)).body;
   }
 
-  async #sendRaw<T>(request: RestRequest, options: CallOptions): Promise<RestResponse<T>> {
+  async #sendRaw(request: RestRequest, options: CallOptions): Promise<RestResponse<unknown>> {
     this.#ensureNotDisposed();
     const linked = linkSignals(options.signal, this.#lifetime.signal);
     try {
-      return await this.#rest.send<T>({ ...request, signal: linked.signal });
+      return await this.#rest.send<unknown>({ ...request, signal: linked.signal });
     } finally {
       linked.dispose();
     }
   }
 
-  async #page<T>(path: string, options: PageOptions): Promise<Page<T>> {
+  async #page<K extends 'signals' | 'entities' | 'reports'>(kind: K, options: PageOptions) {
     const query = { providerId: options.providerId, limit: options.limit, cursor: options.cursor };
-    return required(await this.#send<Page<T>>({ method: 'GET', path, query, idempotent: true }, options));
+    return validatePage(kind, await this.#send({ method: 'GET', path: kind, query, idempotent: true }, options));
   }
 
-  async *#iterate<T>(path: string, options: IterateOptions): AsyncGenerator<T, void, undefined> {
+  async *#iterate<T>(
+    kind: 'signals' | 'entities' | 'reports',
+    options: IterateOptions,
+  ): AsyncGenerator<T, void, undefined> {
     let cursor: string | undefined;
     do {
-      const page: Page<T> = await this.#page<T>(path, {
+      const page = (await this.#page(kind, {
         providerId: options.providerId,
         limit: options.pageSize,
         cursor,
         signal: options.signal,
-      });
+      })) as Page<T>;
       yield* page.items;
       cursor = page.hasMore ? page.nextCursor : undefined;
     } while (cursor !== undefined);
   }
 
-  async #connect(): Promise<void> {
-    const epoch = ++this.#epoch;
+  #startAttempt(): ConnectAttempt {
+    const attempt: ConnectAttempt = {
+      controller: new AbortController(),
+      connection: undefined,
+      interrupted: false,
+      promise: Promise.resolve(),
+    };
+    attempt.promise = this.#connect(attempt).finally(() => {
+      if (this.#attempt === attempt) {
+        this.#attempt = undefined;
+      }
+    });
+    // Callers observe the outcome through connect(); never leave it unhandled when every caller stopped waiting.
+    attempt.promise.catch(() => undefined);
+    return attempt;
+  }
+
+  async #connect(attempt: ConnectAttempt): Promise<void> {
+    const { signal } = attempt.controller;
     this.#state = 'connecting';
-    let connection: HubConnectionLike | undefined;
+    const deadline = this.#connectTimeoutMs === undefined ? undefined : Date.now() + this.#connectTimeoutMs;
     try {
-      const info = await this.getSystemInfo();
-      if (!isCompatibleApiVersion(info.apiVersion)) {
-        throw new MoavCompatibilityError(info.apiVersion, SUPPORTED_API_MAJOR);
+      // Failure n waits retryDelay(n - 1): 0, 1, 2, 5, 10, 30, 30, ... s - the automatic-reconnect schedule.
+      for (let failures = 0; ; failures++) {
+        try {
+          await this.#connectOnce(attempt, signal);
+          return;
+        } catch (error) {
+          if (signal.aborted || isPermanent(error)) {
+            throw error;
+          }
+          const wait = retryDelay(failures);
+          if (deadline !== undefined && Date.now() + wait >= deadline) {
+            throw error;
+          }
+          this.#logger?.debug?.(`moav: connect failed (${describe(error)}); retrying in ${wait} ms`);
+          await delay(wait, signal);
+        }
       }
-      this.#ensureCurrent(epoch);
-      const headers: Record<string, string> =
-        this.applicationId === undefined ? {} : { [APPLICATION_ID_HEADER]: this.applicationId };
-      connection = this.#factory({ url: `${this.baseUrl}${HUB_PATH}`, headers, logger: this.#logger });
-      this.#wire(connection);
-      try {
-        await connection.start();
-      } catch (error) {
-        throw new MoavConnectionError(`Could not start the real-time connection: ${describe(error)}`, { cause: error });
-      }
-      this.#ensureCurrent(epoch);
-      this.#connection = connection;
-      this.#state = 'connected';
     } catch (error) {
-      if (connection && this.#connection !== connection) {
-        await connection.stop().catch(() => undefined);
-      }
-      if (epoch === this.#epoch && !this.#isDisposed()) {
+      if (this.#attempt === attempt && !this.#isDisposed()) {
         this.#state = 'disconnected';
       }
-      throw error;
+      throw signal.aborted ? abortReason(signal) : error;
     }
   }
 
-  #ensureCurrent(epoch: number): void {
-    if (this.#isDisposed()) {
-      throw new MoavDisposedError();
+  /**
+   * One connection try: compatibility check (single REST attempt; the caller's loop owns retries), transport start,
+   * then a second `/system/info` read once the transport is up, so the gateway session the client checks envelopes
+   * against belongs to the gateway the transport actually reached (a restart between the two would otherwise pin a
+   * stale session). The connection is committed only if it is still connected at that point.
+   */
+  async #connectOnce(attempt: ConnectAttempt, signal: AbortSignal): Promise<void> {
+    throwIfAborted(signal);
+    await this.#fetchInfo(signal);
+    const headers: Record<string, string> =
+      this.applicationId === undefined ? {} : { [APPLICATION_ID_HEADER]: this.applicationId };
+    const connection = this.#factory({ url: `${this.baseUrl}${HUB_PATH}`, headers, logger: this.#logger });
+    attempt.connection = connection;
+    attempt.interrupted = false;
+    this.#wire(connection);
+    let info: SystemInfo;
+    try {
+      try {
+        await raceAbort(connection.start(), signal);
+      } catch (error) {
+        throwIfAborted(signal);
+        throw new MoavConnectionError(`Could not start the real-time connection: ${describe(error)}`, { cause: error });
+      }
+      throwIfAborted(signal);
+      info = await this.#fetchInfo(signal);
+      throwIfAborted(signal);
+      if (connection.state !== 'Connected' || attempt.interrupted) {
+        throw new MoavConnectionError('The real-time connection dropped while it was being verified.');
+      }
+    } catch (error) {
+      // An unconfirmed stop is tracked in #unstopped and reported by disconnect()/dispose().
+      await this.#stopTransport(connection).catch(() => undefined);
+      throwIfAborted(signal);
+      throw error;
     }
-    if (epoch !== this.#epoch) {
-      throw new MoavConnectionError('disconnect() was called while connecting.');
+    this.#connection = connection;
+    this.#gatewaySessionId = info.gatewaySessionId;
+    this.#noteCatalogRevision(info.catalogRevision);
+    this.#state = 'connected';
+  }
+
+  /** Single-attempt `GET /system/info` plus the API-major check (`MoavCompatibilityError` is permanent). */
+  async #fetchInfo(signal: AbortSignal): Promise<SystemInfo> {
+    const response = await this.#sendRaw({ method: 'GET', path: 'system/info', idempotent: false }, { signal });
+    const info = validateSystemInfo(response.body, 'GET system/info');
+    if (!isCompatibleApiVersion(info.apiVersion)) {
+      throw new MoavCompatibilityError(info.apiVersion, SUPPORTED_API_MAJOR);
     }
+    return info;
   }
 
   #wire(connection: HubConnectionLike): void {
-    const route = (subscriptionId: unknown): SubscriptionHandle | undefined =>
-      this.#connection === connection && typeof subscriptionId === 'string'
-        ? this.#subscriptions.get(subscriptionId)
-        : undefined;
-    connection.on('SubscriptionAck', (ack: SubscriptionAck) => {
-      if (ack.accepted) {
-        route(ack.subscriptionId)?.activate(ack);
-      }
-    });
-    connection.on('Snapshot', (chunk: SnapshotChunk) => {
-      route(chunk.subscriptionId)?.handleSnapshot(chunk);
-    });
-    connection.on('SnapshotComplete', (complete: SnapshotComplete) => {
-      route(complete.subscriptionId)?.handleSnapshotComplete();
-    });
-    connection.on('SignalBatch', (batch: SignalBatch) => {
-      const handle = route(batch.subscriptionId);
-      if (handle) {
-        handle.handleBatch(batch);
-      } else {
-        this.#logger?.debug?.(`moav: dropping batch for unknown subscription '${batch.subscriptionId}'`);
-      }
-    });
-    connection.on('DeliveryGap', (gap: DeliveryGap) => {
-      const handle = route(gap.subscriptionId);
-      if (handle) {
-        handle.handleDeliveryGap(gap);
-        if (handle.isTerminal) {
-          // The gateway closed the subscription; stop routing its ID.
-          this.#forget(handle);
-        }
-      }
-    });
-    connection.onreconnecting((error) => {
+    /** Validates a routed hub event; a malformed envelope faults the subscription it names (if any). */
+    const route = <T>(
+      payload: unknown,
+      validate: (value: unknown) => T,
+      handle: (handle: SubscriptionHandle, value: T) => void,
+    ): void => {
       if (this.#connection !== connection) {
         return;
       }
+      let value: T;
+      try {
+        value = validate(payload);
+      } catch (error) {
+        const id = envelopeSubscriptionId(payload);
+        const target = id === undefined ? undefined : this.#subscriptions.get(id);
+        this.#logger?.error?.(`moav: ${describe(error)}`);
+        // Faulting releases an acknowledged subscription; routing ends once the gateway confirmed it.
+        target?.fault(error as Error);
+        return;
+      }
+      const id = envelopeSubscriptionId(value);
+      const target = id === undefined ? undefined : this.#subscriptions.get(id);
+      if (target) {
+        handle(target, value);
+        if (target.closedByGateway) {
+          // The gateway closed the subscription (closing DeliveryGap, possibly replayed on acknowledgement).
+          this.#forget(target);
+        }
+      } else {
+        this.#logger?.debug?.(`moav: dropping an event for unknown subscription '${String(id)}'`);
+      }
+    };
+    connection.on('SubscriptionAck', (payload: unknown) => {
+      route(payload, validateSubscriptionAck, (h, ack) => h.handleAckEvent(ack));
+    });
+    connection.on('Snapshot', (payload: unknown) => {
+      route(payload, validateSnapshotChunk, (h, chunk) => h.handleSnapshot(chunk));
+    });
+    connection.on('SnapshotComplete', (payload: unknown) => {
+      route(payload, validateSnapshotComplete, (h, complete) => h.handleSnapshotComplete(complete));
+    });
+    connection.on('SignalBatch', (payload: unknown) => {
+      route(payload, validateSignalBatch, (h, batch) => h.handleBatch(batch));
+    });
+    connection.on('DeliveryGap', (payload: unknown) => {
+      route(payload, validateDeliveryGap, (h, gap) => h.handleDeliveryGap(gap));
+    });
+    connection.onreconnecting((error) => {
+      if (this.#attempt?.connection === connection && this.#connection !== connection) {
+        // Not committed yet: the attempt discards this transport and retries.
+        this.#attempt.interrupted = true;
+      }
+      if (this.#connection !== connection || this.#isDisposed()) {
+        return;
+      }
+      // Supersede a verification still running for an earlier reconnect.
+      this.#cancelVerification();
       this.#state = 'reconnecting';
+      this.#reconnectWait ??= deferred();
       // Gateway subscriptions are connection-scoped and M1 does not restore them: end every handle as interrupted.
       this.#closeAll(
         'interrupted',
@@ -542,20 +810,21 @@ export class CommunicationClient {
       );
     });
     connection.onreconnected(() => {
-      if (this.#connection === connection && !this.#isDisposed()) {
-        this.#state = 'connected';
-      }
-    });
-    connection.onclose((error) => {
-      if (this.#connection !== connection) {
+      if (this.#connection !== connection || this.#isDisposed()) {
         return;
       }
-      this.#connection = undefined;
-      if (!this.#isDisposed()) {
-        this.#state = 'disconnected';
-      }
-      this.#closeAll(
-        'interrupted',
+      // Stay 'reconnecting' until /system/info confirms compatibility and refreshes the gateway session: until then no
+      // subscription can be made (or acknowledged) against the previous session.
+      this.#cancelVerification();
+      this.#state = 'reconnecting';
+      this.#reconnectWait ??= deferred();
+      const verification = new AbortController();
+      this.#verification = verification;
+      void this.#verifyAfterReconnect(connection, verification.signal);
+    });
+    connection.onclose((error) => {
+      this.#dropConnection(
+        connection,
         new MoavConnectionError(`The real-time connection closed${error ? `: ${error.message}` : '.'}`, {
           cause: error,
         }),
@@ -563,31 +832,161 @@ export class CommunicationClient {
     });
   }
 
-  async #disconnect(): Promise<void> {
-    this.#epoch++;
-    const connection = this.#connection;
+  /** Forgets a connection that closed (or was stopped) and ends its handles as interrupted. */
+  #dropConnection(connection: HubConnectionLike, error: Error): void {
+    if (this.#connection !== connection) {
+      return;
+    }
+    this.#detach('interrupted', error);
+  }
+
+  /** Detaches the current connection: no routing, no verification, waiters rejected, every handle ended. */
+  #detach(state: 'closed' | 'interrupted', error: Error, waitError: Error = error): void {
     this.#connection = undefined;
+    this.#cancelVerification();
     if (!this.#isDisposed()) {
       this.#state = 'disconnected';
     }
-    this.#closeAll('closed', new MoavConnectionError('The client disconnected.'));
-    if (connection) {
+    const wait = this.#reconnectWait;
+    this.#reconnectWait = undefined;
+    wait?.reject(waitError);
+    this.#closeAll(state, error);
+  }
+
+  #cancelVerification(): void {
+    this.#verification?.abort();
+    this.#verification = undefined;
+  }
+
+  /**
+   * After an automatic reconnect: re-read `/system/info` (retrying transient failures on the reconnect schedule) and
+   * only then return to `connected` with the refreshed gateway session. An incompatible API major (or another permanent
+   * answer) stops the connection. A response for a superseded reconnect (the connection dropped or reconnected again,
+   * or the client was stopped) is ignored.
+   */
+  async #verifyAfterReconnect(connection: HubConnectionLike, signal: AbortSignal): Promise<void> {
+    const current = (): boolean => !signal.aborted && this.#connection === connection && !this.#isDisposed();
+    for (let failures = 0; ; failures++) {
+      let info: SystemInfo;
       try {
-        await connection.stop();
+        info = await this.#fetchInfo(signal);
       } catch (error) {
-        this.#logger?.warn?.(`moav: stopping the real-time connection failed: ${describe(error)}`);
+        if (!current()) {
+          return;
+        }
+        if (isPermanent(error)) {
+          const reason =
+            error instanceof MoavError
+              ? error
+              : new MoavConnectionError(`Verification after reconnect failed: ${describe(error)}`, { cause: error });
+          this.#logger?.error?.(`moav: ${reason.message} Stopping the real-time connection.`);
+          this.#dropConnection(connection, reason);
+          await this.#stopTransport(connection).catch(() => undefined);
+          return;
+        }
+        const wait = retryDelay(failures);
+        this.#logger?.warn?.(`moav: verification after reconnect failed (${describe(error)}); retrying in ${wait} ms`);
+        try {
+          await delay(wait, signal);
+        } catch {
+          return;
+        }
+        if (!current()) {
+          return;
+        }
+        continue;
       }
+      if (!current()) {
+        return;
+      }
+      this.#verification = undefined;
+      this.#gatewaySessionId = info.gatewaySessionId;
+      this.#noteCatalogRevision(info.catalogRevision);
+      this.#state = 'connected';
+      const wait = this.#reconnectWait;
+      this.#reconnectWait = undefined;
+      wait?.resolve();
+      return;
+    }
+  }
+
+  async #disconnect(): Promise<void> {
+    const reason = this.#isDisposed()
+      ? new MoavDisposedError()
+      : new MoavConnectionError('disconnect() was called while connecting.');
+    const attempt = this.#attempt;
+    this.#attempt = undefined;
+    attempt?.controller.abort(reason);
+    const connection = this.#connection;
+    this.#detach('closed', new MoavConnectionError('The client disconnected.'), reason);
+    // Stop the current and starting transports plus any stop still in flight (e.g. from a concurrent disconnect()),
+    // and retry transports whose earlier stop failed while connected.
+    const first = new Set<HubConnectionLike>([...this.#stopping.keys(), ...this.#unstopped]);
+    if (connection) {
+      first.add(connection);
+    }
+    if (attempt?.connection) {
+      first.add(attempt.connection);
+    }
+    const [stops] = await Promise.all([
+      Promise.allSettled([...first].map((c) => this.#stopTransport(c))),
+      // Teardown completes only once the outstanding attempt has settled.
+      attempt?.promise.catch(() => undefined),
+    ]);
+    // Stops begun meanwhile (by the settling attempt or a failed Unsubscribe) are awaited too.
+    const later = [...this.#stopping.keys(), ...this.#unstopped].filter((c) => !first.has(c));
+    const all = [...stops, ...(await Promise.allSettled(later.map((c) => this.#stopTransport(c))))];
+    const failed = all.find((r): r is PromiseRejectedResult => r.status === 'rejected');
+    if (failed) {
+      throw failed.reason;
     }
   }
 
   /**
-   * Ends every routed handle. A deliberate close (`closed`) completes acknowledged handles normally; pending handles
-   * get `error` so their subscribe call rejects.
+   * Stops a transport once; concurrent callers share the same promise. Resolves when the transport stopped (or is no
+   * longer connected). If stop() fails while the transport still reports itself connected, the connection is
+   * remembered for the next disconnect()/dispose() and the promise rejects with `MoavConnectionError`.
+   */
+  #stopTransport(connection: HubConnectionLike): Promise<void> {
+    const inFlight = this.#stopping.get(connection);
+    if (inFlight) {
+      return inFlight;
+    }
+    const stopping = (async (): Promise<void> => {
+      try {
+        await connection.stop();
+        this.#unstopped.delete(connection);
+      } catch (error) {
+        if (connection.state === 'Connected' || connection.state === 'Reconnecting') {
+          this.#unstopped.add(connection);
+          throw new MoavConnectionError(`The real-time connection could not be stopped: ${describe(error)}`, {
+            cause: error,
+          });
+        }
+        this.#unstopped.delete(connection);
+        this.#logger?.warn?.(`moav: stopping the real-time connection failed: ${describe(error)}`);
+      }
+    })();
+    this.#stopping.set(connection, stopping);
+    const settle = (): void => {
+      if (this.#stopping.get(connection) === stopping) {
+        this.#stopping.delete(connection);
+      }
+    };
+    stopping.then(settle, settle);
+    return stopping;
+  }
+
+  /**
+   * Ends every routed handle. The gateway drops connection-scoped subscriptions with the connection, so the release is
+   * claimed here. A deliberate close (`closed`) completes acknowledged handles normally; pending handles get `error` so
+   * their subscribe call rejects.
    */
   #closeAll(state: 'closed' | 'interrupted', error: Error): void {
     const handles = [...this.#subscriptions.values()];
     this.#subscriptions.clear();
     for (const handle of handles) {
+      handle.claimRelease();
       handle.terminate(state, state === 'closed' && handle.isAcknowledged ? undefined : error);
     }
   }
@@ -598,26 +997,91 @@ export class CommunicationClient {
     }
   }
 
-  async #release(connection: HubConnectionLike, handle: SubscriptionHandle): Promise<void> {
-    this.#forget(handle);
-    if (this.#connection !== connection || connection.state !== 'Connected') {
-      // The connection is gone; the gateway released the subscription with it.
-      return;
+  /**
+   * Ends a cancelled subscribe call and returns the abort reason. An acceptance (already signalled by the
+   * `SubscriptionAck` event, or carried by the eventual invocation result) is released exactly once.
+   */
+  #cancelSubscribe(
+    connection: HubConnectionLike,
+    handle: SubscriptionHandle,
+    invocation: Promise<unknown>,
+    signal: AbortSignal,
+  ): unknown {
+    const reason = abortReason(signal);
+    if (handle.isAcknowledged) {
+      this.#abandon(connection, handle, undefined);
+    } else {
+      handle.terminate('closed');
+      invocation.then(
+        (result) => this.#abandon(connection, handle, result),
+        () => this.#abandon(connection, handle, undefined),
+      );
     }
-    try {
-      await connection.invoke<boolean>('Unsubscribe', handle.subscriptionId);
-    } catch (error) {
-      this.#logger?.warn?.(`moav: Unsubscribe '${handle.subscriptionId}' failed: ${describe(error)}`);
+    return reason;
+  }
+
+  /**
+   * Gives up a handle after a failed subscribe call. When the gateway accepted it (the invocation result says so, or an
+   * accepted `SubscriptionAck` event arrived) the release is claimed and sent exactly once; routing ends when the
+   * gateway confirms. Otherwise routing ends now.
+   */
+  #abandon(connection: HubConnectionLike, handle: SubscriptionHandle, result: unknown, error?: Error): void {
+    handle.terminate(error instanceof MoavProtocolError ? 'faulted' : 'closed', error);
+    if ((isAccepted(result) || handle.isAcknowledged) && handle.claimRelease()) {
+      this.#releaseOnServer(connection, handle).catch(() => undefined);
+    } else if (!this.#releasing.has(handle)) {
+      this.#forget(handle);
     }
   }
 
-  #unsubscribeOnServer(connection: HubConnectionLike, subscriptionId: string): void {
-    if (connection.state === 'Connected') {
-      connection.invoke<boolean>('Unsubscribe', subscriptionId).catch(() => undefined);
+  /**
+   * Releases a gateway registration and keeps routing it until the gateway confirms (`Unsubscribe` returned a boolean)
+   * or the owning connection is gone (the gateway drops connection-scoped subscriptions with it). If the invocation
+   * fails on a healthy connection, removal cannot be confirmed: the connection is stopped so the gateway releases
+   * everything it holds for it, and the failure is reported as `MoavConnectionError`.
+   */
+  async #releaseOnServer(connection: HubConnectionLike, handle: SubscriptionHandle): Promise<void> {
+    this.#releasing.add(handle);
+    try {
+      if (this.#connection !== connection || connection.state !== 'Connected') {
+        return;
+      }
+      let confirmed: unknown;
+      let failure: unknown;
+      try {
+        confirmed = await connection.invoke<unknown>('Unsubscribe', handle.subscriptionId);
+      } catch (error) {
+        failure = error;
+      }
+      if (typeof confirmed === 'boolean') {
+        return;
+      }
+      if (this.#connection !== connection || connection.state !== 'Connected') {
+        return;
+      }
+      const cause = failure ?? new MoavProtocolError('Unsubscribe result', '$', 'must be a boolean');
+      this.#logger?.warn?.(
+        `moav: Unsubscribe '${handle.subscriptionId}' was not confirmed (${describe(cause)}); stopping the connection.`,
+      );
+      const error = new MoavConnectionError(
+        `Unsubscribe of '${handle.subscriptionId}' could not be confirmed (${describe(cause)}); the real-time ` +
+          'connection was stopped so the gateway releases its subscriptions.',
+        { cause },
+      );
+      this.#dropConnection(connection, error);
+      // An unconfirmed stop is tracked in #unstopped and reported by disconnect()/dispose().
+      await this.#stopTransport(connection).catch(() => undefined);
+      throw error;
+    } finally {
+      this.#releasing.delete(handle);
+      this.#forget(handle);
     }
   }
 
   #mapInvokeError(error: unknown, subscriptionId: string, connection: HubConnectionLike): Error {
+    if (error instanceof MoavProtocolError) {
+      return error;
+    }
     const parsed = parseHubError(error);
     if (parsed) {
       return new MoavSubscriptionError(parsed.code, parsed.detail, subscriptionId, [], { cause: error });
@@ -648,6 +1112,73 @@ export function parseHubError(error: unknown): { code: string; detail: string } 
   return { code: match[1], detail: (match[2] ?? '').trim() || match[1] };
 }
 
+/** Checks that a confirmation answers this request and agrees with an accepted `SubscriptionAck` event, if any. */
+function checkConfirmation(
+  ack: SubscriptionAck,
+  subscriptionId: string,
+  gatewaySessionId: string | undefined,
+  handle: SubscriptionHandle,
+): void {
+  if (ack.subscriptionId !== subscriptionId) {
+    throw new MoavProtocolError(
+      'SubscribeSignals result',
+      '$.subscriptionId',
+      `must be the requested '${subscriptionId}'`,
+    );
+  }
+  if (gatewaySessionId !== undefined && ack.gatewaySessionId !== gatewaySessionId) {
+    throw new MoavProtocolError(
+      'SubscribeSignals result',
+      '$.gatewaySessionId',
+      'must be the connected gateway session',
+    );
+  }
+  if (handle.isAcknowledged && !sameAcknowledgement(handle.ack, ack)) {
+    throw new MoavProtocolError(
+      'SubscribeSignals result',
+      '$',
+      'must match the SubscriptionAck event (accepted, gatewaySessionId, generation, revision)',
+    );
+  }
+}
+
+/** Errors after which retrying `connect()` cannot help. */
+function isPermanent(error: unknown): boolean {
+  if (error instanceof MoavConnectionError) {
+    return false;
+  }
+  if (error instanceof MoavApiError) {
+    return error.status < 500 && error.status !== 408 && error.status !== 429;
+  }
+  return true;
+}
+
+function descriptorKey(providerId: string, signalId: string): string {
+  return `${providerId}\u0000${signalId}`;
+}
+
+function isAccepted(result: unknown): boolean {
+  return typeof result === 'object' && result !== null && (result as { accepted?: unknown }).accepted === true;
+}
+
+interface Deferred {
+  readonly promise: Promise<void>;
+  resolve(): void;
+  reject(error: unknown): void;
+}
+
+function deferred(): Deferred {
+  let resolve!: () => void;
+  let reject!: (error: unknown) => void;
+  const promise = new Promise<void>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  // Observed so a rejection nobody waits for is not reported as unhandled.
+  promise.catch(() => undefined);
+  return { promise, resolve, reject };
+}
+
 function rejectionError(subscriptionId: string, rejections: readonly StreamRejection[]): MoavSubscriptionError {
   const first = rejections[0];
   const code = first && rejections.every((r) => r.code === first.code) ? first.code : 'VALIDATION_FAILED';
@@ -666,13 +1197,6 @@ function wireKey(key: StreamKey): StreamKey {
   return entityId === undefined || entityId === null
     ? { providerId: key.providerId, signalId: key.signalId }
     : { providerId: key.providerId, entityId, signalId: key.signalId };
-}
-
-function required<T>(body: T | undefined): T {
-  if (body === undefined) {
-    throw new MoavConnectionError('The gateway returned an empty response body.');
-  }
-  return body;
 }
 
 function definedOnly(retry: RetryOptions | undefined): RetryOptions {

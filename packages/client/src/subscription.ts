@@ -1,7 +1,57 @@
 import { raceAbort } from './abort.js';
-import { MoavDeliveryGapError, MoavSubscriptionError } from './errors.js';
+import { MoavDeliveryGapError, MoavProtocolError, MoavSubscriptionError } from './errors.js';
 import type { MoavLogger } from './logger.js';
-import type { CurrentSignalState, DeliveryGap, SignalBatch, SnapshotChunk, SubscriptionAck } from './types.js';
+import type {
+  CurrentSignalState,
+  DeliveryGap,
+  SignalBatch,
+  SignalObservation,
+  SnapshotChunk,
+  SnapshotComplete,
+  SubscriptionAck,
+} from './types.js';
+import { streamIdentity } from './validate.js';
+
+/** Identity fields every subscription envelope carries. */
+interface Envelope {
+  readonly gatewaySessionId: string;
+  readonly generation: string;
+  readonly subscriptionRevision: number;
+}
+
+/** Subscription events that arrive before the acknowledgement; applied only once their identity can be checked. */
+type PreAckEvent =
+  | { readonly kind: 'SignalBatch'; readonly value: SignalBatch }
+  | { readonly kind: 'Snapshot'; readonly value: SnapshotChunk }
+  | { readonly kind: 'SnapshotComplete'; readonly value: SnapshotComplete }
+  | { readonly kind: 'DeliveryGap'; readonly value: DeliveryGap };
+
+const noop = (): void => undefined;
+
+/**
+ * Extra events a handle may stage before its acknowledgement, on top of `bufferCapacity`. The gateway acknowledges
+ * before it sends data, so only a misbehaving gateway reaches this bound; the handle then faults with
+ * `BUFFER_OVERFLOW`.
+ */
+export const STAGING_SLACK = 1024;
+
+/**
+ * Checks an observation's value representation against its signal descriptor. Returns true when the descriptor was
+ * known and the value matched, false when no descriptor was available (validated structurally only); throws
+ * `MoavProtocolError` on a mismatch. Supplied by the owning client.
+ */
+export type ObservationInspector = (observation: SignalObservation, context: string, path: string) => boolean;
+
+/** True when an acknowledgement confirms another with the same subscription, session, generation and revision. */
+export function sameAcknowledgement(a: SubscriptionAck, b: SubscriptionAck): boolean {
+  return (
+    a.subscriptionId === b.subscriptionId &&
+    a.gatewaySessionId === b.gatewaySessionId &&
+    a.generation === b.generation &&
+    a.revision === b.revision &&
+    a.accepted === b.accepted
+  );
+}
 
 /**
  * Handle states (sdk.md). M1 uses `pending` → (`initializing`) → `live` → one terminal state:
@@ -62,6 +112,16 @@ export interface SignalSubscription extends AsyncIterable<SignalBatch> {
   readonly discontinuities: number;
   /** `DeliveryGap` events received from the gateway (a closing gap also ends the handle). */
   readonly deliveryGaps: readonly DeliveryGap[];
+  /**
+   * Envelopes dropped because their gateway session, connection generation or subscription revision did not match the
+   * acknowledgement (stale or foreign events). They never change the handle.
+   */
+  readonly staleEnvelopes: number;
+  /**
+   * Observations whose signal descriptor was not available (no cached catalog, another catalog revision, or a signal
+   * missing from it), so their value was validated structurally only.
+   */
+  readonly unverifiedObservations: number;
   /** Registers a callback for every subsequent batch. Returns a function that removes it. */
   onBatch(callback: BatchCallback): () => void;
   /**
@@ -70,7 +130,13 @@ export interface SignalSubscription extends AsyncIterable<SignalBatch> {
    * called for `unsubscribe()`, `dispose()` or `disconnect()`. Returns a function that removes it.
    */
   onError(callback: ErrorCallback): () => void;
-  /** Releases the gateway subscription. Idempotent; concurrent calls share one release. */
+  /**
+   * Releases the gateway subscription and resolves once the gateway confirmed the removal (`Unsubscribe` answered) or
+   * the connection that owned it is gone. If the `Unsubscribe` invocation fails on a healthy connection, the removal
+   * cannot be confirmed: the client stops the real-time connection (the gateway then drops every subscription of that
+   * connection, and other handles end as `interrupted`) and this promise rejects with `MoavConnectionError`.
+   * Idempotent; concurrent and later calls share the same outcome.
+   */
   unsubscribe(options?: { signal?: AbortSignal | undefined }): Promise<void>;
   /** Same as `unsubscribe()`. */
   dispose(): Promise<void>;
@@ -80,9 +146,25 @@ export interface SignalSubscription extends AsyncIterable<SignalBatch> {
 export type ReleaseSubscription = (handle: SubscriptionHandle) => Promise<void>;
 
 interface Waiter {
+  readonly owner: IteratorState;
   resolve(result: IteratorResult<SignalBatch>): void;
   reject(error: unknown): void;
 }
+
+/** Per-iterator bookkeeping: a finished iterator never reads the queue or touches another iterator's read again. */
+interface IteratorState {
+  done: boolean;
+  /** The terminal error was already thrown to this iterator. */
+  errorReported: boolean;
+}
+
+/** A buffered batch with its local arrival index (used to never hand callbacks a batch twice or out of order). */
+interface Entry {
+  readonly index: number;
+  readonly batch: SignalBatch;
+}
+
+const DONE: IteratorResult<SignalBatch> = { done: true, value: undefined };
 
 /** Internal implementation of {@link SignalSubscription}, driven by the client's event router. */
 export class SubscriptionHandle implements SignalSubscription {
@@ -98,7 +180,18 @@ export class SubscriptionHandle implements SignalSubscription {
   readonly #includeSnapshot: boolean;
   readonly #release: ReleaseSubscription;
   readonly #logger: MoavLogger | undefined;
-  readonly #queue: SignalBatch[] = [];
+  /**
+   * Iterator backlog, and the backlog for the first consumer while none is attached. Entries already handed to
+   * callbacks may remain here for an iterator; `#callbackCursor` keeps them from ever reaching callbacks again.
+   */
+  readonly #queue: Entry[] = [];
+  #nextIndex = 0;
+  /** Arrival index of the newest batch handed to callbacks (-1: none). */
+  #callbackCursor = -1;
+  /** The active iterator, if any; only it may own `#waiter`. */
+  #iterator: IteratorState | undefined;
+  /** boundarySequence of the first snapshot chunk; later chunks and SnapshotComplete must match it. */
+  #snapshotBoundary: string | undefined;
   readonly #callbacks = new Set<BatchCallback>();
   readonly #errorCallbacks = new Set<ErrorCallback>();
   readonly #gaps: DeliveryGap[] = [];
@@ -108,12 +201,29 @@ export class SubscriptionHandle implements SignalSubscription {
   #rejectSnapshot!: (error: unknown) => void;
   #resolveClosed!: (info: SubscriptionCloseInfo) => void;
   #waiter: Waiter | undefined;
-  #iterating = false;
-  #errorReported = false;
   #dropped = 0;
   #discontinuities = 0;
   #lastSequence: bigint | undefined;
   #releasing: Promise<void> | undefined;
+  /** Set once someone owns releasing the gateway registration (or the gateway/connection already released it). */
+  #releaseClaimed = false;
+  /** Batches waiting for serialized callback delivery. */
+  readonly #outbox: SignalBatch[] = [];
+  #draining = false;
+  #drainScheduled = false;
+  readonly #expectedSession: string | undefined;
+  #stale = 0;
+  /**
+   * Batches, Snapshot, SnapshotComplete and DeliveryGap events staged until the acknowledgement reveals
+   * generation/revision. Separate from the delivery buffer: the overflow policy applies only to matching batches, on
+   * activation.
+   */
+  readonly #preAck: PreAckEvent[] = [];
+  /** Identities of the requested streams; nested observations must belong to one of them. */
+  readonly #streams: ReadonlySet<string>;
+  readonly #inspect: ObservationInspector;
+  #unverified = 0;
+  #closedByGateway = false;
 
   constructor(options: {
     subscriptionId: string;
@@ -122,6 +232,12 @@ export class SubscriptionHandle implements SignalSubscription {
     overflowPolicy: OverflowPolicy;
     release: ReleaseSubscription;
     logger: MoavLogger | undefined;
+    /** Gateway session of the connection; envelopes from another session are dropped. */
+    gatewaySessionId?: string | undefined;
+    /** Requested stream keys. */
+    streams: readonly { providerId: string; entityId?: string | null; signalId: string }[];
+    /** Value-representation check; defaults to structural validation only. */
+    inspect?: ObservationInspector | undefined;
   }) {
     if (!Number.isInteger(options.bufferCapacity) || options.bufferCapacity < 1) {
       throw new RangeError('bufferCapacity must be a positive integer.');
@@ -132,6 +248,9 @@ export class SubscriptionHandle implements SignalSubscription {
     this.#includeSnapshot = options.includeSnapshot;
     this.#release = options.release;
     this.#logger = options.logger;
+    this.#expectedSession = options.gatewaySessionId;
+    this.#streams = new Set(options.streams.map(streamIdentity));
+    this.#inspect = options.inspect ?? (() => false);
     this.snapshot = new Promise<readonly CurrentSignalState[]>((resolve, reject) => {
       this.#resolveSnapshot = resolve;
       this.#rejectSnapshot = reject;
@@ -174,9 +293,22 @@ export class SubscriptionHandle implements SignalSubscription {
     return [...this.#gaps];
   }
 
+  get staleEnvelopes(): number {
+    return this.#stale;
+  }
+
+  get unverifiedObservations(): number {
+    return this.#unverified;
+  }
+
   /** True once accepted (by the `SubscriptionAck` event or the invocation result). */
   get isAcknowledged(): boolean {
     return this.#ack !== undefined;
+  }
+
+  /** True once a closing `DeliveryGap` of this subscription's identity ended it (the gateway already released it). */
+  get closedByGateway(): boolean {
+    return this.#closedByGateway;
   }
 
   /** True once the handle reached `closed`, `interrupted` or `faulted`. */
@@ -189,65 +321,137 @@ export class SubscriptionHandle implements SignalSubscription {
     return this.#closeError;
   }
 
-  // ---- Router input -------------------------------------------------------------------------------------------------
-
-  handleSnapshot(chunk: SnapshotChunk): void {
-    if (this.isTerminal || this.#snapshotDone) {
-      return;
+  /**
+   * Claims responsibility for the gateway-side release. Returns true exactly once; every path that would send
+   * `Unsubscribe` (or knows the gateway already released the subscription) claims first, so release happens at most once.
+   */
+  claimRelease(): boolean {
+    if (this.#releaseClaimed) {
+      return false;
     }
-    if (this.#state === 'pending') {
-      this.#state = 'initializing';
-    }
-    this.#snapshotStates.push(...chunk.states);
-  }
-
-  handleSnapshotComplete(): void {
-    if (this.isTerminal || this.#snapshotDone) {
-      return;
-    }
-    this.#snapshotDone = true;
-    this.#resolveSnapshot([...this.#snapshotStates]);
-    this.#snapshotStates.length = 0;
-    if (this.#ack && this.#state === 'initializing') {
-      this.#state = 'live';
-    }
-  }
-
-  handleBatch(batch: SignalBatch): void {
-    if (this.isTerminal) {
-      return;
-    }
-    if (this.#ack && batch.subscriptionRevision < this.#ack.revision) {
-      this.#logger?.debug?.(`moav: discarding batch of obsolete revision ${batch.subscriptionRevision}`);
-      return;
-    }
-    this.#trackSequence(batch.batchSequence);
-    if (!this.#ack) {
-      // Live batches may overtake the acknowledgement: hold them until the subscription is accepted.
-      this.#enqueue(batch);
-      return;
-    }
-    this.#deliver(batch);
+    this.#releaseClaimed = true;
+    return true;
   }
 
   /**
-   * The gateway reported lost observations. A closing gap ends the handle as `faulted` with `MoavDeliveryGapError`; the
-   * gateway already released the subscription, so nothing is sent back.
+   * Ends the handle as `faulted` because of a local failure (buffer overflow, protocol violation). When the gateway has
+   * accepted the subscription, the release is claimed and started before any callback runs, so an `onError` callback
+   * that disposes the handle synchronously shares the same single release.
    */
-  handleDeliveryGap(gap: DeliveryGap): void {
+  fault(error: Error): void {
     if (this.isTerminal) {
       return;
     }
-    this.#gaps.push(gap);
-    this.#logger?.warn?.(`moav: delivery gap on '${this.subscriptionId}': ${gap.lost} lost (${gap.reason})`);
-    if (gap.closed) {
-      this.terminate('faulted', new MoavDeliveryGapError(gap));
+    if (this.#ack !== undefined) {
+      this.#startRelease();
     }
+    this.terminate('faulted', error);
+  }
+
+  /**
+   * Claims and starts the gateway release. The original promise is kept, so `unsubscribe()`/`dispose()` report a
+   * failed release; a separate no-op observer keeps an unobserved failure from becoming an unhandled rejection.
+   */
+  #startRelease(): void {
+    if (!this.claimRelease()) {
+      return;
+    }
+    const release = this.#release(this);
+    release.catch(noop);
+    this.#releasing ??= release;
+  }
+
+  // ---- Router input -------------------------------------------------------------------------------------------------
+
+  /**
+   * `SubscriptionAck` event. The first accepted acknowledgement of the expected gateway session activates the handle;
+   * a repeat with the same identity is ignored and any other one is dropped as stale.
+   */
+  handleAckEvent(ack: SubscriptionAck): void {
+    if (!ack.accepted) {
+      return;
+    }
+    if (ack.subscriptionId !== this.subscriptionId || !this.#sessionMatches(ack.gatewaySessionId)) {
+      this.#dropStale('SubscriptionAck');
+      return;
+    }
+    if (this.isTerminal) {
+      // Ended locally (cancelled, or faulted before the acknowledgement) while the request was in flight: the gateway
+      // holds a registration nobody will use. Release it now, without waiting for an invocation result that may never
+      // come; the claim keeps it exactly once. The handle is not reactivated.
+      if (!this.#ack) {
+        this.#ack = ack;
+        this.#preAck.length = 0;
+        this.#startRelease();
+      }
+      return;
+    }
+    if (this.#ack) {
+      if (!sameAcknowledgement(this.#ack, ack)) {
+        this.#dropStale('SubscriptionAck');
+      }
+      return;
+    }
+    this.activate(ack);
+  }
+
+  handleSnapshot(chunk: SnapshotChunk): void {
+    if (this.isTerminal || !this.#accepts(chunk, 'Snapshot')) {
+      return;
+    }
+    if (!this.#ack) {
+      this.#stage({ kind: 'Snapshot', value: chunk });
+      return;
+    }
+    this.#applySnapshot(chunk);
+  }
+
+  handleSnapshotComplete(complete: SnapshotComplete): void {
+    if (this.isTerminal || !this.#accepts(complete, 'SnapshotComplete')) {
+      return;
+    }
+    if (!this.#ack) {
+      this.#stage({ kind: 'SnapshotComplete', value: complete });
+      return;
+    }
+    this.#applySnapshotComplete(complete);
+  }
+
+  handleBatch(batch: SignalBatch): void {
+    if (this.isTerminal || !this.#accepts(batch, 'SignalBatch')) {
+      return;
+    }
+    if (!this.#ack) {
+      // Live batches may overtake the acknowledgement: stage them until the subscription is accepted. Their
+      // generation/revision is checked against the acknowledgement on activation.
+      this.#stage({ kind: 'SignalBatch', value: batch });
+      return;
+    }
+    this.#acceptBatch(batch);
+  }
+
+  /**
+   * The gateway reported lost observations. A closing gap of this subscription's identity ends the handle as `faulted`
+   * with `MoavDeliveryGapError`; the gateway already released the subscription, so nothing is sent back. A gap from
+   * another session, generation or revision is stale and dropped. Before the acknowledgement a gap is held, so a stale
+   * one can neither end the handle nor suppress its release.
+   */
+  handleDeliveryGap(gap: DeliveryGap): void {
+    if (this.isTerminal || !this.#accepts(gap, 'DeliveryGap')) {
+      return;
+    }
+    if (!this.#ack) {
+      this.#stage({ kind: 'DeliveryGap', value: gap });
+      return;
+    }
+    this.#applyGap(gap);
   }
 
   /**
    * Marks the subscription accepted (from the `SubscriptionAck` event or the invocation result, whichever is first).
-   * Buffered batches stay queued for the first consumer.
+   * Events staged before the acknowledgement are replayed in arrival order if they carry its generation and revision;
+   * the rest are dropped and counted as stale and never count against the buffer. Matching batches enter the delivery
+   * buffer only now, so the overflow policy applies to them alone. A replayed closing gap ends the handle.
    */
   activate(ack: SubscriptionAck): void {
     if (this.isTerminal || this.#ack) {
@@ -255,6 +459,195 @@ export class SubscriptionHandle implements SignalSubscription {
     }
     this.#ack = ack;
     this.#state = this.#includeSnapshot && !this.#snapshotDone ? 'initializing' : 'live';
+    for (const event of this.#preAck.splice(0)) {
+      if (this.isTerminal) {
+        break;
+      }
+      if (!this.#matchesAck(event.value, ack)) {
+        this.#dropStale(event.kind);
+        continue;
+      }
+      switch (event.kind) {
+        case 'SignalBatch':
+          this.#acceptBatch(event.value);
+          break;
+        case 'Snapshot':
+          this.#applySnapshot(event.value);
+          break;
+        case 'SnapshotComplete':
+          this.#applySnapshotComplete(event.value);
+          break;
+        case 'DeliveryGap':
+          this.#applyGap(event.value);
+          break;
+      }
+    }
+  }
+
+  #stage(event: PreAckEvent): void {
+    if (this.#preAck.length >= this.bufferCapacity + STAGING_SLACK) {
+      this.fault(
+        new MoavSubscriptionError(
+          'BUFFER_OVERFLOW',
+          `Subscription '${this.subscriptionId}' received more than ${this.bufferCapacity + STAGING_SLACK} events ` +
+            'before its acknowledgement.',
+          this.subscriptionId,
+        ),
+      );
+      return;
+    }
+    this.#preAck.push(event);
+  }
+
+  /**
+   * A snapshot is captured at one ingestion boundary: the first chunk fixes it, and every later chunk and the
+   * completion must carry the same `boundarySequence`. A mismatch faults (and releases) the subscription.
+   */
+  #sameBoundary(boundary: string, context: string): boolean {
+    if (this.#snapshotBoundary === undefined) {
+      if (context === 'Snapshot') {
+        this.#snapshotBoundary = boundary;
+      }
+      return true;
+    }
+    if (boundary === this.#snapshotBoundary) {
+      return true;
+    }
+    this.fault(
+      new MoavProtocolError(
+        context,
+        '$.boundarySequence',
+        `must be the snapshot boundary '${this.#snapshotBoundary}' of the first chunk`,
+      ),
+    );
+    return false;
+  }
+
+  /** An acknowledged-identity batch: nested identities and values checked, then delivered. */
+  #acceptBatch(batch: SignalBatch): void {
+    const ok = this.#guard(() => {
+      batch.observations.forEach((observation, i) => {
+        this.#checkObservation(observation, 'SignalBatch', `$.observations[${i}]`);
+      });
+    });
+    if (!ok) {
+      return;
+    }
+    this.#trackSequence(batch.batchSequence);
+    this.#deliver(batch);
+  }
+
+  #applySnapshot(chunk: SnapshotChunk): void {
+    if (this.#snapshotDone) {
+      return;
+    }
+    if (!this.#sameBoundary(chunk.boundarySequence, 'Snapshot')) {
+      return;
+    }
+    const ok = this.#guard(() => {
+      chunk.states.forEach((state, i) => {
+        const path = `$.states[${i}]`;
+        const key = streamIdentity(state);
+        if (!this.#streams.has(key)) {
+          throw new MoavProtocolError('Snapshot', path, 'must be one of the requested streams');
+        }
+        if (state.latest) {
+          this.#checkObservation(state.latest, 'Snapshot', `${path}.latest`, key);
+        }
+        if (state.lastValid) {
+          this.#checkObservation(state.lastValid, 'Snapshot', `${path}.lastValid`, key);
+        }
+      });
+    });
+    if (ok) {
+      this.#snapshotStates.push(...chunk.states);
+    }
+  }
+
+  /**
+   * Nested identity and value representation of one delivered observation: it must carry the acknowledged gateway
+   * session and belong to a requested stream (or to `stateKey` inside a snapshot state). Throws MoavProtocolError.
+   */
+  #checkObservation(observation: SignalObservation, context: string, path: string, stateKey?: string): void {
+    if (observation.gatewaySessionId !== this.#ack?.gatewaySessionId) {
+      throw new MoavProtocolError(context, `${path}.gatewaySessionId`, 'must be the acknowledged gateway session');
+    }
+    const key = streamIdentity(observation);
+    if (stateKey === undefined ? !this.#streams.has(key) : key !== stateKey) {
+      throw new MoavProtocolError(
+        context,
+        path,
+        stateKey === undefined ? 'must belong to one of the requested streams' : "must belong to its state's stream",
+      );
+    }
+    if (!this.#inspect(observation, context, path)) {
+      this.#unverified++;
+    }
+  }
+
+  /** Runs a check; a protocol violation inside an acknowledged envelope faults the handle (and releases it). */
+  #guard(check: () => void): boolean {
+    try {
+      check();
+      return true;
+    } catch (error) {
+      const violation = error instanceof Error ? error : new Error(String(error));
+      this.#logger?.error?.(`moav: ${violation.message}`);
+      this.fault(violation);
+      return false;
+    }
+  }
+
+  #applySnapshotComplete(complete: SnapshotComplete): void {
+    if (this.#snapshotDone) {
+      return;
+    }
+    if (!this.#sameBoundary(complete.boundarySequence, 'SnapshotComplete')) {
+      return;
+    }
+    this.#snapshotDone = true;
+    this.#resolveSnapshot([...this.#snapshotStates]);
+    this.#snapshotStates.length = 0;
+    if (this.#state === 'initializing') {
+      this.#state = 'live';
+    }
+  }
+
+  #applyGap(gap: DeliveryGap): void {
+    this.#gaps.push(gap);
+    this.#logger?.warn?.(`moav: delivery gap on '${this.subscriptionId}': ${gap.lost} lost (${gap.reason})`);
+    if (gap.closed) {
+      // The gateway closed the subscription itself: nothing to release.
+      this.claimRelease();
+      this.#closedByGateway = true;
+      this.terminate('faulted', new MoavDeliveryGapError(gap));
+    }
+  }
+
+  #sessionMatches(gatewaySessionId: string): boolean {
+    return this.#expectedSession === undefined || gatewaySessionId === this.#expectedSession;
+  }
+
+  #matchesAck(envelope: Envelope, ack: SubscriptionAck): boolean {
+    return (
+      envelope.gatewaySessionId === ack.gatewaySessionId &&
+      envelope.generation === ack.generation &&
+      envelope.subscriptionRevision === ack.revision
+    );
+  }
+
+  /** Identity check of a routed envelope: the acknowledged identity once known, else the connection's session. */
+  #accepts(envelope: Envelope, kind: string): boolean {
+    const ok = this.#ack ? this.#matchesAck(envelope, this.#ack) : this.#sessionMatches(envelope.gatewaySessionId);
+    if (!ok) {
+      this.#dropStale(kind);
+    }
+    return ok;
+  }
+
+  #dropStale(kind: string): void {
+    this.#stale++;
+    this.#logger?.debug?.(`moav: dropped a stale ${kind} for '${this.subscriptionId}'`);
   }
 
   /** Ends the handle locally: wakes iterators, rejects a pending snapshot and resolves `closed`. */
@@ -265,6 +658,8 @@ export class SubscriptionHandle implements SignalSubscription {
     this.#state = state;
     this.#closeError = error;
     this.#callbacks.clear();
+    this.#outbox.length = 0;
+    this.#preAck.length = 0;
     const errorCallbacks = [...this.#errorCallbacks];
     this.#errorCallbacks.clear();
     if (!this.#snapshotDone) {
@@ -279,10 +674,10 @@ export class SubscriptionHandle implements SignalSubscription {
     this.#waiter = undefined;
     if (waiter) {
       if (error && state !== 'closed') {
-        this.#errorReported = true;
+        waiter.owner.errorReported = true;
         waiter.reject(error);
       } else {
-        waiter.resolve({ done: true, value: undefined });
+        waiter.resolve(DONE);
       }
     }
     this.#resolveClosed(error ? { state, error } : { state });
@@ -305,16 +700,17 @@ export class SubscriptionHandle implements SignalSubscription {
     }
     const first = this.#callbacks.size === 0;
     this.#callbacks.add(callback);
-    if (first && !this.#iterating && this.#queue.length > 0) {
-      // Hand the backlog to the first callback asynchronously, so the caller never re-enters its own registration.
-      const backlog = this.#queue.splice(0);
-      queueMicrotask(() => {
-        for (const batch of backlog) {
-          if (this.#callbacks.has(callback)) {
-            this.#invoke(callback, batch);
-          }
-        }
-      });
+    if (first && !this.#iterator && this.#queue.length > 0) {
+      // Hand the backlog to callbacks asynchronously (the caller never re-enters its own registration). Later batches
+      // queue behind it in the outbox, so delivery order is preserved. Only batches newer than the last one callbacks
+      // received are handed over: a batch left behind by an iterator that callbacks already saw is never replayed,
+      // and an older one is never delivered after a newer one.
+      const fresh = this.#queue.splice(0).filter((entry) => entry.index > this.#callbackCursor);
+      if (fresh.length > 0) {
+        this.#callbackCursor = fresh[fresh.length - 1]?.index ?? this.#callbackCursor;
+        this.#outbox.push(...fresh.map((entry) => entry.batch));
+        this.#scheduleDrain();
+      }
     }
     return () => {
       this.#callbacks.delete(callback);
@@ -341,88 +737,153 @@ export class SubscriptionHandle implements SignalSubscription {
   }
 
   [Symbol.asyncIterator](): AsyncIterator<SignalBatch> {
-    if (this.#iterating) {
+    if (this.#iterator) {
       throw new Error('A SignalSubscription supports one active async iterator at a time.');
     }
-    this.#iterating = true;
+    const state: IteratorState = { done: false, errorReported: false };
+    this.#iterator = state;
     return {
-      next: () => this.#next(),
+      next: () => {
+        if (state.done) {
+          return Promise.resolve(DONE);
+        }
+        return this.#next(state).then(
+          (result) => {
+            if (result.done) {
+              this.#finishIterator(state);
+            }
+            return result;
+          },
+          (error: unknown) => {
+            this.#finishIterator(state);
+            throw error;
+          },
+        );
+      },
       return: () => {
-        this.#iterating = false;
-        const waiter = this.#waiter;
-        this.#waiter = undefined;
-        waiter?.resolve({ done: true, value: undefined });
-        return Promise.resolve({ done: true, value: undefined });
+        this.#finishIterator(state);
+        return Promise.resolve(DONE);
       },
     };
+  }
+
+  /** Ends one iterator. Idempotent; only the active iterator's own pending read is settled. */
+  #finishIterator(state: IteratorState): void {
+    if (state.done) {
+      return;
+    }
+    state.done = true;
+    if (this.#iterator !== state) {
+      return;
+    }
+    this.#iterator = undefined;
+    const waiter = this.#waiter;
+    if (waiter?.owner === state) {
+      this.#waiter = undefined;
+      waiter.resolve(DONE);
+    }
   }
 
   // ---- Internals ----------------------------------------------------------------------------------------------------
 
   async #releaseOnce(): Promise<void> {
-    // Terminal handles were already released (connection lost, closing gap, or fault-policy overflow).
-    const notifyGateway = this.#ack !== undefined && !this.isTerminal;
+    const notifyGateway = this.#ack !== undefined && this.claimRelease();
     this.terminate('closed');
     if (notifyGateway) {
       await this.#release(this);
     }
   }
 
-  #next(): Promise<IteratorResult<SignalBatch>> {
-    const batch = this.#queue.shift();
-    if (batch) {
-      return Promise.resolve({ done: false, value: batch });
+  #next(state: IteratorState): Promise<IteratorResult<SignalBatch>> {
+    const entry = this.#queue.shift();
+    if (entry) {
+      return Promise.resolve({ done: false, value: entry.batch });
     }
     if (this.isTerminal) {
-      this.#iterating = false;
-      if (this.#closeError && this.#state !== 'closed' && !this.#errorReported) {
-        this.#errorReported = true;
+      // Each iterator learns about an abnormal end once (faulted/interrupted throw; closed completes).
+      if (this.#closeError && this.#state !== 'closed' && !state.errorReported) {
+        state.errorReported = true;
         return Promise.reject(this.#closeError);
       }
-      return Promise.resolve({ done: true, value: undefined });
+      return Promise.resolve(DONE);
     }
     if (this.#waiter) {
       return Promise.reject(new Error('next() called again before the previous call settled.'));
     }
     return new Promise<IteratorResult<SignalBatch>>((resolve, reject) => {
-      this.#waiter = { resolve, reject };
+      this.#waiter = { owner: state, resolve, reject };
     });
   }
 
   #deliver(batch: SignalBatch): void {
-    for (const callback of [...this.#callbacks]) {
-      this.#invoke(callback, batch);
-    }
-    if (this.#iterating || this.#callbacks.size === 0) {
+    // Decide buffering before any callback runs: a callback that removes itself must not cause a replay.
+    const index = this.#nextIndex++;
+    const toIterator = this.#iterator !== undefined || this.#callbacks.size === 0;
+    const toCallbacks = this.#callbacks.size > 0;
+    if (toIterator) {
       const waiter = this.#waiter;
       if (waiter && this.#queue.length === 0) {
         this.#waiter = undefined;
         waiter.resolve({ done: false, value: batch });
       } else {
-        this.#enqueue(batch);
+        this.#enqueue({ index, batch });
+      }
+    }
+    if (toCallbacks && !this.isTerminal) {
+      this.#callbackCursor = index;
+      this.#outbox.push(batch);
+      if (!this.#drainScheduled) {
+        this.#drain();
       }
     }
   }
 
-  #enqueue(batch: SignalBatch): void {
+  #scheduleDrain(): void {
+    if (this.#drainScheduled) {
+      return;
+    }
+    this.#drainScheduled = true;
+    queueMicrotask(() => {
+      this.#drainScheduled = false;
+      this.#drain();
+    });
+  }
+
+  /** Delivers outbox batches in order. Re-entrant calls (a callback causing delivery) only append. */
+  #drain(): void {
+    if (this.#draining) {
+      return;
+    }
+    this.#draining = true;
+    try {
+      for (let batch = this.#outbox.shift(); batch; batch = this.#outbox.shift()) {
+        for (const callback of [...this.#callbacks]) {
+          if (this.#callbacks.has(callback)) {
+            this.#invoke(callback, batch);
+          }
+        }
+      }
+    } finally {
+      this.#draining = false;
+    }
+  }
+
+  #enqueue(entry: Entry): void {
     if (this.#queue.length >= this.bufferCapacity) {
       if (this.overflowPolicy === 'fault') {
-        const error = new MoavSubscriptionError(
-          'BUFFER_OVERFLOW',
-          `Subscription '${this.subscriptionId}' buffered more than ${this.bufferCapacity} batches.`,
-          this.subscriptionId,
+        this.fault(
+          new MoavSubscriptionError(
+            'BUFFER_OVERFLOW',
+            `Subscription '${this.subscriptionId}' buffered more than ${this.bufferCapacity} batches.`,
+            this.subscriptionId,
+          ),
         );
-        const acknowledged = this.#ack !== undefined;
-        this.terminate('faulted', error);
-        if (acknowledged) {
-          this.#releasing ??= this.#release(this).catch(() => undefined);
-        }
         return;
       }
       this.#queue.shift();
       this.#dropped++;
     }
-    this.#queue.push(batch);
+    this.#queue.push(entry);
   }
 
   #invoke(callback: BatchCallback, batch: SignalBatch): void {

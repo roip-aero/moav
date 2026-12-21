@@ -152,7 +152,8 @@ describe('retry policy', () => {
     const result = { gatewaySessionId: 's', catalogRevision: 'r', items: [] };
     const fake = new FakeFetch().respond(problem(408, {}), problem(429, {}, { 'Retry-After': '0' }), json(result));
     await expect(client(fake).queryCurrentSignals([{ providerId: 'p.x', signalId: 's.y' }])).resolves.toEqual(result);
-    expect(fake.requests.map((r) => r.method)).toEqual(['POST', 'POST', 'POST']);
+    // Three query attempts, then the lazy catalog read for value validation.
+    expect(fake.requests.map((r) => r.method)).toEqual(['POST', 'POST', 'POST', 'GET']);
   });
 
   it('honours Retry-After before the next attempt', async () => {

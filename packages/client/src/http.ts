@@ -1,5 +1,6 @@
 import { abortReason, delay, linkSignals, throwIfAborted } from './abort.js';
-import { MoavApiError, MoavConnectionError } from './errors.js';
+import { MoavApiError, MoavConnectionError, MoavProtocolError } from './errors.js';
+import { parseJson } from './json.js';
 import type { MoavLogger } from './logger.js';
 import type { ProblemDetails } from './types.js';
 
@@ -106,7 +107,7 @@ export class RestTransport {
       try {
         const response = await this.#attempt(request);
         if ((response.status >= 200 && response.status < 300) || response.status === 304) {
-          return { status: response.status, headers: response.headers, body: parseBody<T>(response) };
+          return { status: response.status, headers: response.headers, body: parseBody<T>(response, request) };
         }
         failure = new MoavApiError(response.status, parseProblem(response.text));
         if (!isRetryableStatus(response.status)) {
@@ -185,14 +186,18 @@ interface RawResponse {
   readonly text: string;
 }
 
-function parseBody<T>(response: RawResponse): T | undefined {
+function parseBody<T>(response: RawResponse, request: RestRequest): T | undefined {
   if (response.text === '') {
     return undefined;
   }
   try {
-    return JSON.parse(response.text) as T;
+    return parseJson(response.text) as T;
   } catch (error) {
-    throw new MoavConnectionError(`The gateway returned malformed JSON (HTTP ${response.status}).`, { cause: error });
+    throw new MoavProtocolError(
+      `${request.method} ${request.path} response (HTTP ${response.status})`,
+      '$',
+      `is not valid JSON (${describe(error)})`,
+    );
   }
 }
 
@@ -201,7 +206,7 @@ function parseProblem(text: string): ProblemDetails | undefined {
     return undefined;
   }
   try {
-    const parsed: unknown = JSON.parse(text);
+    const parsed: unknown = parseJson(text);
     return typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed)
       ? (parsed as ProblemDetails)
       : undefined;

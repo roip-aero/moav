@@ -61,6 +61,41 @@ export function problem(status: number, extensions: Record<string, unknown>, hea
   });
 }
 
+/** One responder that dispatches on the request path after `/api/v1/` (e.g. `system/info`, `catalog`). */
+export function byPath(routes: Record<string, Responder>, fallback: Responder = json({}, 404)): Responder {
+  return (request) => {
+    const path = new URL(request.url).pathname.replace(/^\/api\/v1\//, '');
+    return (routes[path] ?? fallback)(request);
+  };
+}
+
+/** A minimal compatible catalog declaring the given signals (provider `test.source`, revision `rev-1`). */
+export function catalogOf(
+  signals: { id: string; valueType: string; enumValues?: string[]; providerId?: string }[],
+  apiVersion = '1.0',
+  revision = 'rev-1',
+): unknown {
+  return {
+    apiVersion,
+    revision,
+    adapterInstanceId: 'adapter-1',
+    sources: [],
+    entities: [],
+    reports: [],
+    signals: signals.map((s) => ({
+      providerId: s.providerId ?? 'test.source',
+      id: s.id,
+      reportId: 'test.report',
+      valuePath: `/${s.id}`,
+      valueType: s.valueType,
+      displayName: s.id,
+      categoryPath: [],
+      tags: [],
+      ...(s.enumValues ? { enumValues: s.enumValues } : {}),
+    })),
+  };
+}
+
 export function networkError(message = 'fetch failed'): Responder {
   return () => Promise.reject(new TypeError(message));
 }
@@ -101,21 +136,48 @@ export class FakeHub implements HubConnectionLike {
   onInvoke: InvokeHandler = (_hub, method) =>
     method === 'Unsubscribe' ? Promise.resolve(true) : Promise.reject(new Error(`unexpected ${method}`));
 
-  start(): Promise<void> {
+  /** When set, start() waits for it (simulates a slow negotiate). */
+  startGate: Promise<void> | undefined;
+  /** When set, start() rejects with it. */
+  startError: Error | undefined;
+  startCount = 0;
+  /** When set, stop() waits for it before stopping (simulates a slow shutdown). */
+  stopGate: Promise<void> | undefined;
+  /** When set, stop() rejects with it and the state is left unchanged (an unconfirmed shutdown). */
+  stopError: Error | undefined;
+
+  async start(): Promise<void> {
+    this.startCount++;
+    this.state = 'Connecting';
+    if (this.startError) {
+      this.state = 'Disconnected';
+      throw this.startError;
+    }
+    if (this.startGate) {
+      await this.startGate;
+    }
+    if (this.state !== 'Connecting') {
+      // Like SignalR: stop() during start() fails the start.
+      throw new Error('The connection was stopped during negotiation.');
+    }
     this.state = 'Connected';
-    return Promise.resolve();
   }
 
-  stop(): Promise<void> {
+  async stop(): Promise<void> {
     this.stopCount++;
-    const wasConnected = this.state !== 'Disconnected';
+    if (this.stopGate) {
+      await this.stopGate;
+    }
+    if (this.stopError) {
+      throw this.stopError;
+    }
+    const wasConnected = this.state === 'Connected' || this.state === 'Reconnecting';
     this.state = 'Disconnected';
     if (wasConnected) {
       for (const cb of this.#close) {
         cb(undefined);
       }
     }
-    return Promise.resolve();
   }
 
   invoke<T = unknown>(method: string, ...args: unknown[]): Promise<T> {
@@ -159,6 +221,13 @@ export class FakeHub implements HubConnectionLike {
     this.state = 'Reconnecting';
     for (const cb of this.#reconnecting) {
       cb(error);
+    }
+  }
+
+  simulateReconnected(connectionId = 'connection-2'): void {
+    this.state = 'Connected';
+    for (const cb of this.#reconnected) {
+      cb(connectionId);
     }
   }
 

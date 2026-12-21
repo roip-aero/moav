@@ -191,7 +191,7 @@
       "depends_on": [
         "T-03"
       ],
-      "status": "needs_fix",
+      "status": "done",
       "retries": 4,
       "branch": "agent/T-06-ingestion",
       "worktree": "../wt-T-06",
@@ -220,7 +220,13 @@
       ],
       "reviewer_reassigned_from": "gemini",
       "note": "Codex usage limit reached 2026-12-20 ~19:30 (resets 21:19); reassigned to Claude subagent per user instruction not to stop.",
-      "review_note": "Gemini free tier repeatedly failed reviews (per-minute token cap, then fallback model 404) on 2026-12-20; Codex quota reset 21:19, so review moved to Codex (still a different model from the Claude implementer)."
+      "review_note": "Gemini free tier repeatedly failed reviews (per-minute token cap, then fallback model 404) on 2026-12-20; Codex quota reset 21:19, so review moved to Codex (still a different model from the Claude implementer).",
+      "follow_ups": [
+        "SchemaComplexity: acyclic definition chains applying the next definition twice (properties.child.allOf) can still require exponential work; bound cumulative expansion across structural edges",
+        "SchemaPathChecker ignores const and enum-as-type constraints, so some impossible paths pass readiness",
+        "SchemaPathChecker: descriptor enums are checked per anyOf branch instead of against the full disjunction; valid catalogs can fail readiness",
+        "Queue instrumentation: producer waits and subscription-queue overflow/shutdown lack metrics"
+      ]
     },
     {
       "id": "T-07",
@@ -232,7 +238,7 @@
         "T-05",
         "T-06"
       ],
-      "status": "needs_fix",
+      "status": "done",
       "retries": 4,
       "branch": "agent/T-07-gateway-api",
       "worktree": "../wt-T-07",
@@ -256,7 +262,14 @@
         "Readiness becomes healthy once the catalog is validated and the provider started; gateway core never branches on fixture names"
       ],
       "reviewer_reassigned_from": "gemini",
-      "review_note": "Gemini free tier repeatedly failed reviews (per-minute token cap, then fallback model 404) on 2026-12-20; Codex quota reset 21:19, so review moved to Codex (still a different model from the Claude implementer)."
+      "review_note": "Gemini free tier repeatedly failed reviews (per-minute token cap, then fallback model 404) on 2026-12-20; Codex quota reset 21:19, so review moved to Codex (still a different model from the Claude implementer).",
+      "follow_ups": [
+        "GatewayRuntime.AcceptsSubscriptions allows Faulted: a failed provider start still acks subscriptions that never deliver; require Ready",
+        "Shutdown: ack/snapshot initialization not linked to the registration token or awaited by CloseAllAsync",
+        "ProviderHostedService: provider stop/release/dispose not bounded by the 15 s shutdown deadline",
+        "REST descriptor collections lack the spec search parameter",
+        "SignalR logs request-level HubExceptions at Error level"
+      ]
     },
     {
       "id": "T-08",
@@ -299,7 +312,7 @@
       "depends_on": [
         "T-07"
       ],
-      "status": "needs_fix",
+      "status": "in_review",
       "retries": 4,
       "branch": "agent/T-09-ts-sdk",
       "worktree": "../wt-T-09",

@@ -11,7 +11,7 @@ approval: on-request
 sandbox: read-only
 reasoning effort: medium
 reasoning summaries: none
-session id: 01a298e6-6918-7211-9d0a-a133435db7da
+session id: 01a298f6-01d0-7fa1-afd9-91bfcb30b381
 --------
 user
 REVIEW ONLY - DO NOT EDIT ANY FILES.
@@ -416,10 +416,10 @@ index 0000000..33a9642
 +}
 diff --git a/packages/client/src/client.ts b/packages/client/src/client.ts
 new file mode 100644
-index 0000000..27e8197
+index 0000000..10ac9af
 --- /dev/null
 +++ b/packages/client/src/client.ts
-@@ -0,0 +1,1224 @@
+@@ -0,0 +1,1186 @@
 +import { abortReason, delay, linkSignals, raceAbort, throwIfAborted } from './abort.js';
 +import {
 +  MoavApiError,
@@ -460,11 +460,7 @@ index 0000000..27e8197
 +  streamIdentity,
 +  validateCatalog,
 +  validateCurrentSignals,
-+  validateDeliveryGap,
 +  validatePage,
-+  validateSignalBatch,
-+  validateSnapshotChunk,
-+  validateSnapshotComplete,
 +  validateSubscriptionAck,
 +  validateSystemInfo,
 +} from './validate.js';
@@ -1164,53 +1160,19 @@ index 0000000..27e8197
 +  }
 +
 +  #wire(connection: HubConnectionLike): void {
-+    /** Validates a routed hub event; a malformed envelope faults the subscription it names (if any). */
-+    const route = <T>(
-+      payload: unknown,
-+      validate: (value: unknown) => T,
-+      handle: (handle: SubscriptionHandle, value: T) => void,
-+    ): void => {
-+      if (this.#connection !== connection) {
-+        return;
-+      }
-+      let value: T;
-+      try {
-+        value = validate(payload);
-+      } catch (error) {
++    for (const kind of ['SubscriptionAck', 'Snapshot', 'SnapshotComplete', 'SignalBatch', 'DeliveryGap'] as const) {
++      connection.on(kind, (payload: unknown) => {
++        if (this.#connection !== connection) return;
 +        const id = envelopeSubscriptionId(payload);
 +        const target = id === undefined ? undefined : this.#subscriptions.get(id);
-+        this.#logger?.error?.(`moav: ${describe(error)}`);
-+        // Faulting releases an acknowledged subscription; routing ends once the gateway confirmed it.
-+        target?.fault(error as Error);
-+        return;
-+      }
-+      const id = envelopeSubscriptionId(value);
-+      const target = id === undefined ? undefined : this.#subscriptions.get(id);
-+      if (target) {
-+        handle(target, value);
-+        if (target.closedByGateway) {
-+          // The gateway closed the subscription (closing DeliveryGap, possibly replayed on acknowledgement).
-+          this.#forget(target);
++        if (!target) {
++          this.#logger?.debug?.('moav: dropping an event for unknown subscription ' + String(id));
++          return;
 +        }
-+      } else {
-+        this.#logger?.debug?.(`moav: dropping an event for unknown subscription '${String(id)}'`);
-+      }
-+    };
-+    connection.on('SubscriptionAck', (payload: unknown) => {
-+      route(payload, validateSubscriptionAck, (h, ack) => h.handleAckEvent(ack));
-+    });
-+    connection.on('Snapshot', (payload: unknown) => {
-+      route(payload, validateSnapshotChunk, (h, chunk) => h.handleSnapshot(chunk));
-+    });
-+    connection.on('SnapshotComplete', (payload: unknown) => {
-+      route(payload, validateSnapshotComplete, (h, complete) => h.handleSnapshotComplete(complete));
-+    });
-+    connection.on('SignalBatch', (payload: unknown) => {
-+      route(payload, validateSignalBatch, (h, batch) => h.handleBatch(batch));
-+    });
-+    connection.on('DeliveryGap', (payload: unknown) => {
-+      route(payload, validateDeliveryGap, (h, gap) => h.handleDeliveryGap(gap));
-+    });
++        target.handleEvent(kind, payload);
++        if (target.closedByGateway) this.#forget(target);
++      });
++    }
 +    connection.onreconnecting((error) => {
 +      if (this.#attempt?.connection === connection && this.#connection !== connection) {
 +        // Not committed yet: the attempt discards this transport and retries.
@@ -2781,10 +2743,10 @@ index 0000000..e53243b
 +}
 diff --git a/packages/client/src/subscription.ts b/packages/client/src/subscription.ts
 new file mode 100644
-index 0000000..22860c3
+index 0000000..9a67285
 --- /dev/null
 +++ b/packages/client/src/subscription.ts
-@@ -0,0 +1,909 @@
+@@ -0,0 +1,913 @@
 +import { raceAbort } from './abort.js';
 +import { MoavDeliveryGapError, MoavProtocolError, MoavSubscriptionError } from './errors.js';
 +import type { MoavLogger } from './logger.js';
@@ -2797,21 +2759,23 @@ index 0000000..22860c3
 +  SnapshotComplete,
 +  SubscriptionAck,
 +} from './types.js';
-+import { streamIdentity } from './validate.js';
++import {
++  streamIdentity,
++  eventIdentity,
++  validateSignalBatch,
++  validateSnapshotChunk,
++  validateSnapshotComplete,
++  validateDeliveryGap,
++  validateSubscriptionAck,
++} from './validate.js';
 +
-+/** Identity fields every subscription envelope carries. */
-+interface Envelope {
-+  readonly gatewaySessionId: string;
-+  readonly generation: string;
-+  readonly subscriptionRevision: number;
++type Envelope = ReturnType<typeof eventIdentity>;
++type EventKind = 'SignalBatch' | 'Snapshot' | 'SnapshotComplete' | 'DeliveryGap';
++interface PreAckEvent {
++  readonly kind: EventKind;
++  readonly identity: Envelope;
++  readonly payload: unknown;
 +}
-+
-+/** Subscription events that arrive before the acknowledgement; applied only once their identity can be checked. */
-+type PreAckEvent =
-+  | { readonly kind: 'SignalBatch'; readonly value: SignalBatch }
-+  | { readonly kind: 'Snapshot'; readonly value: SnapshotChunk }
-+  | { readonly kind: 'SnapshotComplete'; readonly value: SnapshotComplete }
-+  | { readonly kind: 'DeliveryGap'; readonly value: DeliveryGap };
 +
 +const noop = (): void => undefined;
 +
@@ -2984,6 +2948,8 @@ index 0000000..22860c3
 +  readonly #gaps: DeliveryGap[] = [];
 +  readonly #snapshotStates: CurrentSignalState[] = [];
 +  #snapshotDone = false;
++  readonly #pendingLive: SignalBatch[] = [];
++  #flushingSnapshot = false;
 +  #resolveSnapshot!: (states: readonly CurrentSignalState[]) => void;
 +  #rejectSnapshot!: (error: unknown) => void;
 +  #resolveClosed!: (info: SubscriptionCloseInfo) => void;
@@ -2995,7 +2961,7 @@ index 0000000..22860c3
 +  /** Set once someone owns releasing the gateway registration (or the gateway/connection already released it). */
 +  #releaseClaimed = false;
 +  /** Batches waiting for serialized callback delivery. */
-+  readonly #outbox: SignalBatch[] = [];
++  readonly #outbox: (Entry & { shared: boolean })[] = [];
 +  #draining = false;
 +  #drainScheduled = false;
 +  readonly #expectedSession: string | undefined;
@@ -3154,7 +3120,7 @@ index 0000000..22860c3
 +   * `SubscriptionAck` event. The first accepted acknowledgement of the expected gateway session activates the handle;
 +   * a repeat with the same identity is ignored and any other one is dropped as stale.
 +   */
-+  handleAckEvent(ack: SubscriptionAck): void {
++  #handleAckEvent(ack: SubscriptionAck): void {
 +    if (!ack.accepted) {
 +      return;
 +    }
@@ -3182,56 +3148,36 @@ index 0000000..22860c3
 +    this.activate(ack);
 +  }
 +
-+  handleSnapshot(chunk: SnapshotChunk): void {
-+    if (this.isTerminal || !this.#accepts(chunk, 'Snapshot')) {
-+      return;
-+    }
-+    if (!this.#ack) {
-+      this.#stage({ kind: 'Snapshot', value: chunk });
-+      return;
-+    }
-+    this.#applySnapshot(chunk);
++  handleEvent(kind: EventKind | 'SubscriptionAck', payload: unknown): void {
++    if (this.isTerminal && kind !== 'SubscriptionAck') return;
++    this.#guard(() => {
++      const identity = eventIdentity(payload, kind);
++      if (!this.#accepts(identity, kind)) return;
++      if (kind === 'SubscriptionAck') {
++        this.#handleAckEvent(validateSubscriptionAck(payload));
++      } else if (!this.#ack) {
++        this.#stage({ kind, identity, payload });
++      } else {
++        this.#applyEvent(kind, payload);
++      }
++    });
 +  }
 +
-+  handleSnapshotComplete(complete: SnapshotComplete): void {
-+    if (this.isTerminal || !this.#accepts(complete, 'SnapshotComplete')) {
-+      return;
++  #applyEvent(kind: EventKind, payload: unknown): void {
++    switch (kind) {
++      case 'SignalBatch':
++        this.#acceptBatch(validateSignalBatch(payload));
++        break;
++      case 'Snapshot':
++        this.#applySnapshot(validateSnapshotChunk(payload));
++        break;
++      case 'SnapshotComplete':
++        this.#applySnapshotComplete(validateSnapshotComplete(payload));
++        break;
++      case 'DeliveryGap':
++        this.#applyGap(validateDeliveryGap(payload));
++        break;
 +    }
-+    if (!this.#ack) {
-+      this.#stage({ kind: 'SnapshotComplete', value: complete });
-+      return;
-+    }
-+    this.#applySnapshotComplete(complete);
-+  }
-+
-+  handleBatch(batch: SignalBatch): void {
-+    if (this.isTerminal || !this.#accepts(batch, 'SignalBatch')) {
-+      return;
-+    }
-+    if (!this.#ack) {
-+      // Live batches may overtake the acknowledgement: stage them until the subscription is accepted. Their
-+      // generation/revision is checked against the acknowledgement on activation.
-+      this.#stage({ kind: 'SignalBatch', value: batch });
-+      return;
-+    }
-+    this.#acceptBatch(batch);
-+  }
-+
-+  /**
-+   * The gateway reported lost observations. A closing gap of this subscription's identity ends the handle as `faulted`
-+   * with `MoavDeliveryGapError`; the gateway already released the subscription, so nothing is sent back. A gap from
-+   * another session, generation or revision is stale and dropped. Before the acknowledgement a gap is held, so a stale
-+   * one can neither end the handle nor suppress its release.
-+   */
-+  handleDeliveryGap(gap: DeliveryGap): void {
-+    if (this.isTerminal || !this.#accepts(gap, 'DeliveryGap')) {
-+      return;
-+    }
-+    if (!this.#ack) {
-+      this.#stage({ kind: 'DeliveryGap', value: gap });
-+      return;
-+    }
-+    this.#applyGap(gap);
 +  }
 +
 +  /**
@@ -3250,24 +3196,11 @@ index 0000000..22860c3
 +      if (this.isTerminal) {
 +        break;
 +      }
-+      if (!this.#matchesAck(event.value, ack)) {
++      if (!this.#matchesAck(event.identity, ack)) {
 +        this.#dropStale(event.kind);
 +        continue;
 +      }
-+      switch (event.kind) {
-+        case 'SignalBatch':
-+          this.#acceptBatch(event.value);
-+          break;
-+        case 'Snapshot':
-+          this.#applySnapshot(event.value);
-+          break;
-+        case 'SnapshotComplete':
-+          this.#applySnapshotComplete(event.value);
-+          break;
-+        case 'DeliveryGap':
-+          this.#applyGap(event.value);
-+          break;
-+      }
++      this.#guard(() => this.#applyEvent(event.kind, event.payload));
 +    }
 +  }
 +
@@ -3292,9 +3225,7 @@ index 0000000..22860c3
 +   */
 +  #sameBoundary(boundary: string, context: string): boolean {
 +    if (this.#snapshotBoundary === undefined) {
-+      if (context === 'Snapshot') {
-+        this.#snapshotBoundary = boundary;
-+      }
++      this.#snapshotBoundary = boundary;
 +      return true;
 +    }
 +    if (boundary === this.#snapshotBoundary) {
@@ -3312,14 +3243,32 @@ index 0000000..22860c3
 +
 +  /** An acknowledged-identity batch: nested identities and values checked, then delivered. */
 +  #acceptBatch(batch: SignalBatch): void {
-+    const ok = this.#guard(() => {
-+      batch.observations.forEach((observation, i) => {
-+        this.#checkObservation(observation, 'SignalBatch', `$.observations[${i}]`);
-+      });
++    batch.observations.forEach((observation, i) => {
++      this.#checkObservation(observation, 'SignalBatch', `$.observations[${i}]`);
 +    });
-+    if (!ok) {
++    if (this.#snapshotDone) this.#checkLiveBoundary(batch);
++    if (!this.#snapshotDone || this.#flushingSnapshot) {
++      this.#enqueue(this.#pendingLive, batch);
 +      return;
 +    }
++    this.#deliverLive(batch);
++  }
++
++  #checkLiveBoundary(batch: SignalBatch): void {
++    if (this.#snapshotBoundary !== undefined) {
++      const boundary = BigInt(this.#snapshotBoundary);
++      const i = batch.observations.findIndex((o) => BigInt(o.ingestionSequence) <= boundary);
++      if (i >= 0) {
++        throw new MoavProtocolError(
++          'SignalBatch',
++          `$.observations[${i}].ingestionSequence`,
++          'must exceed the snapshot boundary',
++        );
++      }
++    }
++  }
++
++  #deliverLive(batch: SignalBatch): void {
 +    this.#trackSequence(batch.batchSequence);
 +    this.#deliver(batch);
 +  }
@@ -3331,24 +3280,20 @@ index 0000000..22860c3
 +    if (!this.#sameBoundary(chunk.boundarySequence, 'Snapshot')) {
 +      return;
 +    }
-+    const ok = this.#guard(() => {
-+      chunk.states.forEach((state, i) => {
-+        const path = `$.states[${i}]`;
-+        const key = streamIdentity(state);
-+        if (!this.#streams.has(key)) {
-+          throw new MoavProtocolError('Snapshot', path, 'must be one of the requested streams');
-+        }
-+        if (state.latest) {
-+          this.#checkObservation(state.latest, 'Snapshot', `${path}.latest`, key);
-+        }
-+        if (state.lastValid) {
-+          this.#checkObservation(state.lastValid, 'Snapshot', `${path}.lastValid`, key);
-+        }
-+      });
++    chunk.states.forEach((state, i) => {
++      const path = `$.states[${i}]`;
++      const key = streamIdentity(state);
++      if (!this.#streams.has(key)) {
++        throw new MoavProtocolError('Snapshot', path, 'must be one of the requested streams');
++      }
++      if (state.latest) {
++        this.#checkObservation(state.latest, 'Snapshot', `${path}.latest`, key);
++      }
++      if (state.lastValid) {
++        this.#checkObservation(state.lastValid, 'Snapshot', `${path}.lastValid`, key);
++      }
 +    });
-+    if (ok) {
-+      this.#snapshotStates.push(...chunk.states);
-+    }
++    this.#snapshotStates.push(...chunk.states);
 +  }
 +
 +  /**
@@ -3367,21 +3312,26 @@ index 0000000..22860c3
 +        stateKey === undefined ? 'must belong to one of the requested streams' : "must belong to its state's stream",
 +      );
 +    }
++    if (
++      stateKey !== undefined &&
++      this.#snapshotBoundary !== undefined &&
++      BigInt(observation.ingestionSequence) > BigInt(this.#snapshotBoundary)
++    ) {
++      throw new MoavProtocolError(context, `${path}.ingestionSequence`, 'must not exceed the snapshot boundary');
++    }
 +    if (!this.#inspect(observation, context, path)) {
 +      this.#unverified++;
 +    }
 +  }
 +
 +  /** Runs a check; a protocol violation inside an acknowledged envelope faults the handle (and releases it). */
-+  #guard(check: () => void): boolean {
++  #guard(check: () => void): void {
 +    try {
 +      check();
-+      return true;
 +    } catch (error) {
 +      const violation = error instanceof Error ? error : new Error(String(error));
 +      this.#logger?.error?.(`moav: ${violation.message}`);
 +      this.fault(violation);
-+      return false;
 +    }
 +  }
 +
@@ -3394,9 +3344,18 @@ index 0000000..22860c3
 +    }
 +    this.#snapshotDone = true;
 +    this.#resolveSnapshot([...this.#snapshotStates]);
++    for (const batch of this.#pendingLive) this.#checkLiveBoundary(batch);
 +    this.#snapshotStates.length = 0;
 +    if (this.#state === 'initializing') {
 +      this.#state = 'live';
++      // Let snapshot promise continuations run before callbacks, preserving arrival order during the handoff.
++      this.#flushingSnapshot = true;
++      queueMicrotask(() => {
++        for (let batch = this.#pendingLive.shift(); batch; batch = this.#pendingLive.shift()) {
++          this.#deliverLive(batch);
++        }
++        this.#flushingSnapshot = false;
++      });
 +    }
 +  }
 +
@@ -3446,6 +3405,7 @@ index 0000000..22860c3
 +    this.#closeError = error;
 +    this.#callbacks.clear();
 +    this.#outbox.length = 0;
++    this.#pendingLive.length = 0;
 +    this.#preAck.length = 0;
 +    const errorCallbacks = [...this.#errorCallbacks];
 +    this.#errorCallbacks.clear();
@@ -3494,13 +3454,19 @@ index 0000000..22860c3
 +      // and an older one is never delivered after a newer one.
 +      const fresh = this.#queue.splice(0).filter((entry) => entry.index > this.#callbackCursor);
 +      if (fresh.length > 0) {
-+        this.#callbackCursor = fresh[fresh.length - 1]?.index ?? this.#callbackCursor;
-+        this.#outbox.push(...fresh.map((entry) => entry.batch));
++        this.#outbox.push(...fresh.map((entry) => ({ ...entry, shared: false })));
 +        this.#scheduleDrain();
 +      }
 +    }
 +    return () => {
 +      this.#callbacks.delete(callback);
++      if (!this.#callbacks.size) {
++        // Iterator copies already have a consumer. Return callback-only entries to the shared backlog.
++        for (const entry of this.#outbox.splice(0)) {
++          if (!entry.shared) this.#enqueue(this.#queue, entry);
++          if (this.isTerminal) break;
++        }
++      }
 +    };
 +  }
 +
@@ -3613,12 +3579,11 @@ index 0000000..22860c3
 +        this.#waiter = undefined;
 +        waiter.resolve({ done: false, value: batch });
 +      } else {
-+        this.#enqueue({ index, batch });
++        this.#enqueue(this.#queue, { index, batch });
 +      }
 +    }
 +    if (toCallbacks && !this.isTerminal) {
-+      this.#callbackCursor = index;
-+      this.#outbox.push(batch);
++      this.#outbox.push({ index, batch, shared: toIterator });
 +      if (!this.#drainScheduled) {
 +        this.#drain();
 +      }
@@ -3643,10 +3608,11 @@ index 0000000..22860c3
 +    }
 +    this.#draining = true;
 +    try {
-+      for (let batch = this.#outbox.shift(); batch; batch = this.#outbox.shift()) {
++      for (let entry = this.#outbox.shift(); entry; entry = this.#outbox.shift()) {
 +        for (const callback of [...this.#callbacks]) {
 +          if (this.#callbacks.has(callback)) {
-+            this.#invoke(callback, batch);
++            this.#callbackCursor = entry.index;
++            this.#invoke(callback, entry.batch);
 +          }
 +        }
 +      }
@@ -3655,8 +3621,8 @@ index 0000000..22860c3
 +    }
 +  }
 +
-+  #enqueue(entry: Entry): void {
-+    if (this.#queue.length >= this.bufferCapacity) {
++  #enqueue<T>(queue: T[], entry: T): void {
++    if (queue.length >= this.bufferCapacity) {
 +      if (this.overflowPolicy === 'fault') {
 +        this.fault(
 +          new MoavSubscriptionError(
@@ -3667,10 +3633,10 @@ index 0000000..22860c3
 +        );
 +        return;
 +      }
-+      this.#queue.shift();
++      queue.shift();
 +      this.#dropped++;
 +    }
-+    this.#queue.push(entry);
++    queue.push(entry);
 +  }
 +
 +  #invoke(callback: BatchCallback, batch: SignalBatch): void {
@@ -4004,10 +3970,10 @@ index 0000000..5ae2248
 +}
 diff --git a/packages/client/src/validate.ts b/packages/client/src/validate.ts
 new file mode 100644
-index 0000000..1555b93
+index 0000000..736ac50
 --- /dev/null
 +++ b/packages/client/src/validate.ts
-@@ -0,0 +1,616 @@
+@@ -0,0 +1,631 @@
 +// Runtime validation of the M1 wire contract (sdk.md: "Validate envelopes and representations by default").
 +// Validators check required fields, types, int64 decimal strings, UTC timestamps, known enum strings and the
 +// availability/value rule, then return the input typed. Unknown extra properties are tolerated (forward compatible).
@@ -4030,6 +3996,21 @@ index 0000000..1555b93
 +  SubscriptionAck,
 +  SystemInfo,
 +} from './types.js';
++
++/** Read only routing fields until the event is known to belong to this handle. */
++export function eventIdentity(value: unknown, kind: string) {
++  const r = new Reader(kind);
++  const o = r.object(value, ROOT);
++  const revision = kind === 'SubscriptionAck' ? 'revision' : 'subscriptionRevision';
++  r.string(o, 'gatewaySessionId', ROOT);
++  r.int64(o, 'generation', ROOT);
++  r.integer(o, revision, ROOT);
++  return {
++    gatewaySessionId: o['gatewaySessionId'] as string,
++    generation: o['generation'] as string,
++    subscriptionRevision: o[revision] as number,
++  };
++}
 +
 +/** Canonical decimal integer: no leading zeros, no "-0", at most 19 digits (range checked separately). */
 +const INT64 = /^(?:0|-?[1-9]\d{0,18})$/;
@@ -8452,6 +8433,173 @@ index 0000000..808fcd2
 +    expect((error as MoavProtocolError).path).toBe(`$.items[0].${field}.gatewaySessionId`);
 +  });
 +});
+diff --git a/packages/client/test/round6.test.ts b/packages/client/test/round6.test.ts
+new file mode 100644
+index 0000000..681ae2a
+--- /dev/null
++++ b/packages/client/test/round6.test.ts
+@@ -0,0 +1,161 @@
++import { afterEach, describe, expect, it } from 'vitest';
++import { CommunicationClient, MoavProtocolError } from '../src/index.js';
++import type { SubscriptionAck } from '../src/index.js';
++import {
++  ack,
++  batch,
++  byPath,
++  catalogOf,
++  FakeFetch,
++  hubFactory,
++  json,
++  KEY,
++  observation,
++  snapshotChunk,
++  snapshotComplete,
++  systemInfo,
++  tick,
++} from './helpers/fakes.js';
++import type { FakeHub } from './helpers/fakes.js';
++
++const clients: CommunicationClient[] = [];
++
++afterEach(async () => {
++  await Promise.all(clients.splice(0).map((c) => c.dispose().catch(() => undefined)));
++});
++
++const requestedId = (args: unknown[]): string => (args[0] as { subscriptionId: string }).subscriptionId;
++const unsubscribes = (hub: FakeHub): unknown[] =>
++  hub.invocations.filter((i) => i.method === 'Unsubscribe').map((i) => i.args[0]);
++
++async function connected(result: (id: string, hub: FakeHub) => SubscriptionAck = (id) => ack(id)) {
++  const fake = new FakeFetch().respond(
++    byPath({
++      'system/info': json(systemInfo()),
++      catalog: json(catalogOf([{ id: KEY.signalId, valueType: 'int32' }])),
++    }),
++  );
++  const { factory, hubs } = hubFactory((hub) => {
++    hub.onInvoke = (self, method, args) =>
++      method === 'Unsubscribe' ? Promise.resolve(true) : Promise.resolve(result(requestedId(args), self));
++  });
++  const client = new CommunicationClient({
++    baseUrl: 'http://gateway.test',
++    fetch: fake.fetch,
++    hubConnectionFactory: factory,
++  });
++  clients.push(client);
++  await client.connect();
++  return { client, hub: () => hubs[0] as FakeHub };
++}
++
++it.each(['before', 'after'])(
++  'holds batches arriving %s acknowledgement until the snapshot is applied',
++  async (timing) => {
++    const { client, hub } = await connected((id, h) => {
++      if (timing === 'before') h.emit('SignalBatch', batch(id, 1, 11));
++      return ack(id);
++    });
++    const handle = await client.subscribeSignals({ streams: [KEY] });
++    const id = handle.subscriptionId;
++    const seen: unknown[] = [];
++    void handle.snapshot.then((states) => seen.push(states[0]?.latest?.value));
++    handle.onBatch((b) => seen.push(b.observations[0]?.value));
++    const iterator = handle[Symbol.asyncIterator]();
++    const read = iterator.next();
++    if (timing === 'after') hub().emit('SignalBatch', batch(id, 1, 11));
++    hub().emit('Snapshot', snapshotChunk(id, 10));
++    await tick();
++    expect(seen).toEqual([]);
++    hub().emit('SnapshotComplete', snapshotComplete(id));
++    expect((await read).value).toEqual(batch(id, 1, 11));
++    expect(seen).toEqual([10, 11]);
++  },
++);
++
++describe('snapshot boundary', () => {
++  it.each(['latest', 'lastValid'])('rejects a snapshot with %s beyond the boundary', async (field) => {
++    const { client, hub } = await connected();
++    const handle = await client.subscribeSignals({ streams: [KEY] });
++    const chunk = snapshotChunk(handle.subscriptionId, 10);
++    hub().emit('Snapshot', { ...chunk, states: chunk.states.map((s) => ({ ...s, [field]: observation(11) })) });
++    expect(handle.state).toBe('faulted');
++    expect((await handle.closed).error).toBeInstanceOf(MoavProtocolError);
++    expect(unsubscribes(hub())).toEqual([handle.subscriptionId]);
++  });
++  it.each([true, false])('rejects live observations at an empty snapshot boundary (early=%s)', async (early) => {
++    const { client, hub } = await connected();
++    const handle = await client.subscribeSignals({ streams: [KEY] });
++    const id = handle.subscriptionId;
++    const send = () => hub().emit('SignalBatch', batch(id, 1, 11, 10));
++    if (early) send();
++    hub().emit('SnapshotComplete', snapshotComplete(id));
++    await handle.snapshot;
++    if (!early) send();
++    await tick();
++    expect(handle.state).toBe('faulted');
++    expect((await handle.closed).error).toBeInstanceOf(MoavProtocolError);
++    expect(unsubscribes(hub())).toEqual([id]);
++  });
++});
++
++it.each([true, false])('drops malformed stale events before validation (early=%s)', async (early) => {
++  const stale = (h: FakeHub, id: string) => {
++    for (const identity of [{ generation: '2' }, { subscriptionRevision: 2 }, { gatewaySessionId: 'old' }]) {
++      h.emit('SignalBatch', { ...batch(id, 1), ...identity, observations: [null] });
++    }
++  };
++  const { client, hub } = await connected((id, h) => {
++    if (early) stale(h, id);
++    return ack(id);
++  });
++  const handle = await client.subscribeSignals({ streams: [KEY], includeSnapshot: false });
++  if (!early) stale(hub(), handle.subscriptionId);
++  expect(handle.state).toBe('live');
++  expect(handle.staleEnvelopes).toBe(3);
++  expect(unsubscribes(hub())).toEqual([]);
++  const valid = batch(handle.subscriptionId, 1, 11);
++  hub().emit('SignalBatch', valid);
++  expect((await handle[Symbol.asyncIterator]().next()).value).toEqual(valid);
++});
++
++it('keeps the backlog when the callback is removed before its microtask', async () => {
++  const { client, hub } = await connected();
++  const handle = await client.subscribeSignals({ streams: [KEY], includeSnapshot: false });
++  const send = (n: number) => hub().emit('SignalBatch', batch(handle.subscriptionId, n, n));
++  const seen: string[] = [];
++  send(1);
++  const remove = handle.onBatch(() => seen.push('removed'));
++  send(2);
++  remove();
++  await tick();
++  send(3);
++  handle.onBatch((b) => seen.push(b.batchSequence));
++  await tick();
++  send(4);
++  expect(seen).toEqual(['1', '2', '3', '4']);
++  expect(handle.bufferedBatches).toBe(0);
++  expect(handle.droppedBatches).toBe(0);
++});
++
++it('distinguishes adjacent ingestion sequences above the safe integer range', async () => {
++  const { client, hub } = await connected();
++  const handle = await client.subscribeSignals({ streams: [KEY] });
++  const id = handle.subscriptionId;
++  hub().emit('SnapshotComplete', { ...snapshotComplete(id), boundarySequence: '9007199254740992' });
++  await handle.snapshot;
++  const next = { ...batch(id, 1), observations: [{ ...observation(1), ingestionSequence: '9007199254740993' }] };
++  hub().emit('SignalBatch', next);
++  expect((await handle[Symbol.asyncIterator]().next()).value).toEqual(next);
++});
++
++it('validates a matching staged payload on activation and releases exactly once', async () => {
++  const { client, hub } = await connected((id, h) => {
++    h.emit('SignalBatch', { ...batch(id, 1), observations: [null] });
++    return ack(id);
++  });
++  await expect(client.subscribeSignals({ streams: [KEY], subscriptionId: 'staged' })).rejects.toBeInstanceOf(
++    MoavProtocolError,
++  );
++  expect(unsubscribes(hub())).toEqual(['staged']);
++});
 diff --git a/packages/client/test/subscription.test.ts b/packages/client/test/subscription.test.ts
 new file mode 100644
 index 0000000..a798ee0
@@ -9019,10 +9167,10 @@ index 0000000..5614c6a
 +});
 
 codex
-I’m using the repository’s `code-review` skill to check the supplied diff against the binding decisions and SDK contracts. I’ll keep the review read-only.
+I’m using the repository’s code-review skill to check the supplied diff against the binding decisions and SDK contracts. I’ll keep the review read-only.
 exec
-"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command "Get-Content .agents/skills/code-review/SKILL.md; Select-String -Path C:/Workspaces/moav/.agents/GOAL.md,C:/Workspaces/moav/.agents/context/architecture.md -Pattern 'T-09|typescript|sdk|orchestrator decisions|client|npm' | ForEach-Object {"'$_.Line}' in C:\Workspaces\wt-T-09
- succeeded in 334ms:
+"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command "Get-Content .agents/skills/code-review/SKILL.md; Select-String -Path C:/Workspaces/moav/.agents/GOAL.md,C:/Workspaces/moav/.agents/context/architecture.md -Pattern '"'^#|T-09|SDK|TypeScript|client'"' | ForEach-Object {"'$_.Line}' in C:\Workspaces\wt-T-09
+ succeeded in 391ms:
 ---
 name: code-review
 description: "Review the changes since a fixed point (commit, branch, tag, or merge-base) along two axes: Standards (does the code follow this repo's documented coding standards?) and Spec (does the code match what the originating issue/spec asked for?). Runs both reviews in parallel sub-agents and reports them side by side. Use when the user wants to review a branch, a PR, work-in-progress changes, or asks to \"review since X\"."
@@ -9112,31 +9260,42 @@ A change can pass one axis and fail the other:
 - Code that does exactly what the issue asked but breaks the project's conventions �+' **Spec pass, Standards fail.**
 
 Reporting them separately stops one axis from masking the other.
+# Goal � Implement roadmap M0 (Foundation) and M1 (First working vertical slice)
+## Done means
 **M1 exit** � One generated observation from synthetic provider A reaches the C# SDK, the
 TypeScript SDK and the Vue visualization with matching providerId, entityId, timestamp and value.
+## Scope
 1. `global.json` pinning the .NET 10 SDK, `Moav.slnx`, `Directory.Build.props` (nullable,
    `.editorconfig`, root `package.json` npm workspace with one lockfile, strict TypeScript,
 4. Minimal C# (`Moav.Client`) and TypeScript (`packages/client`, `@moav/client`) SDKs: discovery,
 5. Vue 3 + Vite + TS app (`apps/demo`) consuming `@moav/client` through the workspace only.
+## Constraints
 - Gateway core, SDKs and consumers never branch on fixture names (`demo.uav-a`, `unit-a`, .).
+## Retry-cap policy (user decision, 2026-12-21)
 When a task reaches its 3-fix-round cap with blockers left, it gets ONE extra fix round. After that round, run Codex once more, then merge unless the review finds a crash or a data-correctness bug. Any other remaining findings go into the final report as follow-ups. This applies to T-05 (approved rounds 4-6), T-09 (round 4) and any later task that hits the cap (T-06, T-07, T-08, T-10, T-11).
+## Advisory Gemini review (user decision, 2026-12-21)
+## Token budget (user decision, 2026-12-21)
 To save Claude tokens, Gemini (`gemini-3.5-flash-lite`, via `.agents/bin/gemini-impl.sh`) implements T-11 and handles the remaining mechanical fix work. Codex reviews all of it. Claude only orchestrates: it dispatches work, triages findings, merges, and makes short verification runs. Claude subagents already in flight (T-06/T-07, T-08, T-09) finish their current round; any further rounds on those tasks go to Gemini, falling back to Codex when Gemini can't converge.
+# Architecture context for M0 + M1
+## Target layout
 - **src/Moav.Client**: C# NuGet SDK. References: `Moav.Contracts`.
 - **packages/client**: TypeScript npm package (`@moav/client`). References: None.
 - **apps/demo**: Vue 3 reference application. References: `@moav/client` (via workspace).
+## ADR map
 - **ADR-010**: Constrains M1. SDK behavioral parity between C# and TS (`docs/specification/sdk.md`).
 - **ADR-011**: Deferred to M6. M1 uses direct SDK-to-Gateway connection.
+## Contracts in scope
+## Toolchain and commands
 - **Runtime**: .NET 10 SDK (pinned in `global.json`), Node LTS (Node 20 compatibility floor).
-- **Workspaces**: npm workspaces with a single `package-lock.json`.
-- **Verification**: `dotnet build`, `dotnet test`, `npm test`, `scripts/verify.*` (fast verification script).
+## Test obligations
 - **SDK Parity**: Verify C# and TS SDKs against the same gateway fixture and check for zero leaked subscriptions.
 - **E2E Smoke**: Full path (Source A -> Gateway -> SDK -> Vue) with matching values and timestamps.
+## Conflicts, ambiguities and risks
 ## Orchestrator decisions (Claude, binding for all tasks)
-- **Shared-file ownership (agent workflow only).** `Moav.slnx` and `Directory.Packages.props` are created by T-01 and afterwards edited ONLY by the orchestrator at merge time. A task adding a project builds/tests it by path; the orchestrator adds it to `Moav.slnx` in the merge commit. If a task needs a NuGet package not in `Directory.Packages.props`, it uses `VersionOverride` on its `PackageReference`; the orchestrator centralizes it on merge. `package.json` (root) workspaces are `packages/*` and `apps/*`, so npm tasks never edit the root file. This is a rule for concurrent agent tasks, not a repository convention: `docs/development.md` documents the permanent human workflow (add projects to `Moav.slnx`, versions to `Directory.Packages.props`) and must NOT mention agent ownership.
 - **Toolchain.** .NET SDK 10.0.405 is installed and pinned (`rollForward: latestFeature`). TFM `net10.0`. Node 24 LTS for development. The Node 20 compatibility floor applies to published/consumed packages (`@moav/client` declares `engines.node >= 20` and must avoid APIs newer than Node 20.0); the private root dev workspace may require newer Node for its tooling (`>= 20.19`, required by ESLint 9 dependencies). Testing on Node 20 is a separate matrix job scheduled for M9 (roadmap verification cadence) and is recorded as a known limit until then. Test framework: xUnit v3 + `Microsoft.Extensions.TimeProvider.Testing` (FakeTimeProvider). Packages shipped with the .NET 10 runtime/ASP.NET Core (Microsoft.AspNetCore.*, Microsoft.Extensions.* from dotnet/runtime) stay on 10.0.x. Packages from dotnet/extensions (Http.Resilience, ServiceDiscovery, TimeProvider.Testing, Diagnostics.Testing) use their own 10.N line, which targets net10.0. JSON Schema validation uses Corvus.Json.Validator (Apache-2.0, Draft 2020-12); JsonSchema.Net is excluded because of its OSMF EULA licence.
-- **Verification commands** (all tasks must leave these green): `dotnet build Moav.slnx -c Release`, `dotnet test Moav.slnx -c Release`, `dotnet format Moav.slnx --verify-no-changes`, `npm run lint`, `npm run format:check`, `npm test` - wrapped by `scripts/verify.sh` / `scripts/verify.ps1`.
 - **Fixture names.** Only provider, fixture and test code may mention `demo.uav-a`, `unit-a`, `a.overview`. Gateway core, SDKs and the Vue app must discover them.
 - **Hosting decisions from T-02.** `/health/ready` returns 503 (provider entry Unhealthy, "no provider configured") until a provider is composed; T-07 turns it healthy once the catalog validates and the provider starts. Default dev URL is `http://127.0.0.1:5080` (launch profile only; Aspire/Compose set `ASPNETCORE_URLS`). `AllowedHosts` is limited to loopback names; Compose must override it. Known limit: Aspire 17 marks `Aspire.AppHost.Sdk` and `AddProject<T>` obsolete; the AppHost suppresses ASPIRE012/CS0618 locally. Migrating to `Aspire.Hosting.Dotnet`/`AddDotnetProject` is a follow-up, not M0/M1 scope.
+### Decisions after the T-05/T-06/T-07 Codex reviews (2026-12-20, binding)
 - **Subscription acknowledgement ordering.** After an accepted `SubscribeSignals`, the gateway first sends the `SubscriptionAck` event (HubNames.SubscriptionAck, same payload as the invocation result) to the caller, then `Snapshot`* and `SnapshotComplete` (when requested), then live `SignalBatch`es. The event stream therefore follows api.md exactly; the invocation result repeats the ack. SDKs drive state from the events and treat the invocation result as confirmation/rejection.
 - **Loss is never silent.** When a subscription's bounded queue loses observations (overflow, including during snapshot initialization), the gateway sends `DeliveryGap` (lost count, last delivered batchSequence, reason `queueOverflow`, closed=true) and closes the subscription; the client must resubscribe with a snapshot. Full in-place reinitialization is a later milestone.
 ### Decision after the T-09 round-3 review: OpenAPI-generated TS REST types are deferred
@@ -9144,8 +9303,167 @@ To save Claude tokens, Gemini (`gemini-3.5-flash-lite`, via `.agents/bin/gemini-
 - Follow-up after M1: the gateway publishes an OpenAPI document (Microsoft.AspNetCore.OpenApi, with a checked-in `contracts/openapi/v1.json` and a drift test), and the TS SDK generates its REST wire types from it, with a drift-check script. Reviewers must not block M1 tasks on this.
 
 exec
-"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command "Get-Content docs/specification/sdk.md; Select-String docs/specification/contracts.md -Pattern '"'^## Value semantics'"' -Context 0,22; Select-String docs/decisions/README.md -Pattern '"'^#+ ADR-0(08|10)'"' -Context 0,9; Get-Content tsconfig.base.json; Get-Content C:/Workspaces/moav/.agents/context/architecture.md | Select-String '"'^- '"\\*\\*' | Where-Object {"'$_.Line -match '"'wire|contract|signal|catalog|timestamp'} " in C:\Workspaces\wt-T-09
- succeeded in 342ms:
+"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command "Get-Content C:/Workspaces/moav/.agents/GOAL.md; Get-Content C:/Workspaces/moav/.agents/context/architecture.md | Select-String 'Orchestrator decisions' -Context 0,40; Get-Content docs/specification/sdk.md; Select-String -Path docs/decisions/README.md -Pattern '"'^#+ ADR-0(08|10)'"' -Context 0,10; Select-String -Path docs/specification/contracts.md -Pattern '"'^## Value semantics'"' -Context 0,28" in C:\Workspaces\wt-T-09
+ succeeded in 576ms:
+# Goal A� Implement roadmap M0 (Foundation) and M1 (First working vertical slice)
+
+Source of truth: `docs/implementation/roadmap.md` (M0, M1), `docs/architecture/overview.md`,
+`docs/specification/*.md`, `docs/decisions/README.md` (ADR-001�?�ADR-015), `GLOSSARY.md`.
+Where this file and the docs disagree, the docs win.
+
+## Done means
+
+**M0 exit** A� A clean checkout can restore, build deterministically, lint/format-check, start the
+Gateway natively and through the Aspire AppHost, inspect `/health/live` and `/health/ready`,
+observe a traced HTTP request, and shut down cleanly. Fast tests pass with no distributed
+infrastructure and no OTLP exporter configured.
+
+**M1 exit** A� One generated observation from synthetic provider A reaches the C# SDK, the
+TypeScript SDK and the Vue visualization with matching providerId, entityId, timestamp and value.
+One provider only (`demo.uav-a`). The three-source demo is M7�?"M8 and out of scope here.
+
+## Scope
+
+M0
+1. `global.json` pinning the .NET 10 SDK, `Moav.slnx`, `Directory.Build.props` (nullable,
+   deterministic, analyzers, warnings as errors), `Directory.Packages.props` (central versions),
+   `.editorconfig`, root `package.json` npm workspace with one lockfile, strict TypeScript,
+   ESLint, Prettier.
+2. `src/Moav.ServiceDefaults`, `src/Moav.Gateway`, `src/Moav.AppHost`: liveness, readiness,
+   structured logging, metrics, tracing, safe HTTP defaults. Before a provider exists the gateway
+   exposes only host probes and clearly reports data services as unavailable.
+3. Fast repository verification script (`scripts/verify.*`), project dependency-direction checks,
+   documented prerequisites and exact commands. No empty future projects.
+
+M1
+1. Shared JSON fixture (`synthetic/` or `contracts/fixtures/`) for `a.overview`: two fictional A
+   entities, two numeric measurements, one boolean, one enum. Failing schema, stream-identity,
+   snapshot and cancellation tests first. Test doubles use manually controlled time (TimeProvider).
+2. Minimal immutable contracts (`Moav.Contracts`), provider ports (`Moav.Provider.Abstractions`),
+   deterministic source A (`providers/Moav.Provider.SyntheticUavA`). Validate the catalog and
+   prepare JSON Pointer extraction paths. Atomic rejection of an invalid report; independent
+   current state per entity.
+3. Bounded channel, single ordered processor, snapshot store (`Moav.Domain`/`Moav.Application`).
+   REST: `/api/v1/system/info`, `/api/v1/catalog`, `/api/v1/signals`, `/api/v1/current/signals/query`.
+   Thin SignalR hub `/hubs/v1/communication` (SubscribeSignals, Unsubscribe, Snapshot,
+   SnapshotComplete, SignalBatch). Test: an observation arriving during snapshot initialization is
+   neither lost nor applied twice.
+4. Minimal C# (`Moav.Client`) and TypeScript (`packages/client`, `@moav/client`) SDKs: discovery,
+   connect, subscribe, unsubscribe, dispose. Both run against a real local gateway with the same
+   fixtures. Zero leaked subscriptions.
+5. Vue 3 + Vite + TS app (`apps/demo`) consuming `@moav/client` through the workspace only.
+   Discover a numeric stream, show live values. Browser automation (Playwright) verifies a changed
+   descriptor is discoverable and disconnect is visible.
+6. Startup instructions, trace evidence, end-to-end smoke test. No history, operations, scenarios
+   or station controls.
+
+## Constraints
+
+- All data invented. No restricted ICDs, real logs, production addresses or network bridges (spec README "Scope and trust").
+- Gateway core, SDKs and consumers never branch on fixture names (`demo.uav-a`, `unit-a`, �?�).
+- Dependency direction per `docs/architecture/overview.md` "Proposed repository" table.
+- Keep every increment runnable. Update `docs/implementation/requirements.md` / roadmap exit notes with actual evidence and known limits.
+
+## Retry-cap policy (user decision, 2026-12-21)
+When a task reaches its 3-fix-round cap with blockers left, it gets ONE extra fix round. After that round, run Codex once more, then merge unless the review finds a crash or a data-correctness bug. Any other remaining findings go into the final report as follow-ups. This applies to T-05 (approved rounds 4�?"6), T-09 (round 4) and any later task that hits the cap (T-06, T-07, T-08, T-10, T-11).
+
+## Advisory Gemini review (user decision, 2026-12-21)
+Every Codex review also runs Gemini (`gemini-3.5-flash-lite`, because the default model returns 503 for high demand) in parallel. Its output goes to `.agents/reviews/<id>-gemini-advisory.md`. The orchestrator triages Gemini's findings, but only Codex's verdict decides a merge. Set `ADVISORY_GEMINI=0` to skip it.
+
+## Token budget (user decision, 2026-12-21)
+To save Claude tokens, Gemini (`gemini-3.5-flash-lite`, via `.agents/bin/gemini-impl.sh`) implements T-11 and handles the remaining mechanical fix work. Codex reviews all of it. Claude only orchestrates: it dispatches work, triages findings, merges, and makes short verification runs. Claude subagents already in flight (T-06/T-07, T-08, T-09) finish their current round; any further rounds on those tasks go to Gemini, falling back to Codex when Gemini can't converge.
+
+Update: Gemini free tier (250k input tokens/min) cannot sustain implementation sessions (T-06 r4 attempt hit 429 and made no changes). Implementation rounds therefore go to Codex (`codex-impl.sh <id> <instructions>`). The Codex reviewer then confirms its own findings are resolved, and Gemini gives the independent advisory review. Gemini remains the advisory reviewer.
+
+> ## Orchestrator decisions (Claude, binding for all tasks)
+  
+  - **Corrections to the map above.** `IncomingReport` carries no gateway fields: the gateway stamps 
+`receivedTimestamp`, `observationRef`, `ingestionSequence` and `gatewaySessionId` on admission and never trusts 
+provider values (contracts.md "Processing order" 1). Provider supplies `providerId`, optional `entityId`, `reportId`, 
+`schemaVersion`, optional `sourceSessionId`, optional `observationId`, optional `sourceTimestamp`, `data`. Signal 
+observations carry `observationRef` (parent), `signalId`, stream key, logical `value`, `availability`, `validity`, 
+`flags`, `sourceTimestamp?`, `receivedTimestamp`, `effectiveTimestamp`, `ingestionSequence` (decimal string). 
+`/system/info` is added in M1 (T-07), not M0.
+  - **Shared-file ownership (agent workflow only).** `Moav.slnx` and `Directory.Packages.props` are created by T-01 
+and afterwards edited ONLY by the orchestrator at merge time. A task adding a project builds/tests it by path; the 
+orchestrator adds it to `Moav.slnx` in the merge commit. If a task needs a NuGet package not in 
+`Directory.Packages.props`, it uses `VersionOverride` on its `PackageReference`; the orchestrator centralizes it on 
+merge. `package.json` (root) workspaces are `packages/*` and `apps/*`, so npm tasks never edit the root file. This is 
+a rule for concurrent agent tasks, not a repository convention: `docs/development.md` documents the permanent human 
+workflow (add projects to `Moav.slnx`, versions to `Directory.Packages.props`) and must NOT mention agent ownership.
+  - **Toolchain.** .NET SDK 10.0.405 is installed and pinned (`rollForward: latestFeature`). TFM `net10.0`. Node 24 
+LTS for development. The Node 20 compatibility floor applies to published/consumed packages (`@moav/client` declares 
+`engines.node >= 20` and must avoid APIs newer than Node 20.0); the private root dev workspace may require newer Node 
+for its tooling (`>= 20.19`, required by ESLint 9 dependencies). Testing on Node 20 is a separate matrix job scheduled 
+for M9 (roadmap verification cadence) and is recorded as a known limit until then. Test framework: xUnit v3 + 
+`Microsoft.Extensions.TimeProvider.Testing` (FakeTimeProvider). Packages shipped with the .NET 10 runtime/ASP.NET Core 
+(Microsoft.AspNetCore.*, Microsoft.Extensions.* from dotnet/runtime) stay on 10.0.x. Packages from dotnet/extensions 
+(Http.Resilience, ServiceDiscovery, TimeProvider.Testing, Diagnostics.Testing) use their own 10.N line, which targets 
+net10.0. JSON Schema validation uses Corvus.Json.Validator (Apache-2.0, Draft 2020-12); JsonSchema.Net is excluded 
+because of its OSMF EULA licence.
+  - **Verification commands** (all tasks must leave these green): `dotnet build Moav.slnx -c Release`, `dotnet test 
+Moav.slnx -c Release`, `dotnet format Moav.slnx --verify-no-changes`, `npm run lint`, `npm run format:check`, `npm 
+test` �?" wrapped by `scripts/verify.sh` / `scripts/verify.ps1`.
+  - **Fixture revision.** The a.overview fixture catalog revision is `demo-a-r1` (single-provider M1 fixture). 
+`demo-r1` in the contracts.md example belongs to the future combined catalog; do not align them.
+  - **Fixture names.** Only provider, fixture and test code may mention `demo.uav-a`, `unit-a`, `a.overview`. Gateway 
+core, SDKs and the Vue app must discover them.
+  - **Hosting decisions from T-02.** `/health/ready` returns 503 (provider entry Unhealthy, "no provider configured") 
+until a provider is composed; T-07 turns it healthy once the catalog validates and the provider starts. Default dev 
+URL is `http://127.0.0.1:5080` (launch profile only; Aspire/Compose set `ASPNETCORE_URLS`). `AllowedHosts` is limited 
+to loopback names; Compose must override it. Known limit: Aspire 17 marks `Aspire.AppHost.Sdk` and `AddProject<T>` 
+obsolete; the AppHost suppresses ASPIRE012/CS0618 locally. Migrating to `Aspire.Hosting.Dotnet`/`AddDotnetProject` is 
+a follow-up, not M0/M1 scope.
+  - **Test runner.** `dotnet test` runs in Microsoft.Testing.Platform mode (`global.json`). Use `dotnet test --project 
+<csproj>` for one project and `dotnet test --solution Moav.slnx` for all. Test projects (name ends in `.Tests`) get 
+xunit.v3 automatically; use `TestContext.Current.CancellationToken` and `FakeTimeProvider`.
+  - **JSON Schema runtime compilation.** Corvus.Json.Validator compiles validators with Roslyn at runtime. Every entry 
+project that loads catalogs through `Moav.Application` (Gateway, its test projects, any host) MUST set 
+`<PreserveCompilationContext>true</PreserveCompilationContext>`; otherwise schema preparation fails with "type or 
+namespace 'System' could not be found". Schema preparation is serialized and happens once per schema at catalog load 
+(~0.5 s each).
+  
+  ### Decisions after the T-05/T-06/T-07 Codex reviews (2026-12-20, binding)
+  - **StreamKey wire name.** The third component of a signal stream key is `signalId` on the wire (api.md), C# 
+property `Id`. Fixture `expected/extractions.json` uses `signalId`.
+  - **Subscription acknowledgement ordering.** After an accepted `SubscribeSignals`, the gateway first sends the 
+`SubscriptionAck` event (HubNames.SubscriptionAck, same payload as the invocation result) to the caller, then 
+`Snapshot`* and `SnapshotComplete` (when requested), then live `SignalBatch`es. The event stream therefore follows 
+api.md exactly; the invocation result repeats the ack. SDKs drive state from the events and treat the invocation 
+result as confirmation/rejection.
+  - **Loss is never silent.** When a subscription's bounded queue loses observations (overflow, including during 
+snapshot initialization), the gateway sends `DeliveryGap` (lost count, last delivered batchSequence, reason 
+`queueOverflow`, closed=true) and closes the subscription; the client must resubscribe with a snapshot. Full in-place 
+reinitialization is a later milestone.
+  - **No provider configured = host probes only** (as in M0): REST /api/v1 and the hub are not mapped; /health/live 
+200, /health/ready 503.
+  - **Receipt time is stamped at admission** (when the pump takes a report from the provider), carried with the report 
+through the bounded channel; the single processor assigns ingestion sequence and observationRef in channel order (= 
+admission order with one pump per provider).
+  - **Report value validation.** A report whose declared signal values contradict the descriptor's logical type 
+(integer ranges, finite numbers, enum membership, boolean/string kinds) or whose declared per-signal timestamp is 
+present but not a valid UTC timestamp is rejected atomically, before the duplicate window is touched.
+  - **Freshness** uses the receipt time of the last eligible measurement (availability present or null); absences do 
+not refresh it.
+  - **Delivery modes.** `Latest` routes only observations that changed current state; `OnChange` delivers when value, 
+availability, validity or quality flags (excluding duplicate) change per stream; `EveryObservation` delivers every 
+eligible occurrence.
+  - **Report state** (latest eligible occurrence per origin/entity/report) is maintained alongside signal state; REST 
+exposure is a later milestone.
+  - **--validate-config** is part of T-07: validates options and prepares the configured catalog, exits 0/1, never 
+starts ingestion.
+  - **Batching:** split by 500 items and 256 KiB serialized size; the 50 ms delay counts from the oldest pending 
+eligible observation.
+  - **Synthetic provider sessions** are unique per start (start time + random suffix) and excluded from determinism 
+comparisons.
+  
+  ### Decision after the T-09 round-3 review: OpenAPI-generated TS REST types are deferred
+  - `sdk.md` asks for TypeScript REST types generated from OpenAPI, but M1 has no OpenAPI document: the gateway does 
+not publish one, and no M0/M1 task owns one. For M1, `@moav/client` keeps hand-written REST wire types, backed by the 
+runtime validation in `validate.ts`.
+  - Follow-up after M1: the gateway publishes an OpenAPI document (Microsoft.AspNetCore.OpenApi, with a checked-in 
+`contracts/openapi/v1.json` and a drift test), and the TS SDK generates its REST wire types from it, with a 
+drift-check script. Reviewers must not block M1 tasks on this.
 # SDK and consumer contracts
 
 Distribute Moav.Contracts, Moav.Client, Moav.Provider.Abstractions and Moav.Provider.Testing as NuGet packages and @moav/client as an independent npm package. The client packages have no provider, storage, gateway host, UI or Aspire dependencies. Generate TS REST types from OpenAPI. Hand-design the public interfaces and test SignalR envelopes in both languages.
@@ -9173,7 +9491,6 @@ Retry safe REST calls up to three total attempts with jitter, Retry-After and ca
 - Compare up to 20 numeric streams across sources with original units, quality and timestamps. Support raw and aggregated investigation, state transitions, visible gaps, parent report drill-down and export. Application-owned live window defaults to five minutes, 20,000 observations per stream and 200,000 total. Disclose truncation. Persist only scoped, revalidated preferences. Release inactive interests. Keep health and active request tracking independent.
 - Reference ASP.NET Core BFF owns one long-lived SDK client per gateway instance. A reusable optional manager shares only equivalent selections and delivery, quality, snapshot and recovery semantics. Reference count independent consumers, isolate queues and release on last unsubscribe. Prove two consumers, local transformation, background collection, upstream health, recovery and separate frontend contracts. Persist application checkpoints only with corresponding local records.
 - Supply runnable C# and TypeScript examples for discovery, signal and report streaming, history and operations. Use public exports, deterministic cleanup and isolated package smoke tests. No hardcoded fixture IDs in the reference applications.
-
 > docs\specification\contracts.md:46:## Value semantics
   docs\specification\contracts.md:47:
   docs\specification\contracts.md:48:Use JSON Schema for dynamic report structures and operation inputs and outputs. 
@@ -9219,6 +9536,38 @@ cannot refresh current state.
 makes the measurement unavailable while retaining the last valid value. Missing optional fields preserve last-known 
 timestamps and mark absence in the latest snapshot. A late report cannot roll back newer state. Publish coherent 
 snapshots at an ingestion boundary.
+  docs\specification\contracts.md:69:6. Offer independent bounded batches to persistence and subscription routing. 
+Keep live operation available on historical failure. Instrument every queue's depth, waits, overflow and shutdown. 
+Slow cooperative producers. For uncontrollable inputs discard oldest queued items on saturation, count loss, record 
+available gap evidence and degrade health. Never silently discard observations.
+  docs\specification\contracts.md:70:
+  docs\specification\contracts.md:71:## Quality and restoration
+  docs\specification\contracts.md:72:
+  docs\specification\contracts.md:73:Separate validity (valid, invalid, unknown), flags (duplicate, out of order, 
+outside expected range, source time unavailable), availability (present, null, absent) and freshness (fresh, stale, 
+never received, unknown). Compute freshness from elapsed receipt time of the last eligible measurement and descriptor 
+threshold, including across pauses. Without a threshold report unknown once observed. Expose restored provenance 
+separately. Preserve the most recent arrival for diagnostics.
+  docs\specification\contracts.md:74:
+
+
+
+exec
+"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command "Select-String -Path docs/decisions/README.md -Pattern 'ADR-008|ADR-010' -Context 0,3; Get-Content tsconfig.base.json" in C:\Workspaces\wt-T-09
+ succeeded in 470ms:
+
+> docs\decisions\README.md:14:| ADR-008 | REST handles queries and actions, SignalR handles live events | Reconcile 
+notifications from authoritative state |
+  docs\decisions\README.md:15:| ADR-009 | Durable asynchronous acceptance resolves ambiguous submission retries | 
+Persist before 202 and avoid automatic reexecution |
+> docs\decisions\README.md:16:| ADR-010 | Framework-independent SDKs allow diverse consumers | Share wire fixtures and 
+enforce behavioral parity |
+  docs\decisions\README.md:17:| ADR-011 | Support direct applications and application-owned BFFs | Domain logic, 
+downstream sessions and long-term records belong to consumers |
+  docs\decisions\README.md:18:| ADR-012 | Aspire and OpenTelemetry standardize service development | Native and 
+Compose paths remain independent of AppHost |
+  docs\decisions\README.md:19:| ADR-013 | Synthetic-only, trusted development deployments | No production inputs or 
+network bridge. Shared clients have equal access |
 {
   "compilerOptions": {
     "target": "ES2022",
@@ -9240,152 +9589,23 @@ snapshots at an ingestion boundary.
     "sourceMap": true
   }
 }
-- **src/Moav.Contracts**: Immutable public envelopes, IDs, and error models. References: None.
-- **src/Moav.Domain**: M1 ordering, quality invariants, and snapshot models. References: `Moav.Contracts`.
-- **src/Moav.Provider.Abstractions**: M1 provider ports (`IMetadataProvider`, `IReportSource`, `IProviderLifecycle`). 
-References: `Moav.Contracts`.
-- **src/Moav.Application**: M1 bounded channel, ordered processor, and in-memory snapshot store. References: 
-`Moav.Domain`, `Moav.Contracts`, `Moav.Provider.Abstractions`.
-- **src/Moav.Gateway**: REST/SignalR entry point and composition root. References: `Moav.Contracts`, 
-`Moav.ServiceDefaults`, `Moav.Domain`, `Moav.Application`, `Moav.Provider.Abstractions`.
-- **providers/Moav.Provider.SyntheticUavA**: M1 deterministic source A implementation. References: 
-`Moav.Provider.Abstractions`, `Moav.Contracts`.
-- **src/Moav.Client**: C# NuGet SDK. References: `Moav.Contracts`.
-- **contracts/fixtures/ (or synthetic/)**: Shared JSON fixtures for `a.overview`.
-- **ADR-002**: Constrains M1. Signal has one owning report and explicit `valuePath` 
-(`docs/specification/contracts.md`).
-- **ADR-003**: Constrains M1. Use JSON Schema Draft 2020-12 for report validation (`docs/specification/contracts.md`).
-- **ADR-005**: Constrains M1. Bounded channels for backpressure/loss disclosure (`docs/specification/contracts.md`).
-- **ADR-008**: Constrains M1. REST for queries/actions; SignalR for live events (`docs/specification/api.md`).
-- **IncomingReport**: `providerId`, `entityId?`, `schemaVersion`, `sourceSessionId?`, `observationId`, 
-`sourceTimestamp`, `receivedTimestamp`, `data` (JSON object).
-- **Signal Observation**: `parentRef`, `signalId`, `value`, `sourceTimestamp`, `receivedTimestamp`, `flags`.
-- **Stream Key**: `(providerId, entityId?, signalId|reportId)`.
-- **REST Routes**: `GET /system/info`, `GET /catalog`, `POST /current/signals/query`.
-- **SignalR Methods**: `SubscribeSignals`, `Unsubscribe`.
-- **SignalR Events**: `Snapshot`, `SnapshotComplete`, `SignalBatch`.
-- **E2E Smoke**: Full path (Source A -> Gateway -> SDK -> Vue) with matching values and timestamps.
-- **Persistence Gap**: `docs/specification/contracts.md` requires "restored provenance," but SQLite is M3. 
-**Resolution**: M1 uses a mock/null persistence layer; state is volatile.
-- **API Availability**: `api.md` lists `/system/info`, but M0 roadmap says "expose only host probes" before a provider 
-exists. **Resolution**: M0 implements `/health/live` and `/health/ready`; M1 adds catalog/info once Provider A is 
-wired.
-- **Schema Dialect**: `contracts.md` proposes JSON Schema Draft 2020-12. **Risk**: Cross-language validator parity (C# 
-vs TS). **Resolution**: M1 uses a strictly tested subset of Draft 2020-12 as specified in `VAL-01`.
-- **Versioning**: Roadmap mentions "catalog revisions" and "API versions." **Ambiguity**: Is the catalog revision a 
-hash or a GUID? **Resolution**: M1 uses the fixture ID `demo-r1` as the revision string.
-- **Corrections to the map above.** `IncomingReport` carries no gateway fields: the gateway stamps 
-`receivedTimestamp`, `observationRef`, `ingestionSequence` and `gatewaySessionId` on admission and never trusts 
-provider values (contracts.md "Processing order" 1). Provider supplies `providerId`, optional `entityId`, `reportId`, 
-`schemaVersion`, optional `sourceSessionId`, optional `observationId`, optional `sourceTimestamp`, `data`. Signal 
-observations carry `observationRef` (parent), `signalId`, stream key, logical `value`, `availability`, `validity`, 
-`flags`, `sourceTimestamp?`, `receivedTimestamp`, `effectiveTimestamp`, `ingestionSequence` (decimal string). 
-`/system/info` is added in M1 (T-07), not M0.
-- **Fixture revision.** The a.overview fixture catalog revision is `demo-a-r1` (single-provider M1 fixture). `demo-r1` 
-in the contracts.md example belongs to the future combined catalog; do not align them.
-- **Hosting decisions from T-02.** `/health/ready` returns 503 (provider entry Unhealthy, "no provider configured") 
-until a provider is composed; T-07 turns it healthy once the catalog validates and the provider starts. Default dev 
-URL is `http://127.0.0.1:5080` (launch profile only; Aspire/Compose set `ASPNETCORE_URLS`). `AllowedHosts` is limited 
-to loopback names; Compose must override it. Known limit: Aspire 17 marks `Aspire.AppHost.Sdk` and `AddProject<T>` 
-obsolete; the AppHost suppresses ASPIRE012/CS0618 locally. Migrating to `Aspire.Hosting.Dotnet`/`AddDotnetProject` is 
-a follow-up, not M0/M1 scope.
-- **JSON Schema runtime compilation.** Corvus.Json.Validator compiles validators with Roslyn at runtime. Every entry 
-project that loads catalogs through `Moav.Application` (Gateway, its test projects, any host) MUST set 
-`<PreserveCompilationContext>true</PreserveCompilationContext>`; otherwise schema preparation fails with "type or 
-namespace 'System' could not be found". Schema preparation is serialized and happens once per schema at catalog load 
-(~0.5 s each).
-- **StreamKey wire name.** The third component of a signal stream key is `signalId` on the wire (api.md), C# property 
-`Id`. Fixture `expected/extractions.json` uses `signalId`.
-- **Subscription acknowledgement ordering.** After an accepted `SubscribeSignals`, the gateway first sends the 
-`SubscriptionAck` event (HubNames.SubscriptionAck, same payload as the invocation result) to the caller, then 
-`Snapshot`* and `SnapshotComplete` (when requested), then live `SignalBatch`es. The event stream therefore follows 
-api.md exactly; the invocation result repeats the ack. SDKs drive state from the events and treat the invocation 
-result as confirmation/rejection.
-- **Report value validation.** A report whose declared signal values contradict the descriptor's logical type (integer 
-ranges, finite numbers, enum membership, boolean/string kinds) or whose declared per-signal timestamp is present but 
-not a valid UTC timestamp is rejected atomically, before the duplicate window is touched.
-- **Report state** (latest eligible occurrence per origin/entity/report) is maintained alongside signal state; REST 
-exposure is a later milestone.
-- **--validate-config** is part of T-07: validates options and prepares the configured catalog, exits 0/1, never 
-starts ingestion.
 
 
-
-exec
-"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command "Select-String docs/decisions/README.md -Pattern 'ADR-008|ADR-010'; Select-String docs/specification/api.md -Pattern 'boundary|snapshot|current/signals|generation'; Select-String C:/Workspaces/moav/.agents/GOAL.md -Pattern 'Minimal C#' -Context 0,3" in C:\Workspaces\wt-T-09
- succeeded in 350ms:
-
-docs\decisions\README.md:14:| ADR-008 | REST handles queries and actions, SignalR handles live events | Reconcile 
-notifications from authoritative state |
-docs\decisions\README.md:16:| ADR-010 | Framework-independent SDKs allow diverse consumers | Share wire fixtures and 
-enforce behavioral parity |
-docs\specification\api.md:3:Proposed transport contract. Publish OpenAPI for REST, versioned machine-readable hub 
-envelopes, JSON Schema for dynamic payloads and shared examples. Return resources directly. Collections expose items, 
-nextCursor, hasMore and relevant revision or snapshot metadata. Use ProblemDetails with stable code, status, title, 
-detail, traceId, applicable correlationId and field errors. Never expose stack traces.
-docs\specification\api.md:11:| GET | /catalog, /catalog/revisions/{revision} | Manifest or complete snapshot via 
-view=full, revision ETags and compression |
-docs\specification\api.md:15:| POST | /current/signals/query, /current/reports/query | Read-only explicit stream lists 
-including unavailable or restored state |
-docs\specification\api.md:44:Subscription body includes subscriptionId, streams, delivery mode and interval, quality 
-policy and includeSnapshot. Reject invalid selections atomically with individual reasons. Update by full replacement. 
-Keep prior settings on rejection. Increment revision on success and snapshot newly added streams when requested. 
-Acknowledgements identify gateway session, connection generation, subscription, revision and effective policy.
-docs\specification\api.md:52:Emit Snapshot, SnapshotComplete, SignalBatch, ReportBatch, DeliveryGap, RequestChanged 
-and HealthChanged events. Data batches carry gatewaySessionId, generation, subscriptionId, subscriptionRevision, 
-batchSequence and observations. Discard obsolete revisions. Track batch discontinuities per generation. Global 
-ingestion sequence gaps alone do not prove subscriber loss.
-docs\specification\api.md:58:  C->>G: Subscribe with snapshot
-docs\specification\api.md:59:  G->>G: Register interest and capture state at boundary W
-docs\specification\api.md:60:  G-->>C: Acknowledge generation and revision
-docs\specification\api.md:61:  G-->>C: Snapshot chunks through W
-docs\specification\api.md:62:  G-->>C: SnapshotComplete W
-docs\specification\api.md:71:After reconnect verify compatibility, session and revision. Refresh catalog if changed. 
-Revalidate and restore each handle independently. Report removed streams explicitly. Default to snapshot. LiveOnly 
-skips previous values. HistoricalBackfill is opt-in and duration-bounded. Buffer incoming live observations while 
-scanning committed history, deduplicate overlaps, recheck persistence lag and expose recovered provenance. Signal 
-incomplete recovery on expiry, loss, incompatible lineage or buffer overflow. Never promise exactly-once delivery.
-> C:\Workspaces\moav\.agents\GOAL.md:44:4. Minimal C# (`Moav.Client`) and TypeScript (`packages/client`, 
-`@moav/client`) SDKs: discovery,
-  C:\Workspaces\moav\.agents\GOAL.md:45:   connect, subscribe, unsubscribe, dispose. Both run against a real local 
-gateway with the same
-  C:\Workspaces\moav\.agents\GOAL.md:46:   fixtures. Zero leaked subscriptions.
-  C:\Workspaces\moav\.agents\GOAL.md:47:5. Vue 3 + Vite + TS app (`apps/demo`) consuming `@moav/client` through the 
-workspace only.
-
-
-
-exec
-"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command 'Get-Content docs/specification/api.md | Select-Object -Skip 60 -First 7' in C:\Workspaces\wt-T-09
- succeeded in 345ms:
-  G-->>C: Snapshot chunks through W
-  G-->>C: SnapshotComplete W
-  G-->>C: Buffered eligible changes after W
-  G-->>C: Live batches
-```
-
-Bound initialization buffers. Overflow produces a gap and reinitialization. Cap normal batching delay at 50 ms once eligible, count at 500 and serialized size at 256 KiB. Deliver an individually valid large report in a bounded single-item envelope with explicit overhead allowance. Test maximum payload sizes. Isolate outbound queues. Coalesce Latest, flag lost transitions or occurrences, disconnect sustained slow consumers and reconcile authoritative health and request state through REST.
 
 codex
-- **Snapshot ordering violation** — `packages/client/src/subscription.ts` (`#acceptBatch`, `activate`). Live batches can reach consumers while the handle is still `initializing`, including during pre-acknowledgement replay. Applying the snapshot afterward can overwrite newer values. Enforce the binding `SnapshotComplete` barrier by faulting and releasing the subscription on premature batches, or buffering them until completion. Test both arrival paths.
-- **Snapshot boundary violation** — `packages/client/src/subscription.ts` (`#applySnapshot`, `#applySnapshotComplete`, `#acceptBatch`). Matching boundary labels do not guarantee coherent data. A snapshot at boundary `"10"` accepts `latest` or `lastValid` at `"11"`, and subsequent live batches can contain observations at `"10"` or earlier. Retain the completed boundary even for empty snapshots. Use `BigInt` comparisons to enforce snapshot sequences at or below the boundary and live sequences strictly above it. Add regression tests for both violations.
-- **Malformed stale events terminate healthy subscriptions** — `packages/client/src/client.ts` (`#wire`, `route`). Full payload validation precedes identity filtering. A malformed observation inside an obsolete generation or revision therefore faults and unsubscribes the current handle solely by subscription ID. Check envelope identity before validating nested data, defer that validation for staged events until acknowledgement, and test malformed stale batches against a healthy handle.
-- **Silent callback backlog loss** — `packages/client/src/subscription.ts` (`onBatch`, `#drain`). Registering and immediately removing the first callback moves buffered batches into the asynchronous outbox and advances `#callbackCursor`. The scheduled drain then discards those batches without delivering them or counting a drop. Preserve undelivered entries until a consumer actually receives them. Add a regression test that removes the callback before the microtask runs and verifies that a subsequent consumer receives the backlog.
+- **`packages/client/src/subscription.ts` — Callback removal can permanently stall async iteration.** Buffer batch 1, register a callback, call `iterator.next()`, then remove the callback before its delivery microtask runs. The removal restores batch 1 to `#queue` without resolving `#waiter`. Subsequent batches also bypass the waiter because the queue is nonempty. Restore undelivered entries in arrival order and immediately satisfy any pending iterator read from the oldest entry. Add a regression test covering this sequence.
+- **`packages/client/src/client.ts` — Incompatible catalogs can bypass compatibility enforcement.** `getCatalog()` validates the entire manifest before checking its API major. A v2 catalog with a changed required field throws `MoavProtocolError`, which `#ensureDescriptors()` suppresses, allowing queries and subscriptions to proceed with unverified values. Check the advertised API major before validating the version-specific manifest, and propagate `MoavCompatibilityError` through lazy catalog loading. Test an incompatible catalog whose structure differs from v1.
 
 ## Notes (non-blocking)
 
-- The binding orchestrator decisions explicitly defer OpenAPI-generated REST types and Node 20 CI coverage. Neither is a blocker.
-- The inherited TypeScript configuration enables strict checking, declarations and source maps. The integration suite starts the real gateway and compares live observations with REST current state.
-- This was a read-only diff review. I did not execute lint, formatting checks or tests, so their passing status remains unverified.
+- The binding architecture decisions explicitly defer OpenAPI-generated REST types and Node 20 CI coverage.
+- Lint, formatting and test execution remain unverified. This was a read-only review of the supplied diff and referenced requirements.
 tokens used
-110,937
-- **Snapshot ordering violation** — `packages/client/src/subscription.ts` (`#acceptBatch`, `activate`). Live batches can reach consumers while the handle is still `initializing`, including during pre-acknowledgement replay. Applying the snapshot afterward can overwrite newer values. Enforce the binding `SnapshotComplete` barrier by faulting and releasing the subscription on premature batches, or buffering them until completion. Test both arrival paths.
-- **Snapshot boundary violation** — `packages/client/src/subscription.ts` (`#applySnapshot`, `#applySnapshotComplete`, `#acceptBatch`). Matching boundary labels do not guarantee coherent data. A snapshot at boundary `"10"` accepts `latest` or `lastValid` at `"11"`, and subsequent live batches can contain observations at `"10"` or earlier. Retain the completed boundary even for empty snapshots. Use `BigInt` comparisons to enforce snapshot sequences at or below the boundary and live sequences strictly above it. Add regression tests for both violations.
-- **Malformed stale events terminate healthy subscriptions** — `packages/client/src/client.ts` (`#wire`, `route`). Full payload validation precedes identity filtering. A malformed observation inside an obsolete generation or revision therefore faults and unsubscribes the current handle solely by subscription ID. Check envelope identity before validating nested data, defer that validation for staged events until acknowledgement, and test malformed stale batches against a healthy handle.
-- **Silent callback backlog loss** — `packages/client/src/subscription.ts` (`onBatch`, `#drain`). Registering and immediately removing the first callback moves buffered batches into the asynchronous outbox and advances `#callbackCursor`. The scheduled drain then discards those batches without delivering them or counting a drop. Preserve undelivered entries until a consumer actually receives them. Add a regression test that removes the callback before the microtask runs and verifies that a subsequent consumer receives the backlog.
+113,012
+- **`packages/client/src/subscription.ts` — Callback removal can permanently stall async iteration.** Buffer batch 1, register a callback, call `iterator.next()`, then remove the callback before its delivery microtask runs. The removal restores batch 1 to `#queue` without resolving `#waiter`. Subsequent batches also bypass the waiter because the queue is nonempty. Restore undelivered entries in arrival order and immediately satisfy any pending iterator read from the oldest entry. Add a regression test covering this sequence.
+- **`packages/client/src/client.ts` — Incompatible catalogs can bypass compatibility enforcement.** `getCatalog()` validates the entire manifest before checking its API major. A v2 catalog with a changed required field throws `MoavProtocolError`, which `#ensureDescriptors()` suppresses, allowing queries and subscriptions to proceed with unverified values. Check the advertised API major before validating the version-specific manifest, and propagate `MoavCompatibilityError` through lazy catalog loading. Test an incompatible catalog whose structure differs from v1.
 
 ## Notes (non-blocking)
 
-- The binding orchestrator decisions explicitly defer OpenAPI-generated REST types and Node 20 CI coverage. Neither is a blocker.
-- The inherited TypeScript configuration enables strict checking, declarations and source maps. The integration suite starts the real gateway and compares live observations with REST current state.
-- This was a read-only diff review. I did not execute lint, formatting checks or tests, so their passing status remains unverified.
+- The binding architecture decisions explicitly defer OpenAPI-generated REST types and Node 20 CI coverage.
+- Lint, formatting and test execution remain unverified. This was a read-only review of the supplied diff and referenced requirements.

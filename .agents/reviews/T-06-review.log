@@ -11,7 +11,7 @@ approval: on-request
 sandbox: read-only
 reasoning effort: medium
 reasoning summaries: none
-session id: 01a298e5-f8be-7811-a642-745b3b793795
+session id: 01a298f4-b6cc-7480-bc76-e094f5832489
 --------
 user
 REVIEW ONLY - DO NOT EDIT ANY FILES.
@@ -32,10 +32,10 @@ If there are ZERO blockers, the first line of your output must be exactly: APPRO
 ----- DIFF -----
 diff --git a/src/Moav.Application/Catalog/CatalogCompiler.cs b/src/Moav.Application/Catalog/CatalogCompiler.cs
 new file mode 100644
-index 0000000..c6ceb48
+index 0000000..b13f6c9
 --- /dev/null
 +++ b/src/Moav.Application/Catalog/CatalogCompiler.cs
-@@ -0,0 +1,220 @@
+@@ -0,0 +1,226 @@
 +using Moav.Contracts.Catalog;
 +using Moav.Contracts.Identity;
 +using Moav.Contracts.System;
@@ -216,6 +216,12 @@ index 0000000..c6ceb48
 +                errors.Add($"Enum signal '{signal.Id}' declares no enumValues.");
 +            }
 +
++            if (signal.ExpectedRange is { } range &&
++                (!double.IsFinite(range.Minimum.GetValueOrDefault()) || !double.IsFinite(range.Maximum.GetValueOrDefault())))
++            {
++                errors.Add($"Signal '{signal.Id}' expectedRange bounds must be finite when specified.");
++            }
++
 +            if (signal.StaleAfterMs is <= 0 || signal.ExpectedIntervalMs is <= 0)
 +            {
 +                errors.Add($"Signal '{signal.Id}' has a non-positive interval or staleness threshold.");
@@ -224,12 +230,12 @@ index 0000000..c6ceb48
 +            // Resolve both paths against the owning schema so impossible or type-incompatible paths fail readiness.
 +            if (owner.Schema is { } ownerSchema)
 +            {
-+                if (SchemaPathChecker.CheckValue(ownerSchema.Document, valuePointer, signal) is { } valueProblem)
++                if (SchemaPathChecker.CheckValue(ownerSchema.Document, valuePointer, signal, maxSchemaDepth) is { } valueProblem)
 +                {
 +                    errors.Add($"Signal '{signal.Id}' valuePath '{signal.ValuePath}' does not match schema '{ownerSchema.SchemaId}' v{ownerSchema.Version}: {valueProblem}.");
 +                }
 +
-+                if (timestampPointer is not null && SchemaPathChecker.CheckTimestamp(ownerSchema.Document, timestampPointer) is { } timestampProblem)
++                if (timestampPointer is not null && SchemaPathChecker.CheckTimestamp(ownerSchema.Document, timestampPointer, maxSchemaDepth) is { } timestampProblem)
 +                {
 +                    errors.Add($"Signal '{signal.Id}' timestampPath '{signal.TimestampPath}' does not match schema '{ownerSchema.SchemaId}' v{ownerSchema.Version}: {timestampProblem}.");
 +                }
@@ -360,10 +366,10 @@ index 0000000..e47ec08
 +}
 diff --git a/src/Moav.Application/Catalog/ReportSchema.cs b/src/Moav.Application/Catalog/ReportSchema.cs
 new file mode 100644
-index 0000000..7d26ba5
+index 0000000..b182cec
 --- /dev/null
 +++ b/src/Moav.Application/Catalog/ReportSchema.cs
-@@ -0,0 +1,141 @@
+@@ -0,0 +1,148 @@
 +using System.Security.Cryptography;
 +using System.Text;
 +using System.Text.Json;
@@ -380,7 +386,7 @@ index 0000000..7d26ba5
 +{
 +    private static readonly HashSet<string> UnsupportedKeywords = new(StringComparer.Ordinal)
 +    {
-+        "$dynamicRef", "$dynamicAnchor", "$recursiveRef", "$recursiveAnchor", "unevaluatedProperties", "unevaluatedItems",
++        "$anchor", "$dynamicRef", "$dynamicAnchor", "$recursiveRef", "$recursiveAnchor", "unevaluatedProperties", "unevaluatedItems",
 +        "contentSchema", "dependentSchemas",
 +    };
 +
@@ -485,10 +491,17 @@ index 0000000..7d26ba5
 +                    {
 +                        errors.Add($"{context} uses unsupported keyword '{property.Name}'.");
 +                    }
-+                    else if (property.Name == "$ref" &&
-+                        (property.Value.ValueKind != JsonValueKind.String || !(property.Value.GetString() ?? string.Empty).StartsWith('#')))
++                    else if (property.Name == "$ref")
 +                    {
-+                        errors.Add($"{context} has a non-local $ref; only catalog-local references ('#...') are allowed.");
++                        var reference = property.Value.ValueKind == JsonValueKind.String ? property.Value.GetString() : null;
++                        if (reference is null || !reference.StartsWith('#'))
++                        {
++                            errors.Add($"{context} has a non-local $ref.");
++                        }
++                        else if (reference != "#" && !reference.StartsWith("#/", StringComparison.Ordinal))
++                        {
++                            errors.Add($"{context} has an unsupported $ref; only '#' and '#/...' are allowed.");
++                        }
 +                    }
 +
 +                    Inspect(property.Value, context, depth + 1, maxDepth, errors);
@@ -507,10 +520,10 @@ index 0000000..7d26ba5
 +}
 diff --git a/src/Moav.Application/Catalog/SchemaComplexity.cs b/src/Moav.Application/Catalog/SchemaComplexity.cs
 new file mode 100644
-index 0000000..8ebc133
+index 0000000..b3e1dd0
 --- /dev/null
 +++ b/src/Moav.Application/Catalog/SchemaComplexity.cs
-@@ -0,0 +1,423 @@
+@@ -0,0 +1,424 @@
 +using System.Globalization;
 +using System.Text.Json;
 +
@@ -674,15 +687,16 @@ index 0000000..8ebc133
 +    /// Largest number of re-entries that can apply to one child location. Slots: <c>p:name</c> (properties),
 +    /// <c>x:pattern</c> (patternProperties), <c>a</c> (additionalProperties), <c>i</c> (items), <c>e:n</c> (prefixItems),
 +    /// <c>c</c> (contains, any element), <c>n</c> (propertyNames). Patterns overlap a named property they match and are
-+    /// assumed to overlap each other; additionalProperties overlaps neither.
++    /// assumed to overlap each other. Exclusions for additionalProperties and items are local to their own
++    /// subschema, so conservatively count them alongside named properties, patterns and prefix items across branches.
 +    /// </summary>
 +    private static long MaxAtOneLocation(Dictionary<string, long> slots)
 +    {
 +        long Get(string slot) => slots.GetValueOrDefault(slot);
 +        var patterns = slots.Where(s => s.Key.StartsWith("x:", StringComparison.Ordinal)).ToList();
-+        var allPatterns = patterns.Sum(s => s.Value);
-+        var contains = Get("c");
-+        var max = Math.Max(Math.Max(Get("a"), Get("n")), Math.Max(allPatterns, contains + Get("i")));
++        var additional = Get("a");
++        var arrayApplications = Get("c") + Get("i");
++        var max = Math.Max(Get("n"), Math.Max(additional + patterns.Sum(s => s.Value), arrayApplications));
 +        foreach (var (slot, count) in slots)
 +        {
 +            if (slot.StartsWith("p:", StringComparison.Ordinal))
@@ -691,11 +705,11 @@ index 0000000..8ebc133
 +                var overlapping = patterns
 +                    .Where(p => !SchemaPatterns.TryCompile(p.Key[2..], out var regex, out _) || SchemaPatterns.IsMatch(regex!, name) != false)
 +                    .Sum(p => p.Value);
-+                max = Math.Max(max, count + overlapping);
++                max = Math.Max(max, count + overlapping + additional);
 +            }
 +            else if (slot.StartsWith("e:", StringComparison.Ordinal))
 +            {
-+                max = Math.Max(max, count + contains);
++                max = Math.Max(max, count + arrayApplications);
 +            }
 +        }
 +
@@ -936,10 +950,10 @@ index 0000000..8ebc133
 +}
 diff --git a/src/Moav.Application/Catalog/SchemaPathChecker.cs b/src/Moav.Application/Catalog/SchemaPathChecker.cs
 new file mode 100644
-index 0000000..e2ae8c8
+index 0000000..dc0afb2
 --- /dev/null
 +++ b/src/Moav.Application/Catalog/SchemaPathChecker.cs
-@@ -0,0 +1,367 @@
+@@ -0,0 +1,388 @@
 +using System.Text.Json;
 +using Moav.Contracts.Catalog;
 +using Moav.Contracts.Serialization;
@@ -969,19 +983,19 @@ index 0000000..e2ae8c8
 +    public const string TooComplex = "schema too complex";
 +
 +    /// <summary>Checks a value path against the logical type of <paramref name="descriptor"/>. Returns null when compatible, otherwise the reason.</summary>
-+    public static string? CheckValue(JsonElement root, JsonPointer pointer, SignalDescriptor descriptor)
++    public static string? CheckValue(JsonElement root, JsonPointer pointer, SignalDescriptor descriptor, int maxDepth = 32)
 +    {
 +        ArgumentNullException.ThrowIfNull(pointer);
 +        ArgumentNullException.ThrowIfNull(descriptor);
-+        return new Walker(root, pointer.Tokens, node => CheckLogicalType(node, descriptor)).Run();
++        return new Walker(root, pointer.Tokens, node => CheckLogicalType(node, descriptor)).Run(maxDepth);
 +    }
 +
 +    /// <summary>Checks that a timestamp path resolves to a string. Returns null when compatible, otherwise the reason.</summary>
-+    public static string? CheckTimestamp(JsonElement root, JsonPointer pointer)
++    public static string? CheckTimestamp(JsonElement root, JsonPointer pointer, int maxDepth = 32)
 +    {
 +        ArgumentNullException.ThrowIfNull(pointer);
 +        return new Walker(root, pointer.Tokens, node =>
-+            Types(node) is { } types && !types.Contains("string") ? $"resolves to {Describe(types)}, not a timestamp string" : null).Run();
++            Types(node) is { } types && !types.Contains("string") ? $"resolves to {Describe(types)}, not a timestamp string" : null).Run(maxDepth);
 +    }
 +
 +    /// <summary>Resolves a catalog-local reference (<c>#</c> or <c>#/...</c>) against <paramref name="root"/>.</summary>
@@ -995,7 +1009,7 @@ index 0000000..e2ae8c8
 +
 +        if (!reference.StartsWith("#/", StringComparison.Ordinal) || !JsonPointer.TryParse(Uri.UnescapeDataString(reference[1..]), out var pointer))
 +        {
-+            return false; // Anchors and other forms are undecided here.
++            return false;
 +        }
 +
 +        return pointer!.Resolve(root, out target) != PointerResolution.Absent;
@@ -1080,13 +1094,34 @@ index 0000000..e2ae8c8
 +        private int visits;
 +        private string? complexity;
 +
-+        public string? Run()
++        private int depth;
++
++        public string? Run(int maxDepth)
 +        {
++            if (tokens.Count > maxDepth)
++            {
++                return $"path exceeds the maximum payload depth of {maxDepth}";
++            }
++
 +            var result = Walk(root, 0);
 +            return complexity ?? result;
 +        }
 +
 +        private string? Walk(JsonElement node, int index)
++        {
++            // References and combinators can add stack frames without consuming tokens.
++            if (depth >= SchemaComplexity.MaxChainLength)
++            {
++                return complexity = $"{TooComplex}: traversal depth exceeds {SchemaComplexity.MaxChainLength}";
++            }
++
++            depth++;
++            var result = Visit(node, index);
++            depth--;
++            return result;
++        }
++
++        private string? Visit(JsonElement node, int index)
 +        {
 +            if (complexity is not null)
 +            {
@@ -3518,10 +3553,10 @@ index 0000000..3c81cc2
 +}
 diff --git a/tests/Moav.Application.Tests/CatalogSchemaPathTests.cs b/tests/Moav.Application.Tests/CatalogSchemaPathTests.cs
 new file mode 100644
-index 0000000..4a06c8c
+index 0000000..29b6308
 --- /dev/null
 +++ b/tests/Moav.Application.Tests/CatalogSchemaPathTests.cs
-@@ -0,0 +1,220 @@
+@@ -0,0 +1,262 @@
 +using System.Text.Json;
 +using Moav.Application.Catalog;
 +using Moav.Contracts.Catalog;
@@ -3641,6 +3676,21 @@ index 0000000..4a06c8c
 +        Assert.True(error.Contains(expected, StringComparison.Ordinal), $"{scenario}: {error}");
 +    }
 +
++    [Theory]
++    [InlineData(double.NaN, null)]
++    [InlineData(double.PositiveInfinity, null)]
++    [InlineData(double.NegativeInfinity, null)]
++    [InlineData(null, double.NaN)]
++    [InlineData(null, double.PositiveInfinity)]
++    [InlineData(null, double.NegativeInfinity)]
++    public void Expected_range_bounds_must_be_finite(double? minimum, double? maximum)
++    {
++        var catalog = WithSignal("/amount", LogicalValueType.Float64, null, null);
++        var probe = catalog.Signals[0] with { ExpectedRange = new ExpectedRange(minimum, maximum) };
++        var ex = Assert.Throws<CatalogValidationException>(() => CatalogCompiler.Compile(catalog with { Signals = [probe] }, "example.adapter"));
++        Assert.Contains(ex.Errors, e => e.Contains("expectedRange", StringComparison.Ordinal));
++    }
++
 +    [Fact]
 +    public void Fixture_signals_are_checked_against_the_fixture_schema()
 +    {
@@ -3656,6 +3706,10 @@ index 0000000..4a06c8c
 +    [InlineData("""{"type":"object","properties":{"v":{"type":"integer"},"child":{"$ref":"#/$defs/node"}},"$defs":{"node":{"anyOf":[{"$ref":"#"},{"$ref":"#/$defs/alias"}]},"alias":{"$ref":"#"}}}""", "/v")]
 +    [InlineData("""{"type":"object","properties":{"v":{"type":"integer"},"child":{"$ref":"#"}},"allOf":[{"$ref":"#/$defs/again"}],"$defs":{"again":{"properties":{"child":{"$ref":"#"}}}}}""", "/v")]
 +    [InlineData("""{"type":"array","prefixItems":[{"type":"integer"}],"items":{"$ref":"#"},"contains":{"$ref":"#"}}""", "/0")]
++    [InlineData("""{"allOf":[{"properties":{"child":{"$ref":"#"}}},{"additionalProperties":{"$ref":"#"}}]}""", "/v")]
++    [InlineData("""{"anyOf":[{"patternProperties":{"^child":{"$ref":"#"}}},{"additionalProperties":{"$ref":"#"}}]}""", "/v")]
++    [InlineData("""{"oneOf":[{"properties":{"child":{"$ref":"#"}}},{"patternProperties":{"^child":{"$ref":"#"}}}]}""", "/v")]
++    [InlineData("""{"allOf":[{"prefixItems":[{"$ref":"#"}]},{"items":{"$ref":"#"}}]}""", "/0")]
 +    public void Recursive_fan_out_is_rejected_as_too_complex(string schema, string path)
 +    {
 +        var ex = Assert.Throws<CatalogValidationException>(() => CatalogCompiler.Compile(WithSignal(path, LogicalValueType.Int32, null, null, schema), "example.adapter"));
@@ -3682,6 +3736,16 @@ index 0000000..4a06c8c
 +        Assert.Contains(ex.Errors, e => e.Contains("is not supported", StringComparison.Ordinal));
 +    }
 +
++    [Theory]
++    [InlineData("""{"properties":{"v":{"$ref":"#inner"}},"$defs":{"target":{"$anchor":"inner","type":"string"}}}""")]
++    [InlineData("""{"$anchor":"loop","$ref":"#loop"}""")]
++    public void Named_references_cannot_hide_incompatible_types_or_cycles(string schema)
++    {
++        var catalog = WithSignal("/v", LogicalValueType.Int32, null, null, schema);
++        var ex = Assert.Throws<CatalogValidationException>(() => CatalogCompiler.Compile(catalog, "example.adapter"));
++        Assert.Contains(ex.Errors, e => e.Contains("unsupported $ref", StringComparison.Ordinal));
++    }
++
 +    [Fact]
 +    public void Self_referential_ref_is_rejected_as_too_complex()
 +    {
@@ -3706,6 +3770,19 @@ index 0000000..4a06c8c
 +
 +        using var loop = JsonDocument.Parse("""{"properties":{"self":{"$ref":"#/$defs/loop"}},"$defs":{"loop":{"allOf":[{"$ref":"#/$defs/loop"}]}}}""");
 +        Assert.StartsWith(SchemaPathChecker.TooComplex, SchemaPathChecker.CheckTimestamp(loop.RootElement, Domain.Extraction.JsonPointer.Parse("/self")), StringComparison.Ordinal);
++    }
++
++    [Theory]
++    [InlineData(6, 5, false, "maximum payload depth")]
++    [InlineData(4000, 32, true, "maximum payload depth")]
++    [InlineData(4000, 5000, false, "traversal depth")]
++    public void Recursive_pointer_depth_is_bounded(int length, int limit, bool timestamp, string reason)
++    {
++        const string tree = """{"properties":{"child":{"$ref":"#"}}}""";
++        var path = string.Concat(Enumerable.Repeat("/child", length));
++        var catalog = WithSignal(timestamp ? "/v" : path, LogicalValueType.Int32, timestamp ? path : null, null, tree);
++        var ex = Assert.Throws<CatalogValidationException>(() => CatalogCompiler.Compile(catalog, "example.adapter", limit));
++        Assert.Contains(ex.Errors, e => e.Contains(reason, StringComparison.Ordinal));
 +    }
 +
 +    [Fact]
@@ -5400,10 +5477,10 @@ index 0000000..7a53aae
 +}
 
 codex
-I’m using the repository’s `code-review` skill to check the supplied diff against the main checkout’s decisions and the cited specs. I’ll keep the review read-only.
+I’m using the repository’s `code-review` skill to check the diff against the binding decisions and cited specs. I’ll keep the review read-only.
 exec
-"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command "Get-Content .agents/skills/code-review/SKILL.md; Select-String -Path C:/Workspaces/moav/.agents/GOAL.md,C:/Workspaces/moav/.agents/context/architecture.md -Pattern '"'^#|T-06|ingestion|catalog|snapshot'"' | ForEach-Object {"'$_.Line}' in C:\Workspaces\wt-T-06
- succeeded in 433ms:
+"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command "Get-Content .agents/skills/code-review/SKILL.md; Select-String -Path C:/Workspaces/moav/.agents/GOAL.md,C:/Workspaces/moav/.agents/context/architecture.md,docs/decisions/README.md,docs/specification/contracts.md,docs/specification/api.md -Pattern '"'^## '"' | ForEach-Object { \""'$($_.Filename) $($_.LineNumber) $($_.Line)" }' in C:\Workspaces\wt-T-06
+ succeeded in 382ms:
 ---
 name: code-review
 description: "Review the changes since a fixed point (commit, branch, tag, or merge-base) along two axes: Standards (does the code follow this repo's documented coding standards?) and Spec (does the code match what the originating issue/spec asked for?). Runs both reviews in parallel sub-agents and reports them side by side. Use when the user wants to review a branch, a PR, work-in-progress changes, or asks to \"review since X\"."
@@ -5493,51 +5570,30 @@ A change can pass one axis and fail the other:
 - Code that does exactly what the issue asked but breaks the project's conventions �+' **Spec pass, Standards fail.**
 
 Reporting them separately stops one axis from masking the other.
-# Goal � Implement roadmap M0 (Foundation) and M1 (First working vertical slice)
-## Done means
-## Scope
-   snapshot and cancellation tests first. Test doubles use manually controlled time (TimeProvider).
-   deterministic source A (`providers/Moav.Provider.SyntheticUavA`). Validate the catalog and
-3. Bounded channel, single ordered processor, snapshot store (`Moav.Domain`/`Moav.Application`).
-   REST: `/api/v1/system/info`, `/api/v1/catalog`, `/api/v1/signals`, `/api/v1/current/signals/query`.
-   Thin SignalR hub `/hubs/v1/communication` (SubscribeSignals, Unsubscribe, Snapshot,
-   SnapshotComplete, SignalBatch). Test: an observation arriving during snapshot initialization is
-## Constraints
-## Retry-cap policy (user decision, 2026-12-21)
-When a task reaches its 3-fix-round cap with blockers left, it gets ONE extra fix round. After that round, run Codex once more, then merge unless the review finds a crash or a data-correctness bug. Any other remaining findings go into the final report as follow-ups. This applies to T-05 (approved rounds 4-6), T-09 (round 4) and any later task that hits the cap (T-06, T-07, T-08, T-10, T-11).
-## Advisory Gemini review (user decision, 2026-12-21)
-## Token budget (user decision, 2026-12-21)
-To save Claude tokens, Gemini (`gemini-3.5-flash-lite`, via `.agents/bin/gemini-impl.sh`) implements T-11 and handles the remaining mechanical fix work. Codex reviews all of it. Claude only orchestrates: it dispatches work, triages findings, merges, and makes short verification runs. Claude subagents already in flight (T-06/T-07, T-08, T-09) finish their current round; any further rounds on those tasks go to Gemini, falling back to Codex when Gemini can't converge.
-# Architecture context for M0 + M1
-## Target layout
-- **src/Moav.Domain**: M1 ordering, quality invariants, and snapshot models. References: `Moav.Contracts`.
-- **src/Moav.Application**: M1 bounded channel, ordered processor, and in-memory snapshot store. References: `Moav.Domain`, `Moav.Contracts`, `Moav.Provider.Abstractions`.
-## ADR map
-- **ADR-007**: Deferred to M3. M1 uses in-memory snapshot store.
-## Contracts in scope
-- **REST Routes**: `GET /system/info`, `GET /catalog`, `POST /current/signals/query`.
-- **SignalR Events**: `Snapshot`, `SnapshotComplete`, `SignalBatch`.
-## Toolchain and commands
-## Test obligations
-- **Snapshot Race**: Explicit test for observations arriving during snapshot initialization.
-## Conflicts, ambiguities and risks
-- **API Availability**: `api.md` lists `/system/info`, but M0 roadmap says "expose only host probes" before a provider exists. **Resolution**: M0 implements `/health/live` and `/health/ready`; M1 adds catalog/info once Provider A is wired.
-- **Versioning**: Roadmap mentions "catalog revisions" and "API versions." **Ambiguity**: Is the catalog revision a hash or a GUID? **Resolution**: M1 uses the fixture ID `demo-r1` as the revision string.
-## Orchestrator decisions (Claude, binding for all tasks)
-- **Corrections to the map above.** `IncomingReport` carries no gateway fields: the gateway stamps `receivedTimestamp`, `observationRef`, `ingestionSequence` and `gatewaySessionId` on admission and never trusts provider values (contracts.md "Processing order" 1). Provider supplies `providerId`, optional `entityId`, `reportId`, `schemaVersion`, optional `sourceSessionId`, optional `observationId`, optional `sourceTimestamp`, `data`. Signal observations carry `observationRef` (parent), `signalId`, stream key, logical `value`, `availability`, `validity`, `flags`, `sourceTimestamp?`, `receivedTimestamp`, `effectiveTimestamp`, `ingestionSequence` (decimal string). `/system/info` is added in M1 (T-07), not M0.
-- **Fixture revision.** The a.overview fixture catalog revision is `demo-a-r1` (single-provider M1 fixture). `demo-r1` in the contracts.md example belongs to the future combined catalog; do not align them.
-- **Hosting decisions from T-02.** `/health/ready` returns 503 (provider entry Unhealthy, "no provider configured") until a provider is composed; T-07 turns it healthy once the catalog validates and the provider starts. Default dev URL is `http://127.0.0.1:5080` (launch profile only; Aspire/Compose set `ASPNETCORE_URLS`). `AllowedHosts` is limited to loopback names; Compose must override it. Known limit: Aspire 17 marks `Aspire.AppHost.Sdk` and `AddProject<T>` obsolete; the AppHost suppresses ASPIRE012/CS0618 locally. Migrating to `Aspire.Hosting.Dotnet`/`AddDotnetProject` is a follow-up, not M0/M1 scope.
-- **JSON Schema runtime compilation.** Corvus.Json.Validator compiles validators with Roslyn at runtime. Every entry project that loads catalogs through `Moav.Application` (Gateway, its test projects, any host) MUST set `<PreserveCompilationContext>true</PreserveCompilationContext>`; otherwise schema preparation fails with "type or namespace 'System' could not be found". Schema preparation is serialized and happens once per schema at catalog load (~0.5 s each).
-### Decisions after the T-05/T-06/T-07 Codex reviews (2026-12-20, binding)
-- **Subscription acknowledgement ordering.** After an accepted `SubscribeSignals`, the gateway first sends the `SubscriptionAck` event (HubNames.SubscriptionAck, same payload as the invocation result) to the caller, then `Snapshot`* and `SnapshotComplete` (when requested), then live `SignalBatch`es. The event stream therefore follows api.md exactly; the invocation result repeats the ack. SDKs drive state from the events and treat the invocation result as confirmation/rejection.
-- **Loss is never silent.** When a subscription's bounded queue loses observations (overflow, including during snapshot initialization), the gateway sends `DeliveryGap` (lost count, last delivered batchSequence, reason `queueOverflow`, closed=true) and closes the subscription; the client must resubscribe with a snapshot. Full in-place reinitialization is a later milestone.
-- **Receipt time is stamped at admission** (when the pump takes a report from the provider), carried with the report through the bounded channel; the single processor assigns ingestion sequence and observationRef in channel order (= admission order with one pump per provider).
-- **--validate-config** is part of T-07: validates options and prepares the configured catalog, exits 0/1, never starts ingestion.
-### Decision after the T-09 round-3 review: OpenAPI-generated TS REST types are deferred
+GOAL.md 7 ## Done means
+GOAL.md 18 ## Scope
+GOAL.md 53 ## Constraints
+GOAL.md 60 ## Retry-cap policy (user decision, 2026-12-21)
+GOAL.md 63 ## Advisory Gemini review (user decision, 2026-12-21)
+GOAL.md 66 ## Token budget (user decision, 2026-12-21)
+architecture.md 3 ## Target layout
+architecture.md 19 ## ADR map
+architecture.md 38 ## Contracts in scope
+architecture.md 50 ## Toolchain and commands
+architecture.md 59 ## Test obligations
+architecture.md 69 ## Conflicts, ambiguities and risks
+architecture.md 75 ## Orchestrator decisions (Claude, binding for all tasks)
+contracts.md 3 ## Catalog
+contracts.md 46 ## Value semantics
+contracts.md 62 ## Processing order
+contracts.md 71 ## Quality and restoration
+api.md 5 ## REST under /api/v1
+api.md 40 ## SignalR /hubs/v1/communication
+api.md 69 ## Recovery
 
 exec
-"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command "Get-Content C:/Workspaces/moav/.agents/GOAL.md | Select-Object -First 44; Get-Content C:/Workspaces/moav/.agents/context/architecture.md | Select-Object -Last 21; Select-String -Path docs/decisions/README.md,docs/specification/contracts.md,docs/specification/api.md -Pattern '"'^## '"' | ForEach-Object {\""'$($_.LineNumber) $($_.Line)"}' in C:\Workspaces\wt-T-06
- succeeded in 365ms:
+"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command "Get-Content C:/Workspaces/moav/.agents/GOAL.md,C:/Workspaces/moav/.agents/context/architecture.md; Select-String docs/decisions/README.md -Pattern 'ADR-00[2356]' -Context 0,3; Get-Content docs/specification/contracts.md; (Get-Content docs/specification/api.md)[39..68]" in C:\Workspaces\wt-T-06
+ succeeded in 507ms:
 # Goal A� Implement roadmap M0 (Foundation) and M1 (First working vertical slice)
 
 Source of truth: `docs/implementation/roadmap.md` (M0, M1), `docs/architecture/overview.md`,
@@ -5582,6 +5638,113 @@ M1
    SnapshotComplete, SignalBatch). Test: an observation arriving during snapshot initialization is
    neither lost nor applied twice.
 4. Minimal C# (`Moav.Client`) and TypeScript (`packages/client`, `@moav/client`) SDKs: discovery,
+   connect, subscribe, unsubscribe, dispose. Both run against a real local gateway with the same
+   fixtures. Zero leaked subscriptions.
+5. Vue 3 + Vite + TS app (`apps/demo`) consuming `@moav/client` through the workspace only.
+   Discover a numeric stream, show live values. Browser automation (Playwright) verifies a changed
+   descriptor is discoverable and disconnect is visible.
+6. Startup instructions, trace evidence, end-to-end smoke test. No history, operations, scenarios
+   or station controls.
+
+## Constraints
+
+- All data invented. No restricted ICDs, real logs, production addresses or network bridges (spec README "Scope and trust").
+- Gateway core, SDKs and consumers never branch on fixture names (`demo.uav-a`, `unit-a`, �?�).
+- Dependency direction per `docs/architecture/overview.md` "Proposed repository" table.
+- Keep every increment runnable. Update `docs/implementation/requirements.md` / roadmap exit notes with actual evidence and known limits.
+
+## Retry-cap policy (user decision, 2026-12-21)
+When a task reaches its 3-fix-round cap with blockers left, it gets ONE extra fix round. After that round, run Codex once more, then merge unless the review finds a crash or a data-correctness bug. Any other remaining findings go into the final report as follow-ups. This applies to T-05 (approved rounds 4�?"6), T-09 (round 4) and any later task that hits the cap (T-06, T-07, T-08, T-10, T-11).
+
+## Advisory Gemini review (user decision, 2026-12-21)
+Every Codex review also runs Gemini (`gemini-3.5-flash-lite`, because the default model returns 503 for high demand) in parallel. Its output goes to `.agents/reviews/<id>-gemini-advisory.md`. The orchestrator triages Gemini's findings, but only Codex's verdict decides a merge. Set `ADVISORY_GEMINI=0` to skip it.
+
+## Token budget (user decision, 2026-12-21)
+To save Claude tokens, Gemini (`gemini-3.5-flash-lite`, via `.agents/bin/gemini-impl.sh`) implements T-11 and handles the remaining mechanical fix work. Codex reviews all of it. Claude only orchestrates: it dispatches work, triages findings, merges, and makes short verification runs. Claude subagents already in flight (T-06/T-07, T-08, T-09) finish their current round; any further rounds on those tasks go to Gemini, falling back to Codex when Gemini can't converge.
+
+Update: Gemini free tier (250k input tokens/min) cannot sustain implementation sessions (T-06 r4 attempt hit 429 and made no changes). Implementation rounds therefore go to Codex (`codex-impl.sh <id> <instructions>`). The Codex reviewer then confirms its own findings are resolved, and Gemini gives the independent advisory review. Gemini remains the advisory reviewer.
+# Architecture context for M0 + M1
+
+## Target layout
+Projects and packages required for M0 and M1 milestones, enforcing strict dependency direction (`docs/architecture/overview.md`).
+
+- **src/Moav.Contracts**: Immutable public envelopes, IDs, and error models. References: None.
+- **src/Moav.ServiceDefaults**: Shared Aspire/OpenTelemetry hosting configuration. References: None.
+- **src/Moav.Domain**: M1 ordering, quality invariants, and snapshot models. References: `Moav.Contracts`.
+- **src/Moav.Provider.Abstractions**: M1 provider ports (`IMetadataProvider`, `IReportSource`, `IProviderLifecycle`). References: `Moav.Contracts`.
+- **src/Moav.Application**: M1 bounded channel, ordered processor, and in-memory snapshot store. References: `Moav.Domain`, `Moav.Contracts`, `Moav.Provider.Abstractions`.
+- **src/Moav.Gateway**: REST/SignalR entry point and composition root. References: `Moav.Contracts`, `Moav.ServiceDefaults`, `Moav.Domain`, `Moav.Application`, `Moav.Provider.Abstractions`.
+- **src/Moav.AppHost**: .NET Aspire orchestration. References: `Moav.Gateway`.
+- **providers/Moav.Provider.SyntheticUavA**: M1 deterministic source A implementation. References: `Moav.Provider.Abstractions`, `Moav.Contracts`.
+- **src/Moav.Client**: C# NuGet SDK. References: `Moav.Contracts`.
+- **packages/client**: TypeScript npm package (`@moav/client`). References: None.
+- **apps/demo**: Vue 3 reference application. References: `@moav/client` (via workspace).
+- **contracts/fixtures/ (or synthetic/)**: Shared JSON fixtures for `a.overview`.
+
+## ADR map
+Constraints for M0/M1 derived from `docs/decisions/README.md`.
+
+- **ADR-001**: Constrains M1. Single gateway process per deployment (`docs/architecture/overview.md`).
+- **ADR-002**: Constrains M1. Signal has one owning report and explicit `valuePath` (`docs/specification/contracts.md`).
+- **ADR-003**: Constrains M1. Use JSON Schema Draft 2020-12 for report validation (`docs/specification/contracts.md`).
+- **ADR-004**: Constrains M1. Uses exactly one provider (`demo.uav-a`) for the first slice.
+- **ADR-005**: Constrains M1. Bounded channels for backpressure/loss disclosure (`docs/specification/contracts.md`).
+- **ADR-006**: Constrains M1. Live publication may precede persistence (M1 is in-memory only).
+- **ADR-007**: Deferred to M3. M1 uses in-memory snapshot store.
+- **ADR-008**: Constrains M1. REST for queries/actions; SignalR for live events (`docs/specification/api.md`).
+- **ADR-009**: Deferred to M5. M1 excludes durable asynchronous requests.
+- **ADR-010**: Constrains M1. SDK behavioral parity between C# and TS (`docs/specification/sdk.md`).
+- **ADR-011**: Deferred to M6. M1 uses direct SDK-to-Gateway connection.
+- **ADR-012**: Constrains M0. Aspire/OpenTelemetry for service orchestration (`docs/specification/operations.md`).
+- **ADR-013**: Constrains M0/M1. Synthetic-only data, no authentication (`docs/specification/README.md`).
+- **ADR-014**: Deferred to M4. M1 focuses on simple delivery without complex recovery.
+- **ADR-015**: Constrains M1. Generic JSON data only; no provider-supplied UI (`docs/specification/operations.md`).
+
+## Contracts in scope
+Exact M1 types and methods required for the first vertical slice (`docs/specification/contracts.md`, `docs/specification/api.md`).
+
+- **IncomingReport**: `providerId`, `entityId?`, `schemaVersion`, `sourceSessionId?`, `observationId`, `sourceTimestamp`, `receivedTimestamp`, `data` (JSON object).
+- **Descriptors**: `providerId`, `id`, `reportId`, `valuePath` (JSON Pointer), `valueType`, `unit`, `categoryPath[]`.
+- **Signal Observation**: `parentRef`, `signalId`, `value`, `sourceTimestamp`, `receivedTimestamp`, `flags`.
+- **Stream Key**: `(providerId, entityId?, signalId|reportId)`.
+- **Quality/Freshness**: `validity` (valid, invalid), `availability` (present, null, absent), `freshness` (fresh, stale).
+- **REST Routes**: `GET /system/info`, `GET /catalog`, `POST /current/signals/query`.
+- **SignalR Methods**: `SubscribeSignals`, `Unsubscribe`.
+- **SignalR Events**: `Snapshot`, `SnapshotComplete`, `SignalBatch`.
+
+## Toolchain and commands
+Standard repo environment and verification for M0/M1 (`docs/architecture/overview.md`, `docs/implementation/roadmap.md`).
+
+- **Runtime**: .NET 10 SDK (pinned in `global.json`), Node LTS (Node 20 compatibility floor).
+- **Orchestration**: .NET Aspire AppHost.
+- **Workspaces**: npm workspaces with a single `package-lock.json`.
+- **Formatting/Lint**: `.editorconfig`, `Directory.Build.props` (Analyzers, WarningsAsErrors), ESLint, Prettier.
+- **Verification**: `dotnet build`, `dotnet test`, `npm test`, `scripts/verify.*` (fast verification script).
+
+## Test obligations
+M0/M1 verification requirements (`docs/implementation/roadmap.md`, `docs/specification/verification.md`).
+
+- **TDD-First**: Failing schema, stream-identity, and cancellation tests must precede implementation.
+- **Controlled Time**: All time-dependent logic (stale-after, source vs receipt) must use `TimeProvider` fakes.
+- **Snapshot Race**: Explicit test for observations arriving during snapshot initialization.
+- **SDK Parity**: Verify C# and TS SDKs against the same gateway fixture and check for zero leaked subscriptions.
+- **Playwright**: Browser automation must verify descriptor discovery and live value updates in the Vue app.
+- **E2E Smoke**: Full path (Source A -> Gateway -> SDK -> Vue) with matching values and timestamps.
+
+## Conflicts, ambiguities and risks
+- **Persistence Gap**: `docs/specification/contracts.md` requires "restored provenance," but SQLite is M3. **Resolution**: M1 uses a mock/null persistence layer; state is volatile.
+- **API Availability**: `api.md` lists `/system/info`, but M0 roadmap says "expose only host probes" before a provider exists. **Resolution**: M0 implements `/health/live` and `/health/ready`; M1 adds catalog/info once Provider A is wired.
+- **Schema Dialect**: `contracts.md` proposes JSON Schema Draft 2020-12. **Risk**: Cross-language validator parity (C# vs TS). **Resolution**: M1 uses a strictly tested subset of Draft 2020-12 as specified in `VAL-01`.
+- **Versioning**: Roadmap mentions "catalog revisions" and "API versions." **Ambiguity**: Is the catalog revision a hash or a GUID? **Resolution**: M1 uses the fixture ID `demo-r1` as the revision string.
+
+## Orchestrator decisions (Claude, binding for all tasks)
+
+- **Corrections to the map above.** `IncomingReport` carries no gateway fields: the gateway stamps `receivedTimestamp`, `observationRef`, `ingestionSequence` and `gatewaySessionId` on admission and never trusts provider values (contracts.md "Processing order" 1). Provider supplies `providerId`, optional `entityId`, `reportId`, `schemaVersion`, optional `sourceSessionId`, optional `observationId`, optional `sourceTimestamp`, `data`. Signal observations carry `observationRef` (parent), `signalId`, stream key, logical `value`, `availability`, `validity`, `flags`, `sourceTimestamp?`, `receivedTimestamp`, `effectiveTimestamp`, `ingestionSequence` (decimal string). `/system/info` is added in M1 (T-07), not M0.
+- **Shared-file ownership (agent workflow only).** `Moav.slnx` and `Directory.Packages.props` are created by T-01 and afterwards edited ONLY by the orchestrator at merge time. A task adding a project builds/tests it by path; the orchestrator adds it to `Moav.slnx` in the merge commit. If a task needs a NuGet package not in `Directory.Packages.props`, it uses `VersionOverride` on its `PackageReference`; the orchestrator centralizes it on merge. `package.json` (root) workspaces are `packages/*` and `apps/*`, so npm tasks never edit the root file. This is a rule for concurrent agent tasks, not a repository convention: `docs/development.md` documents the permanent human workflow (add projects to `Moav.slnx`, versions to `Directory.Packages.props`) and must NOT mention agent ownership.
+- **Toolchain.** .NET SDK 10.0.405 is installed and pinned (`rollForward: latestFeature`). TFM `net10.0`. Node 24 LTS for development. The Node 20 compatibility floor applies to published/consumed packages (`@moav/client` declares `engines.node >= 20` and must avoid APIs newer than Node 20.0); the private root dev workspace may require newer Node for its tooling (`>= 20.19`, required by ESLint 9 dependencies). Testing on Node 20 is a separate matrix job scheduled for M9 (roadmap verification cadence) and is recorded as a known limit until then. Test framework: xUnit v3 + `Microsoft.Extensions.TimeProvider.Testing` (FakeTimeProvider). Packages shipped with the .NET 10 runtime/ASP.NET Core (Microsoft.AspNetCore.*, Microsoft.Extensions.* from dotnet/runtime) stay on 10.0.x. Packages from dotnet/extensions (Http.Resilience, ServiceDiscovery, TimeProvider.Testing, Diagnostics.Testing) use their own 10.N line, which targets net10.0. JSON Schema validation uses Corvus.Json.Validator (Apache-2.0, Draft 2020-12); JsonSchema.Net is excluded because of its OSMF EULA licence.
+- **Verification commands** (all tasks must leave these green): `dotnet build Moav.slnx -c Release`, `dotnet test Moav.slnx -c Release`, `dotnet format Moav.slnx --verify-no-changes`, `npm run lint`, `npm run format:check`, `npm test` �?" wrapped by `scripts/verify.sh` / `scripts/verify.ps1`.
+- **Fixture revision.** The a.overview fixture catalog revision is `demo-a-r1` (single-provider M1 fixture). `demo-r1` in the contracts.md example belongs to the future combined catalog; do not align them.
+- **Fixture names.** Only provider, fixture and test code may mention `demo.uav-a`, `unit-a`, `a.overview`. Gateway core, SDKs and the Vue app must discover them.
 - **Hosting decisions from T-02.** `/health/ready` returns 503 (provider entry Unhealthy, "no provider configured") until a provider is composed; T-07 turns it healthy once the catalog validates and the provider starts. Default dev URL is `http://127.0.0.1:5080` (launch profile only; Aspire/Compose set `ASPNETCORE_URLS`). `AllowedHosts` is limited to loopback names; Compose must override it. Known limit: Aspire 17 marks `Aspire.AppHost.Sdk` and `AddProject<T>` obsolete; the AppHost suppresses ASPIRE012/CS0618 locally. Migrating to `Aspire.Hosting.Dotnet`/`AddDotnetProject` is a follow-up, not M0/M1 scope.
 - **Test runner.** `dotnet test` runs in Microsoft.Testing.Platform mode (`global.json`). Use `dotnet test --project <csproj>` for one project and `dotnet test --solution Moav.slnx` for all. Test projects (name ends in `.Tests`) get xunit.v3 automatically; use `TestContext.Current.CancellationToken` and `FakeTimeProvider`.
 - **JSON Schema runtime compilation.** Corvus.Json.Validator compiles validators with Roslyn at runtime. Every entry project that loads catalogs through `Moav.Application` (Gateway, its test projects, any host) MUST set `<PreserveCompilationContext>true</PreserveCompilationContext>`; otherwise schema preparation fails with "type or namespace 'System' could not be found". Schema preparation is serialized and happens once per schema at catalog load (~0.5 s each).
@@ -5603,17 +5766,69 @@ M1
 ### Decision after the T-09 round-3 review: OpenAPI-generated TS REST types are deferred
 - `sdk.md` asks for TypeScript REST types generated from OpenAPI, but M1 has no OpenAPI document: the gateway does not publish one, and no M0/M1 task owns one. For M1, `@moav/client` keeps hand-written REST wire types, backed by the runtime validation in `validate.ts`.
 - Follow-up after M1: the gateway publishes an OpenAPI document (Microsoft.AspNetCore.OpenApi, with a checked-in `contracts/openapi/v1.json` and a drift test), and the TS SDK generates its REST wire types from it, with a drift-check script. Reviewers must not block M1 tasks on this.
-3 ## Catalog
-46 ## Value semantics
-62 ## Processing order
-71 ## Quality and restoration
-5 ## REST under /api/v1
-40 ## SignalR /hubs/v1/communication
-69 ## Recovery
 
-exec
-"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command "Get-Content docs/specification/contracts.md | Select-Object -Skip 45; (Get-Content docs/specification/api.md)[39..68]; Select-String docs/decisions/README.md -Pattern 'ADR-00[2356]' -Context 0,3; (Get-Content C:/Workspaces/moav/.agents/GOAL.md)[49..62]" in C:\Workspaces\wt-T-06
- succeeded in 335ms:
+> docs\decisions\README.md:8:| ADR-002 | Reports preserve observation context. Stable signals support independent 
+consumers | Each signal has one owning report and an explicit path |
+> docs\decisions\README.md:9:| ADR-003 | JSON Schema supports unknown payloads without consumer rebuilds | Validate 
+dynamic boundaries and preserve old schemas |
+  docs\decisions\README.md:10:| ADR-004 | Fixed synthetic composition brings two UAVs and a station into one catalog | 
+Keep one configured adapter and SDK connection. Preserve origin, fairness, independent failures and standalone 
+startup. General multi-provider routing stays deferred |
+> docs\decisions\README.md:11:| ADR-005 | Bounded channels contain resource use | Backpressure controllable inputs and 
+disclose uncontrollable loss |
+> docs\decisions\README.md:12:| ADR-006 | Independent live publication limits database-induced delay | Recent data may 
+be uncommitted or lost |
+  docs\decisions\README.md:13:| ADR-007 | SQLite minimizes deployment requirements | Individual rows and indexes 
+require an early measured feasibility gate |
+  docs\decisions\README.md:14:| ADR-008 | REST handles queries and actions, SignalR handles live events | Reconcile 
+notifications from authoritative state |
+  docs\decisions\README.md:15:| ADR-009 | Durable asynchronous acceptance resolves ambiguous submission retries | 
+Persist before 202 and avoid automatic reexecution |
+# Contracts, identity and ingestion
+
+## Catalog
+
+Expose a revisioned manifest containing API compatibility, active adapter instance, source providerIds and capabilities, entities, report and signal descriptors, operation descriptors and immutable schema references. Store the revision used at validation with each observation and accepted request. A deployment changes catalog only on restart. Clients cache by deployment and revision, recheck on reconnect, and can fetch historical revisions.
+
+Resource IDs are immutable, case-sensitive lowercase namespaced strings, up to 256 characters. Use lowercase letters, digits, dots and hyphens. Never reuse an ID for another meaning. Display names, descriptions, category paths, tags, precision, expected ranges and field paths may change. A new unit, incompatible type, measurement meaning or incompatible enum semantics requires a new signal ID. Validate against persisted revisions where available. Compatible revisions share history.
+
+A stream key is (providerId, entityId or absent, signalId or reportId) within a deployment. Require an entity for entity-scoped reports. Scope caches to the deployment and catalog. A report owns zero or more explicitly declared signals. Each signal has exactly one owning report. Map fields by JSON Pointer using valuePath and optional timestampPath. No automatic extraction of undeclared fields. Support complete array signals and explicitly declared fixed indices. Variable arrays stay structured.
+
+Example descriptor and corresponding occurrence, with illustrative invented identities:
+
+```json
+{
+  "providerId": "demo.uav-b",
+  "id": "b.review-score",
+  "reportId": "b.inspection",
+  "valuePath": "/summary/score",
+  "valueType": "int32",
+  "unit": "count",
+  "categoryPath": ["Inspection"],
+  "tags": ["sample"],
+  "expectedIntervalMs": 1000,
+  "staleAfterMs": 5000
+}
+```
+
+```json
+{
+  "providerId": "demo.uav-b",
+  "entityId": "unit-b",
+  "reportId": "b.inspection",
+  "catalogRevision": "demo-r1",
+  "schemaVersion": 1,
+  "sourceSessionId": "run-7",
+  "observationId": "sample-42",
+  "gatewaySessionId": "gw-8",
+  "ingestionSequence": "183",
+  "observationRef": "occ-183",
+  "sourceTimestamp": "2026-01-01T10:00:00.1000000Z",
+  "receivedTimestamp": "2026-01-01T10:00:00.1030000Z",
+  "data": {"summary":{"score":7},"labels":[],"samples":[2,3]}
+}
+```
+
 ## Value semantics
 
 Use JSON Schema for dynamic report structures and operation inputs and outputs. Baseline dialect proposed for implementation is Draft 2020-12 with an explicitly tested cross-language subset. Resolve only catalog-local references, bound nesting and complexity, and reject unsupported keywords affecting validation. Prepare validators and extraction paths at startup. Verify path cardinality, types, optionality, enum sets and nullability. Schema constraints reject invalid inputs. Expected ranges only flag unusual values.
@@ -5675,59 +5890,11 @@ Bound initialization buffers. Overflow produces a gap and reinitialization. Cap 
 
 ## Recovery
 
-> docs\decisions\README.md:8:| ADR-002 | Reports preserve observation context. Stable signals support independent 
-consumers | Each signal has one owning report and an explicit path |
-> docs\decisions\README.md:9:| ADR-003 | JSON Schema supports unknown payloads without consumer rebuilds | Validate 
-dynamic boundaries and preserve old schemas |
-  docs\decisions\README.md:10:| ADR-004 | Fixed synthetic composition brings two UAVs and a station into one catalog | 
-Keep one configured adapter and SDK connection. Preserve origin, fairness, independent failures and standalone 
-startup. General multi-provider routing stays deferred |
-> docs\decisions\README.md:11:| ADR-005 | Bounded channels contain resource use | Backpressure controllable inputs and 
-disclose uncontrollable loss |
-> docs\decisions\README.md:12:| ADR-006 | Independent live publication limits database-induced delay | Recent data may 
-be uncommitted or lost |
-  docs\decisions\README.md:13:| ADR-007 | SQLite minimizes deployment requirements | Individual rows and indexes 
-require an early measured feasibility gate |
-  docs\decisions\README.md:14:| ADR-008 | REST handles queries and actions, SignalR handles live events | Reconcile 
-notifications from authoritative state |
-  docs\decisions\README.md:15:| ADR-009 | Durable asynchronous acceptance resolves ambiguous submission retries | 
-Persist before 202 and avoid automatic reexecution |
-6. Startup instructions, trace evidence, end-to-end smoke test. No history, operations, scenarios
-   or station controls.
-
-## Constraints
-
-- All data invented. No restricted ICDs, real logs, production addresses or network bridges (spec README "Scope and trust").
-- Gateway core, SDKs and consumers never branch on fixture names (`demo.uav-a`, `unit-a`, �?�).
-- Dependency direction per `docs/architecture/overview.md` "Proposed repository" table.
-- Keep every increment runnable. Update `docs/implementation/requirements.md` / roadmap exit notes with actual evidence and known limits.
-
-## Retry-cap policy (user decision, 2026-12-21)
-When a task reaches its 3-fix-round cap with blockers left, it gets ONE extra fix round. After that round, run Codex once more, then merge unless the review finds a crash or a data-correctness bug. Any other remaining findings go into the final report as follow-ups. This applies to T-05 (approved rounds 4�?"6), T-09 (round 4) and any later task that hits the cap (T-06, T-07, T-08, T-10, T-11).
-
-## Advisory Gemini review (user decision, 2026-12-21)
-
 
 
 exec
-"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command "git ls-files '*ExpectedRange.cs' '*SignalDescriptor.cs' '*IncomingReport.cs'; (Get-Content docs/specification/contracts.md)[2..12]" in C:\Workspaces\wt-T-06
- succeeded in 276ms:
-src/Moav.Provider.Abstractions/IncomingReport.cs
-## Catalog
-
-Expose a revisioned manifest containing API compatibility, active adapter instance, source providerIds and capabilities, entities, report and signal descriptors, operation descriptors and immutable schema references. Store the revision used at validation with each observation and accepted request. A deployment changes catalog only on restart. Clients cache by deployment and revision, recheck on reconnect, and can fetch historical revisions.
-
-Resource IDs are immutable, case-sensitive lowercase namespaced strings, up to 256 characters. Use lowercase letters, digits, dots and hyphens. Never reuse an ID for another meaning. Display names, descriptions, category paths, tags, precision, expected ranges and field paths may change. A new unit, incompatible type, measurement meaning or incompatible enum semantics requires a new signal ID. Validate against persisted revisions where available. Compatible revisions share history.
-
-A stream key is (providerId, entityId or absent, signalId or reportId) within a deployment. Require an entity for entity-scoped reports. Scope caches to the deployment and catalog. A report owns zero or more explicitly declared signals. Each signal has exactly one owning report. Map fields by JSON Pointer using valuePath and optional timestampPath. No automatic extraction of undeclared fields. Support complete array signals and explicitly declared fixed indices. Variable arrays stay structured.
-
-Example descriptor and corresponding occurrence, with illustrative invented identities:
-
-```json
-
-exec
-"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command "Get-Content src/Moav.Provider.Abstractions/IncomingReport.cs; git ls-files 'src/Moav.Contracts/Catalog/*.cs'" in C:\Workspaces\wt-T-06
- succeeded in 266ms:
+"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command "Get-Content src/Moav.Provider.Abstractions/IncomingReport.cs; Select-String Directory.Packages.props -Pattern 'Corvus|TimeProvider'" in C:\Workspaces\wt-T-06
+ succeeded in 482ms:
 using System.Text.Json;
 
 namespace Moav.Provider.Abstractions;
@@ -5798,89 +5965,39 @@ public sealed record IncomingReport
     /// <summary>Provider observation ID, or null.</summary>
     public string? ObservationId { get; }
 }
-src/Moav.Contracts/Catalog/Descriptors.cs
-src/Moav.Contracts/Catalog/LogicalValueType.cs
 
-exec
-"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command "Select-String src/Moav.Contracts/Catalog/Descriptors.cs -Pattern 'ExpectedRange|SchemaDescriptor|EnumValues|Clone' -Context 0,3" in C:\Workspaces\wt-T-06
- succeeded in 340ms:
-
-> src\Moav.Contracts\Catalog\Descriptors.cs:33:/// <param name="SchemaId">Immutable JSON Schema identity (see <see 
-cref="SchemaDescriptor"/>).</param>
-  src\Moav.Contracts\Catalog\Descriptors.cs:34:/// <param name="SchemaVersion">Integer schema version validated 
-against each occurrence.</param>
-  src\Moav.Contracts\Catalog\Descriptors.cs:35:/// <param name="EntityScoped">When true every occurrence must name an 
-entity of the provider.</param>
-  src\Moav.Contracts\Catalog\Descriptors.cs:36:/// <param name="ExpectedIntervalMs">Nominal production interval, if 
-known.</param>
-> src\Moav.Contracts\Catalog\Descriptors.cs:60:public sealed record ExpectedRange(double? Minimum, double? Maximum);
-  src\Moav.Contracts\Catalog\Descriptors.cs:61:
-  src\Moav.Contracts\Catalog\Descriptors.cs:62:/// <summary>
-  src\Moav.Contracts\Catalog\Descriptors.cs:63:/// An explicitly addressable measurement owned by exactly one report. 
-Values are extracted by JSON Pointer only;
-> src\Moav.Contracts\Catalog\Descriptors.cs:74:/// <param name="EnumValues">Allowed symbols when <paramref 
-name="ValueType"/> is <see cref="LogicalValueType.Enum"/>.</param>
-> src\Moav.Contracts\Catalog\Descriptors.cs:75:/// <param name="ExpectedRange">Optional expected range used only for 
-flagging.</param>
-  src\Moav.Contracts\Catalog\Descriptors.cs:76:/// <param name="ExpectedIntervalMs">Nominal interval between 
-measurements.</param>
-  src\Moav.Contracts\Catalog\Descriptors.cs:77:/// <param name="StaleAfterMs">Freshness threshold measured on receipt 
-time. Null means freshness is unknown once observed.</param>
-  src\Moav.Contracts\Catalog\Descriptors.cs:78:/// <param name="CategoryPath">Display category path.</param>
-> src\Moav.Contracts\Catalog\Descriptors.cs:90:    IReadOnlyList<string>? EnumValues,
-> src\Moav.Contracts\Catalog\Descriptors.cs:91:    ExpectedRange? ExpectedRange,
-  src\Moav.Contracts\Catalog\Descriptors.cs:92:    int? ExpectedIntervalMs,
-  src\Moav.Contracts\Catalog\Descriptors.cs:93:    int? StaleAfterMs,
-  src\Moav.Contracts\Catalog\Descriptors.cs:94:    IReadOnlyList<string> CategoryPath,
-> src\Moav.Contracts\Catalog\Descriptors.cs:99:    public IReadOnlyList<string>? EnumValues { get; init => field = 
-Snapshot.OptionalList(value); } = Snapshot.OptionalList(EnumValues);
-  src\Moav.Contracts\Catalog\Descriptors.cs:100:
-  src\Moav.Contracts\Catalog\Descriptors.cs:101:    /// <summary>Immutable snapshot.</summary>
-  src\Moav.Contracts\Catalog\Descriptors.cs:102:    public IReadOnlyList<string> CategoryPath { get; init => field = 
-Snapshot.List(value); } = Snapshot.List(CategoryPath);
-> src\Moav.Contracts\Catalog\Descriptors.cs:109:public sealed record SchemaDescriptor(string SchemaId, int Version, 
-JsonElement Schema)
-  src\Moav.Contracts\Catalog\Descriptors.cs:110:{
-  src\Moav.Contracts\Catalog\Descriptors.cs:111:    /// <summary>Immutable snapshot.</summary>
-  src\Moav.Contracts\Catalog\Descriptors.cs:112:    public JsonElement Schema { get; init => field = 
-Snapshot.Json(value); } = Snapshot.Json(Schema);
-> src\Moav.Contracts\Catalog\Descriptors.cs:134:    IReadOnlyList<SchemaDescriptor>? Schemas)
-  src\Moav.Contracts\Catalog\Descriptors.cs:135:{
-  src\Moav.Contracts\Catalog\Descriptors.cs:136:    /// <summary>Immutable snapshot.</summary>
-  src\Moav.Contracts\Catalog\Descriptors.cs:137:    public IReadOnlyList<SourceDescriptor> Sources { get; init => 
-field = Snapshot.List(value); } = Snapshot.List(Sources);
-> src\Moav.Contracts\Catalog\Descriptors.cs:149:    public IReadOnlyList<SchemaDescriptor>? Schemas { get; init => 
-field = Snapshot.OptionalList(value); } = Snapshot.OptionalList(Schemas);
-  src\Moav.Contracts\Catalog\Descriptors.cs:150:}
+Directory.Packages.props:27:    <PackageVersion Include="Corvus.Json.Validator" Version="5.8.15" />
+Directory.Packages.props:37:    <PackageVersion Include="Microsoft.Extensions.TimeProvider.Testing" 
+Version="$(ExtensionsPlatformVersion)" />
 
 
 
 codex
-- **`src/Moav.Application/Catalog/SchemaComplexity.cs` — Recursive fan-out can bypass the complexity guard.** `MaxAtOneLocation` assumes named properties and `additionalProperties` never overlap. Across separate `allOf` branches, `{"allOf":[{"properties":{"child":{"$ref":"#"}}},{"additionalProperties":{"$ref":"#"}}]}` applies the root twice to every nested `child`, allowing exponential validation work to stall the ordered processor. Track exclusions per enclosing subschema or conservatively reject overlapping recursive branches. Add a regression test.
+- **Unbounded schema validation work** — `src/Moav.Application/Catalog/SchemaComplexity.cs` — `Expand` skips structural edges, while `RecursiveFanOut` checks only cyclic components. An acyclic chain of definitions that applies the next definition twice through `properties.child.allOf` can pass startup validation yet require exponentially many applications during ingestion. Bound cumulative expansion across structural edges up to the configured payload depth. Add a regression test with an unrelated shallow signal and a branching schema chain.
 
-- **`src/Moav.Application/Catalog/SchemaPathChecker.cs` — Deep pointers can exhaust the stack during catalog compilation.** `Walk` recursively follows structural references for each pointer token. A shallow recursive schema with thousands of `/child` tokens can overflow the stack before the 10,000-visit budget is reached. Reject pointers exceeding the configured payload depth before traversal and bound the traversal stack independently. Test rejection of an excessively deep pointer against a recursive schema.
+- **Invalid extraction paths can pass readiness** — `src/Moav.Application/Catalog/SchemaPathChecker.cs` — The walker ignores `const` and non-enum logical type constraints expressed through `enum`. For example, `/v/x` passes when `v` has `{"const":1}`, although it can never contain `x`. Account for these constraints when resolving paths, or explicitly reject unsupported schema constructs. Add readiness tests for impossible value and timestamp paths.
 
-- **`src/Moav.Application/Catalog/CatalogCompiler.cs` and `src/Moav.Application/Ingestion/IngestionProcessor.cs` — Nonfinite expected-range bounds can terminate ingestion.** Catalog compilation accepts `NaN` and infinity bounds. The first applicable numeric observation then throws in `ExactDecimal.FromDouble` after duplicate detection has already recorded its identity. Reject nonfinite bounds before readiness and add compilation tests covering both bounds and all nonfinite values.
+- **Valid enum catalogs can fail readiness** — `src/Moav.Application/Catalog/SchemaPathChecker.cs` — A signal declaring `["a","b"]` fails against `anyOf` branches permitting `["a"]` and `["b"]` respectively. Each branch is incorrectly required to admit the entire descriptor enum. Check each declared member against the complete disjunction and add a regression test.
 
-- **`src/Moav.Application/Catalog/SchemaPathChecker.cs` and `src/Moav.Application/Catalog/SchemaComplexity.cs` — Local named references bypass startup checks.** `ReportSchema.Inspect` permits local references such as `#inner`, but both checkers only resolve `#` and `#/…`. Consequently, an anchored schema can conceal an impossible extraction path or recursive reference from validation. Resolve named anchors consistently in both checkers or reject unsupported reference forms during catalog compilation. Add tests for an incompatible anchored target and an anchored reference cycle.
+- **Incomplete queue instrumentation** — `src/Moav.Application/Ingestion/IngestionMetrics.cs`, `src/Moav.Application/Ingestion/ReportPump.cs`, `src/Moav.Application/Live/SubscriptionQueue.cs` — Processing order step 6 requires instrumentation of queue depth, waits, overflow and shutdown. The meter exposes ingestion depth and report outcomes, but cooperative producer waits and subscription queue losses lack corresponding instruments. Add bounded-cardinality queue metrics and tests covering blocked writes, overflow and shutdown.
 
 ## Notes (non-blocking)
 
-The deterministic snapshot barrier test covers the required initialization race and verifies registration cleanup. The admission timestamp, independent state, freshness, backpressure and dependency-direction implementations align with the binding decisions.
+The deterministic snapshot-boundary test, registration cleanup, admission-time stamping, independent state, null retention, fake-time freshness and dependency direction are consistent with the binding decisions.
 
-Review was static and read-only. No files were edited or tests executed.
+Review was static and read-only. No files were changed, and no builds or tests were run.
 tokens used
-73,170
-- **`src/Moav.Application/Catalog/SchemaComplexity.cs` — Recursive fan-out can bypass the complexity guard.** `MaxAtOneLocation` assumes named properties and `additionalProperties` never overlap. Across separate `allOf` branches, `{"allOf":[{"properties":{"child":{"$ref":"#"}}},{"additionalProperties":{"$ref":"#"}}]}` applies the root twice to every nested `child`, allowing exponential validation work to stall the ordered processor. Track exclusions per enclosing subschema or conservatively reject overlapping recursive branches. Add a regression test.
+74,256
+- **Unbounded schema validation work** — `src/Moav.Application/Catalog/SchemaComplexity.cs` — `Expand` skips structural edges, while `RecursiveFanOut` checks only cyclic components. An acyclic chain of definitions that applies the next definition twice through `properties.child.allOf` can pass startup validation yet require exponentially many applications during ingestion. Bound cumulative expansion across structural edges up to the configured payload depth. Add a regression test with an unrelated shallow signal and a branching schema chain.
 
-- **`src/Moav.Application/Catalog/SchemaPathChecker.cs` — Deep pointers can exhaust the stack during catalog compilation.** `Walk` recursively follows structural references for each pointer token. A shallow recursive schema with thousands of `/child` tokens can overflow the stack before the 10,000-visit budget is reached. Reject pointers exceeding the configured payload depth before traversal and bound the traversal stack independently. Test rejection of an excessively deep pointer against a recursive schema.
+- **Invalid extraction paths can pass readiness** — `src/Moav.Application/Catalog/SchemaPathChecker.cs` — The walker ignores `const` and non-enum logical type constraints expressed through `enum`. For example, `/v/x` passes when `v` has `{"const":1}`, although it can never contain `x`. Account for these constraints when resolving paths, or explicitly reject unsupported schema constructs. Add readiness tests for impossible value and timestamp paths.
 
-- **`src/Moav.Application/Catalog/CatalogCompiler.cs` and `src/Moav.Application/Ingestion/IngestionProcessor.cs` — Nonfinite expected-range bounds can terminate ingestion.** Catalog compilation accepts `NaN` and infinity bounds. The first applicable numeric observation then throws in `ExactDecimal.FromDouble` after duplicate detection has already recorded its identity. Reject nonfinite bounds before readiness and add compilation tests covering both bounds and all nonfinite values.
+- **Valid enum catalogs can fail readiness** — `src/Moav.Application/Catalog/SchemaPathChecker.cs` — A signal declaring `["a","b"]` fails against `anyOf` branches permitting `["a"]` and `["b"]` respectively. Each branch is incorrectly required to admit the entire descriptor enum. Check each declared member against the complete disjunction and add a regression test.
 
-- **`src/Moav.Application/Catalog/SchemaPathChecker.cs` and `src/Moav.Application/Catalog/SchemaComplexity.cs` — Local named references bypass startup checks.** `ReportSchema.Inspect` permits local references such as `#inner`, but both checkers only resolve `#` and `#/…`. Consequently, an anchored schema can conceal an impossible extraction path or recursive reference from validation. Resolve named anchors consistently in both checkers or reject unsupported reference forms during catalog compilation. Add tests for an incompatible anchored target and an anchored reference cycle.
+- **Incomplete queue instrumentation** — `src/Moav.Application/Ingestion/IngestionMetrics.cs`, `src/Moav.Application/Ingestion/ReportPump.cs`, `src/Moav.Application/Live/SubscriptionQueue.cs` — Processing order step 6 requires instrumentation of queue depth, waits, overflow and shutdown. The meter exposes ingestion depth and report outcomes, but cooperative producer waits and subscription queue losses lack corresponding instruments. Add bounded-cardinality queue metrics and tests covering blocked writes, overflow and shutdown.
 
 ## Notes (non-blocking)
 
-The deterministic snapshot barrier test covers the required initialization race and verifies registration cleanup. The admission timestamp, independent state, freshness, backpressure and dependency-direction implementations align with the binding decisions.
+The deterministic snapshot-boundary test, registration cleanup, admission-time stamping, independent state, null retention, fake-time freshness and dependency direction are consistent with the binding decisions.
 
-Review was static and read-only. No files were edited or tests executed.
+Review was static and read-only. No files were changed, and no builds or tests were run.

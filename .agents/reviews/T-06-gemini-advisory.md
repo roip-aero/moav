@@ -1,16 +1,22 @@
 APPROVED
 
-Task T-06 implementation for M1 ingestion core has been reviewed against architectural rules, ADRs (`ADR-002`, `ADR-003`, `ADR-005`, `ADR-006`), specifications (`contracts.md`, `api.md`), and the specified acceptance criteria.
+### Review Summary
+Task T-06 (M1 ingestion core) has been thoroughly reviewed against the architecture, design specifications, ADRs, and acceptance criteria. All requirements are fully implemented and verified with rigorous unit and integration tests.
 
-### Verification Summary
-- **Catalog Validation & Preparation:** `CatalogCompiler`, `ReportSchema`, `SchemaComplexity`, and `SchemaPathChecker` correctly validate catalog structure, collisions, dangling references, JSON Pointer paths, schema complexity/recursion, and pattern matching before readiness, preparing extraction plans once at startup.
-- **Gateway Trust Boundary:** `IngestionProcessor` and `AdmittedReport` ensure gateway stamps `receivedTimestamp`, `observationRef`, `gatewaySessionId`, and monotonic `ingestionSequence` at admission time; provider values for these are never trusted.
-- **Atomic Rejection & Diagnostics:** Invalid reports (schema violations, invalid logical types, invalid timestamps, payload size/depth limits) are rejected atomically without mutating state or poisoning duplicate detection, recording bounded diagnostics.
-- **Current State & Freshness:** `SignalStateCell` and `LiveState` maintain independent per-stream state, prevent rollback on out-of-order/late arrivals, preserve last valid values on explicit nulls, and compute freshness via `FakeTimeProvider`.
-- **Bounded Channel & Backpressure:** `IngestionChannel` and `ReportPump` enforce explicit capacity and backpressure via cooperative waiting, exposing queue depth metrics.
-- **Subscription Registry & Snapshot Boundary:** `LiveState.Subscribe` captures an atomic snapshot boundary $W$. Dedicated tests with concurrency hooks prove observations arriving during snapshot initialization are delivered exactly once without loss or duplication, and unsubscription/connection removal correctly releases registrations back to zero.
-- **Clean Dependencies:** `Moav.Domain` and `Moav.Application` contain zero ASP.NET Core or SignalR references.
-- **Test Coverage:** Comprehensive unit and integration test suites cover catalog compilation, path checking, ingestion processing, live subscriptions, backpressure, metrics, and determinism under fake time.
-
-### Notes (non-blocking)
-- Ensure that entry point projects utilizing catalog compilation set `<PreserveCompilationContext>true</PreserveCompilationContext>` as required for Roslyn runtime schema compilation via `Corvus.Json.Validator`.
+#### Key Findings & Verification
+- **Catalog Compilation & Validation (`CatalogCompiler`, `ReportSchema`, `SchemaPathChecker`, `SchemaComplexity`):**
+  - Correctly validates provider catalogs, preventing collisions, dangling report/signal references, and malformed identifiers.
+  - Prepares schemas once at load time using Corvus JSON Validator with robust complexity bounds and recursion checks.
+  - Validates signal value paths and timestamp paths against schema definitions at load time.
+- **Ingestion Pipeline & Processing (`IngestionProcessor`, `ReportPump`, `IngestionChannel`, `DuplicateWindow`):**
+  - Gateway authoritatively stamps `receivedTimestamp`, `observationRef`, and monotonic `ingestionSequence`; provider-supplied values are correctly ignored.
+  - Atomic rejection of invalid reports ensures zero state mutation and records bounded diagnostics.
+  - Duplicate and conflict detection via identity fingerprints works correctly.
+- **Current State & Live Subscriptions (`LiveState`, `SubscriptionQueue`, `LiveSubscription`, `SignalStateCell`):**
+  - Current state is strictly scoped per `(providerId, entityId, signalId)`.
+  - Late arrivals do not roll back state but are correctly flagged as out-of-order.
+  - Explicit nulls mark availability as null while preserving `LastValid`.
+  - Freshness is accurately evaluated using `TimeProvider`.
+  - Subscribe-with-snapshot correctly captures a deterministic boundary $W$, with verified synchronization ensuring injected observations during snapshot initialization are delivered exactly once without loss or duplication.
+- **Dependency Boundaries:**
+  - `Moav.Domain` and `Moav.Application` contain zero ASP.NET or SignalR references.

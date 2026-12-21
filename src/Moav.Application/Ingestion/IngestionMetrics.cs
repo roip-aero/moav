@@ -38,6 +38,9 @@ public sealed class IngestionMetrics : IDisposable
 
     internal void OutOfOrder(string providerId, int count) => outOfOrder.Add(count, new KeyValuePair<string, object?>("moav.provider", providerId));
 
+    /// <summary>The meter instance, so tests can listen to this instance only.</summary>
+    internal Meter Meter => meter;
+
     /// <inheritdoc />
     public void Dispose() => meter.Dispose();
 }

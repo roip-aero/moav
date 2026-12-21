@@ -7,177 +7,55 @@ namespace Moav.Application.Catalog;
 
 /// <summary>
 /// Resolves a signal's JSON Pointer against the owning report's JSON Schema at catalog load and proves impossible or
-/// type-incompatible paths. It walks <c>properties</c>, <c>additionalProperties</c>, <c>items</c>/<c>prefixItems</c> and
-/// catalog-local <c>$ref</c>. Only what can be proven is rejected: where a combinator (<c>anyOf</c>/<c>oneOf</c>) or an
-/// unsupported keyword leaves the outcome undecided, the path is accepted and runtime validation remains the guard.
+/// type-incompatible paths (contracts.md "Value semantics": path cardinality, types, optionality, enum sets, nullability).
+/// It walks <c>properties</c>, <c>additionalProperties</c>, <c>prefixItems</c>/<c>items</c>/<c>maxItems</c>, catalog-local
+/// <c>$ref</c> and the combinators. Only what can be proven is rejected: where a combinator (<c>anyOf</c>/<c>oneOf</c>) or
+/// an unevaluated keyword leaves the outcome undecided, the path is accepted and runtime validation remains the guard.
 /// </summary>
+/// <remarks>
+/// Resolution is bounded: every check has a budget of <see cref="MaxVisits"/> schema visits and <c>$ref</c> cycles that
+/// never consume a path token are detected. A path that cannot be resolved within these bounds is rejected as too complex,
+/// never accepted as undecided.
+/// </remarks>
 internal static class SchemaPathChecker
 {
-    private const int MaxSteps = 64;
+    /// <summary>Schema visits allowed for resolving one path.</summary>
+    public const int MaxVisits = 10_000;
+
+    /// <summary>Prefix of every complexity rejection.</summary>
+    public const string TooComplex = "schema too complex";
 
     /// <summary>Checks a value path against the logical type of <paramref name="descriptor"/>. Returns null when compatible, otherwise the reason.</summary>
     public static string? CheckValue(JsonElement root, JsonPointer pointer, SignalDescriptor descriptor)
     {
         ArgumentNullException.ThrowIfNull(pointer);
         ArgumentNullException.ThrowIfNull(descriptor);
-        return Walk(root, root, pointer.Tokens, 0, 0, node => CheckLogicalType(node, descriptor));
+        return new Walker(root, pointer.Tokens, node => CheckLogicalType(node, descriptor)).Run();
     }
 
     /// <summary>Checks that a timestamp path resolves to a string. Returns null when compatible, otherwise the reason.</summary>
     public static string? CheckTimestamp(JsonElement root, JsonPointer pointer)
     {
         ArgumentNullException.ThrowIfNull(pointer);
-        return Walk(root, root, pointer.Tokens, 0, 0, node =>
-            Types(node) is { } types && !types.Contains("string") ? $"resolves to {Describe(types)}, not a timestamp string" : null);
+        return new Walker(root, pointer.Tokens, node =>
+            Types(node) is { } types && !types.Contains("string") ? $"resolves to {Describe(types)}, not a timestamp string" : null).Run();
     }
 
-    private static string? Walk(JsonElement root, JsonElement node, IReadOnlyList<string> tokens, int index, int steps, Func<JsonElement, string?> terminal)
+    /// <summary>Resolves a catalog-local reference (<c>#</c> or <c>#/...</c>) against <paramref name="root"/>.</summary>
+    internal static bool TryResolveLocal(JsonElement root, string reference, out JsonElement target)
     {
-        if (steps > MaxSteps)
+        target = root;
+        if (reference == "#")
         {
-            return null; // Too deep (e.g. recursive $ref): undecided, accept.
+            return true;
         }
 
-        switch (node.ValueKind)
+        if (!reference.StartsWith("#/", StringComparison.Ordinal) || !JsonPointer.TryParse(Uri.UnescapeDataString(reference[1..]), out var pointer))
         {
-            case JsonValueKind.True:
-                return null;
-            case JsonValueKind.False:
-                return "the schema forbids any value at " + Location(tokens, index);
-            case JsonValueKind.Object:
-                break;
-            default:
-                return null;
+            return false; // Anchors and other forms are undecided here.
         }
 
-        // Conjunctive parts ($ref alongside siblings, allOf): any provable failure fails the path.
-        if (node.TryGetProperty("$ref", out var reference) && reference.ValueKind == JsonValueKind.String &&
-            TryResolveLocal(root, reference.GetString()!, out var target) &&
-            Walk(root, target, tokens, index, steps + 1, terminal) is { } refError)
-        {
-            return refError;
-        }
-
-        if (node.TryGetProperty("allOf", out var allOf) && allOf.ValueKind == JsonValueKind.Array)
-        {
-            foreach (var part in allOf.EnumerateArray())
-            {
-                if (Walk(root, part, tokens, index, steps + 1, terminal) is { } error)
-                {
-                    return error;
-                }
-            }
-        }
-
-        // Disjunctive parts: the path fails only when every alternative provably fails.
-        foreach (var keyword in (ReadOnlySpan<string>)["anyOf", "oneOf"])
-        {
-            if (node.TryGetProperty(keyword, out var alternatives) && alternatives.ValueKind == JsonValueKind.Array && alternatives.GetArrayLength() > 0)
-            {
-                string? first = null;
-                var anyAccepted = false;
-                foreach (var alternative in alternatives.EnumerateArray())
-                {
-                    var error = Walk(root, alternative, tokens, index, steps + 1, terminal);
-                    anyAccepted |= error is null;
-                    first ??= error;
-                }
-
-                if (!anyAccepted)
-                {
-                    return first;
-                }
-            }
-        }
-
-        return index == tokens.Count ? terminal(node) : Step(root, node, tokens, index, steps, terminal);
-    }
-
-    private static string? Step(JsonElement root, JsonElement node, IReadOnlyList<string> tokens, int index, int steps, Func<JsonElement, string?> terminal)
-    {
-        var types = Types(node);
-        var asObject = types is null || types.Contains("object");
-        var asArray = types is null || types.Contains("array");
-        if (!asObject && !asArray)
-        {
-            return $"{Location(tokens, index)} is {Describe(types!)}, so '{tokens[index]}' cannot be resolved below it";
-        }
-
-        string? objectError = null;
-        if (asObject)
-        {
-            objectError = StepObject(root, node, tokens, index, steps, terminal);
-            if (objectError is null)
-            {
-                return null;
-            }
-        }
-
-        string? arrayError = null;
-        if (asArray)
-        {
-            arrayError = StepArray(root, node, tokens, index, steps, terminal);
-            if (arrayError is null)
-            {
-                return null;
-            }
-        }
-
-        // Without a declared type both interpretations were tried; report the one that matches the schema's evident shape.
-        return objectError is not null && (!asArray || HasObjectKeywords(node)) ? objectError : arrayError ?? objectError;
-    }
-
-    private static string? StepObject(JsonElement root, JsonElement node, IReadOnlyList<string> tokens, int index, int steps, Func<JsonElement, string?> terminal)
-    {
-        var token = tokens[index];
-        if (node.TryGetProperty("properties", out var properties) && properties.ValueKind == JsonValueKind.Object &&
-            properties.TryGetProperty(token, out var property))
-        {
-            return Walk(root, property, tokens, index + 1, steps + 1, terminal);
-        }
-
-        if (node.TryGetProperty("patternProperties", out var patterns) && patterns.ValueKind == JsonValueKind.Object &&
-            patterns.EnumerateObject().Any())
-        {
-            return null; // Pattern matching is not evaluated at load: undecided, accept.
-        }
-
-        if (node.TryGetProperty("additionalProperties", out var additional))
-        {
-            return additional.ValueKind == JsonValueKind.False
-                ? $"property '{token}' at {Location(tokens, index)} is not declared and additionalProperties is false"
-                : Walk(root, additional, tokens, index + 1, steps + 1, terminal);
-        }
-
-        return null;
-    }
-
-    private static string? StepArray(JsonElement root, JsonElement node, IReadOnlyList<string> tokens, int index, int steps, Func<JsonElement, string?> terminal)
-    {
-        var token = tokens[index];
-        if (!TryParseIndex(token, out var position))
-        {
-            return $"'{token}' at {Location(tokens, index)} is not a fixed array index";
-        }
-
-        var prefixCount = 0;
-        if (node.TryGetProperty("prefixItems", out var prefix) && prefix.ValueKind == JsonValueKind.Array)
-        {
-            prefixCount = prefix.GetArrayLength();
-            if (position < prefixCount)
-            {
-                return Walk(root, prefix[position], tokens, index + 1, steps + 1, terminal);
-            }
-        }
-
-        if (node.TryGetProperty("items", out var items))
-        {
-            return items.ValueKind == JsonValueKind.False
-                ? $"index {position} at {Location(tokens, index)} is outside the {prefixCount} fixed prefixItems and items is false"
-                : Walk(root, items, tokens, index + 1, steps + 1, terminal);
-        }
-
-        return null;
+        return pointer!.Resolve(root, out target) != PointerResolution.Absent;
     }
 
     private static string? CheckLogicalType(JsonElement node, SignalDescriptor descriptor)
@@ -185,9 +63,11 @@ internal static class SchemaPathChecker
         var types = Types(node);
         string[] compatible = descriptor.ValueType switch
         {
-            LogicalValueType.Int32 or LogicalValueType.Int64 or LogicalValueType.UInt32 or LogicalValueType.UInt64 => ["integer"],
+            LogicalValueType.Int32 or LogicalValueType.UInt32 => ["integer"],
             LogicalValueType.Float32 or LogicalValueType.Float64 => ["number", "integer"],
-            LogicalValueType.Decimal => ["number", "integer", "string"],
+
+            // Precision-sensitive kinds travel as invariant decimal strings (contracts.md "Value semantics").
+            LogicalValueType.Int64 or LogicalValueType.UInt64 or LogicalValueType.Decimal => ["string"],
             LogicalValueType.Boolean => ["boolean"],
             LogicalValueType.String or LogicalValueType.Enum or LogicalValueType.Timestamp => ["string"],
             LogicalValueType.Array => ["array"],
@@ -233,22 +113,6 @@ internal static class SchemaPathChecker
     private static bool HasObjectKeywords(JsonElement node) =>
         node.TryGetProperty("properties", out _) || node.TryGetProperty("additionalProperties", out _) || node.TryGetProperty("required", out _);
 
-    private static bool TryResolveLocal(JsonElement root, string reference, out JsonElement target)
-    {
-        target = root;
-        if (reference == "#")
-        {
-            return true;
-        }
-
-        if (!reference.StartsWith("#/", StringComparison.Ordinal) || !JsonPointer.TryParse(Uri.UnescapeDataString(reference[1..]), out var pointer))
-        {
-            return false; // Anchors and other forms are undecided here.
-        }
-
-        return pointer!.Resolve(root, out target) != PointerResolution.Absent;
-    }
-
     private static bool TryParseIndex(string token, out int index)
     {
         index = -1;
@@ -265,4 +129,204 @@ internal static class SchemaPathChecker
         index == 0 ? "the report root" : "'/" + string.Join('/', tokens.Take(index).Select(t => t.Replace("~", "~0", StringComparison.Ordinal).Replace("/", "~1", StringComparison.Ordinal))) + "'";
 
     private static string Describe(HashSet<string> types) => types.Count == 1 ? $"'{types.First()}'" : $"[{string.Join(", ", types.Order(StringComparer.Ordinal))}]";
+
+    /// <summary>One bounded resolution of one path.</summary>
+    private sealed class Walker(JsonElement root, IReadOnlyList<string> tokens, Func<JsonElement, string?> terminal)
+    {
+        private readonly HashSet<(string Reference, int Index)> activeReferences = [];
+        private int visits;
+        private string? complexity;
+
+        public string? Run()
+        {
+            var result = Walk(root, 0);
+            return complexity ?? result;
+        }
+
+        private string? Walk(JsonElement node, int index)
+        {
+            if (complexity is not null)
+            {
+                return complexity;
+            }
+
+            if (++visits > MaxVisits)
+            {
+                return complexity = $"{TooComplex}: resolving the path needs more than {MaxVisits} schema visits";
+            }
+
+            switch (node.ValueKind)
+            {
+                case JsonValueKind.True:
+                    return null;
+                case JsonValueKind.False:
+                    return "the schema forbids any value at " + Location(tokens, index);
+                case JsonValueKind.Object:
+                    break;
+                default:
+                    return null;
+            }
+
+            // Conjunctive parts ($ref alongside siblings, allOf): any provable failure fails the path.
+            if (node.TryGetProperty("$ref", out var reference) && reference.ValueKind == JsonValueKind.String &&
+                TryResolveLocal(root, reference.GetString()!, out var target))
+            {
+                var key = (reference.GetString()!, index);
+                if (!activeReferences.Add(key))
+                {
+                    return complexity = $"{TooComplex}: $ref '{key.Item1}' refers back to itself without reaching {Location(tokens, index)}";
+                }
+
+                var refError = Walk(target, index);
+                activeReferences.Remove(key);
+                if (refError is not null)
+                {
+                    return refError;
+                }
+            }
+
+            if (node.TryGetProperty("allOf", out var allOf) && allOf.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var part in allOf.EnumerateArray())
+                {
+                    if (Walk(part, index) is { } error)
+                    {
+                        return error;
+                    }
+                }
+            }
+
+            // Disjunctive parts: the path fails only when every alternative provably fails.
+            foreach (var keyword in (ReadOnlySpan<string>)["anyOf", "oneOf"])
+            {
+                if (node.TryGetProperty(keyword, out var alternatives) && alternatives.ValueKind == JsonValueKind.Array && alternatives.GetArrayLength() > 0)
+                {
+                    string? first = null;
+                    var anyAccepted = false;
+                    foreach (var alternative in alternatives.EnumerateArray())
+                    {
+                        var error = Walk(alternative, index);
+                        if (complexity is not null)
+                        {
+                            return complexity;
+                        }
+
+                        anyAccepted |= error is null;
+                        first ??= error;
+                    }
+
+                    if (!anyAccepted)
+                    {
+                        return first;
+                    }
+                }
+            }
+
+            return index == tokens.Count ? terminal(node) : Step(node, index);
+        }
+
+        private string? Step(JsonElement node, int index)
+        {
+            var types = Types(node);
+            var asObject = types is null || types.Contains("object");
+            var asArray = types is null || types.Contains("array");
+            if (!asObject && !asArray)
+            {
+                return $"{Location(tokens, index)} is {Describe(types!)}, so '{tokens[index]}' cannot be resolved below it";
+            }
+
+            string? objectError = null;
+            if (asObject)
+            {
+                objectError = StepObject(node, index);
+                if (objectError is null || complexity is not null)
+                {
+                    return objectError;
+                }
+            }
+
+            string? arrayError = null;
+            if (asArray)
+            {
+                arrayError = StepArray(node, index);
+                if (arrayError is null || complexity is not null)
+                {
+                    return arrayError;
+                }
+            }
+
+            // Without a declared type both interpretations were tried; report the one that matches the schema's evident shape.
+            return objectError is not null && (!asArray || HasObjectKeywords(node)) ? objectError : arrayError ?? objectError;
+        }
+
+        private string? StepObject(JsonElement node, int index)
+        {
+            var token = tokens[index];
+            if (node.TryGetProperty("properties", out var properties) && properties.ValueKind == JsonValueKind.Object &&
+                properties.TryGetProperty(token, out var property))
+            {
+                return Walk(property, index + 1);
+            }
+
+            if (node.TryGetProperty("patternProperties", out var patterns) && patterns.ValueKind == JsonValueKind.Object &&
+                patterns.EnumerateObject().Any())
+            {
+                return null; // Pattern matching is not evaluated at load: undecided, accept.
+            }
+
+            if (node.TryGetProperty("additionalProperties", out var additional))
+            {
+                return additional.ValueKind == JsonValueKind.False
+                    ? $"property '{token}' at {Location(tokens, index)} is not declared and additionalProperties is false"
+                    : Walk(additional, index + 1);
+            }
+
+            return null;
+        }
+
+        private string? StepArray(JsonElement node, int index)
+        {
+            var token = tokens[index];
+            if (!TryParseIndex(token, out var position))
+            {
+                return $"'{token}' at {Location(tokens, index)} is not a fixed array index";
+            }
+
+            // Cardinality: an element at this index needs at least position + 1 elements.
+            if (node.TryGetProperty("maxItems", out var maxItems) && maxItems.ValueKind == JsonValueKind.Number &&
+                maxItems.TryGetInt64(out var max) && position >= max)
+            {
+                return $"index {position} at {Location(tokens, index)} exceeds maxItems {max}";
+            }
+
+            var prefixCount = 0;
+            if (node.TryGetProperty("prefixItems", out var prefix) && prefix.ValueKind == JsonValueKind.Array)
+            {
+                prefixCount = prefix.GetArrayLength();
+
+                // A preceding element that can never exist makes every later index unreachable.
+                for (var i = 0; i < Math.Min(position, prefixCount); i++)
+                {
+                    if (prefix[i].ValueKind == JsonValueKind.False)
+                    {
+                        return $"index {position} at {Location(tokens, index)} is unreachable because prefixItems {i} is false";
+                    }
+                }
+
+                if (position < prefixCount)
+                {
+                    return Walk(prefix[position], index + 1);
+                }
+            }
+
+            if (node.TryGetProperty("items", out var items))
+            {
+                return items.ValueKind == JsonValueKind.False
+                    ? $"index {position} at {Location(tokens, index)} is outside the {prefixCount} fixed prefixItems and items is false"
+                    : Walk(items, index + 1);
+            }
+
+            return null;
+        }
+    }
 }

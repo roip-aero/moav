@@ -11,14 +11,14 @@ public sealed class LiveSubscription
 {
     private readonly SubscriptionQueue queue;
 
-    internal LiveSubscription(string connectionId, string subscriptionId, IReadOnlySet<StreamKey> streams, EffectiveDelivery delivery, int revision, int queueCapacity)
+    internal LiveSubscription(string connectionId, string subscriptionId, IReadOnlySet<StreamKey> streams, EffectiveDelivery delivery, int revision, int queueCapacity, TimeProvider time)
     {
         ConnectionId = connectionId;
         SubscriptionId = subscriptionId;
         Streams = streams;
         Delivery = delivery;
         Revision = revision;
-        queue = new SubscriptionQueue(delivery.Delivery, queueCapacity);
+        queue = new SubscriptionQueue(delivery.Delivery, queueCapacity, time);
     }
 
     /// <summary>Owning connection.</summary>
@@ -38,6 +38,9 @@ public sealed class LiveSubscription
 
     /// <summary>Queued, undelivered observations.</summary>
     public int PendingCount => queue.Count;
+
+    /// <summary>Gateway time at which the oldest pending observation was queued, or null when nothing is pending.</summary>
+    public DateTimeOffset? OldestPendingSince => queue.OldestEnqueuedAt;
 
     /// <summary>True after unsubscribe or connection removal.</summary>
     public bool IsClosed { get; private set; }

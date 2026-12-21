@@ -41,7 +41,8 @@ internal sealed class TestFixture
         JsonSerializer.Deserialize<ProviderCatalog>(File.ReadAllText(Path.Combine(Root, "catalog.json")), MoavJson.Options)!;
 
     /// <summary>
-    /// The fixture catalog plus an optional measurement <c>a.reading-y</c> (<c>/readings/y</c>) and a report
+    /// The fixture catalog plus an optional measurement <c>a.reading-y</c> (<c>/readings/y</c>), an object signal
+    /// <c>a.readings</c> (<c>/readings</c>) and a report
     /// <c>a.status</c> that declares no signals.
     /// </summary>
     public static ProviderCatalog ExtendedCatalog()
@@ -52,7 +53,12 @@ internal sealed class TestFixture
         return c with
         {
             Reports = [.. c.Reports, c.Reports[0] with { Id = "a.status", DisplayName = "Status", SchemaId = "a.status" }],
-            Signals = [.. c.Signals, x with { Id = "a.reading-y", ValuePath = "/readings/y", DisplayName = "Reading Y" }],
+            Signals =
+            [
+                .. c.Signals,
+                x with { Id = "a.reading-y", ValuePath = "/readings/y", DisplayName = "Reading Y" },
+                x with { Id = "a.readings", ValuePath = "/readings", DisplayName = "Readings", ValueType = Contracts.Catalog.LogicalValueType.Object },
+            ],
             Schemas = [.. c.Schemas, new Contracts.Catalog.SchemaDescriptor("a.status", 1, statusSchema.RootElement)],
         };
     }

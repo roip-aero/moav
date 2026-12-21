@@ -343,4 +343,61 @@ public class LiveSubscriptionTests
         f.Processor.Process(TestFixture.Make("unit-a", 5, TestFixture.Start.AddSeconds(2), "o3"));
         Assert.Single(subscription.Drain(100).Observations);
     }
+
+    [Fact]
+    public void On_change_mode_compares_values_semantically()
+    {
+        var f = new TestFixture(catalog: TestFixture.ExtendedCatalog());
+        var x = new StreamKey(TestFixture.ProviderId, "unit-a", "a.reading-x");
+        var readings = new StreamKey(TestFixture.ProviderId, "unit-a", "a.readings");
+        f.Processor.Process(Raw("""{"x":3,"y":1}""", 0));
+        var subscription = f.Live.Subscribe("c1", Request("s1", DeliveryMode.OnChange, x, readings)).Subscription!;
+
+        f.Processor.Process(Raw("""{"y":1.0,"x":3.0}""", 1));  // same numbers, other spelling and property order
+        Assert.Empty(subscription.Drain(100).Observations);
+
+        f.Processor.Process(Raw("""{"y":1,"x":4}""", 2));
+        Assert.Equal([x, readings], subscription.Drain(100).Observations.Select(o => new StreamKey(o.ProviderId, o.EntityId, o.SignalId)));
+    }
+
+    [Fact]
+    public void Queue_records_the_enqueue_time_of_the_oldest_pending_observation()
+    {
+        var f = new TestFixture();
+        var subscription = f.Live.Subscribe("c1", Request("s1")).Subscription!;
+        Assert.Null(subscription.OldestPendingSince);
+
+        f.Time.Advance(TimeSpan.FromMilliseconds(10));
+        f.Processor.Process(TestFixture.Make("unit-a", 1, TestFixture.Start));
+        f.Time.Advance(TimeSpan.FromMilliseconds(40));
+        f.Processor.Process(TestFixture.Make("unit-a", 2, TestFixture.Start.AddSeconds(1)));
+
+        Assert.Equal(TestFixture.Start.AddMilliseconds(10), subscription.OldestPendingSince);
+        subscription.Drain(1);
+        Assert.Equal(TestFixture.Start.AddMilliseconds(50), subscription.OldestPendingSince);
+        subscription.Drain(1);
+        Assert.Null(subscription.OldestPendingSince);
+    }
+
+    [Fact]
+    public void Stale_holder_cannot_release_a_replacement_with_the_same_id()
+    {
+        var f = new TestFixture();
+        var old = f.Live.Subscribe("c1", Request("s1")).Subscription!;
+        Assert.True(f.Live.Unsubscribe("c1", "s1"));
+        var replacement = f.Live.Subscribe("c1", Request("s1")).Subscription!;
+
+        Assert.False(f.Live.Unsubscribe(old));
+        Assert.Equal(1, f.Live.SubscriptionCount);
+        Assert.False(replacement.IsClosed);
+        Assert.True(f.Live.Unsubscribe(replacement));
+        Assert.Equal(0, f.Live.SubscriptionCount);
+        Assert.Equal(0, f.Live.InterestedStreamCount);
+    }
+
+    private static Provider.Abstractions.IncomingReport Raw(string readings, int second)
+    {
+        using var doc = System.Text.Json.JsonDocument.Parse($$"""{"sampleLevel":1,"available":true,"phase":"survey","readings":{{readings}}}""");
+        return new Provider.Abstractions.IncomingReport(TestFixture.ProviderId, "unit-a", "a.overview", 1, doc.RootElement, TestFixture.Start.AddSeconds(second), "run-1", $"r{second}");
+    }
 }

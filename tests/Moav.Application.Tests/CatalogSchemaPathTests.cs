@@ -22,6 +22,9 @@ public class CatalogSchemaPathTests
             "nested": { "$ref": "#/$defs/inner" },
             "either": { "anyOf": [{ "type": "object", "properties": { "a": { "type": "integer" } } }, { "type": "string" }] },
             "open": { "type": "object" },
+            "bounded": { "type": "array", "items": { "type": "number" }, "maxItems": 2 },
+            "stamps": { "type": "array", "items": { "type": "string" }, "maxItems": 3 },
+            "holes": { "type": "array", "prefixItems": [{ "type": "number" }, false], "items": { "type": "number" } },
             "closed": { "type": "object", "additionalProperties": false, "properties": { "k": { "type": "string" } } }
           },
           "$defs": {
@@ -33,7 +36,12 @@ public class CatalogSchemaPathTests
     public static TheoryData<string, string, LogicalValueType, string?> CompatiblePaths() => new()
     {
         { "int32 on integer", "/level", LogicalValueType.Int32, null },
-        { "uint64 on integer", "/level", LogicalValueType.UInt64, null },
+        { "int64 on string", "/label", LogicalValueType.Int64, null },
+        { "uint64 on string", "/label", LogicalValueType.UInt64, null },
+        { "decimal on string", "/label", LogicalValueType.Decimal, null },
+        { "index within maxItems", "/bounded/1", LogicalValueType.Float64, null },
+        { "timestamp within maxItems", "/level", LogicalValueType.Int32, "/stamps/2" },
+        { "index before a false prefix item", "/holes/0", LogicalValueType.Float64, null },
         { "float64 on number", "/amount", LogicalValueType.Float64, null },
         { "float64 on integer", "/level", LogicalValueType.Float64, null },
         { "string allowing null", "/label", LogicalValueType.String, null },
@@ -57,6 +65,14 @@ public class CatalogSchemaPathTests
         { "every anyOf alternative fails", "/either/a/b", LogicalValueType.Int32, null, "cannot be resolved below it" },
         { "non-index into array", "/list/first", LogicalValueType.Float64, null, "not a fixed array index" },
         { "string on integer", "/level", LogicalValueType.String, null, "incompatible with logical type" },
+        { "uint64 on integer", "/level", LogicalValueType.UInt64, null, "incompatible with logical type" },
+        { "int64 on number", "/amount", LogicalValueType.Int64, null, "incompatible with logical type" },
+        { "decimal on number", "/amount", LogicalValueType.Decimal, null, "incompatible with logical type" },
+        { "index beyond maxItems", "/bounded/2", LogicalValueType.Float64, null, "exceeds maxItems 2" },
+        { "timestamp beyond maxItems", "/level", LogicalValueType.Int32, "/stamps/3", "exceeds maxItems 3" },
+        { "index after a false prefix item", "/holes/2", LogicalValueType.Float64, null, "prefixItems 1 is false" },
+        { "timestamp after a false prefix item", "/level", LogicalValueType.Int32, "/holes/3", "prefixItems 1 is false" },
+        { "timestamp beyond closed prefixItems", "/level", LogicalValueType.Int32, "/pair/5", "items is false" },
         { "int32 on number", "/amount", LogicalValueType.Int32, null, "incompatible with logical type" },
         { "boolean on string", "/label", LogicalValueType.Boolean, null, "incompatible with logical type" },
         { "float64 on boolean", "/flag", LogicalValueType.Float64, null, "incompatible with logical type" },
@@ -97,10 +113,53 @@ public class CatalogSchemaPathTests
         Assert.Contains(ex.Errors, e => e.Contains("landing", StringComparison.Ordinal));
     }
 
-    private static ProviderCatalog WithSignal(string path, LogicalValueType type, string? timestampPath, IReadOnlyList<string>? enumValues)
+    [Fact]
+    public void Self_referential_ref_is_rejected_as_too_complex()
+    {
+        const string loop = """{"type":"object","properties":{"self":{"$ref":"#/$defs/loop"}},"$defs":{"loop":{"$ref":"#/$defs/loop"}}}""";
+        var ex = Assert.Throws<CatalogValidationException>(() => CatalogCompiler.Compile(WithSignal("/self", LogicalValueType.Int32, null, null, loop), "example.adapter"));
+        Assert.Contains(ex.Errors, e => e.Contains(SchemaPathChecker.TooComplex, StringComparison.Ordinal) && e.Contains("refers back to itself", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void Ref_fan_out_bomb_is_rejected_as_too_complex()
+    {
+        var ex = Assert.Throws<CatalogValidationException>(() => CatalogCompiler.Compile(WithSignal("/bomb", LogicalValueType.Int32, null, null, Bomb(24)), "example.adapter"));
+        Assert.Contains(ex.Errors, e => e.Contains(SchemaPathChecker.TooComplex, StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void Path_resolution_has_its_own_budget_and_cycle_detection()
+    {
+        using var bomb = JsonDocument.Parse(Bomb(24));
+        var level = TestFixture.LoadCatalog().Signals.Single(s => s.Id == "a.level");
+        Assert.StartsWith(SchemaPathChecker.TooComplex, SchemaPathChecker.CheckValue(bomb.RootElement, Domain.Extraction.JsonPointer.Parse("/bomb"), level), StringComparison.Ordinal);
+
+        using var loop = JsonDocument.Parse("""{"properties":{"self":{"$ref":"#/$defs/loop"}},"$defs":{"loop":{"allOf":[{"$ref":"#/$defs/loop"}]}}}""");
+        Assert.StartsWith(SchemaPathChecker.TooComplex, SchemaPathChecker.CheckTimestamp(loop.RootElement, Domain.Extraction.JsonPointer.Parse("/self")), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Recursive_schema_that_consumes_the_path_is_accepted()
+    {
+        const string tree = """{"type":"object","properties":{"v":{"type":"integer"},"child":{"$ref":"#"}}}""";
+        var compiled = CatalogCompiler.Compile(WithSignal("/child/child/v", LogicalValueType.Int32, null, null, tree), "example.adapter");
+        Assert.True(compiled.TryGetSignal(TestFixture.ProviderId, "a.probe", out _));
+    }
+
+    /// <summary>Each level applies the next level twice at the same location: 2^depth applications.</summary>
+    private static string Bomb(int depth)
+    {
+        var defs = Enumerable.Range(0, depth).Select(i =>
+            "\"a" + i + "\":{\"allOf\":[{\"$ref\":\"#/$defs/a" + (i + 1) + "\"},{\"$ref\":\"#/$defs/a" + (i + 1) + "\"}]}");
+        return "{\"type\":\"object\",\"properties\":{\"bomb\":{\"$ref\":\"#/$defs/a0\"}},\"$defs\":{" +
+            string.Join(",", defs) + ",\"a" + depth + "\":{\"type\":\"integer\"}}}";
+    }
+
+    private static ProviderCatalog WithSignal(string path, LogicalValueType type, string? timestampPath, IReadOnlyList<string>? enumValues, string schemaText = Schema)
     {
         var c = TestFixture.LoadCatalog();
-        using var schema = JsonDocument.Parse(Schema);
+        using var schema = JsonDocument.Parse(schemaText);
         var template = c.Signals[0];
         var probe = template with
         {

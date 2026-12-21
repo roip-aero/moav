@@ -227,7 +227,7 @@ public sealed class LiveState
                 return Rejected(ErrorCodes.DuplicateSubscription);
             }
 
-            var subscription = new LiveSubscription(connectionId, request.SubscriptionId, distinct.ToHashSet(), delivery, revision: 1, options.SubscriptionQueueCapacity);
+            var subscription = new LiveSubscription(connectionId, request.SubscriptionId, distinct.ToHashSet(), delivery, revision: 1, options.SubscriptionQueueCapacity, time);
             subscriptions.Add((connectionId, request.SubscriptionId), subscription);
             foreach (var stream in distinct)
             {
@@ -262,6 +262,27 @@ public sealed class LiveState
                 return false;
             }
 
+            Release(subscription);
+            return true;
+        }
+    }
+
+    /// <summary>
+    /// Releases <paramref name="subscription"/> only if it is still the registered instance for its connection and ID, so a
+    /// stale holder can never release a replacement that reuses the ID. Returns false otherwise.
+    /// </summary>
+    public bool Unsubscribe(LiveSubscription subscription)
+    {
+        ArgumentNullException.ThrowIfNull(subscription);
+        lock (gate)
+        {
+            var key = (subscription.ConnectionId, subscription.SubscriptionId);
+            if (!subscriptions.TryGetValue(key, out var registered) || !ReferenceEquals(registered, subscription))
+            {
+                return false;
+            }
+
+            subscriptions.Remove(key);
             Release(subscription);
             return true;
         }

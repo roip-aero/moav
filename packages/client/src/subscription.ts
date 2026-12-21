@@ -10,21 +10,23 @@ import type {
   SnapshotComplete,
   SubscriptionAck,
 } from './types.js';
-import { streamIdentity } from './validate.js';
+import {
+  streamIdentity,
+  eventIdentity,
+  validateSignalBatch,
+  validateSnapshotChunk,
+  validateSnapshotComplete,
+  validateDeliveryGap,
+  validateSubscriptionAck,
+} from './validate.js';
 
-/** Identity fields every subscription envelope carries. */
-interface Envelope {
-  readonly gatewaySessionId: string;
-  readonly generation: string;
-  readonly subscriptionRevision: number;
+type Envelope = ReturnType<typeof eventIdentity>;
+type EventKind = 'SignalBatch' | 'Snapshot' | 'SnapshotComplete' | 'DeliveryGap';
+interface PreAckEvent {
+  readonly kind: EventKind;
+  readonly identity: Envelope;
+  readonly payload: unknown;
 }
-
-/** Subscription events that arrive before the acknowledgement; applied only once their identity can be checked. */
-type PreAckEvent =
-  | { readonly kind: 'SignalBatch'; readonly value: SignalBatch }
-  | { readonly kind: 'Snapshot'; readonly value: SnapshotChunk }
-  | { readonly kind: 'SnapshotComplete'; readonly value: SnapshotComplete }
-  | { readonly kind: 'DeliveryGap'; readonly value: DeliveryGap };
 
 const noop = (): void => undefined;
 
@@ -197,6 +199,8 @@ export class SubscriptionHandle implements SignalSubscription {
   readonly #gaps: DeliveryGap[] = [];
   readonly #snapshotStates: CurrentSignalState[] = [];
   #snapshotDone = false;
+  readonly #pendingLive: SignalBatch[] = [];
+  #flushingSnapshot = false;
   #resolveSnapshot!: (states: readonly CurrentSignalState[]) => void;
   #rejectSnapshot!: (error: unknown) => void;
   #resolveClosed!: (info: SubscriptionCloseInfo) => void;
@@ -208,7 +212,7 @@ export class SubscriptionHandle implements SignalSubscription {
   /** Set once someone owns releasing the gateway registration (or the gateway/connection already released it). */
   #releaseClaimed = false;
   /** Batches waiting for serialized callback delivery. */
-  readonly #outbox: SignalBatch[] = [];
+  readonly #outbox: (Entry & { shared: boolean })[] = [];
   #draining = false;
   #drainScheduled = false;
   readonly #expectedSession: string | undefined;
@@ -367,7 +371,7 @@ export class SubscriptionHandle implements SignalSubscription {
    * `SubscriptionAck` event. The first accepted acknowledgement of the expected gateway session activates the handle;
    * a repeat with the same identity is ignored and any other one is dropped as stale.
    */
-  handleAckEvent(ack: SubscriptionAck): void {
+  #handleAckEvent(ack: SubscriptionAck): void {
     if (!ack.accepted) {
       return;
     }
@@ -395,56 +399,36 @@ export class SubscriptionHandle implements SignalSubscription {
     this.activate(ack);
   }
 
-  handleSnapshot(chunk: SnapshotChunk): void {
-    if (this.isTerminal || !this.#accepts(chunk, 'Snapshot')) {
-      return;
-    }
-    if (!this.#ack) {
-      this.#stage({ kind: 'Snapshot', value: chunk });
-      return;
-    }
-    this.#applySnapshot(chunk);
+  handleEvent(kind: EventKind | 'SubscriptionAck', payload: unknown): void {
+    if (this.isTerminal && kind !== 'SubscriptionAck') return;
+    this.#guard(() => {
+      const identity = eventIdentity(payload, kind);
+      if (!this.#accepts(identity, kind)) return;
+      if (kind === 'SubscriptionAck') {
+        this.#handleAckEvent(validateSubscriptionAck(payload));
+      } else if (!this.#ack) {
+        this.#stage({ kind, identity, payload });
+      } else {
+        this.#applyEvent(kind, payload);
+      }
+    });
   }
 
-  handleSnapshotComplete(complete: SnapshotComplete): void {
-    if (this.isTerminal || !this.#accepts(complete, 'SnapshotComplete')) {
-      return;
+  #applyEvent(kind: EventKind, payload: unknown): void {
+    switch (kind) {
+      case 'SignalBatch':
+        this.#acceptBatch(validateSignalBatch(payload));
+        break;
+      case 'Snapshot':
+        this.#applySnapshot(validateSnapshotChunk(payload));
+        break;
+      case 'SnapshotComplete':
+        this.#applySnapshotComplete(validateSnapshotComplete(payload));
+        break;
+      case 'DeliveryGap':
+        this.#applyGap(validateDeliveryGap(payload));
+        break;
     }
-    if (!this.#ack) {
-      this.#stage({ kind: 'SnapshotComplete', value: complete });
-      return;
-    }
-    this.#applySnapshotComplete(complete);
-  }
-
-  handleBatch(batch: SignalBatch): void {
-    if (this.isTerminal || !this.#accepts(batch, 'SignalBatch')) {
-      return;
-    }
-    if (!this.#ack) {
-      // Live batches may overtake the acknowledgement: stage them until the subscription is accepted. Their
-      // generation/revision is checked against the acknowledgement on activation.
-      this.#stage({ kind: 'SignalBatch', value: batch });
-      return;
-    }
-    this.#acceptBatch(batch);
-  }
-
-  /**
-   * The gateway reported lost observations. A closing gap of this subscription's identity ends the handle as `faulted`
-   * with `MoavDeliveryGapError`; the gateway already released the subscription, so nothing is sent back. A gap from
-   * another session, generation or revision is stale and dropped. Before the acknowledgement a gap is held, so a stale
-   * one can neither end the handle nor suppress its release.
-   */
-  handleDeliveryGap(gap: DeliveryGap): void {
-    if (this.isTerminal || !this.#accepts(gap, 'DeliveryGap')) {
-      return;
-    }
-    if (!this.#ack) {
-      this.#stage({ kind: 'DeliveryGap', value: gap });
-      return;
-    }
-    this.#applyGap(gap);
   }
 
   /**
@@ -463,24 +447,11 @@ export class SubscriptionHandle implements SignalSubscription {
       if (this.isTerminal) {
         break;
       }
-      if (!this.#matchesAck(event.value, ack)) {
+      if (!this.#matchesAck(event.identity, ack)) {
         this.#dropStale(event.kind);
         continue;
       }
-      switch (event.kind) {
-        case 'SignalBatch':
-          this.#acceptBatch(event.value);
-          break;
-        case 'Snapshot':
-          this.#applySnapshot(event.value);
-          break;
-        case 'SnapshotComplete':
-          this.#applySnapshotComplete(event.value);
-          break;
-        case 'DeliveryGap':
-          this.#applyGap(event.value);
-          break;
-      }
+      this.#guard(() => this.#applyEvent(event.kind, event.payload));
     }
   }
 
@@ -505,9 +476,7 @@ export class SubscriptionHandle implements SignalSubscription {
    */
   #sameBoundary(boundary: string, context: string): boolean {
     if (this.#snapshotBoundary === undefined) {
-      if (context === 'Snapshot') {
-        this.#snapshotBoundary = boundary;
-      }
+      this.#snapshotBoundary = boundary;
       return true;
     }
     if (boundary === this.#snapshotBoundary) {
@@ -525,14 +494,32 @@ export class SubscriptionHandle implements SignalSubscription {
 
   /** An acknowledged-identity batch: nested identities and values checked, then delivered. */
   #acceptBatch(batch: SignalBatch): void {
-    const ok = this.#guard(() => {
-      batch.observations.forEach((observation, i) => {
-        this.#checkObservation(observation, 'SignalBatch', `$.observations[${i}]`);
-      });
+    batch.observations.forEach((observation, i) => {
+      this.#checkObservation(observation, 'SignalBatch', `$.observations[${i}]`);
     });
-    if (!ok) {
+    if (this.#snapshotDone) this.#checkLiveBoundary(batch);
+    if (!this.#snapshotDone || this.#flushingSnapshot) {
+      this.#enqueue(this.#pendingLive, batch);
       return;
     }
+    this.#deliverLive(batch);
+  }
+
+  #checkLiveBoundary(batch: SignalBatch): void {
+    if (this.#snapshotBoundary !== undefined) {
+      const boundary = BigInt(this.#snapshotBoundary);
+      const i = batch.observations.findIndex((o) => BigInt(o.ingestionSequence) <= boundary);
+      if (i >= 0) {
+        throw new MoavProtocolError(
+          'SignalBatch',
+          `$.observations[${i}].ingestionSequence`,
+          'must exceed the snapshot boundary',
+        );
+      }
+    }
+  }
+
+  #deliverLive(batch: SignalBatch): void {
     this.#trackSequence(batch.batchSequence);
     this.#deliver(batch);
   }
@@ -544,24 +531,20 @@ export class SubscriptionHandle implements SignalSubscription {
     if (!this.#sameBoundary(chunk.boundarySequence, 'Snapshot')) {
       return;
     }
-    const ok = this.#guard(() => {
-      chunk.states.forEach((state, i) => {
-        const path = `$.states[${i}]`;
-        const key = streamIdentity(state);
-        if (!this.#streams.has(key)) {
-          throw new MoavProtocolError('Snapshot', path, 'must be one of the requested streams');
-        }
-        if (state.latest) {
-          this.#checkObservation(state.latest, 'Snapshot', `${path}.latest`, key);
-        }
-        if (state.lastValid) {
-          this.#checkObservation(state.lastValid, 'Snapshot', `${path}.lastValid`, key);
-        }
-      });
+    chunk.states.forEach((state, i) => {
+      const path = `$.states[${i}]`;
+      const key = streamIdentity(state);
+      if (!this.#streams.has(key)) {
+        throw new MoavProtocolError('Snapshot', path, 'must be one of the requested streams');
+      }
+      if (state.latest) {
+        this.#checkObservation(state.latest, 'Snapshot', `${path}.latest`, key);
+      }
+      if (state.lastValid) {
+        this.#checkObservation(state.lastValid, 'Snapshot', `${path}.lastValid`, key);
+      }
     });
-    if (ok) {
-      this.#snapshotStates.push(...chunk.states);
-    }
+    this.#snapshotStates.push(...chunk.states);
   }
 
   /**
@@ -580,21 +563,26 @@ export class SubscriptionHandle implements SignalSubscription {
         stateKey === undefined ? 'must belong to one of the requested streams' : "must belong to its state's stream",
       );
     }
+    if (
+      stateKey !== undefined &&
+      this.#snapshotBoundary !== undefined &&
+      BigInt(observation.ingestionSequence) > BigInt(this.#snapshotBoundary)
+    ) {
+      throw new MoavProtocolError(context, `${path}.ingestionSequence`, 'must not exceed the snapshot boundary');
+    }
     if (!this.#inspect(observation, context, path)) {
       this.#unverified++;
     }
   }
 
   /** Runs a check; a protocol violation inside an acknowledged envelope faults the handle (and releases it). */
-  #guard(check: () => void): boolean {
+  #guard(check: () => void): void {
     try {
       check();
-      return true;
     } catch (error) {
       const violation = error instanceof Error ? error : new Error(String(error));
       this.#logger?.error?.(`moav: ${violation.message}`);
       this.fault(violation);
-      return false;
     }
   }
 
@@ -607,9 +595,18 @@ export class SubscriptionHandle implements SignalSubscription {
     }
     this.#snapshotDone = true;
     this.#resolveSnapshot([...this.#snapshotStates]);
+    for (const batch of this.#pendingLive) this.#checkLiveBoundary(batch);
     this.#snapshotStates.length = 0;
     if (this.#state === 'initializing') {
       this.#state = 'live';
+      // Let snapshot promise continuations run before callbacks, preserving arrival order during the handoff.
+      this.#flushingSnapshot = true;
+      queueMicrotask(() => {
+        for (let batch = this.#pendingLive.shift(); batch; batch = this.#pendingLive.shift()) {
+          this.#deliverLive(batch);
+        }
+        this.#flushingSnapshot = false;
+      });
     }
   }
 
@@ -659,6 +656,7 @@ export class SubscriptionHandle implements SignalSubscription {
     this.#closeError = error;
     this.#callbacks.clear();
     this.#outbox.length = 0;
+    this.#pendingLive.length = 0;
     this.#preAck.length = 0;
     const errorCallbacks = [...this.#errorCallbacks];
     this.#errorCallbacks.clear();
@@ -707,13 +705,19 @@ export class SubscriptionHandle implements SignalSubscription {
       // and an older one is never delivered after a newer one.
       const fresh = this.#queue.splice(0).filter((entry) => entry.index > this.#callbackCursor);
       if (fresh.length > 0) {
-        this.#callbackCursor = fresh[fresh.length - 1]?.index ?? this.#callbackCursor;
-        this.#outbox.push(...fresh.map((entry) => entry.batch));
+        this.#outbox.push(...fresh.map((entry) => ({ ...entry, shared: false })));
         this.#scheduleDrain();
       }
     }
     return () => {
       this.#callbacks.delete(callback);
+      if (!this.#callbacks.size) {
+        // Iterator copies already have a consumer. Return callback-only entries to the shared backlog.
+        for (const entry of this.#outbox.splice(0)) {
+          if (!entry.shared) this.#enqueue(this.#queue, entry);
+          if (this.isTerminal) break;
+        }
+      }
     };
   }
 
@@ -826,12 +830,11 @@ export class SubscriptionHandle implements SignalSubscription {
         this.#waiter = undefined;
         waiter.resolve({ done: false, value: batch });
       } else {
-        this.#enqueue({ index, batch });
+        this.#enqueue(this.#queue, { index, batch });
       }
     }
     if (toCallbacks && !this.isTerminal) {
-      this.#callbackCursor = index;
-      this.#outbox.push(batch);
+      this.#outbox.push({ index, batch, shared: toIterator });
       if (!this.#drainScheduled) {
         this.#drain();
       }
@@ -856,10 +859,11 @@ export class SubscriptionHandle implements SignalSubscription {
     }
     this.#draining = true;
     try {
-      for (let batch = this.#outbox.shift(); batch; batch = this.#outbox.shift()) {
+      for (let entry = this.#outbox.shift(); entry; entry = this.#outbox.shift()) {
         for (const callback of [...this.#callbacks]) {
           if (this.#callbacks.has(callback)) {
-            this.#invoke(callback, batch);
+            this.#callbackCursor = entry.index;
+            this.#invoke(callback, entry.batch);
           }
         }
       }
@@ -868,8 +872,8 @@ export class SubscriptionHandle implements SignalSubscription {
     }
   }
 
-  #enqueue(entry: Entry): void {
-    if (this.#queue.length >= this.bufferCapacity) {
+  #enqueue<T>(queue: T[], entry: T): void {
+    if (queue.length >= this.bufferCapacity) {
       if (this.overflowPolicy === 'fault') {
         this.fault(
           new MoavSubscriptionError(
@@ -880,10 +884,10 @@ export class SubscriptionHandle implements SignalSubscription {
         );
         return;
       }
-      this.#queue.shift();
+      queue.shift();
       this.#dropped++;
     }
-    this.#queue.push(entry);
+    queue.push(entry);
   }
 
   #invoke(callback: BatchCallback, batch: SignalBatch): void {

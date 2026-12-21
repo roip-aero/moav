@@ -21,6 +21,21 @@ import type {
   SystemInfo,
 } from './types.js';
 
+/** Read only routing fields until the event is known to belong to this handle. */
+export function eventIdentity(value: unknown, kind: string) {
+  const r = new Reader(kind);
+  const o = r.object(value, ROOT);
+  const revision = kind === 'SubscriptionAck' ? 'revision' : 'subscriptionRevision';
+  r.string(o, 'gatewaySessionId', ROOT);
+  r.int64(o, 'generation', ROOT);
+  r.integer(o, revision, ROOT);
+  return {
+    gatewaySessionId: o['gatewaySessionId'] as string,
+    generation: o['generation'] as string,
+    subscriptionRevision: o[revision] as number,
+  };
+}
+
 /** Canonical decimal integer: no leading zeros, no "-0", at most 19 digits (range checked separately). */
 const INT64 = /^(?:0|-?[1-9]\d{0,18})$/;
 const INT64_MAX = '9223372036854775807';

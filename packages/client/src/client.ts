@@ -38,11 +38,7 @@ import {
   streamIdentity,
   validateCatalog,
   validateCurrentSignals,
-  validateDeliveryGap,
   validatePage,
-  validateSignalBatch,
-  validateSnapshotChunk,
-  validateSnapshotComplete,
   validateSubscriptionAck,
   validateSystemInfo,
 } from './validate.js';
@@ -742,53 +738,19 @@ export class CommunicationClient {
   }
 
   #wire(connection: HubConnectionLike): void {
-    /** Validates a routed hub event; a malformed envelope faults the subscription it names (if any). */
-    const route = <T>(
-      payload: unknown,
-      validate: (value: unknown) => T,
-      handle: (handle: SubscriptionHandle, value: T) => void,
-    ): void => {
-      if (this.#connection !== connection) {
-        return;
-      }
-      let value: T;
-      try {
-        value = validate(payload);
-      } catch (error) {
+    for (const kind of ['SubscriptionAck', 'Snapshot', 'SnapshotComplete', 'SignalBatch', 'DeliveryGap'] as const) {
+      connection.on(kind, (payload: unknown) => {
+        if (this.#connection !== connection) return;
         const id = envelopeSubscriptionId(payload);
         const target = id === undefined ? undefined : this.#subscriptions.get(id);
-        this.#logger?.error?.(`moav: ${describe(error)}`);
-        // Faulting releases an acknowledged subscription; routing ends once the gateway confirmed it.
-        target?.fault(error as Error);
-        return;
-      }
-      const id = envelopeSubscriptionId(value);
-      const target = id === undefined ? undefined : this.#subscriptions.get(id);
-      if (target) {
-        handle(target, value);
-        if (target.closedByGateway) {
-          // The gateway closed the subscription (closing DeliveryGap, possibly replayed on acknowledgement).
-          this.#forget(target);
+        if (!target) {
+          this.#logger?.debug?.('moav: dropping an event for unknown subscription ' + String(id));
+          return;
         }
-      } else {
-        this.#logger?.debug?.(`moav: dropping an event for unknown subscription '${String(id)}'`);
-      }
-    };
-    connection.on('SubscriptionAck', (payload: unknown) => {
-      route(payload, validateSubscriptionAck, (h, ack) => h.handleAckEvent(ack));
-    });
-    connection.on('Snapshot', (payload: unknown) => {
-      route(payload, validateSnapshotChunk, (h, chunk) => h.handleSnapshot(chunk));
-    });
-    connection.on('SnapshotComplete', (payload: unknown) => {
-      route(payload, validateSnapshotComplete, (h, complete) => h.handleSnapshotComplete(complete));
-    });
-    connection.on('SignalBatch', (payload: unknown) => {
-      route(payload, validateSignalBatch, (h, batch) => h.handleBatch(batch));
-    });
-    connection.on('DeliveryGap', (payload: unknown) => {
-      route(payload, validateDeliveryGap, (h, gap) => h.handleDeliveryGap(gap));
-    });
+        target.handleEvent(kind, payload);
+        if (target.closedByGateway) this.#forget(target);
+      });
+    }
     connection.onreconnecting((error) => {
       if (this.#attempt?.connection === connection && this.#connection !== connection) {
         // Not committed yet: the attempt discards this transport and retries.

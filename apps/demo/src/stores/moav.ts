@@ -9,6 +9,7 @@ import type {
   CatalogManifest,
   ConnectionState,
   CurrentSignalState,
+  SignalDescriptor,
   SignalObservation,
   SignalSubscription,
   StreamKey,
@@ -30,7 +31,7 @@ import {
 } from '../catalog';
 import type { Selection } from '../catalog';
 import { APPLICATION_ID } from '../config';
-import { describeError } from '../format';
+import { describeError, formatValue } from '../format';
 
 /** Connection state shown to the user. */
 export type LinkStatus = 'connecting' | 'connected' | 'interrupted' | 'disconnected';
@@ -117,7 +118,12 @@ export const useMoavStore = defineStore('moav', () => {
   const streamStatus = ref<StreamStatus>('idle');
   const streamError = ref<string | null>(null);
   const notice = ref<string | null>(null);
-  const latest = shallowRef<SignalObservation | null>(null);
+  const accepted = shallowRef<{ observation: SignalObservation; descriptor: SignalDescriptor } | null>(null);
+  const latest = computed(() => accepted.value?.observation ?? null);
+  const displayedValue = computed(() => {
+    const reading = accepted.value;
+    return reading ? formatValue(reading.observation, reading.descriptor.unit) : null;
+  });
   const snapshotState = shallowRef<CurrentSignalState | null>(null);
   const updates = ref(0);
   /** True while the shown observation belongs to a subscription that has ended (interrupted, gap or failure). */
@@ -130,7 +136,7 @@ export const useMoavStore = defineStore('moav', () => {
   const selectedSignal = computed(() =>
     catalog.value ? findSignal(catalog.value, selection.value.providerId, selection.value.signalId) : undefined,
   );
-  /** Descriptor of the stream being shown (for its unit), looked up from the catalog. */
+  /** Current catalog descriptor, which may differ from the one accepted with the last reading. */
   const streamSignal = computed(() =>
     catalog.value && stream.value
       ? findSignal(catalog.value, stream.value.providerId, stream.value.signalId)
@@ -291,6 +297,14 @@ export const useMoavStore = defineStore('moav', () => {
     // The exact stream the user chose: the wanted stream, or the key the selection resolved to under the old catalog.
     const chosen = desired ?? (previous ? resolveStream(previous, before) : undefined);
     catalog.value = manifest;
+    const retained = accepted.value?.descriptor;
+    if (
+      stale.value &&
+      retained &&
+      (retained.unit !== streamSignal.value?.unit || retained.valueType !== streamSignal.value?.valueType)
+    ) {
+      clearData();
+    }
     catalogError.value = null;
     catalogCurrent = current;
     let next = reconcileSelection(manifest, before, { autoSelect: previous === null });
@@ -468,7 +482,7 @@ export const useMoavStore = defineStore('moav', () => {
 
   /** Forgets the shown observation; a new subscription delivers current state through its snapshot. */
   function clearData(): void {
-    latest.value = null;
+    accepted.value = null;
     snapshotState.value = null;
     updates.value = 0;
     stale.value = false;
@@ -594,7 +608,11 @@ export const useMoavStore = defineStore('moav', () => {
     ) {
       return;
     }
-    latest.value = observation;
+    const descriptor = streamSignal.value;
+    if (!descriptor) {
+      return;
+    }
+    accepted.value = { observation, descriptor };
     stale.value = false;
     updates.value++;
   }
@@ -664,6 +682,7 @@ export const useMoavStore = defineStore('moav', () => {
     streamError,
     notice,
     latest,
+    displayedValue,
     snapshotState,
     updates,
     stale,

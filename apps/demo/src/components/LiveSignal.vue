@@ -2,7 +2,7 @@
 import { streamKeyToString } from '@moav/client';
 import { computed } from 'vue';
 import { followSelectedStream } from '../composables/followSelectedStream';
-import { formatLocalTime, formatValue } from '../format';
+import { formatLocalTime } from '../format';
 import { useMoavStore } from '../stores/moav';
 
 const store = useMoavStore();
@@ -19,7 +19,8 @@ interface Row {
 
 const rows = computed<Row[]>(() => {
   const o = store.latest;
-  if (!o) {
+  const value = store.displayedValue;
+  if (!o || value === null) {
     return [];
   }
   const state = store.snapshotState;
@@ -27,7 +28,7 @@ const rows = computed<Row[]>(() => {
     { label: 'Provider', testId: 'provider-id', value: o.providerId },
     { label: 'Entity', testId: 'entity-id', value: o.entityId ?? '(none)' },
     { label: 'Signal', testId: 'signal-id', value: o.signalId },
-    { label: 'Value', testId: 'value', value: formatValue(o, store.streamSignal?.unit) },
+    { label: 'Value', testId: 'value', value },
     {
       label: 'Source timestamp',
       testId: 'source-timestamp',

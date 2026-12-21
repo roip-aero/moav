@@ -15,7 +15,6 @@ import { createPinia, setActivePinia } from 'pinia';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { effectScope } from 'vue';
 import { followSelectedStream } from '../src/composables/followSelectedStream';
-import { formatValue } from '../src/format';
 import { installPageLifecycle } from '../src/lifecycle';
 import { CONNECTION_POLL_MS, linkStatusOf, useMoavStore } from '../src/stores/moav';
 import { CATALOG, observation } from './catalog-fixture';
@@ -416,6 +415,32 @@ describe('moav store', () => {
     expect(store.latest?.gatewaySessionId).toBe('session-2');
   });
 
+  it.each([{ unit: 'ft' }, { valueType: 'float64' }] as const)(
+    'clears stale depth when a disconnected catalog retry changes %o',
+    async (change) => {
+      const { store, client } = await started();
+      store.watchStream(DEPTH_E1);
+      await settle();
+      lastHandle(client).emit([observation(DEPTH_E1, '5')]);
+      expect(store.displayedValue).toBe('5 m');
+
+      client.connectionState = 'disconnected';
+      lastHandle(client).fail('interrupted', new MoavConnectionError('interrupted'));
+      expect(store.stale).toBe(true);
+      expect(store.displayedValue).toBe('5 m');
+
+      client.catalog = {
+        ...CATALOG,
+        revision: 'test-r2',
+        signals: CATALOG.signals.map((s) => (s.id === 'depth' ? { ...s, ...change } : s)),
+      };
+      await store.retryCatalog();
+      expect(store.streamSignal).toMatchObject(change);
+      expect(store.displayedValue).toBeNull();
+      expect(store.latest).toBeNull();
+    },
+  );
+
   it('shows changed descriptor metadata after the catalog is revalidated on reconnect', async () => {
     const { store, client } = await started();
     store.selectSource('p.one');
@@ -686,7 +711,7 @@ describe('moav store', () => {
       client.getCatalog.mock.invocationCallOrder[catalogCalls] ?? Infinity,
     );
     lastHandle(client).emit([observation(DEPTH_E1, '5')]);
-    expect(store.latest && formatValue(store.latest, store.streamSignal?.unit)).toBe('5 ft');
+    expect(store.displayedValue).toBe('5 ft');
   });
 
   it('requires an explicit choice when a report changes from entity-scoped to unscoped (selection watcher active)', async () => {

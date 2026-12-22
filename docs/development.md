@@ -39,6 +39,31 @@ No database server, message broker, container runtime or telemetry collector is 
 
 Pass `--skip-npm` / `--skip-dotnet` (bash) or `-SkipNpm` / `-SkipDotnet` (PowerShell) to run one half. Running the PowerShell script may need `powershell -ExecutionPolicy Bypass -File scripts/verify.ps1` where script execution is restricted.
 
+## Run the demo
+
+Run commands from the repository root. For either UI path, install the locked dependencies with `npm ci` and run `npm run build --workspace @moav/client` to populate the SDK's `dist` exports. Repeat the build after SDK changes. Choose one path at a time because both use the same ports.
+
+### Native gateway and Vite
+
+1. Run `dotnet run --project src/Moav.Gateway -- --Provider:Type=SyntheticUavA`. The HTTP launch profile listens on `http://127.0.0.1:5080`. The gateway alone needs no npm setup.
+2. Open [/health/live](http://127.0.0.1:5080/health/live) for process health. Wait for [/health/ready](http://127.0.0.1:5080/health/ready) to change from 503 to 200 as the catalog validates and ingestion starts. Inspect [/api/v1/system/info](http://127.0.0.1:5080/api/v1/system/info) and [/api/v1/catalog](http://127.0.0.1:5080/api/v1/catalog).
+3. In another terminal run `npm run dev --workspace @moav/demo`. Open [Vite](http://127.0.0.1:5173). For a different gateway, set `MOAV_GATEWAY_URL` in that terminal before starting Vite. It proxies both `/api` and `/hubs`.
+4. Choose the source if needed, an entity and a numeric signal. Check the live value, source timestamp and increasing ingestion sequence. Stop the gateway with Ctrl+C to see the disconnect, then stop Vite with Ctrl+C.
+
+To check host-only behavior, run the gateway command with `--Provider:Type=None`. Liveness stays healthy, readiness stays at 503 and the API and hub are unmapped.
+
+### Aspire
+
+After the npm setup above, run `dotnet run --project src/Moav.AppHost`. Open the dashboard link printed by Aspire. AppHost sets `Provider__Type=SyntheticUavA`, waits for gateway readiness and passes the HTTP endpoint to the demo as `MOAV_GATEWAY_URL`. Follow the demo link (port 5173) and select a stream as above. Use the dashboard's Traces view to inspect a catalog or system info request. Health probes are excluded from tracing. Ctrl+C in the AppHost terminal stops both resources.
+
+## Smoke test and trace evidence
+
+After `npm ci`, run `bash scripts/smoke.sh` or `powershell -ExecutionPolicy Bypass -File scripts/smoke.ps1`. The scripts build the workspace SDK. A .NET 10 file app starts the gateway entry point in process on a temporary loopback Kestrel port. It waits for readiness, requests system info and subscribes before starting the Node client. Both SDKs receive live batches over SignalR. The test joins by observation reference and compares provider, entity, signal, source timestamp and integer value. It has a 60-second runtime deadline, returns nonzero on failure and disposes the clients and gateway. No running Aspire instance or OTLP collector is needed.
+
+For the three-way check, use `MOAV_SMOKE_BROWSER=1 bash scripts/smoke.sh` or set `$env:MOAV_SMOKE_BROWSER='1'` before running the PowerShell script. This also starts Vite and checks a single rendered Vue row against the Node observation with that ingestion sequence. It uses installed Edge on Windows or Playwright Chromium elsewhere (`npx playwright install chromium`). Run `npm run test:e2e --workspace @moav/demo` separately with Edge for descriptor and disconnect checks.
+
+The smoke listener prints the server Activity trace ID. A local run printed `GET /api/v1/system/info 200 trace cd888cb50e29f70ab7b2c6f36219f9c3`. That run matched `demo.uav-a / unit-a / a.level`, sequence `23`, source time `2026-12-22T01:53:07.9598402Z` and `38 count` in Vue and both SDKs. IDs and times vary per run. The browser and smoke checks run separately from fast verification.
+
 ## Conventions
 
 - Add a .NET project under `src/`, `providers/` or `tests/` only when it contains working code, then add it to `Moav.slnx`.

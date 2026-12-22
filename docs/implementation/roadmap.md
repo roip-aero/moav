@@ -1,6 +1,6 @@
 # Implementation roadmap
 
-**Status** · Planning complete for the initial slice. No milestone has been implemented. Keep every increment runnable. Add features only when functional. Each exit records actual tests, artifacts, known limits, decision changes and remaining work.
+**Status** · M0 and the single-provider M1 slice are implemented locally. See the [evidence matrix](requirements.md#m0-and-m1-verification) for test counts and outstanding V1 requirements.
 
 ## M0 · Foundation
 
@@ -9,6 +9,8 @@
 3. Establish fast repository verification and project dependency checks. Document exact tested prerequisites and commands. Do not create empty future projects.
 
 **Exit** · Clean checkout can start the host, inspect probes, observe a traced HTTP request and shut down cleanly. Fast tests pass without distributed infrastructure.
+
+**Exit notes** · On Windows, [verify.ps1](../../scripts/verify.ps1) restored the solution, built Release with zero warnings, checked formatting and dependency direction, installed the locked npm workspace, linted, built and passed both test suites. The [startup guide](../development.md#run-the-demo) covers native and Aspire startup. The AppHost run reached healthy readiness and returned system info through Vite. The native smoke captured a server trace without a collector and logged ingestion shutdown. AppHost still uses the Aspire 17 compatibility SDK and AddProject. Migration and distributed automation remain open.
 
 ## M1 · First working vertical slice
 
@@ -20,6 +22,10 @@
 6. Add startup instructions for the working paths, trace evidence and an end-to-end smoke test. No history, operation, scenario or station controls until their actual implementations exist.
 
 **Exit** · A generated observation reaches both SDKs and the visualization with matching source, entity, timestamp and value. This slice uses one provider. The complete three-source demonstration is required at M7–M8.
+
+**Exit notes** · The [shared fixture](../../contracts/fixtures/a-overview/) drives catalog revision `demo-a-r1`. [LiveSubscriptionTests](../../tests/Moav.Application.Tests/LiveSubscriptionTests.cs) checks exactly-once delivery across snapshot initialization. The [browser smoke](../development.md#smoke-test-and-trace-evidence) matched one live observation across C#, Node and Vue. Two [Playwright tests](../../apps/demo/e2e/live-signal.spec.ts) passed in Edge, including descriptor changes and visible disconnect.
+
+State is volatile. Overflow closes the subscription with a gap and requires a new snapshot. Automatic restoration, history and operations remain open. TypeScript uses hand-written REST types and runtime validation until the gateway publishes OpenAPI and generation and drift checks are available. Node 20 compatibility still needs the M9 matrix.
 
 ## Remaining milestones
 

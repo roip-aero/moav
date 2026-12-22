@@ -545,6 +545,12 @@ public sealed partial class CommunicationClient : ICommunicationClient, IDisposa
 
         var bufferCapacity = capacity ?? options.SubscriptionBufferCapacity;
         ArgumentOutOfRangeException.ThrowIfLessThan(bufferCapacity, 1, nameof(capacity));
+        var overflowPolicy = policy ?? options.SubscriptionOverflowPolicy;
+        if (!Enum.IsDefined(overflowPolicy))
+        {
+            throw new ArgumentOutOfRangeException(nameof(policy), overflowPolicy, "Undefined subscription overflow policy.");
+        }
+
         if (string.IsNullOrWhiteSpace(request.SubscriptionId))
         {
             request = request with { SubscriptionId = "sub-" + Guid.NewGuid().ToString("N") };
@@ -558,7 +564,7 @@ public sealed partial class CommunicationClient : ICommunicationClient, IDisposa
         while (true)
         {
             (connection, var connectionEpoch) = await AcquireConnectionAsync(bounded.Token, cancellationToken).ConfigureAwait(false);
-            subscription = new SignalSubscription(this, connection, connectionEpoch, request, bufferCapacity, policy ?? options.SubscriptionOverflowPolicy);
+            subscription = new SignalSubscription(this, connection, connectionEpoch, request, bufferCapacity, overflowPolicy);
             subscription.BeginInvocation();
             await ReserveAsync(subscription, bounded.Token, cancellationToken).ConfigureAwait(false);
 
@@ -580,15 +586,10 @@ public sealed partial class CommunicationClient : ICommunicationClient, IDisposa
         {
             try
             {
-                result = await InvokeAsync<SubscriptionAck>(connection, HubNames.SubscribeSignals, request, cancellationToken).ConfigureAwait(false);
+                result = await InvokeAsync<SubscriptionAck>(connection, HubNames.SubscribeSignals, request, cancellationToken).ConfigureAwait(false)
+                    ?? throw new MoavConnectionException("The gateway returned no subscription result.");
             }
-            catch (MoavSubscriptionException)
-            {
-                // Request-level rejection: nothing was registered.
-                Discard(subscription);
-                throw;
-            }
-            catch (Exception ex) when (ex is MoavConnectionException or OperationCanceledException or ObjectDisposedException)
+            catch
             {
                 // The gateway may have registered it anyway. Invocations of one connection run in order, so the release follows the
                 // subscribe on the gateway; the ID stays reserved until then.
@@ -881,6 +882,7 @@ public sealed partial class CommunicationClient : ICommunicationClient, IDisposa
             for (var retry = 1; !lifetime.IsCancellationRequested; retry++)
             {
                 var connection = subscription.Connection;
+                var ended = EpochEndedToken();
                 if (connection.State != HubConnectionState.Connected || Interlocked.Read(ref epoch) != subscription.Epoch)
                 {
                     // The connection it was registered on is gone; the gateway released it with that connection.
@@ -892,7 +894,7 @@ public sealed partial class CommunicationClient : ICommunicationClient, IDisposa
                     // True or false: either way the gateway no longer holds it. Events it sent before the result may still be
                     // queued for dispatch: free the ID only after them, so they never reach a later subscription with this ID.
                     await InvokeAsync<bool>(connection, HubNames.Unsubscribe, subscription.SubscriptionId, CancellationToken.None).ConfigureAwait(false);
-                    await DrainEventsAsync(connection).ConfigureAwait(false);
+                    await DrainEventsAsync(connection, ended).ConfigureAwait(false);
                     return;
                 }
                 catch (Exception ex) when (ex is MoavException or ObjectDisposedException)
@@ -903,7 +905,7 @@ public sealed partial class CommunicationClient : ICommunicationClient, IDisposa
                 }
 
                 // Wake early when the epoch ends: the gateway then released it with that connection.
-                using var wake = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token, EpochEndedToken());
+                using var wake = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token, ended);
                 try
                 {
                     await Task.Delay(ReconnectPolicy.NextDelay(retry), time, wake.Token).ConfigureAwait(false);
@@ -916,7 +918,7 @@ public sealed partial class CommunicationClient : ICommunicationClient, IDisposa
         }
         catch (OperationCanceledException)
         {
-            // Disposed: stopping the connection releases everything on the gateway.
+            // Disposal or the end of this epoch releases the registration with the connection.
         }
         finally
         {
@@ -1186,23 +1188,25 @@ public sealed partial class CommunicationClient : ICommunicationClient, IDisposa
     }
 
     /// <summary>
-    /// Waits (bounded by RequestTimeout) until every event received on <paramref name="connection"/> so far has been dispatched,
-    /// so events sent before an invocation result are applied before the caller acts on that result.
+    /// Keep the ID reserved until all earlier events have been dispatched or this connection epoch ends.
     /// </summary>
-    private async Task DrainEventsAsync(HubConnection connection)
+    private async Task DrainEventsAsync(HubConnection connection, CancellationToken ended)
     {
         if (!orderings.TryGetValue(connection, out var ordering))
         {
             return;
         }
 
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token, ended);
+        var drain = ordering.WhenDrainedAsync();
         try
         {
-            await ordering.WhenDrainedAsync().WaitAsync(options.RequestTimeout, time, lifetime.Token).ConfigureAwait(false);
+            await drain.WaitAsync(options.RequestTimeout, time, stop.Token).ConfigureAwait(false);
         }
         catch (TimeoutException)
         {
             LogDrainTimeout(logger);
+            await drain.WaitAsync(stop.Token).ConfigureAwait(false);
         }
     }
 

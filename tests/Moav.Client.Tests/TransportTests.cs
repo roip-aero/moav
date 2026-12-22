@@ -29,6 +29,32 @@ public sealed class TransportTests
     }
 
     [Fact]
+    public async Task Mutating_content_type_in_one_client_does_not_affect_another()
+    {
+        const string response = """{"gatewaySessionId":"gw-000000000001","catalogRevision":"r","items":[]}""";
+        var first = Create((request, _) =>
+        {
+            request.Content!.Headers.ContentType!.MediaType = "text/plain";
+            return FakeHandler.Json(HttpStatusCode.OK, response);
+        });
+        using var firstHttp = first.Http;
+        await using var clientA = first.Client;
+        await clientA.QueryCurrentSignalsAsync([Level], Ct);
+
+        string? mediaType = null;
+        var second = Create((request, _) =>
+        {
+            mediaType = request.Content!.Headers.ContentType!.MediaType;
+            return FakeHandler.Json(HttpStatusCode.OK, response);
+        });
+        using var secondHttp = second.Http;
+        await using var clientB = second.Client;
+        await clientB.QueryCurrentSignalsAsync([Level], Ct);
+
+        Assert.Equal("application/json", mediaType);
+    }
+
+    [Fact]
     public async Task An_incompatible_api_major_fails_connect_before_any_hub_traffic()
     {
         var (client, handler, http) = Create((_, _) => FakeHandler.Json(HttpStatusCode.OK, FakeHandler.SystemInfo("2.0")));

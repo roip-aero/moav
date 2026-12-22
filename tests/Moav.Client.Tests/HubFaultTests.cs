@@ -22,6 +22,71 @@ public sealed class HubFaultTests : IAsyncLifetime
     public async ValueTask DisposeAsync() => await gateway.DisposeAsync();
 
     [Fact]
+    public async Task Undefined_overflow_override_is_rejected_before_reservation()
+    {
+        await using var client = gateway.CreateSdkClient();
+        await client.ConnectAsync(Ct);
+        var invalid = new SignalSubscriptionOptions { OverflowPolicy = (SubscriptionOverflowPolicy)999 };
+
+        await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() => client.SubscribeSignalsAsync([LevelA], invalid, Ct));
+
+        Assert.Equal(0, client.ActiveSubscriptionCount);
+        Assert.Equal(0, Probe.SubscriptionCount);
+    }
+
+    [Fact]
+    public async Task Reuse_waits_for_old_events_even_after_the_dispatch_timeout()
+    {
+        var timeout = TimeSpan.FromSeconds(1);
+        await using var client = gateway.CreateSdkClient(options => options.RequestTimeout = timeout);
+        await client.ConnectAsync(Ct);
+        var resume = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        client.BeforeAckDispatchForTests = () => resume.Task.WaitAsync(KestrelGateway.HangGuard, Ct);
+        var original = new SignalSubscriptionOptions { SubscriptionId = "delayed", IncludeSnapshot = true };
+        try
+        {
+            var error = await Assert.ThrowsAsync<MoavSubscriptionException>(() => client.SubscribeSignalsAsync([LevelA], original, Ct));
+            Assert.Equal(MoavSubscriptionException.ProtocolErrorCode, error.Code);
+            await Eventually.TrueAsync(() => faults.UnsubscribeInvocations == 1 && Probe.SubscriptionCount == 0, "gateway release");
+            await Task.Delay(timeout + TimeSpan.FromMilliseconds(250), Ct);
+
+            var replacement = client.SubscribeSignalsAsync([LevelA], new SignalSubscriptionOptions
+            {
+                SubscriptionId = original.SubscriptionId,
+                IncludeSnapshot = false,
+            }, Ct);
+            Assert.Equal(1, client.ActiveSubscriptionCount);
+            await Task.Delay(TimeSpan.FromMilliseconds(100), Ct);
+            Assert.Equal(0, Probe.SubscriptionCount);
+            resume.TrySetResult();
+
+            await using var renewed = await replacement.WaitAsync(KestrelGateway.HangGuard, Ct);
+            Assert.Null(renewed.Snapshot);
+            Assert.Equal(SubscriptionStatus.Live, renewed.Status);
+        }
+        finally
+        {
+            resume.TrySetResult();
+        }
+    }
+
+    [Fact]
+    public async Task Failure_after_registration_releases_the_subscription_without_disconnect()
+    {
+        await using var client = gateway.CreateSdkClient();
+        await client.ConnectAsync(Ct);
+        faults.RewriteSubscribeResult = _ => throw new InvalidOperationException("Synthetic failure after registration");
+
+        await Assert.ThrowsAsync<MoavSubscriptionException>(() =>
+            client.SubscribeSignalsAsync([LevelA], new SignalSubscriptionOptions(), Ct));
+
+        await Eventually.TrueAsync(() => Probe.SubscriptionCount == 0 && client.ActiveSubscriptionCount == 0, "registration released");
+        Assert.Equal(1, faults.UnsubscribeInvocations);
+        Assert.Equal(1, Probe.ConnectionCount);
+        Assert.Equal(ConnectionStatus.Connected, client.Status);
+    }
+
+    [Fact]
     public async Task A_throwing_status_handler_cannot_prevent_notification_or_cleanup()
     {
         await using var client = gateway.CreateSdkClient();

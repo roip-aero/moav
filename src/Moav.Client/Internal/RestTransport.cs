@@ -18,8 +18,6 @@ internal sealed partial class RestTransport
     /// <summary>Header carrying <see cref="CommunicationClientOptions.ApplicationId"/>.</summary>
     public const string ApplicationIdHeader = "X-Moav-Application-Id";
 
-    private static readonly MediaTypeHeaderValue JsonContentType = new("application/json") { CharSet = "utf-8" };
-
     private readonly HttpClient http;
     private readonly CommunicationClientOptions options;
     private readonly Uri apiRoot;
@@ -98,7 +96,7 @@ internal sealed partial class RestTransport
                 if (body is not null)
                 {
                     request.Content = new ByteArrayContent(body);
-                    request.Content.Headers.ContentType = JsonContentType;
+                    request.Content.Headers.ContentType = new MediaTypeHeaderValue("application/json") { CharSet = "utf-8" };
                 }
 
                 using var response = await http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, budget.Token).ConfigureAwait(false);

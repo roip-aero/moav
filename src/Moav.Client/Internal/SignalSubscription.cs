@@ -629,7 +629,7 @@ internal sealed class SignalSubscription : ISignalSubscription
         lastBatchSequence = batch.BatchSequence;
 
         // Never blocks the receive loop: DropOldest always succeeds; Fault fails the handle when full.
-        if (!buffer.Writer.TryWrite(batch) && OverflowPolicy == SubscriptionOverflowPolicy.Fault && !IsTerminal)
+        if (!IsTerminal && !buffer.Writer.TryWrite(batch))
         {
             owner.OnSubscriptionOverflow(this);
         }

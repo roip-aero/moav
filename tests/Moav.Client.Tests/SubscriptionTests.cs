@@ -194,7 +194,9 @@ public sealed class SubscriptionTests(KestrelGateway gateway) : IClassFixture<Ke
         var tooMany = Enumerable.Range(0, 501).Select(i => new StreamKey(ProviderA, null, $"a.s{i}")).ToList();
         var limit = await Assert.ThrowsAsync<MoavSubscriptionException>(() => client.SubscribeSignalsAsync(tooMany, null, Ct));
         Assert.Equal(ErrorCodes.LimitExceeded, limit.Code);
-        Assert.Equal(0, client.ActiveSubscriptionCount);
+        // A hub exception cannot confirm whether registration occurred. Wait for background release.
+        await Eventually.TrueAsync(() => client.ActiveSubscriptionCount == 0 && gateway.Probe.SubscriptionCount == 0,
+            "release after request-level hub errors");
     }
 
     [Fact]

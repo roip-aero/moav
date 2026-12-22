@@ -1,0 +1,78 @@
+# M0 + M1 vertical slice: final report (2026-12-22)
+
+## Result
+
+All 11 tasks are merged into `main`. Final verification on `main` (commit after "Merge T-11"):
+
+| Check | Result |
+|---|---|
+| `scripts/verify.ps1` | exit 0 |
+| .NET Release build | 0 warnings, 0 errors |
+| .NET tests (`dotnet test --solution Moav.slnx`) | 676 passed, 0 failed |
+| `@moav/client` (TypeScript SDK) Vitest | 382 passed |
+| `@moav/demo` (Vue) Vitest | 58 passed |
+| Playwright e2e against the real gateway | 2 passed (run twice) |
+| `scripts/smoke.ps1` | exit 0: the same observation reaches the C# and TS SDKs with matching providerId, entityId, signalId, timestamps, sequence and value; trace id logged for a REST request; clean shutdown |
+
+## Goal and ADRs
+
+- **M0** (foundation, hosting, telemetry, dependency-direction checks): T-01, T-02 and T-04. The architecture tests enforce the dependency directions from the ADRs.
+- **M1** (first working vertical slice): synthetic provider A → ingestion core → gateway REST + SignalR → C# SDK and TypeScript SDK → Vue reference app. This is covered by T-03 and T-05 to T-11, plus the cross-SDK smoke test.
+- One binding decision was deferred and recorded in `.agents/context/architecture.md`: OpenAPI-generated TypeScript REST types. M1 uses hand-written types with runtime validation.
+
+## Tasks by agent
+
+The implementer and reviewer were always different models. The Gemini advisory reviews (from 2026-12-21) never decided a verdict.
+
+| Task | Implementation | Review gate | Fix rounds |
+|---|---|---|---|
+| T-01 Foundation and toolchain | Claude | Codex | 1 |
+| T-02 Hosting, probes, telemetry, AppHost | Claude | Gemini | 0 |
+| T-03 Contracts, provider ports, fixture | Claude | Codex | 3 |
+| T-04 Dependency-direction checks | Claude | Gemini | 0 |
+| T-05 Synthetic provider A | Claude | Codex | 6 (user-approved) |
+| T-06 Ingestion core | Claude, then Codex for later rounds | Codex | 4 + extra |
+| T-07 Gateway REST + SignalR | Claude, then Codex for later rounds | Codex | 4 + extra |
+| T-08 C# SDK | Claude (rounds 1-3), Codex (gateway integration, rounds 4-5) | Codex | 4 + targeted |
+| T-09 TypeScript SDK | Claude, then Codex (rounds 6-7) | Codex | 4 + extra + targeted |
+| T-10 Vue reference app | Claude, then Codex (final fixes) | Codex | 4 + targeted |
+| T-11 Integration, smoke, docs | Codex | Gemini (independent smoke run by the orchestrator) | 0 |
+
+**Retry-cap policy (user decision):** one extra round after the cap, then merge unless a crash or data-correctness bug remains. T-08, T-09 and T-10 each had such findings after the extra round; Codex fixed them with targeted regression tests, and they merged without another full review.
+
+## Agent limitations encountered
+
+- **Gemini:** the default model returned 503. The free tier (`gemini-3.5-flash-lite`) caps input at 250k tokens/min, so it could not implement, and it failed on diffs of ~5k+ lines. It approved T-06, T-07 and T-10 where Codex found real blockers, so treat its approvals as weak.
+- **Codex:** hit its usage limit twice. The 2026-12-22 wait was extended about 6.5 h because the scheduled resume job paused while the PC slept.
+- **Claude:** hit the 5-hour limit twice; subagents were resumed afterwards.
+
+## Follow-ups
+
+Recorded per task in `.agents/TASKS.json` (`follow_ups`).
+
+- **T-05 provider:** a first-timer failure can let StartAsync report success while already faulted; two TimerPrecisionTests synchronization races; non-system clocks re-check about every 1 ms.
+- **T-06 ingestion:**
+  - Exponential expansion on acyclic schema chains.
+  - SchemaPathChecker ignores const and enum-as-type constraints, and checks enums per anyOf branch.
+  - Missing queue metrics.
+- **T-07 gateway:**
+  - A Faulted provider still accepts subscriptions.
+  - Shutdown init is not linked or awaited.
+  - Provider stop is not bounded by the 15 s deadline.
+  - Missing descriptor `search` parameter.
+  - HubException logged at Error.
+  - Double StopAsync throws ObjectDisposedException.
+- **T-08 / T-09 SDKs:** both diffs (6k and 9k lines) kept surfacing narrower races. Run one more full review of `src/Moav.Client` and `packages/client` after M1.
+- **T-09:** OpenAPI-generated TS REST types (deferred).
+- **T-10:**
+  - eslint-plugin-vue: `.vue` files are not linted.
+  - The SDK has no connection-state event (the demo polls every 500 ms).
+  - A real `Provider:CatalogPath` override would replace the Playwright route interception.
+- **T-11 / environment:**
+  - Node 20 and non-Windows runs are untested.
+  - The Aspire demo uses `AddExecutable`; migrate to a JS/Vite hosting integration.
+  - npm warns that eslint 9.39 is deprecated.
+- **Repo hygiene:**
+  - `Moav.slnx` is owned by no task; the orchestrator added the Client projects.
+  - The stale branches `agent/T-01-foundation`, `agent/T-02-hosting` and `agent/T-03-contracts` are not ancestors of `main`.
+  - The folder `C:\Workspaces\wt-T-11` (ignored build output only, no longer a worktree) was locked and needs manual deletion.

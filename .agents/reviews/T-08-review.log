@@ -11,7 +11,7 @@ approval: on-request
 sandbox: read-only
 reasoning effort: medium
 reasoning summaries: none
-session id: 01a29906-e935-7b93-be04-9e2a04c49b55
+session id: 01a29b63-aeda-7473-8cb4-1016c51a2331
 --------
 user
 REVIEW ONLY - DO NOT EDIT ANY FILES.
@@ -30,10 +30,10 @@ If there are ZERO blockers, the first line of your output must be exactly: APPRO
 ----- DIFF -----
 diff --git a/src/Moav.Client/CommunicationClient.cs b/src/Moav.Client/CommunicationClient.cs
 new file mode 100644
-index 0000000..56086e9
+index 0000000..10d50b3
 --- /dev/null
 +++ b/src/Moav.Client/CommunicationClient.cs
-@@ -0,0 +1,1734 @@
+@@ -0,0 +1,1765 @@
 +using System.Collections.Concurrent;
 +using System.Collections.Frozen;
 +using System.Globalization;
@@ -196,6 +196,14 @@ index 0000000..56086e9
 +
 +    /// <summary>Test seam: awaited after a reconnect verification read <c>/system/info</c>, before its outcome is applied.</summary>
 +    internal Func<Task>? VerificationReadHookForTests { get; set; }
++
++    internal Action? BeforeInterruptForTests { get; set; }
++
++    internal Func<Task>? SnapshotWaitForTests { get; set; }
++
++    internal Action? SubscribeResultForTests { get; set; }
++
++    internal Func<Task>? BeforeAckDispatchForTests { get; set; }
 +
 +    /// <summary>Hub events that named no subscription of this client's current connection and were discarded. Diagnostic.</summary>
 +    public long UnroutedEvents => Interlocked.Read(ref unroutedEvents);
@@ -587,6 +595,7 @@ index 0000000..56086e9
 +        {
 +            (connection, var connectionEpoch) = await AcquireConnectionAsync(bounded.Token, cancellationToken).ConfigureAwait(false);
 +            subscription = new SignalSubscription(this, connection, connectionEpoch, request, bufferCapacity, policy ?? options.SubscriptionOverflowPolicy);
++            subscription.BeginInvocation();
 +            await ReserveAsync(subscription, bounded.Token, cancellationToken).ConfigureAwait(false);
 +
 +            // The reservation may have waited through a reconnect: invoke only on the same verified connection epoch, else
@@ -596,12 +605,12 @@ index 0000000..56086e9
 +                break;
 +            }
 +
++            subscription.EndInvocation();
 +            entries.TryRemove(new KeyValuePair<string, SignalSubscription>(subscription.SubscriptionId, subscription));
 +        }
 +
 +        // Routed before invoking: the SubscriptionAck event drives the handle; the invocation result only confirms or rejects.
-+        // Any release started meanwhile (overflow, protocol error) waits until the invocation's outcome is settled.
-+        subscription.BeginInvocation();
++        // Releases wait for the whole operation, including snapshot initialization.
 +        SubscriptionAck result;
 +        try
 +        {
@@ -621,6 +630,30 @@ index 0000000..56086e9
 +                // subscribe on the gateway; the ID stays reserved until then.
 +                Abandon(subscription);
 +                throw;
++            }
++
++            SubscribeResultForTests?.Invoke();
++            if (!result.Accepted)
++            {
++                try
++                {
++                    if (orderings.TryGetValue(connection, out var ordering))
++                    {
++                        await ordering.WhenDrainedAsync().WaitAsync(bounded.Token).ConfigureAwait(false);
++                    }
++                    else
++                    {
++                        Abandon(subscription);
++                        throw new MoavConnectionException("Cannot verify the subscription rejection.");
++                    }
++                }
++                catch (OperationCanceledException ex)
++                {
++                    Abandon(subscription);
++                    cancellationToken.ThrowIfCancellationRequested();
++                    ThrowIfDisposed();
++                    throw new MoavConnectionException("Timed out verifying the subscription rejection.", ex);
++                }
 +            }
 +
 +            if (!result.Accepted && subscription.EventAck is not { Accepted: true })
@@ -646,7 +679,6 @@ index 0000000..56086e9
 +
 +            if (violation is not null)
 +            {
-+                BindToCurrentEpoch(subscription);
 +                OnProtocolViolation(subscription, violation);
 +                throw subscription.Failure!;
 +            }
@@ -660,29 +692,34 @@ index 0000000..56086e9
 +                throw failure as MoavException
 +                    ?? new MoavSubscriptionException(request.SubscriptionId, MoavSubscriptionException.ClosedCode, $"Subscription '{request.SubscriptionId}' was closed before it became live.");
 +            }
++
++            if (request.IncludeSnapshot)
++            {
++                try
++                {
++                    if (SnapshotWaitForTests is { } wait)
++                    {
++                        await wait().ConfigureAwait(false);
++                    }
++
++                    await subscription.SnapshotReady.WaitAsync(bounded.Token).ConfigureAwait(false);
++                }
++                catch (Exception ex) when (ex is OperationCanceledException or MoavException)
++                {
++                    Abandon(subscription);
++                    cancellationToken.ThrowIfCancellationRequested();
++                    ThrowIfDisposed();
++                    throw ex as MoavException ?? new MoavConnectionException($"The snapshot of subscription '{request.SubscriptionId}' did not complete within {options.RequestTimeout}.", ex);
++                }
++            }
++
++            LogSubscribed(logger, request.SubscriptionId, request.Streams.Count, result.Generation);
++            return subscription;
 +        }
 +        finally
 +        {
 +            subscription.EndInvocation();
 +        }
-+
-+        if (request.IncludeSnapshot)
-+        {
-+            try
-+            {
-+                await subscription.SnapshotReady.WaitAsync(bounded.Token).ConfigureAwait(false);
-+            }
-+            catch (Exception ex) when (ex is OperationCanceledException or MoavException)
-+            {
-+                Abandon(subscription);
-+                cancellationToken.ThrowIfCancellationRequested();
-+                ThrowIfDisposed();
-+                throw ex as MoavException ?? new MoavConnectionException($"The snapshot of subscription '{request.SubscriptionId}' did not complete within {options.RequestTimeout}.", ex);
-+            }
-+        }
-+
-+        LogSubscribed(logger, request.SubscriptionId, request.Streams.Count, result.Generation);
-+        return subscription;
 +    }
 +
 +    /// <summary>
@@ -782,7 +819,11 @@ index 0000000..56086e9
 +
 +            try
 +            {
-+                if (existing.Cleanup is { } release)
++                if (!existing.InvocationSettled.IsCompleted)
++                {
++                    await existing.InvocationSettled.WaitAsync(bounded).ConfigureAwait(false);
++                }
++                else if (existing.Cleanup is { } release)
 +                {
 +                    await release.WaitAsync(bounded).ConfigureAwait(false);
 +                }
@@ -1131,7 +1172,15 @@ index 0000000..56086e9
 +        orderings.AddOrUpdate(connection, ordering);
 +
 +        // Handlers are synchronous and never block the receive loop. Each counts its dispatch (see OrderedEventsProtocol).
-+        connection.On<SubscriptionAck>(HubNames.SubscriptionAck, ack => Dispatch(ordering, () => Route(connection, ack.SubscriptionId)?.Accept(ack)));
++        connection.On<SubscriptionAck>(HubNames.SubscriptionAck, async ack =>
++        {
++            if (BeforeAckDispatchForTests is { } hook)
++            {
++                await hook().ConfigureAwait(false);
++            }
++
++            Dispatch(ordering, () => Route(connection, ack.SubscriptionId)?.Accept(ack));
++        });
 +        connection.On<SnapshotChunk>(HubNames.Snapshot, chunk => Dispatch(ordering, () => Route(connection, chunk.SubscriptionId)?.OnSnapshot(chunk)));
 +        connection.On<SnapshotComplete>(HubNames.SnapshotComplete, complete => Dispatch(ordering, () => Route(connection, complete.SubscriptionId)?.OnSnapshotComplete(complete)));
 +        connection.On<SignalBatch>(HubNames.SignalBatch, batch => Dispatch(ordering, () => Route(connection, batch.SubscriptionId)?.OnBatch(batch)));
@@ -1229,6 +1278,11 @@ index 0000000..56086e9
 +            if (!transportLost && (state != HubConnectionState.Connected || id != transportId))
 +            {
 +                lostEpoch = epoch;
++                if (orderings.TryGetValue(connection, out var ordering))
++                {
++                    ordering.Reset();
++                }
++
 +                transportLost = true;
 +                AdvanceEpoch();
 +                superseded = verifyLoop;
@@ -1258,23 +1312,20 @@ index 0000000..56086e9
 +        }
 +
 +        Cancel(superseded);
++        if (loop is not null)
++        {
++            _ = Task.Run(() => VerifyAfterReconnectAsync(connection, verifying!, pending!, loop), CancellationToken.None);
++        }
++
 +        if (lostEpoch is { } ended)
 +        {
-+            if (orderings.TryGetValue(connection, out var ordering))
-+            {
-+                ordering.Reset();
-+            }
++            BeforeInterruptForTests?.Invoke();
 +
 +            // Only handles of the lost transport: a later transport may already be verified and carry new subscriptions.
 +            foreach (var subscription in Of(connection).Where(subscription => subscription.Epoch <= ended))
 +            {
 +                subscription.Interrupt(new MoavConnectionException($"The real-time connection was lost; subscription '{subscription.SubscriptionId}' was released by the gateway.", cause));
 +            }
-+        }
-+
-+        if (loop is not null)
-+        {
-+            _ = Task.Run(() => VerifyAfterReconnectAsync(connection, verifying!, pending!, loop), CancellationToken.None);
 +        }
 +    }
 +
@@ -1341,31 +1392,6 @@ index 0000000..56086e9
 +                        await hook().ConfigureAwait(false);
 +                    }
 +
-+                    if (!OwnsVerification(connection, loop))
-+                    {
-+                        return;
-+                    }
-+
-+                    // The gateway released every subscription with the lost connection; this version does not restore them.
-+                    // Fault them before reporting Connected, so their IDs are free when callers resubscribe. An entry whose
-+                    // subscribe invocation is still in flight stays reserved until that subscribe releases it.
-+                    foreach (var subscription in Of(connection))
-+                    {
-+                        if (subscription.Status == SubscriptionStatus.Interrupted)
-+                        {
-+                            Close(
-+                                subscription,
-+                                SubscriptionStatus.Faulted,
-+                                new MoavConnectionException(
-+                                    $"The connection was re-established but subscription '{subscription.SubscriptionId}' is not restored in this version. Subscribe again.",
-+                                    subscription.Failure));
-+                            if (subscription.InvocationSettled.IsCompleted)
-+                            {
-+                                entries.TryRemove(new KeyValuePair<string, SignalSubscription>(subscription.SubscriptionId, subscription));
-+                            }
-+                        }
-+                    }
-+
 +                    // Ownership check and completion are atomic: a verification superseded by another loss never authorizes.
 +                    lock (gate)
 +                    {
@@ -1373,6 +1399,24 @@ index 0000000..56086e9
 +                            || transportLost || transportId != transport || Observe(connection) != (HubConnectionState.Connected, transport))
 +                        {
 +                            return;
++                        }
++
++                        // Another reconciliation may still be interrupting these handles. Retire every older
++                        // epoch before publishing Connected, even when its loss callback has not run yet.
++                        foreach (var subscription in Of(connection).Where(item => item.Epoch < epoch))
++                        {
++                            subscription.TakeRegistration();
++                            Close(subscription, SubscriptionStatus.Faulted, new MoavConnectionException(
++                                $"The connection was re-established but subscription '{subscription.SubscriptionId}' is not restored in this version. Subscribe again.",
++                                subscription.Failure));
++                            if (subscription.InvocationSettled.IsCompleted)
++                            {
++                                entries.TryRemove(new KeyValuePair<string, SignalSubscription>(subscription.SubscriptionId, subscription));
++                            }
++                            else
++                            {
++                                _ = StartRelease(subscription);
++                            }
 +                        }
 +
 +                        connectedInfo = info;
@@ -1436,14 +1480,6 @@ index 0000000..56086e9
 +        lock (gate)
 +        {
 +            return epochEnded.Token;
-+        }
-+    }
-+
-+    private bool OwnsVerification(HubConnection connection, CancellationTokenSource loop)
-+    {
-+        lock (gate)
-+        {
-+            return ReferenceEquals(verifyLoop, loop) && ReferenceEquals(hub, connection);
 +        }
 +    }
 +
@@ -1627,17 +1663,9 @@ index 0000000..56086e9
 +    /// <summary>The outcome on the gateway is unknown: close, release in the background and keep the ID reserved until then.</summary>
 +    private void Abandon(SignalSubscription subscription)
 +    {
-+        // Whichever transport carried the invocation may hold the registration: release it on the current connection epoch
-+        // (an Unsubscribe of an unknown ID is harmless; a later loss releases it on the gateway anyway).
-+        BindToCurrentEpoch(subscription);
++        MarkIfPossiblyRegistered(subscription);
 +        Close(subscription, SubscriptionStatus.Closed, null);
 +        _ = StartRelease(subscription);
-+    }
-+
-+    private void BindToCurrentEpoch(SignalSubscription subscription)
-+    {
-+        subscription.Rebind(Interlocked.Read(ref epoch));
-+        subscription.MarkPossiblyRegistered();
 +    }
 +
 +    /// <summary>True when <paramref name="connection"/> is still the client's connection, in <paramref name="connectionEpoch"/>, connected and verified.</summary>
@@ -1708,6 +1736,9 @@ index 0000000..56086e9
 +
 +    [GeneratedRegex(@"(?<code>[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+): (?<detail>.*)\z", RegexOptions.Singleline | RegexOptions.CultureInvariant)]
 +    private static partial Regex HubErrorCodePattern();
++
++    [LoggerMessage(Level = LogLevel.Warning, Message = "StatusChanged handler failed for subscription {SubscriptionId}")]
++    internal partial void LogStatusHandlerFailure(string subscriptionId, Exception exception);
 +
 +    [LoggerMessage(Level = LogLevel.Information, Message = "Connected to {HubUri} (gateway session {GatewaySessionId})")]
 +    private static partial void LogConnected(ILogger logger, Uri hubUri, string gatewaySessionId);
@@ -2820,10 +2851,10 @@ index 0000000..8f2e16a
 +}
 diff --git a/src/Moav.Client/Internal/SignalSubscription.cs b/src/Moav.Client/Internal/SignalSubscription.cs
 new file mode 100644
-index 0000000..f5191f2
+index 0000000..6d59c74
 --- /dev/null
 +++ b/src/Moav.Client/Internal/SignalSubscription.cs
-@@ -0,0 +1,616 @@
+@@ -0,0 +1,649 @@
 +using System.Runtime.CompilerServices;
 +using System.Threading.Channels;
 +using Microsoft.AspNetCore.SignalR.Client;
@@ -2868,7 +2899,6 @@ index 0000000..f5191f2
 +    private long discarded;
 +    private long lostObservations;
 +    private int registered;
-+    private long epoch;
 +    private TaskCompletionSource? invocation;
 +    private Task? cleanup;
 +
@@ -2876,7 +2906,7 @@ index 0000000..f5191f2
 +    {
 +        this.owner = owner;
 +        Connection = connection;
-+        this.epoch = epoch;
++        Epoch = epoch;
 +        Request = request;
 +        BufferCapacity = capacity;
 +        OverflowPolicy = policy;
@@ -2903,13 +2933,10 @@ index 0000000..f5191f2
 +    public HubConnection Connection { get; }
 +
 +    /// <summary>Connection epoch (the client increments it on every connection loss) the subscription belongs to.</summary>
-+    public long Epoch => Volatile.Read(ref epoch);
++    public long Epoch { get; }
 +
-+    /// <summary>Completes once the subscribe invocation's outcome is settled; a release waits for it.</summary>
++    /// <summary>Completes once the subscribe operation settles, including its snapshot wait.</summary>
 +    public Task InvocationSettled => Volatile.Read(ref invocation)?.Task ?? Task.CompletedTask;
-+
-+    /// <summary>Binds the subscription to <paramref name="current"/>, the epoch whose connection may hold its registration.</summary>
-+    public void Rebind(long current) => Volatile.Write(ref epoch, current);
 +
 +    /// <summary>The subscribe invocation is about to be sent: releases wait until <see cref="EndInvocation"/>.</summary>
 +    public void BeginInvocation() => Volatile.Write(ref invocation, new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously));
@@ -3026,6 +3053,11 @@ index 0000000..f5191f2
 +            early.Clear();
 +            foreach (var item in held)
 +            {
++                if (violation is not null)
++                {
++                    break;
++                }
++
 +                switch (item)
 +                {
 +                    case SnapshotChunk chunk:
@@ -3181,6 +3213,8 @@ index 0000000..f5191f2
 +
 +            ApplyBatch(batch);
 +        }
++
++        ReportViolation();
 +    }
 +
 +    /// <summary>Records a delivery gap. Returns true when the gateway closed the subscription because of it.</summary>
@@ -3290,7 +3324,20 @@ index 0000000..f5191f2
 +    {
 +        if (StatusChanged is { } handler)
 +        {
-+            ThreadPool.QueueUserWorkItem(_ => handler(this, EventArgs.Empty));
++            ThreadPool.QueueUserWorkItem(_ =>
++            {
++                foreach (EventHandler subscriber in handler.GetInvocationList())
++                {
++                    try
++                    {
++                        subscriber(this, EventArgs.Empty);
++                    }
++                    catch (Exception error)
++                    {
++                        owner.LogStatusHandlerFailure(SubscriptionId, error);
++                    }
++                }
++            });
 +        }
 +    }
 +
@@ -3337,6 +3384,11 @@ index 0000000..f5191f2
 +        return matches;
 +    }
 +
++    private bool ValidSnapshotObservation(SignalObservation? observation, StreamKey stream, long limit) =>
++        observation is null || (observation.GatewaySessionId == Ack.GatewaySessionId
++            && new StreamKey(observation.ProviderId, observation.EntityId, observation.SignalId) == stream
++            && observation.IngestionSequence <= limit);
++
 +    private void ApplySnapshot(SnapshotChunk chunk)
 +    {
 +        if (!Matches(chunk.GatewaySessionId, chunk.Generation, chunk.SubscriptionId, chunk.SubscriptionRevision))
@@ -3358,6 +3410,11 @@ index 0000000..f5191f2
 +            if (!selected.Contains(stream))
 +            {
 +                violation ??= $"the snapshot of subscription '{SubscriptionId}' contains a state for {stream}, which is not selected";
++            }
++            else if (!ValidSnapshotObservation(state.Latest, stream, chunk.BoundarySequence)
++                || !ValidSnapshotObservation(state.LastValid, stream, chunk.BoundarySequence))
++            {
++                violation ??= $"a snapshot observation for {stream} has an invalid session, stream or ingestion sequence";
 +            }
 +            else if (!snapshotStreams.Add(stream))
 +            {
@@ -3412,10 +3469,17 @@ index 0000000..f5191f2
 +        }
 +
 +        // Batches follow SnapshotComplete, increase in sequence, and carry only selected streams.
-+        var foreign = batch.Observations.Any(o => !selected.Contains(new StreamKey(o.ProviderId, o.EntityId, o.SignalId)));
-+        if ((Request.IncludeSnapshot && snapshot is null) || batch.BatchSequence <= lastBatchSequence || foreign)
++        if ((Request.IncludeSnapshot && snapshot is null) || batch.BatchSequence <= lastBatchSequence)
 +        {
 +            Interlocked.Increment(ref discarded);
++            return;
++        }
++
++        if (batch.Observations.Any(o => o is null || o.GatewaySessionId != Ack.GatewaySessionId
++            || !selected.Contains(new StreamKey(o.ProviderId, o.EntityId, o.SignalId))
++            || o.IngestionSequence <= boundary))
++        {
++            violation ??= $"batch {batch.BatchSequence} contains an observation with an invalid session, stream or ingestion sequence";
 +            return;
 +        }
 +
@@ -3880,10 +3944,10 @@ index 0000000..579abd9
 +}
 diff --git a/tests/Moav.Client.Tests/HubFaultTests.cs b/tests/Moav.Client.Tests/HubFaultTests.cs
 new file mode 100644
-index 0000000..18c677b
+index 0000000..bbf79e4
 --- /dev/null
 +++ b/tests/Moav.Client.Tests/HubFaultTests.cs
-@@ -0,0 +1,122 @@
+@@ -0,0 +1,221 @@
 +using Moav.Contracts.Identity;
 +using Moav.Contracts.Subscriptions;
 +
@@ -3906,6 +3970,105 @@ index 0000000..18c677b
 +    public ValueTask InitializeAsync() => gateway.InitializeAsync();
 +
 +    public async ValueTask DisposeAsync() => await gateway.DisposeAsync();
++
++    [Fact]
++    public async Task A_throwing_status_handler_cannot_prevent_notification_or_cleanup()
++    {
++        await using var client = gateway.CreateSdkClient();
++        await client.ConnectAsync(Ct);
++        var handle = await client.SubscribeSignalsAsync([LevelA], new SignalSubscriptionOptions(), Ct);
++        var notified = new TaskCompletionSource<SubscriptionStatus>(TaskCreationOptions.RunContinuationsAsynchronously);
++        handle.StatusChanged += (_, _) => throw new InvalidOperationException("Synthetic callback failure");
++        handle.StatusChanged += (_, _) => notified.TrySetResult(handle.Status);
++
++        await handle.DisposeAsync();
++
++        Assert.Equal(SubscriptionStatus.Closed, await notified.Task.WaitAsync(KestrelGateway.HangGuard, Ct));
++        Assert.Equal(0, client.ActiveSubscriptionCount);
++        Assert.Equal(0, Probe.SubscriptionCount);
++    }
++
++    [Fact]
++    public async Task Verification_finishes_old_handles_even_when_loss_processing_is_delayed()
++    {
++        await using var client = gateway.CreateSdkClient();
++        await client.ConnectAsync(Ct);
++        var options = new SignalSubscriptionOptions { SubscriptionId = "race" };
++        var original = await client.SubscribeSignalsAsync([LevelA], options, Ct);
++        using var resume = new ManualResetEventSlim();
++        var paused = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
++        client.BeforeInterruptForTests = () =>
++        {
++            paused.TrySetResult();
++            resume.Wait(KestrelGateway.HangGuard, Ct);
++        };
++
++        gateway.AbortHubConnections();
++        try
++        {
++            await paused.Task.WaitAsync(KestrelGateway.HangGuard, Ct);
++            await client.ConnectAsync(Ct).WaitAsync(KestrelGateway.HangGuard, Ct);
++            Assert.Equal(SubscriptionStatus.Faulted, original.Status);
++            await Assert.ThrowsAsync<MoavConnectionException>(() => original.Completion);
++            Assert.Equal(0, client.ActiveSubscriptionCount);
++            await using var replacement = await client.SubscribeSignalsAsync([LevelA], options, Ct);
++            Assert.Equal(SubscriptionStatus.Live, replacement.Status);
++        }
++        finally
++        {
++            resume.Set();
++        }
++    }
++
++    [Fact]
++    public async Task A_delayed_snapshot_failure_cannot_release_a_replacement_after_reconnect()
++    {
++        await using var client = gateway.CreateSdkClient();
++        await client.ConnectAsync(Ct);
++        var options = new SignalSubscriptionOptions { SubscriptionId = "reuse", IncludeSnapshot = true };
++        var waiting = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
++        var resume = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
++        client.SnapshotWaitForTests = async () =>
++        {
++            waiting.TrySetResult();
++            await resume.Task.WaitAsync(KestrelGateway.HangGuard, Ct);
++            throw new MoavConnectionException("Delayed snapshot failure");
++        };
++        var original = client.SubscribeSignalsAsync([LevelA], options, Ct);
++        await waiting.Task.WaitAsync(KestrelGateway.HangGuard, Ct);
++        client.SnapshotWaitForTests = null;
++        var before = gateway.HubConnectionsAccepted;
++        gateway.AbortHubConnections();
++        await Eventually.TrueAsync(() => gateway.HubConnectionsAccepted > before && client.Status == ConnectionStatus.Connected, "verified reconnect");
++
++        var reserved = client.ActiveSubscriptionCount;
++        var replacement = client.SubscribeSignalsAsync([LevelA], options, Ct);
++        resume.TrySetResult();
++        await Assert.ThrowsAsync<MoavConnectionException>(() => original);
++        await using var renewed = await replacement.WaitAsync(KestrelGateway.HangGuard, Ct);
++        Assert.Equal(1, reserved);
++        Assert.Equal(0, faults.UnsubscribeInvocations);
++        Assert.Equal(1, Probe.SubscriptionCount);
++        Assert.Equal(SubscriptionStatus.Live, renewed.Status);
++    }
++
++    [Fact]
++    public async Task A_rejection_must_wait_for_an_earlier_accepted_event_and_release_it()
++    {
++        await using var client = gateway.CreateSdkClient();
++        await client.ConnectAsync(Ct);
++        var result = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
++        client.BeforeAckDispatchForTests = () => result.Task.WaitAsync(KestrelGateway.HangGuard, Ct);
++        client.SubscribeResultForTests = () => result.TrySetResult();
++        faults.RewriteSubscribeResult = ack => ack with { Accepted = false };
++
++        var error = await Assert.ThrowsAsync<MoavSubscriptionException>(() =>
++            client.SubscribeSignalsAsync([LevelA], new SignalSubscriptionOptions { SubscriptionId = "late" }, Ct));
++
++        Assert.Equal(MoavSubscriptionException.ProtocolErrorCode, error.Code);
++        await Eventually.TrueAsync(() => Probe.SubscriptionCount == 0 && client.ActiveSubscriptionCount == 0, "the contradictory registration to be released");
++        Assert.Equal(1, faults.UnsubscribeInvocations);
++    }
 +
 +    [Fact]
 +    public async Task A_failed_unsubscribe_is_retried_until_the_gateway_releases_the_subscription()
@@ -4812,10 +4975,10 @@ index 0000000..4543c26
 +</Project>
 diff --git a/tests/Moav.Client.Tests/SubscriptionHandleTests.cs b/tests/Moav.Client.Tests/SubscriptionHandleTests.cs
 new file mode 100644
-index 0000000..19c81c4
+index 0000000..9a39856
 --- /dev/null
 +++ b/tests/Moav.Client.Tests/SubscriptionHandleTests.cs
-@@ -0,0 +1,358 @@
+@@ -0,0 +1,398 @@
 +using System.Text.Json;
 +using Microsoft.AspNetCore.SignalR.Client;
 +using Microsoft.Extensions.Time.Testing;
@@ -4849,6 +5012,47 @@ index 0000000..19c81c4
 +    {
 +        await connection.DisposeAsync();
 +        await client.DisposeAsync();
++    }
++
++    [Theory]
++    [InlineData("latest", "session")]
++    [InlineData("latest", "sequence")]
++    [InlineData("latest", "stream")]
++    [InlineData("lastValid", "session")]
++    [InlineData("lastValid", "sequence")]
++    [InlineData("lastValid", "stream")]
++    [InlineData("batch", "session")]
++    [InlineData("batch", "sequence")]
++    [InlineData("batch", "stream")]
++    public async Task An_invalid_nested_observation_faults_the_subscription(string location, string field)
++    {
++        var handle = Create(includeSnapshot: true);
++        handle.Accept(Ack(7));
++        var live = location == "batch";
++        var sequence = live ? 11 : 10;
++        var observation = Observation(field == "stream" ? Other : Level) with
++        {
++            GatewaySessionId = field == "session" ? "gw-other" : Session,
++            IngestionSequence = field == "sequence" ? (live ? 10 : 11) : sequence,
++        };
++        if (live)
++        {
++            handle.OnSnapshot(Chunk(7, 10));
++            handle.OnSnapshotComplete(Complete(7, 10));
++            handle.OnBatch(Batch(7, 1) with { Observations = [Observation(Level), observation] });
++        }
++        else
++        {
++            var state = location == "latest" ? State(Level) with { Latest = observation } : State(Level) with { LastValid = observation };
++            handle.OnSnapshot(Chunk(7, 10) with { States = [state] });
++            handle.OnSnapshotComplete(Complete(7, 10));
++            Assert.Null(handle.Snapshot);
++        }
++
++        Assert.Equal(SubscriptionStatus.Faulted, handle.Status);
++        var error = await Assert.ThrowsAsync<MoavSubscriptionException>(() => handle.Completion);
++        Assert.Equal(MoavSubscriptionException.ProtocolErrorCode, error.Code);
++        Assert.NotNull(handle.Cleanup);
 +    }
 +
 +    [Fact]
@@ -5041,12 +5245,11 @@ index 0000000..19c81c4
 +        handle.OnBatch(Batch(8, 2));                                            // other generation
 +        handle.OnBatch(Batch(7, 2) with { SubscriptionId = "x" });              // other subscription
 +        handle.OnBatch(Batch(7, 1));                                            // repeated sequence
-+        handle.OnBatch(Batch(7, 3, Other));                                     // stream not selected
 +        handle.OnBatch(Batch(7, 4));
 +        Assert.False(handle.OnGap(new DeliveryGap("gw-other", 7, "s", 1, 4, 9, "queueOverflow", Closed: true)));
 +        Assert.False(handle.Accept(Ack(generation: 9)));                        // contradicting acknowledgement
 +
-+        Assert.Equal(12, handle.DiscardedEvents);
++        Assert.Equal(11, handle.DiscardedEvents);
 +        Assert.Equal(SubscriptionStatus.Live, handle.Status);
 +        Assert.Single(handle.Snapshot!.States);
 +        Assert.Equal(0, handle.LostObservations);
@@ -5159,7 +5362,7 @@ index 0000000..19c81c4
 +    {
 +        using var value = JsonDocument.Parse("1");
 +        return new SignalObservation(
-+            stream.ProviderId, stream.EntityId, stream.Id, "a.overview", "obs-1", "demo-a-r1", Session, 1, null,
++            stream.ProviderId, stream.EntityId, stream.Id, "a.overview", "obs-1", "demo-a-r1", Session, 11, null,
 +            DateTimeOffset.UnixEpoch, DateTimeOffset.UnixEpoch, value.RootElement.Clone(),
 +            Availability.Present, Validity.Valid, ObservationFlags.SourceTimeUnavailable);
 +    }
@@ -6225,10 +6428,10 @@ index 0000000..8c3701c
 +}
 
 codex
-I’m using the repository’s `code-review` skill to check the supplied diff against the main checkout’s decisions and SDK requirements. I’ll keep the review read-only.
+I’m using the code-review skill to check the supplied diff against the main checkout’s decisions and SDK specification. I’ll keep the review read-only.
 exec
-"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command "Get-Content .agents/skills/code-review/SKILL.md; Select-String -Path C:/Workspaces/moav/.agents/GOAL.md,C:/Workspaces/moav/.agents/context/architecture.md -Pattern '"'^#|T-08|SDK|Moav.Client|SubscriptionAck'"' | ForEach-Object { \""'$($_.LineNumber) $($_.Line)" }' in C:\Workspaces\wt-T-08
- succeeded in 360ms:
+"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command "Get-Content .agents/skills/code-review/SKILL.md; Select-String -Path C:/Workspaces/moav/.agents/GOAL.md,C:/Workspaces/moav/.agents/context/architecture.md -Pattern 'SDK|T-08|Moav.Client|Orchestrator decisions|subscription|reconnect' | ForEach-Object { "'$_.Line }; Select-String docs/decisions/README.md -Pattern '"'"'^#+ ADR-0(08|10)'"' -Context 0,8; Get-Content docs/specification/sdk.md" in C:\Workspaces\wt-T-08
+ succeeded in 340ms:
 ---
 name: code-review
 description: "Review the changes since a fixed point (commit, branch, tag, or merge-base) along two axes: Standards (does the code follow this repo's documented coding standards?) and Spec (does the code match what the originating issue/spec asked for?). Runs both reviews in parallel sub-agents and reports them side by side. Use when the user wants to review a branch, a PR, work-in-progress changes, or asks to \"review since X\"."
@@ -6318,91 +6521,29 @@ A change can pass one axis and fail the other:
 - Code that does exactly what the issue asked but breaks the project's conventions �+' **Spec pass, Standards fail.**
 
 Reporting them separately stops one axis from masking the other.
-1 # Goal � Implement roadmap M0 (Foundation) and M1 (First working vertical slice)
-7 ## Done means
-14 **M1 exit** � One generated observation from synthetic provider A reaches the C# SDK, the
-15 TypeScript SDK and the Vue visualization with matching providerId, entityId, timestamp and value.
-18 ## Scope
-21 1. `global.json` pinning the .NET 10 SDK, `Moav.slnx`, `Directory.Build.props` (nullable,
-44 4. Minimal C# (`Moav.Client`) and TypeScript (`packages/client`, `@moav/client`) SDKs: discovery,
-47 5. Vue 3 + Vite + TS app (`apps/demo`) consuming `@moav/client` through the workspace only.
-53 ## Constraints
-56 - Gateway core, SDKs and consumers never branch on fixture names (`demo.uav-a`, `unit-a`, .).
-60 ## Retry-cap policy (user decision, 2026-12-21)
-61 When a task reaches its 3-fix-round cap with blockers left, it gets ONE extra fix round. After that round, run Codex once more, then merge unless the review finds a crash or a data-correctness bug. Any other remaining findings go into the final report as follow-ups. This applies to T-05 (approved rounds 4-6), T-09 (round 4) and any later task that hits the cap (T-06, T-07, T-08, T-10, T-11).
-63 ## Advisory Gemini review (user decision, 2026-12-21)
-66 ## Token budget (user decision, 2026-12-21)
-67 To save Claude tokens, Gemini (`gemini-3.5-flash-lite`, via `.agents/bin/gemini-impl.sh`) implements T-11 and handles the remaining mechanical fix work. Codex reviews all of it. Claude only orchestrates: it dispatches work, triages findings, merges, and makes short verification runs. Claude subagents already in flight (T-06/T-07, T-08, T-09) finish their current round; any further rounds on those tasks go to Gemini, falling back to Codex when Gemini can't converge.
-1 # Architecture context for M0 + M1
-3 ## Target layout
-14 - **src/Moav.Client**: C# NuGet SDK. References: `Moav.Contracts`.
-15 - **packages/client**: TypeScript npm package (`@moav/client`). References: None.
-16 - **apps/demo**: Vue 3 reference application. References: `@moav/client` (via workspace).
-19 ## ADR map
-31 - **ADR-010**: Constrains M1. SDK behavioral parity between C# and TS (`docs/specification/sdk.md`).
-32 - **ADR-011**: Deferred to M6. M1 uses direct SDK-to-Gateway connection.
-38 ## Contracts in scope
-50 ## Toolchain and commands
-53 - **Runtime**: .NET 10 SDK (pinned in `global.json`), Node LTS (Node 20 compatibility floor).
-59 ## Test obligations
-65 - **SDK Parity**: Verify C# and TS SDKs against the same gateway fixture and check for zero leaked subscriptions.
-67 - **E2E Smoke**: Full path (Source A -> Gateway -> SDK -> Vue) with matching values and timestamps.
-69 ## Conflicts, ambiguities and risks
-75 ## Orchestrator decisions (Claude, binding for all tasks)
-79 - **Toolchain.** .NET SDK 10.0.405 is installed and pinned (`rollForward: latestFeature`). TFM `net10.0`. Node 24 LTS for development. The Node 20 compatibility floor applies to published/consumed packages (`@moav/client` declares `engines.node >= 20` and must avoid APIs newer than Node 20.0); the private root dev workspace may require newer Node for its tooling (`>= 20.19`, required by ESLint 9 dependencies). Testing on Node 20 is a separate matrix job scheduled for M9 (roadmap verification cadence) and is recorded as a known limit until then. Test framework: xUnit v3 + `Microsoft.Extensions.TimeProvider.Testing` (FakeTimeProvider). Packages shipped with the .NET 10 runtime/ASP.NET Core (Microsoft.AspNetCore.*, Microsoft.Extensions.* from dotnet/runtime) stay on 10.0.x. Packages from dotnet/extensions (Http.Resilience, ServiceDiscovery, TimeProvider.Testing, Diagnostics.Testing) use their own 10.N line, which targets net10.0. JSON Schema validation uses Corvus.Json.Validator (Apache-2.0, Draft 2020-12); JsonSchema.Net is excluded because of its OSMF EULA licence.
-82 - **Fixture names.** Only provider, fixture and test code may mention `demo.uav-a`, `unit-a`, `a.overview`. Gateway core, SDKs and the Vue app must discover them.
-83 - **Hosting decisions from T-02.** `/health/ready` returns 503 (provider entry Unhealthy, "no provider configured") until a provider is composed; T-07 turns it healthy once the catalog validates and the provider starts. Default dev URL is `http://127.0.0.1:5080` (launch profile only; Aspire/Compose set `ASPNETCORE_URLS`). `AllowedHosts` is limited to loopback names; Compose must override it. Known limit: Aspire 17 marks `Aspire.AppHost.Sdk` and `AddProject<T>` obsolete; the AppHost suppresses ASPIRE012/CS0618 locally. Migrating to `Aspire.Hosting.Dotnet`/`AddDotnetProject` is a follow-up, not M0/M1 scope.
-87 ### Decisions after the T-05/T-06/T-07 Codex reviews (2026-12-20, binding)
-89 - **Subscription acknowledgement ordering.** After an accepted `SubscribeSignals`, the gateway first sends the `SubscriptionAck` event (HubNames.SubscriptionAck, same payload as the invocation result) to the caller, then `Snapshot`* and `SnapshotComplete` (when requested), then live `SignalBatch`es. The event stream therefore follows api.md exactly; the invocation result repeats the ack. SDKs drive state from the events and treat the invocation result as confirmation/rejection.
-101 ### Decision after the T-09 round-3 review: OpenAPI-generated TS REST types are deferred
-102 - `sdk.md` asks for TypeScript REST types generated from OpenAPI, but M1 has no OpenAPI document: the gateway does not publish one, and no M0/M1 task owns one. For M1, `@moav/client` keeps hand-written REST wire types, backed by the runtime validation in `validate.ts`.
-103 - Follow-up after M1: the gateway publishes an OpenAPI document (Microsoft.AspNetCore.OpenApi, with a checked-in `contracts/openapi/v1.json` and a drift test), and the TS SDK generates its REST wire types from it, with a drift-check script. Reviewers must not block M1 tasks on this.
-
-exec
-"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command "Get-Content -Encoding utf8 C:/Workspaces/moav/.agents/GOAL.md | Select-Object -Skip 43 -First 16; Get-Content -Encoding utf8 C:/Workspaces/moav/.agents/context/architecture.md | Select-Object -Skip 75; Select-String docs/decisions/README.md -Pattern '"'^#+ ADR-00[89]|''^#+ ADR-01[01]'"' -Context 0,7; Get-Content -Encoding utf8 docs/specification/sdk.md" in C:\Workspaces\wt-T-08
- succeeded in 338ms:
+**M1 exit** � One generated observation from synthetic provider A reaches the C# SDK, the
+TypeScript SDK and the Vue visualization with matching providerId, entityId, timestamp and value.
+1. `global.json` pinning the .NET 10 SDK, `Moav.slnx`, `Directory.Build.props` (nullable,
 4. Minimal C# (`Moav.Client`) and TypeScript (`packages/client`, `@moav/client`) SDKs: discovery,
-   connect, subscribe, unsubscribe, dispose. Both run against a real local gateway with the same
    fixtures. Zero leaked subscriptions.
 5. Vue 3 + Vite + TS app (`apps/demo`) consuming `@moav/client` through the workspace only.
-   Discover a numeric stream, show live values. Browser automation (Playwright) verifies a changed
-   descriptor is discoverable and disconnect is visible.
-6. Startup instructions, trace evidence, end-to-end smoke test. No history, operations, scenarios
-   or station controls.
-
-## Constraints
-
-- All data invented. No restricted ICDs, real logs, production addresses or network bridges (spec README "Scope and trust").
 - Gateway core, SDKs and consumers never branch on fixture names (`demo.uav-a`, `unit-a`, .).
-- Dependency direction per `docs/architecture/overview.md` "Proposed repository" table.
-- Keep every increment runnable. Update `docs/implementation/requirements.md` / roadmap exit notes with actual evidence and known limits.
-
-
-- **Corrections to the map above.** `IncomingReport` carries no gateway fields: the gateway stamps `receivedTimestamp`, `observationRef`, `ingestionSequence` and `gatewaySessionId` on admission and never trusts provider values (contracts.md "Processing order" 1). Provider supplies `providerId`, optional `entityId`, `reportId`, `schemaVersion`, optional `sourceSessionId`, optional `observationId`, optional `sourceTimestamp`, `data`. Signal observations carry `observationRef` (parent), `signalId`, stream key, logical `value`, `availability`, `validity`, `flags`, `sourceTimestamp?`, `receivedTimestamp`, `effectiveTimestamp`, `ingestionSequence` (decimal string). `/system/info` is added in M1 (T-07), not M0.
-- **Shared-file ownership (agent workflow only).** `Moav.slnx` and `Directory.Packages.props` are created by T-01 and afterwards edited ONLY by the orchestrator at merge time. A task adding a project builds/tests it by path; the orchestrator adds it to `Moav.slnx` in the merge commit. If a task needs a NuGet package not in `Directory.Packages.props`, it uses `VersionOverride` on its `PackageReference`; the orchestrator centralizes it on merge. `package.json` (root) workspaces are `packages/*` and `apps/*`, so npm tasks never edit the root file. This is a rule for concurrent agent tasks, not a repository convention: `docs/development.md` documents the permanent human workflow (add projects to `Moav.slnx`, versions to `Directory.Packages.props`) and must NOT mention agent ownership.
+When a task reaches its 3-fix-round cap with blockers left, it gets ONE extra fix round. After that round, run Codex once more, then merge unless the review finds a crash or a data-correctness bug. Any other remaining findings go into the final report as follow-ups. This applies to T-05 (approved rounds 4-6), T-09 (round 4) and any later task that hits the cap (T-06, T-07, T-08, T-10, T-11).
+To save Claude tokens, Gemini (`gemini-3.5-flash-lite`, via `.agents/bin/gemini-impl.sh`) implements T-11 and handles the remaining mechanical fix work. Codex reviews all of it. Claude only orchestrates: it dispatches work, triages findings, merges, and makes short verification runs. Claude subagents already in flight (T-06/T-07, T-08, T-09) finish their current round; any further rounds on those tasks go to Gemini, falling back to Codex when Gemini can't converge.
+- **src/Moav.Client**: C# NuGet SDK. References: `Moav.Contracts`.
+- **packages/client**: TypeScript npm package (`@moav/client`). References: None.
+- **apps/demo**: Vue 3 reference application. References: `@moav/client` (via workspace).
+- **ADR-010**: Constrains M1. SDK behavioral parity between C# and TS (`docs/specification/sdk.md`).
+- **ADR-011**: Deferred to M6. M1 uses direct SDK-to-Gateway connection.
+- **Runtime**: .NET 10 SDK (pinned in `global.json`), Node LTS (Node 20 compatibility floor).
+- **SDK Parity**: Verify C# and TS SDKs against the same gateway fixture and check for zero leaked subscriptions.
+- **E2E Smoke**: Full path (Source A -> Gateway -> SDK -> Vue) with matching values and timestamps.
+## Orchestrator decisions (Claude, binding for all tasks)
 - **Toolchain.** .NET SDK 10.0.405 is installed and pinned (`rollForward: latestFeature`). TFM `net10.0`. Node 24 LTS for development. The Node 20 compatibility floor applies to published/consumed packages (`@moav/client` declares `engines.node >= 20` and must avoid APIs newer than Node 20.0); the private root dev workspace may require newer Node for its tooling (`>= 20.19`, required by ESLint 9 dependencies). Testing on Node 20 is a separate matrix job scheduled for M9 (roadmap verification cadence) and is recorded as a known limit until then. Test framework: xUnit v3 + `Microsoft.Extensions.TimeProvider.Testing` (FakeTimeProvider). Packages shipped with the .NET 10 runtime/ASP.NET Core (Microsoft.AspNetCore.*, Microsoft.Extensions.* from dotnet/runtime) stay on 10.0.x. Packages from dotnet/extensions (Http.Resilience, ServiceDiscovery, TimeProvider.Testing, Diagnostics.Testing) use their own 10.N line, which targets net10.0. JSON Schema validation uses Corvus.Json.Validator (Apache-2.0, Draft 2020-12); JsonSchema.Net is excluded because of its OSMF EULA licence.
-- **Verification commands** (all tasks must leave these green): `dotnet build Moav.slnx -c Release`, `dotnet test Moav.slnx -c Release`, `dotnet format Moav.slnx --verify-no-changes`, `npm run lint`, `npm run format:check`, `npm test` - wrapped by `scripts/verify.sh` / `scripts/verify.ps1`.
-- **Fixture revision.** The a.overview fixture catalog revision is `demo-a-r1` (single-provider M1 fixture). `demo-r1` in the contracts.md example belongs to the future combined catalog; do not align them.
 - **Fixture names.** Only provider, fixture and test code may mention `demo.uav-a`, `unit-a`, `a.overview`. Gateway core, SDKs and the Vue app must discover them.
 - **Hosting decisions from T-02.** `/health/ready` returns 503 (provider entry Unhealthy, "no provider configured") until a provider is composed; T-07 turns it healthy once the catalog validates and the provider starts. Default dev URL is `http://127.0.0.1:5080` (launch profile only; Aspire/Compose set `ASPNETCORE_URLS`). `AllowedHosts` is limited to loopback names; Compose must override it. Known limit: Aspire 17 marks `Aspire.AppHost.Sdk` and `AddProject<T>` obsolete; the AppHost suppresses ASPIRE012/CS0618 locally. Migrating to `Aspire.Hosting.Dotnet`/`AddDotnetProject` is a follow-up, not M0/M1 scope.
-- **Test runner.** `dotnet test` runs in Microsoft.Testing.Platform mode (`global.json`). Use `dotnet test --project <csproj>` for one project and `dotnet test --solution Moav.slnx` for all. Test projects (name ends in `.Tests`) get xunit.v3 automatically; use `TestContext.Current.CancellationToken` and `FakeTimeProvider`.
-- **JSON Schema runtime compilation.** Corvus.Json.Validator compiles validators with Roslyn at runtime. Every entry project that loads catalogs through `Moav.Application` (Gateway, its test projects, any host) MUST set `<PreserveCompilationContext>true</PreserveCompilationContext>`; otherwise schema preparation fails with "type or namespace 'System' could not be found". Schema preparation is serialized and happens once per schema at catalog load (~0.5 s each).
-
-### Decisions after the T-05/T-06/T-07 Codex reviews (2026-12-20, binding)
-- **StreamKey wire name.** The third component of a signal stream key is `signalId` on the wire (api.md), C# property `Id`. Fixture `expected/extractions.json` uses `signalId`.
 - **Subscription acknowledgement ordering.** After an accepted `SubscribeSignals`, the gateway first sends the `SubscriptionAck` event (HubNames.SubscriptionAck, same payload as the invocation result) to the caller, then `Snapshot`* and `SnapshotComplete` (when requested), then live `SignalBatch`es. The event stream therefore follows api.md exactly; the invocation result repeats the ack. SDKs drive state from the events and treat the invocation result as confirmation/rejection.
 - **Loss is never silent.** When a subscription's bounded queue loses observations (overflow, including during snapshot initialization), the gateway sends `DeliveryGap` (lost count, last delivered batchSequence, reason `queueOverflow`, closed=true) and closes the subscription; the client must resubscribe with a snapshot. Full in-place reinitialization is a later milestone.
-- **No provider configured = host probes only** (as in M0): REST /api/v1 and the hub are not mapped; /health/live 200, /health/ready 503.
-- **Receipt time is stamped at admission** (when the pump takes a report from the provider), carried with the report through the bounded channel; the single processor assigns ingestion sequence and observationRef in channel order (= admission order with one pump per provider).
-- **Report value validation.** A report whose declared signal values contradict the descriptor's logical type (integer ranges, finite numbers, enum membership, boolean/string kinds) or whose declared per-signal timestamp is present but not a valid UTC timestamp is rejected atomically, before the duplicate window is touched.
-- **Freshness** uses the receipt time of the last eligible measurement (availability present or null); absences do not refresh it.
-- **Delivery modes.** `Latest` routes only observations that changed current state; `OnChange` delivers when value, availability, validity or quality flags (excluding duplicate) change per stream; `EveryObservation` delivers every eligible occurrence.
-- **Report state** (latest eligible occurrence per origin/entity/report) is maintained alongside signal state; REST exposure is a later milestone.
-- **--validate-config** is part of T-07: validates options and prepares the configured catalog, exits 0/1, never starts ingestion.
-- **Batching:** split by 500 items and 256 KiB serialized size; the 50 ms delay counts from the oldest pending eligible observation.
-- **Synthetic provider sessions** are unique per start (start time + random suffix) and excluded from determinism comparisons.
-
-### Decision after the T-09 round-3 review: OpenAPI-generated TS REST types are deferred
 - `sdk.md` asks for TypeScript REST types generated from OpenAPI, but M1 has no OpenAPI document: the gateway does not publish one, and no M0/M1 task owns one. For M1, `@moav/client` keeps hand-written REST wire types, backed by the runtime validation in `validate.ts`.
 - Follow-up after M1: the gateway publishes an OpenAPI document (Microsoft.AspNetCore.OpenApi, with a checked-in `contracts/openapi/v1.json` and a drift test), and the TS SDK generates its REST wire types from it, with a drift-check script. Reviewers must not block M1 tasks on this.
 # SDK and consumer contracts
@@ -6434,8 +6575,8 @@ Retry safe REST calls up to three total attempts with jitter, Retry-After and ca
 - Supply runnable C# and TypeScript examples for discovery, signal and report streaming, history and operations. Use public exports, deterministic cleanup and isolated package smoke tests. No hardcoded fixture IDs in the reference applications.
 
 exec
-"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command "Select-String -Path docs/decisions/README.md -Pattern 'ADR-008|ADR-010' -Context 0,5" in C:\Workspaces\wt-T-08
- succeeded in 339ms:
+"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command "Select-String docs/decisions/README.md -Pattern 'ADR-008|ADR-010' -Context 0,4; Get-Content C:/Workspaces/moav/.agents/context/architecture.md | Select-String '"'^## Orchestrator'"' -Context 0,30; Get-Content C:/Workspaces/moav/.agents/GOAL.md | Select-String 'Minimal C#' -Context 0,4" in C:\Workspaces\wt-T-08
+ succeeded in 344ms:
 
 > docs\decisions\README.md:14:| ADR-008 | REST handles queries and actions, SignalR handles live events | Reconcile 
 notifications from authoritative state |
@@ -6451,29 +6592,111 @@ Compose paths remain independent of AppHost |
 network bridge. Shared clients have equal access |
   docs\decisions\README.md:20:| ADR-014 | Recoverable delivery with explicit gaps keeps resources bounded | Durable 
 positions, coverage and idempotent backfill, without lossless guarantees |
-  docs\decisions\README.md:21:| ADR-015 | Separate data validation from presentation | Generic JSON operation inputs 
-and outputs. No provider UI or JSONForms |
+> ## Orchestrator decisions (Claude, binding for all tasks)
+  
+  - **Corrections to the map above.** `IncomingReport` carries no gateway fields: the gateway stamps 
+`receivedTimestamp`, `observationRef`, `ingestionSequence` and `gatewaySessionId` on admission and never trusts 
+provider values (contracts.md "Processing order" 1). Provider supplies `providerId`, optional `entityId`, `reportId`, 
+`schemaVersion`, optional `sourceSessionId`, optional `observationId`, optional `sourceTimestamp`, `data`. Signal 
+observations carry `observationRef` (parent), `signalId`, stream key, logical `value`, `availability`, `validity`, 
+`flags`, `sourceTimestamp?`, `receivedTimestamp`, `effectiveTimestamp`, `ingestionSequence` (decimal string). 
+`/system/info` is added in M1 (T-07), not M0.
+  - **Shared-file ownership (agent workflow only).** `Moav.slnx` and `Directory.Packages.props` are created by T-01 
+and afterwards edited ONLY by the orchestrator at merge time. A task adding a project builds/tests it by path; the 
+orchestrator adds it to `Moav.slnx` in the merge commit. If a task needs a NuGet package not in 
+`Directory.Packages.props`, it uses `VersionOverride` on its `PackageReference`; the orchestrator centralizes it on 
+merge. `package.json` (root) workspaces are `packages/*` and `apps/*`, so npm tasks never edit the root file. This is 
+a rule for concurrent agent tasks, not a repository convention: `docs/development.md` documents the permanent human 
+workflow (add projects to `Moav.slnx`, versions to `Directory.Packages.props`) and must NOT mention agent ownership.
+  - **Toolchain.** .NET SDK 10.0.405 is installed and pinned (`rollForward: latestFeature`). TFM `net10.0`. Node 24 
+LTS for development. The Node 20 compatibility floor applies to published/consumed packages (`@moav/client` declares 
+`engines.node >= 20` and must avoid APIs newer than Node 20.0); the private root dev workspace may require newer Node 
+for its tooling (`>= 20.19`, required by ESLint 9 dependencies). Testing on Node 20 is a separate matrix job scheduled 
+for M9 (roadmap verification cadence) and is recorded as a known limit until then. Test framework: xUnit v3 + 
+`Microsoft.Extensions.TimeProvider.Testing` (FakeTimeProvider). Packages shipped with the .NET 10 runtime/ASP.NET Core 
+(Microsoft.AspNetCore.*, Microsoft.Extensions.* from dotnet/runtime) stay on 10.0.x. Packages from dotnet/extensions 
+(Http.Resilience, ServiceDiscovery, TimeProvider.Testing, Diagnostics.Testing) use their own 10.N line, which targets 
+net10.0. JSON Schema validation uses Corvus.Json.Validator (Apache-2.0, Draft 2020-12); JsonSchema.Net is excluded 
+because of its OSMF EULA licence.
+  - **Verification commands** (all tasks must leave these green): `dotnet build Moav.slnx -c Release`, `dotnet test 
+Moav.slnx -c Release`, `dotnet format Moav.slnx --verify-no-changes`, `npm run lint`, `npm run format:check`, `npm 
+test` �?" wrapped by `scripts/verify.sh` / `scripts/verify.ps1`.
+  - **Fixture revision.** The a.overview fixture catalog revision is `demo-a-r1` (single-provider M1 fixture). 
+`demo-r1` in the contracts.md example belongs to the future combined catalog; do not align them.
+  - **Fixture names.** Only provider, fixture and test code may mention `demo.uav-a`, `unit-a`, `a.overview`. Gateway 
+core, SDKs and the Vue app must discover them.
+  - **Hosting decisions from T-02.** `/health/ready` returns 503 (provider entry Unhealthy, "no provider configured") 
+until a provider is composed; T-07 turns it healthy once the catalog validates and the provider starts. Default dev 
+URL is `http://127.0.0.1:5080` (launch profile only; Aspire/Compose set `ASPNETCORE_URLS`). `AllowedHosts` is limited 
+to loopback names; Compose must override it. Known limit: Aspire 17 marks `Aspire.AppHost.Sdk` and `AddProject<T>` 
+obsolete; the AppHost suppresses ASPIRE012/CS0618 locally. Migrating to `Aspire.Hosting.Dotnet`/`AddDotnetProject` is 
+a follow-up, not M0/M1 scope.
+  - **Test runner.** `dotnet test` runs in Microsoft.Testing.Platform mode (`global.json`). Use `dotnet test --project 
+<csproj>` for one project and `dotnet test --solution Moav.slnx` for all. Test projects (name ends in `.Tests`) get 
+xunit.v3 automatically; use `TestContext.Current.CancellationToken` and `FakeTimeProvider`.
+  - **JSON Schema runtime compilation.** Corvus.Json.Validator compiles validators with Roslyn at runtime. Every entry 
+project that loads catalogs through `Moav.Application` (Gateway, its test projects, any host) MUST set 
+`<PreserveCompilationContext>true</PreserveCompilationContext>`; otherwise schema preparation fails with "type or 
+namespace 'System' could not be found". Schema preparation is serialized and happens once per schema at catalog load 
+(~0.5 s each).
+  
+  ### Decisions after the T-05/T-06/T-07 Codex reviews (2026-12-20, binding)
+  - **StreamKey wire name.** The third component of a signal stream key is `signalId` on the wire (api.md), C# 
+property `Id`. Fixture `expected/extractions.json` uses `signalId`.
+  - **Subscription acknowledgement ordering.** After an accepted `SubscribeSignals`, the gateway first sends the 
+`SubscriptionAck` event (HubNames.SubscriptionAck, same payload as the invocation result) to the caller, then 
+`Snapshot`* and `SnapshotComplete` (when requested), then live `SignalBatch`es. The event stream therefore follows 
+api.md exactly; the invocation result repeats the ack. SDKs drive state from the events and treat the invocation 
+result as confirmation/rejection.
+  - **Loss is never silent.** When a subscription's bounded queue loses observations (overflow, including during 
+snapshot initialization), the gateway sends `DeliveryGap` (lost count, last delivered batchSequence, reason 
+`queueOverflow`, closed=true) and closes the subscription; the client must resubscribe with a snapshot. Full in-place 
+reinitialization is a later milestone.
+  - **No provider configured = host probes only** (as in M0): REST /api/v1 and the hub are not mapped; /health/live 
+200, /health/ready 503.
+  - **Receipt time is stamped at admission** (when the pump takes a report from the provider), carried with the report 
+through the bounded channel; the single processor assigns ingestion sequence and observationRef in channel order (= 
+admission order with one pump per provider).
+  - **Report value validation.** A report whose declared signal values contradict the descriptor's logical type 
+(integer ranges, finite numbers, enum membership, boolean/string kinds) or whose declared per-signal timestamp is 
+present but not a valid UTC timestamp is rejected atomically, before the duplicate window is touched.
+  - **Freshness** uses the receipt time of the last eligible measurement (availability present or null); absences do 
+not refresh it.
+  - **Delivery modes.** `Latest` routes only observations that changed current state; `OnChange` delivers when value, 
+availability, validity or quality flags (excluding duplicate) change per stream; `EveryObservation` delivers every 
+eligible occurrence.
+  - **Report state** (latest eligible occurrence per origin/entity/report) is maintained alongside signal state; REST 
+exposure is a later milestone.
+  - **--validate-config** is part of T-07: validates options and prepares the configured catalog, exits 0/1, never 
+starts ingestion.
+  - **Batching:** split by 500 items and 256 KiB serialized size; the 50 ms delay counts from the oldest pending 
+eligible observation.
+  - **Synthetic provider sessions** are unique per start (start time + random suffix) and excluded from determinism 
+comparisons.
+  
+  ### Decision after the T-09 round-3 review: OpenAPI-generated TS REST types are deferred
+  - `sdk.md` asks for TypeScript REST types generated from OpenAPI, but M1 has no OpenAPI document: the gateway does 
+not publish one, and no M0/M1 task owns one. For M1, `@moav/client` keeps hand-written REST wire types, backed by the 
+runtime validation in `validate.ts`.
+  - Follow-up after M1: the gateway publishes an OpenAPI document (Microsoft.AspNetCore.OpenApi, with a checked-in 
+`contracts/openapi/v1.json` and a drift test), and the TS SDK generates its REST wire types from it, with a 
+drift-check script. Reviewers must not block M1 tasks on this.
+> 4. Minimal C# (`Moav.Client`) and TypeScript (`packages/client`, `@moav/client`) SDKs: discovery,
+     connect, subscribe, unsubscribe, dispose. Both run against a real local gateway with the same
+     fixtures. Zero leaked subscriptions.
+  5. Vue 3 + Vite + TS app (`apps/demo`) consuming `@moav/client` through the workspace only.
+     Discover a numeric stream, show live values. Browser automation (Playwright) verifies a changed
 
 
 
 codex
-- **Subscription leak on contradictory acknowledgement** — `src/Moav.Client/CommunicationClient.cs`, `SubscribeCoreAsync`. A rejected invocation result can arrive before SignalR dispatches an earlier accepted `SubscriptionAck` event. The immediate `Discard()` then frees the ID without releasing the gateway registration. Drain preceding events before deciding rejection, release uncertain registrations, and add a regression test with `RewriteSubscribeResult` setting `Accepted = false` and delayed event dispatch.
-
-- **A failed subscription can unsubscribe its replacement** — `src/Moav.Client/CommunicationClient.cs`, `SubscribeCoreAsync` and `Abandon`. `EndInvocation()` runs before the snapshot wait. Reconnect verification can therefore remove an interrupted subscription and permit ID reuse before the old snapshot wait resumes. Its subsequent `Abandon()` rebinds to the new epoch and can unsubscribe the replacement. Keep the reservation until the entire subscribe operation settles and preserve the original epoch for confirmed registrations. Test delayed snapshot failure across reconnect and ID reuse.
-
-- **Reconnect can leave handles permanently interrupted** — `src/Moav.Client/CommunicationClient.cs`, `Reconcile` and `VerifyAfterReconnectAsync`. Epoch advancement occurs under `gate`, but interruption occurs afterward. Concurrent reconciliation can finish verification before the old handles are interrupted, leaving their readers blocked and IDs reserved indefinitely. Complete interruption before verification can succeed, or have verification terminate all handles belonging to earlier epochs. Add a deterministic regression test for this interleaving.
-
-- **Incomplete observation validation permits stale data** — `src/Moav.Client/Internal/SignalSubscription.cs`, `ApplyBatch` and `ApplySnapshot`. The SDK validates outer envelopes and selected stream keys but accepts observations with a different gateway session or ingestion sequences on the wrong side of the snapshot boundary. This violates `docs/specification/sdk.md`’s default envelope-validation requirement. Validate nested observation identity and boundary consistency before exposing values, and add malformed-envelope tests covering both snapshots and live batches.
-
-- **An application callback can crash the host process** — `src/Moav.Client/Internal/SignalSubscription.cs`, `RaiseStatusChanged`. Exceptions from `StatusChanged` handlers escape the queued thread-pool callback and can terminate the consuming process. Invoke handlers individually with exception isolation and logging. Add a test proving that a throwing handler cannot prevent subsequent notifications or subscription cleanup.
+- **Leaked subscription after an ambiguous hub failure** — `src/Moav.Client/CommunicationClient.cs`, `SubscribeCoreAsync` and `InvokeAsync`. Every `MoavSubscriptionException` triggers `Discard`, including `INTERNAL_ERROR` after the gateway has registered the subscription and sent its acknowledgement. This can leave an active gateway registration without a handle. Restrict `Discard` to definitive rejections and use `Abandon` for ambiguous failures. Add a Kestrel test that throws after the hub filter’s `next` returns and verifies zero registrations while the connection remains open.
+- **Stale events can reach a replacement subscription** — `src/Moav.Client/CommunicationClient.cs`, `DrainEventsAsync` and `ReleaseUntilConfirmedAsync`. A dispatch timeout is logged and swallowed, after which cleanup frees the subscription ID even though earlier events remain queued. A replacement using that ID can receive the previous subscription’s acknowledgement or data. Keep the ID reserved until dispatch drains or the connection epoch ends. Add a regression test that delays dispatch beyond `RequestTimeout` and immediately attempts ID reuse.
+- **Silent data loss with an invalid overflow policy** — `src/Moav.Client/CommunicationClient.cs`, `SubscribeCoreAsync`, and `src/Moav.Client/Internal/SignalSubscription.cs`, `ApplyBatch`. The per-subscription `OverflowPolicy` override bypasses enum validation. An undefined value creates a `Wait` channel, but failed `TryWrite` calls neither fault the handle nor increment the loss counter. Validate the effective policy before reserving the subscription and test an undefined enum value.
+- **Shared mutable HTTP header violates client isolation** — `src/Moav.Client/Internal/RestTransport.cs`, `JsonContentType`. The static `MediaTypeHeaderValue` is mutable and assigned directly to outgoing requests. An injected handler can modify it, affecting subsequent requests from unrelated client instances. Construct a fresh content-type header for each request and add a two-client isolation test.
 tokens used
-75,537
-- **Subscription leak on contradictory acknowledgement** — `src/Moav.Client/CommunicationClient.cs`, `SubscribeCoreAsync`. A rejected invocation result can arrive before SignalR dispatches an earlier accepted `SubscriptionAck` event. The immediate `Discard()` then frees the ID without releasing the gateway registration. Drain preceding events before deciding rejection, release uncertain registrations, and add a regression test with `RewriteSubscribeResult` setting `Accepted = false` and delayed event dispatch.
-
-- **A failed subscription can unsubscribe its replacement** — `src/Moav.Client/CommunicationClient.cs`, `SubscribeCoreAsync` and `Abandon`. `EndInvocation()` runs before the snapshot wait. Reconnect verification can therefore remove an interrupted subscription and permit ID reuse before the old snapshot wait resumes. Its subsequent `Abandon()` rebinds to the new epoch and can unsubscribe the replacement. Keep the reservation until the entire subscribe operation settles and preserve the original epoch for confirmed registrations. Test delayed snapshot failure across reconnect and ID reuse.
-
-- **Reconnect can leave handles permanently interrupted** — `src/Moav.Client/CommunicationClient.cs`, `Reconcile` and `VerifyAfterReconnectAsync`. Epoch advancement occurs under `gate`, but interruption occurs afterward. Concurrent reconciliation can finish verification before the old handles are interrupted, leaving their readers blocked and IDs reserved indefinitely. Complete interruption before verification can succeed, or have verification terminate all handles belonging to earlier epochs. Add a deterministic regression test for this interleaving.
-
-- **Incomplete observation validation permits stale data** — `src/Moav.Client/Internal/SignalSubscription.cs`, `ApplyBatch` and `ApplySnapshot`. The SDK validates outer envelopes and selected stream keys but accepts observations with a different gateway session or ingestion sequences on the wrong side of the snapshot boundary. This violates `docs/specification/sdk.md`’s default envelope-validation requirement. Validate nested observation identity and boundary consistency before exposing values, and add malformed-envelope tests covering both snapshots and live batches.
-
-- **An application callback can crash the host process** — `src/Moav.Client/Internal/SignalSubscription.cs`, `RaiseStatusChanged`. Exceptions from `StatusChanged` handlers escape the queued thread-pool callback and can terminate the consuming process. Invoke handlers individually with exception isolation and logging. Add a test proving that a throwing handler cannot prevent subsequent notifications or subscription cleanup.
+76,723
+- **Leaked subscription after an ambiguous hub failure** — `src/Moav.Client/CommunicationClient.cs`, `SubscribeCoreAsync` and `InvokeAsync`. Every `MoavSubscriptionException` triggers `Discard`, including `INTERNAL_ERROR` after the gateway has registered the subscription and sent its acknowledgement. This can leave an active gateway registration without a handle. Restrict `Discard` to definitive rejections and use `Abandon` for ambiguous failures. Add a Kestrel test that throws after the hub filter’s `next` returns and verifies zero registrations while the connection remains open.
+- **Stale events can reach a replacement subscription** — `src/Moav.Client/CommunicationClient.cs`, `DrainEventsAsync` and `ReleaseUntilConfirmedAsync`. A dispatch timeout is logged and swallowed, after which cleanup frees the subscription ID even though earlier events remain queued. A replacement using that ID can receive the previous subscription’s acknowledgement or data. Keep the ID reserved until dispatch drains or the connection epoch ends. Add a regression test that delays dispatch beyond `RequestTimeout` and immediately attempts ID reuse.
+- **Silent data loss with an invalid overflow policy** — `src/Moav.Client/CommunicationClient.cs`, `SubscribeCoreAsync`, and `src/Moav.Client/Internal/SignalSubscription.cs`, `ApplyBatch`. The per-subscription `OverflowPolicy` override bypasses enum validation. An undefined value creates a `Wait` channel, but failed `TryWrite` calls neither fault the handle nor increment the loss counter. Validate the effective policy before reserving the subscription and test an undefined enum value.
+- **Shared mutable HTTP header violates client isolation** — `src/Moav.Client/Internal/RestTransport.cs`, `JsonContentType`. The static `MediaTypeHeaderValue` is mutable and assigned directly to outgoing requests. An injected handler can modify it, affecting subsequent requests from unrelated client instances. Construct a fresh content-type header for each request and add a two-client isolation test.

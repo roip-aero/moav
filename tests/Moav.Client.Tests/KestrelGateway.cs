@@ -1,0 +1,193 @@
+using System.Collections.Concurrent;
+using System.Globalization;
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Hosting.Server;
+using Microsoft.AspNetCore.Hosting.Server.Features;
+using Microsoft.AspNetCore.Mvc.Testing;
+using Microsoft.AspNetCore.SignalR;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
+using Moav.Contracts.Errors;
+using Moav.Contracts.Subscriptions;
+
+namespace Moav.Client.Tests;
+
+/// <summary>
+/// The real gateway with synthetic provider A, listening on a dynamic loopback port (Kestrel), so the SDK runs with its own
+/// HttpClient and SignalR WebSocket transport. Fixture names are allowed in tests; the SDK only discovers them.
+/// </summary>
+public sealed class KestrelGateway : WebApplicationFactory<Program>, IAsyncLifetime
+{
+    /// <summary>Production period of the synthetic provider.</summary>
+    public const int IntervalMs = 50;
+
+    /// <summary>Upper bound for any single wait.</summary>
+    public static readonly TimeSpan HangGuard = TimeSpan.FromSeconds(10);
+
+    private readonly HubSeams? faults;
+    private readonly ConnectionTracker connections = new();
+
+    public KestrelGateway() => UseKestrel(0);
+
+    internal KestrelGateway(HubSeams faults) : this() => this.faults = faults;
+
+    internal int? SubscriptionQueueCapacity { get; init; }
+
+    /// <summary>Root address of the listening gateway, e.g. <c>http://127.0.0.1:54321/</c>.</summary>
+    public Uri BaseAddress { get; private set; } = null!;
+
+    /// <summary>Registry counters of the running gateway.</summary>
+    public GatewayProbe Probe { get; private set; } = null!;
+
+    public async ValueTask InitializeAsync()
+    {
+        StartServer();
+        var addresses = Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>()!.Addresses;
+        var address = addresses.First().Replace("[::]", "127.0.0.1", StringComparison.Ordinal).Replace("0.0.0.0", "127.0.0.1", StringComparison.Ordinal);
+        BaseAddress = new Uri(address.EndsWith('/') ? address : address + "/");
+        Probe = new GatewayProbe(Services);
+
+        // Ready: catalog validated and provider started.
+        using var http = new HttpClient { BaseAddress = BaseAddress };
+        await Eventually.TrueAsync(
+            async () =>
+            {
+                using var response = await http.GetAsync(new Uri("health/ready", UriKind.Relative), TestContext.Current.CancellationToken);
+                return response.IsSuccessStatusCode;
+            },
+            "gateway readiness");
+    }
+
+    /// <summary>Hub connections currently open on the gateway.</summary>
+    public int OpenHubConnections => connections.Count;
+
+    /// <summary>Hub connections the gateway has accepted so far (a reconnect counts as a new one).</summary>
+    public int HubConnectionsAccepted => connections.Accepted;
+
+    /// <summary>Aborts every hub connection from the server side, as a network failure would; clients reconnect automatically.</summary>
+    public void AbortHubConnections() => connections.AbortAll();
+
+    public CommunicationClientOptions Options(Action<CommunicationClientOptions>? configure = null)
+    {
+        var options = new CommunicationClientOptions { BaseAddress = BaseAddress, ApplicationId = "client-tests" };
+        configure?.Invoke(options);
+        return options;
+    }
+
+    public CommunicationClient CreateSdkClient(Action<CommunicationClientOptions>? configure = null) => new(Options(configure));
+
+    protected override void ConfigureWebHost(IWebHostBuilder builder)
+    {
+        ArgumentNullException.ThrowIfNull(builder);
+        builder.UseSetting("OTEL_EXPORTER_OTLP_ENDPOINT", string.Empty);
+        builder.UseEnvironment("Production");
+        if (SubscriptionQueueCapacity is { } capacity)
+        {
+            builder.UseSetting("Ingestion:SubscriptionQueueCapacity", capacity.ToString(CultureInfo.InvariantCulture));
+        }
+
+        builder.ConfigureAppConfiguration((_, configuration) => configuration.AddInMemoryCollection(new Dictionary<string, string?>
+        {
+            ["Provider:Type"] = "SyntheticUavA",
+            ["Provider:IntervalMs"] = IntervalMs.ToString(CultureInfo.InvariantCulture),
+            ["Provider:Seed"] = "7",
+        }));
+        builder.ConfigureServices(services =>
+        {
+            services.TryAddSingleton(TimeProvider.System);
+            services.Configure<HubOptions>(hub =>
+            {
+                hub.AddFilter(connections);
+                if (faults is not null)
+                {
+                    hub.AddFilter(faults);
+                }
+            });
+        });
+    }
+}
+
+/// <summary>Test-only hub filter that tracks connections so a test can abort them from the server side.</summary>
+internal sealed class ConnectionTracker : IHubFilter
+{
+    private readonly ConcurrentDictionary<string, HubCallerContext> contexts = new(StringComparer.Ordinal);
+
+    private int accepted;
+
+    public int Count => contexts.Count;
+
+    public int Accepted => Volatile.Read(ref accepted);
+
+    public Task OnConnectedAsync(HubLifetimeContext context, Func<HubLifetimeContext, Task> next)
+    {
+        ArgumentNullException.ThrowIfNull(context);
+        ArgumentNullException.ThrowIfNull(next);
+        contexts[context.Context.ConnectionId] = context.Context;
+        Interlocked.Increment(ref accepted);
+        return next(context);
+    }
+
+    public Task OnDisconnectedAsync(HubLifetimeContext context, Exception? exception, Func<HubLifetimeContext, Exception?, Task> next)
+    {
+        ArgumentNullException.ThrowIfNull(context);
+        ArgumentNullException.ThrowIfNull(next);
+        contexts.TryRemove(context.Context.ConnectionId, out _);
+        return next(context, exception);
+    }
+
+    public void AbortAll()
+    {
+        // Abort the TCP connection under the hub connection (a network failure, so the client reconnects); a hub-level
+        // Abort closes gracefully and the client would not reconnect.
+        foreach (var context in contexts.Values)
+        {
+            if (context.GetHttpContext() is { } http)
+            {
+                http.Abort();
+            }
+            else
+            {
+                context.Abort();
+            }
+        }
+    }
+}
+
+/// <summary>Fault injection for negative tests only.</summary>
+internal sealed class HubSeams : IHubFilter
+{
+    private int unsubscribeFailures;
+    private int unsubscribeInvocations;
+
+    /// <summary>Rewrites the subscribe invocation result (after the event was sent from the original); null leaves it.</summary>
+    public Func<SubscriptionAck, SubscriptionAck>? RewriteSubscribeResult { get; set; }
+
+    /// <summary>Unsubscribe invocations seen, including failed ones.</summary>
+    public int UnsubscribeInvocations => Volatile.Read(ref unsubscribeInvocations);
+
+    /// <summary>Fails the next <paramref name="count"/> Unsubscribe invocations before they reach the gateway.</summary>
+    public void FailNextUnsubscribe(int count) => Volatile.Write(ref unsubscribeFailures, count);
+
+    public async ValueTask<object?> InvokeMethodAsync(HubInvocationContext invocationContext, Func<HubInvocationContext, ValueTask<object?>> next)
+    {
+        ArgumentNullException.ThrowIfNull(invocationContext);
+        ArgumentNullException.ThrowIfNull(next);
+        if (invocationContext.HubMethodName == HubNames.Unsubscribe)
+        {
+            Interlocked.Increment(ref unsubscribeInvocations);
+            if (Interlocked.Decrement(ref unsubscribeFailures) >= 0)
+            {
+                throw new HubException($"{ErrorCodes.InternalError}: simulated unsubscribe failure");
+            }
+        }
+
+        var result = await next(invocationContext);
+        if (invocationContext.HubMethodName == HubNames.SubscribeSignals && result is SubscriptionAck { Accepted: true } ack)
+        {
+            return RewriteSubscribeResult?.Invoke(ack) ?? ack;
+        }
+
+        return result;
+    }
+}

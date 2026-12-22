@@ -1,14 +1,18 @@
-Fixed all five T-08 review findings and added regression tests for each.
+Implemented all four T-08 review fixes with regression tests.
 
-Changed four files:
-- `src/Moav.Client/CommunicationClient.cs`
-- `src/Moav.Client/Internal/SignalSubscription.cs`
-- `tests/Moav.Client.Tests/HubFaultTests.cs`
-- `tests/Moav.Client.Tests/SubscriptionHandleTests.cs`
+- Release ambiguous subscriptions without disconnecting.
+- Reserve subscription IDs until queued events drain or the connection epoch ends.
+- Reject undefined overflow policies and prevent silent batch loss.
+- Isolate HTTP content-type headers per request.
 
-**Verification passed**
-- Release builds for both projects with zero warnings and errors.
-- All 119 tests passed three consecutive times.
-- `dotnet format --verify-no-changes` passed for both projects.
+**Verification**
 
-Only the four owned files were modified. Changes remain uncommitted.
+| Check | Result |
+|---|---|
+| Release builds, both projects | Passed, 0 warnings |
+| Test run 1 | 123/123 passed |
+| Test run 2 | 123/123 passed |
+| Test run 3 | 123/123 passed |
+| Formatting, both projects | Passed |
+
+Six files changed, all within the authorized SDK and test directories. No commits made.

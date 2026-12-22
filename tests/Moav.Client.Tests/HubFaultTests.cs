@@ -22,6 +22,105 @@ public sealed class HubFaultTests : IAsyncLifetime
     public async ValueTask DisposeAsync() => await gateway.DisposeAsync();
 
     [Fact]
+    public async Task A_throwing_status_handler_cannot_prevent_notification_or_cleanup()
+    {
+        await using var client = gateway.CreateSdkClient();
+        await client.ConnectAsync(Ct);
+        var handle = await client.SubscribeSignalsAsync([LevelA], new SignalSubscriptionOptions(), Ct);
+        var notified = new TaskCompletionSource<SubscriptionStatus>(TaskCreationOptions.RunContinuationsAsynchronously);
+        handle.StatusChanged += (_, _) => throw new InvalidOperationException("Synthetic callback failure");
+        handle.StatusChanged += (_, _) => notified.TrySetResult(handle.Status);
+
+        await handle.DisposeAsync();
+
+        Assert.Equal(SubscriptionStatus.Closed, await notified.Task.WaitAsync(KestrelGateway.HangGuard, Ct));
+        Assert.Equal(0, client.ActiveSubscriptionCount);
+        Assert.Equal(0, Probe.SubscriptionCount);
+    }
+
+    [Fact]
+    public async Task Verification_finishes_old_handles_even_when_loss_processing_is_delayed()
+    {
+        await using var client = gateway.CreateSdkClient();
+        await client.ConnectAsync(Ct);
+        var options = new SignalSubscriptionOptions { SubscriptionId = "race" };
+        var original = await client.SubscribeSignalsAsync([LevelA], options, Ct);
+        using var resume = new ManualResetEventSlim();
+        var paused = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        client.BeforeInterruptForTests = () =>
+        {
+            paused.TrySetResult();
+            resume.Wait(KestrelGateway.HangGuard, Ct);
+        };
+
+        gateway.AbortHubConnections();
+        try
+        {
+            await paused.Task.WaitAsync(KestrelGateway.HangGuard, Ct);
+            await client.ConnectAsync(Ct).WaitAsync(KestrelGateway.HangGuard, Ct);
+            Assert.Equal(SubscriptionStatus.Faulted, original.Status);
+            await Assert.ThrowsAsync<MoavConnectionException>(() => original.Completion);
+            Assert.Equal(0, client.ActiveSubscriptionCount);
+            await using var replacement = await client.SubscribeSignalsAsync([LevelA], options, Ct);
+            Assert.Equal(SubscriptionStatus.Live, replacement.Status);
+        }
+        finally
+        {
+            resume.Set();
+        }
+    }
+
+    [Fact]
+    public async Task A_delayed_snapshot_failure_cannot_release_a_replacement_after_reconnect()
+    {
+        await using var client = gateway.CreateSdkClient();
+        await client.ConnectAsync(Ct);
+        var options = new SignalSubscriptionOptions { SubscriptionId = "reuse", IncludeSnapshot = true };
+        var waiting = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var resume = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        client.SnapshotWaitForTests = async () =>
+        {
+            waiting.TrySetResult();
+            await resume.Task.WaitAsync(KestrelGateway.HangGuard, Ct);
+            throw new MoavConnectionException("Delayed snapshot failure");
+        };
+        var original = client.SubscribeSignalsAsync([LevelA], options, Ct);
+        await waiting.Task.WaitAsync(KestrelGateway.HangGuard, Ct);
+        client.SnapshotWaitForTests = null;
+        var before = gateway.HubConnectionsAccepted;
+        gateway.AbortHubConnections();
+        await Eventually.TrueAsync(() => gateway.HubConnectionsAccepted > before && client.Status == ConnectionStatus.Connected, "verified reconnect");
+
+        var reserved = client.ActiveSubscriptionCount;
+        var replacement = client.SubscribeSignalsAsync([LevelA], options, Ct);
+        resume.TrySetResult();
+        await Assert.ThrowsAsync<MoavConnectionException>(() => original);
+        await using var renewed = await replacement.WaitAsync(KestrelGateway.HangGuard, Ct);
+        Assert.Equal(1, reserved);
+        Assert.Equal(0, faults.UnsubscribeInvocations);
+        Assert.Equal(1, Probe.SubscriptionCount);
+        Assert.Equal(SubscriptionStatus.Live, renewed.Status);
+    }
+
+    [Fact]
+    public async Task A_rejection_must_wait_for_an_earlier_accepted_event_and_release_it()
+    {
+        await using var client = gateway.CreateSdkClient();
+        await client.ConnectAsync(Ct);
+        var result = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        client.BeforeAckDispatchForTests = () => result.Task.WaitAsync(KestrelGateway.HangGuard, Ct);
+        client.SubscribeResultForTests = () => result.TrySetResult();
+        faults.RewriteSubscribeResult = ack => ack with { Accepted = false };
+
+        var error = await Assert.ThrowsAsync<MoavSubscriptionException>(() =>
+            client.SubscribeSignalsAsync([LevelA], new SignalSubscriptionOptions { SubscriptionId = "late" }, Ct));
+
+        Assert.Equal(MoavSubscriptionException.ProtocolErrorCode, error.Code);
+        await Eventually.TrueAsync(() => Probe.SubscriptionCount == 0 && client.ActiveSubscriptionCount == 0, "the contradictory registration to be released");
+        Assert.Equal(1, faults.UnsubscribeInvocations);
+    }
+
+    [Fact]
     public async Task A_failed_unsubscribe_is_retried_until_the_gateway_releases_the_subscription()
     {
         await using var client = gateway.CreateSdkClient();

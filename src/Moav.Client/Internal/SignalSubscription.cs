@@ -42,7 +42,6 @@ internal sealed class SignalSubscription : ISignalSubscription
     private long discarded;
     private long lostObservations;
     private int registered;
-    private long epoch;
     private TaskCompletionSource? invocation;
     private Task? cleanup;
 
@@ -50,7 +49,7 @@ internal sealed class SignalSubscription : ISignalSubscription
     {
         this.owner = owner;
         Connection = connection;
-        this.epoch = epoch;
+        Epoch = epoch;
         Request = request;
         BufferCapacity = capacity;
         OverflowPolicy = policy;
@@ -77,13 +76,10 @@ internal sealed class SignalSubscription : ISignalSubscription
     public HubConnection Connection { get; }
 
     /// <summary>Connection epoch (the client increments it on every connection loss) the subscription belongs to.</summary>
-    public long Epoch => Volatile.Read(ref epoch);
+    public long Epoch { get; }
 
-    /// <summary>Completes once the subscribe invocation's outcome is settled; a release waits for it.</summary>
+    /// <summary>Completes once the subscribe operation settles, including its snapshot wait.</summary>
     public Task InvocationSettled => Volatile.Read(ref invocation)?.Task ?? Task.CompletedTask;
-
-    /// <summary>Binds the subscription to <paramref name="current"/>, the epoch whose connection may hold its registration.</summary>
-    public void Rebind(long current) => Volatile.Write(ref epoch, current);
 
     /// <summary>The subscribe invocation is about to be sent: releases wait until <see cref="EndInvocation"/>.</summary>
     public void BeginInvocation() => Volatile.Write(ref invocation, new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously));
@@ -200,6 +196,11 @@ internal sealed class SignalSubscription : ISignalSubscription
             early.Clear();
             foreach (var item in held)
             {
+                if (violation is not null)
+                {
+                    break;
+                }
+
                 switch (item)
                 {
                     case SnapshotChunk chunk:
@@ -355,6 +356,8 @@ internal sealed class SignalSubscription : ISignalSubscription
 
             ApplyBatch(batch);
         }
+
+        ReportViolation();
     }
 
     /// <summary>Records a delivery gap. Returns true when the gateway closed the subscription because of it.</summary>
@@ -464,7 +467,20 @@ internal sealed class SignalSubscription : ISignalSubscription
     {
         if (StatusChanged is { } handler)
         {
-            ThreadPool.QueueUserWorkItem(_ => handler(this, EventArgs.Empty));
+            ThreadPool.QueueUserWorkItem(_ =>
+            {
+                foreach (EventHandler subscriber in handler.GetInvocationList())
+                {
+                    try
+                    {
+                        subscriber(this, EventArgs.Empty);
+                    }
+                    catch (Exception error)
+                    {
+                        owner.LogStatusHandlerFailure(SubscriptionId, error);
+                    }
+                }
+            });
         }
     }
 
@@ -511,6 +527,11 @@ internal sealed class SignalSubscription : ISignalSubscription
         return matches;
     }
 
+    private bool ValidSnapshotObservation(SignalObservation? observation, StreamKey stream, long limit) =>
+        observation is null || (observation.GatewaySessionId == Ack.GatewaySessionId
+            && new StreamKey(observation.ProviderId, observation.EntityId, observation.SignalId) == stream
+            && observation.IngestionSequence <= limit);
+
     private void ApplySnapshot(SnapshotChunk chunk)
     {
         if (!Matches(chunk.GatewaySessionId, chunk.Generation, chunk.SubscriptionId, chunk.SubscriptionRevision))
@@ -532,6 +553,11 @@ internal sealed class SignalSubscription : ISignalSubscription
             if (!selected.Contains(stream))
             {
                 violation ??= $"the snapshot of subscription '{SubscriptionId}' contains a state for {stream}, which is not selected";
+            }
+            else if (!ValidSnapshotObservation(state.Latest, stream, chunk.BoundarySequence)
+                || !ValidSnapshotObservation(state.LastValid, stream, chunk.BoundarySequence))
+            {
+                violation ??= $"a snapshot observation for {stream} has an invalid session, stream or ingestion sequence";
             }
             else if (!snapshotStreams.Add(stream))
             {
@@ -586,10 +612,17 @@ internal sealed class SignalSubscription : ISignalSubscription
         }
 
         // Batches follow SnapshotComplete, increase in sequence, and carry only selected streams.
-        var foreign = batch.Observations.Any(o => !selected.Contains(new StreamKey(o.ProviderId, o.EntityId, o.SignalId)));
-        if ((Request.IncludeSnapshot && snapshot is null) || batch.BatchSequence <= lastBatchSequence || foreign)
+        if ((Request.IncludeSnapshot && snapshot is null) || batch.BatchSequence <= lastBatchSequence)
         {
             Interlocked.Increment(ref discarded);
+            return;
+        }
+
+        if (batch.Observations.Any(o => o is null || o.GatewaySessionId != Ack.GatewaySessionId
+            || !selected.Contains(new StreamKey(o.ProviderId, o.EntityId, o.SignalId))
+            || o.IngestionSequence <= boundary))
+        {
+            violation ??= $"batch {batch.BatchSequence} contains an observation with an invalid session, stream or ingestion sequence";
             return;
         }
 

@@ -33,6 +33,47 @@ public sealed class SubscriptionHandleTests : IAsyncLifetime
         await client.DisposeAsync();
     }
 
+    [Theory]
+    [InlineData("latest", "session")]
+    [InlineData("latest", "sequence")]
+    [InlineData("latest", "stream")]
+    [InlineData("lastValid", "session")]
+    [InlineData("lastValid", "sequence")]
+    [InlineData("lastValid", "stream")]
+    [InlineData("batch", "session")]
+    [InlineData("batch", "sequence")]
+    [InlineData("batch", "stream")]
+    public async Task An_invalid_nested_observation_faults_the_subscription(string location, string field)
+    {
+        var handle = Create(includeSnapshot: true);
+        handle.Accept(Ack(7));
+        var live = location == "batch";
+        var sequence = live ? 11 : 10;
+        var observation = Observation(field == "stream" ? Other : Level) with
+        {
+            GatewaySessionId = field == "session" ? "gw-other" : Session,
+            IngestionSequence = field == "sequence" ? (live ? 10 : 11) : sequence,
+        };
+        if (live)
+        {
+            handle.OnSnapshot(Chunk(7, 10));
+            handle.OnSnapshotComplete(Complete(7, 10));
+            handle.OnBatch(Batch(7, 1) with { Observations = [Observation(Level), observation] });
+        }
+        else
+        {
+            var state = location == "latest" ? State(Level) with { Latest = observation } : State(Level) with { LastValid = observation };
+            handle.OnSnapshot(Chunk(7, 10) with { States = [state] });
+            handle.OnSnapshotComplete(Complete(7, 10));
+            Assert.Null(handle.Snapshot);
+        }
+
+        Assert.Equal(SubscriptionStatus.Faulted, handle.Status);
+        var error = await Assert.ThrowsAsync<MoavSubscriptionException>(() => handle.Completion);
+        Assert.Equal(MoavSubscriptionException.ProtocolErrorCode, error.Code);
+        Assert.NotNull(handle.Cleanup);
+    }
+
     [Fact]
     public async Task Ack_event_snapshot_and_batches_drive_the_handle_and_the_invocation_result_only_confirms()
     {
@@ -223,12 +264,11 @@ public sealed class SubscriptionHandleTests : IAsyncLifetime
         handle.OnBatch(Batch(8, 2));                                            // other generation
         handle.OnBatch(Batch(7, 2) with { SubscriptionId = "x" });              // other subscription
         handle.OnBatch(Batch(7, 1));                                            // repeated sequence
-        handle.OnBatch(Batch(7, 3, Other));                                     // stream not selected
         handle.OnBatch(Batch(7, 4));
         Assert.False(handle.OnGap(new DeliveryGap("gw-other", 7, "s", 1, 4, 9, "queueOverflow", Closed: true)));
         Assert.False(handle.Accept(Ack(generation: 9)));                        // contradicting acknowledgement
 
-        Assert.Equal(12, handle.DiscardedEvents);
+        Assert.Equal(11, handle.DiscardedEvents);
         Assert.Equal(SubscriptionStatus.Live, handle.Status);
         Assert.Single(handle.Snapshot!.States);
         Assert.Equal(0, handle.LostObservations);
@@ -341,7 +381,7 @@ public sealed class SubscriptionHandleTests : IAsyncLifetime
     {
         using var value = JsonDocument.Parse("1");
         return new SignalObservation(
-            stream.ProviderId, stream.EntityId, stream.Id, "a.overview", "obs-1", "demo-a-r1", Session, 1, null,
+            stream.ProviderId, stream.EntityId, stream.Id, "a.overview", "obs-1", "demo-a-r1", Session, 11, null,
             DateTimeOffset.UnixEpoch, DateTimeOffset.UnixEpoch, value.RootElement.Clone(),
             Availability.Present, Validity.Valid, ObservationFlags.SourceTimeUnavailable);
     }

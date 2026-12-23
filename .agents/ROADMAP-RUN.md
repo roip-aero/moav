@@ -46,7 +46,7 @@ This file is the orchestrator's run-book. **After any context summary, re-read t
 
 1. **Map:** Gemini maps the milestone's requirements to `.agents/context/M<n>-map.md`, covering requirement IDs, spec sections, acceptance evidence and dependencies.
 2. **Decompose:** Codex (read-only) proposes tasks with disjoint file globs and testable acceptance criteria. The orchestrator checks and edits the proposal, then adds the tasks to TASKS.json with the field `milestone`.
-3. **Implement:** waves of up to 5 parallel tasks.
+3. **Implement to merge:** run `bash .agents/bin/run-wave.sh <ids...>` in the background. It covers implement, verify, format, review, merge, slnx, gate and push, and prints one STATUS line per task. Then handle LIMIT (schedule a resume), VERIFY_FAIL (rerun with fix notes) and BLOCKERS (rerun with the findings) results. Up to 5 parallel tasks per wave.
 4. **Verify:** build, lint and tests in each worktree.
 5. **Review:** cross-model review.
 6. **Merge and gate:** run `bash .agents/bin/merge-task.sh <id>` for each approved task (it commits only the owned paths that exist and refuses unowned changes), then `bash .agents/bin/gate.sh`, then push.

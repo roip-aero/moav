@@ -82,3 +82,9 @@ Recorded per task in `.agents/TASKS.json` (`follow_ups`).
 Full-source Codex reviews of both SDKs (`.agents/reviews/SDK-*-full-review.md`) found 33 findings. Per the user's decision, the Critical and High ones (C#: 1 + 7, TypeScript: 2 + 5) were fixed in T-12 and T-13. Codex implemented both; Claude (Sonnet) subagents reviewed them, and one C# blocker (wire ID length) was fixed and re-approved. Both SDKs now use a random nonce wire subscription ID per subscribe attempt, mapped to the user-facing ID, which removes the reconnect/ID-reuse race class.
 
 Verification on `main` after both merges: `scripts/verify.ps1` exit 0. Results: 708 .NET tests, 0 warnings; 397 `@moav/client` and 58 `@moav/demo` tests; Playwright 2/2; smoke test matched. The medium and low findings and the public API changes are recorded as follow-ups on T-12 and T-13.
+
+## Addendum 2 (2026-12-23): SDK medium and low findings
+
+The remaining 18 findings from the full SDK reviews (7 Medium and 2 Low per SDK) were fixed in T-14 (C#) and T-15 (TypeScript). Codex implemented both, each fix with a regression test; Claude (Sonnet) subagents reviewed and approved both with no blockers. All 33 findings from the full reviews are now resolved.
+
+Verification on `main` after both merges: `scripts/verify.ps1` exit 0. Results: 729 .NET tests, 0 warnings; 417 `@moav/client` and 58 `@moav/demo` tests; Playwright 2/2; smoke test matched. The reviewers' non-blocking notes are recorded as follow-ups on T-14 and T-15.

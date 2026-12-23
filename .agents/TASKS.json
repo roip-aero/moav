@@ -457,7 +457,6 @@
       ],
       "source_review": ".agents/reviews/SDK-cs-full-review.md",
       "follow_ups": [
-        "Medium/Low findings M1-M7, L1-L2 in .agents/reviews/SDK-cs-full-review.md",
         "New public member ISignalSubscription.Discontinuities (API change; document in release notes)",
         "User-facing subscription ID no longer reaches the gateway (wire ID is a nonce); add it to SDK logs/telemetry for correlation"
       ]
@@ -489,7 +488,6 @@
       ],
       "source_review": ".agents/reviews/SDK-ts-full-review.md",
       "follow_ups": [
-        "Medium/Low findings M1-M7, L1-L2 in .agents/reviews/SDK-ts-full-review.md",
         "Public ExpectedRange type changed for lossless bounds (API change)",
         "Decimal check is syntax-only; align precision/range rules with the gateway via shared fixtures",
         "User-facing subscription ID no longer reaches the gateway; add it to SDK logs for correlation"
@@ -503,7 +501,7 @@
       "depends_on": [
         "T-12"
       ],
-      "status": "in_progress",
+      "status": "done",
       "retries": 0,
       "branch": "agent/T-14-cs-sdk-medium",
       "worktree": "../wt-T-14",
@@ -520,7 +518,12 @@
         "Keep the per-attempt nonce wire IDs and all T-12/T-13 behaviour; no regression: all existing tests pass 3 times in a row; build 0 warnings; lint/format clean",
         "Public API changes are minimal and listed in the summary"
       ],
-      "source_review": ".agents/reviews/SDK-cs-full-review.md"
+      "source_review": ".agents/reviews/SDK-cs-full-review.md",
+      "follow_ups": [
+        "SafeLogger.BeginScope drops the inner logger scopes",
+        "Options XML docs omit the new timeout upper bound",
+        "M4 regression test depends on GC timing (watch for flakes)"
+      ]
     },
     {
       "id": "T-15",
@@ -530,7 +533,7 @@
       "depends_on": [
         "T-13"
       ],
-      "status": "in_progress",
+      "status": "done",
       "retries": 0,
       "branch": "agent/T-15-ts-sdk-medium",
       "worktree": "../wt-T-15",
@@ -546,7 +549,12 @@
         "Keep the per-attempt nonce wire IDs and all T-12/T-13 behaviour; no regression: all existing tests pass 3 times in a row; build 0 warnings; lint/format clean",
         "Public API changes are minimal and listed in the summary"
       ],
-      "source_review": ".agents/reviews/SDK-ts-full-review.md"
+      "source_review": ".agents/reviews/SDK-ts-full-review.md",
+      "follow_ups": [
+        "Unconfirmed cancellation retires the connection after 30 s; alternative: free the user-facing ID and keep only the wire route reserved",
+        "Retire timer is not unref()d (can keep a Node process alive up to 30 s)",
+        "One extra catalog fetch per reconnect"
+      ]
     }
   ]
 }

@@ -181,7 +181,9 @@
         "First-timer creation failure can let StartAsync report success while already faulted: propagate synchronous startup failures (+ test)",
         "TimerPrecisionTests: two synchronization races (signal registration completion after advancing the fake clock; await expected Emitted count) could flake",
         "Non-system clocks that advance continuously re-check ~every 1 ms real time until each deadline (not idle)"
-      ]
+      ],
+      "follow_ups_resolved_by": "T-18",
+      "follow_ups_open": []
     },
     {
       "id": "T-06",
@@ -226,7 +228,9 @@
         "SchemaPathChecker ignores const and enum-as-type constraints, so some impossible paths pass readiness",
         "SchemaPathChecker: descriptor enums are checked per anyOf branch instead of against the full disjunction; valid catalogs can fail readiness",
         "Queue instrumentation: producer waits and subscription-queue overflow/shutdown lack metrics"
-      ]
+      ],
+      "follow_ups_resolved_by": "T-19",
+      "follow_ups_open": []
     },
     {
       "id": "T-07",
@@ -269,7 +273,9 @@
         "ProviderHostedService: provider stop/release/dispose not bounded by the 15 s shutdown deadline",
         "REST descriptor collections lack the spec search parameter",
         "SignalR logs request-level HubExceptions at Error level"
-      ]
+      ],
+      "follow_ups_resolved_by": "T-20",
+      "follow_ups_open": []
     },
     {
       "id": "T-08",
@@ -307,7 +313,9 @@
         "One more full Codex review of src/Moav.Client after M1 (6k-line diff kept surfacing narrower races)",
         "Gateway double StopAsync ObjectDisposedException seen in T-08 tests (T-07 follow-up)",
         "Moav.slnx is not owned by any task; new projects must be added by the orchestrator"
-      ]
+      ],
+      "follow_ups_resolved_by": "T-16/T-20",
+      "follow_ups_open": []
     },
     {
       "id": "T-09",
@@ -459,7 +467,9 @@
       "follow_ups": [
         "New public member ISignalSubscription.Discontinuities (API change; document in release notes)",
         "User-facing subscription ID no longer reaches the gateway (wire ID is a nonce); add it to SDK logs/telemetry for correlation"
-      ]
+      ],
+      "follow_ups_resolved_by": "T-16",
+      "follow_ups_open": []
     },
     {
       "id": "T-13",
@@ -491,7 +501,9 @@
         "Public ExpectedRange type changed for lossless bounds (API change)",
         "Decimal check is syntax-only; align precision/range rules with the gateway via shared fixtures",
         "User-facing subscription ID no longer reaches the gateway; add it to SDK logs for correlation"
-      ]
+      ],
+      "follow_ups_resolved_by": "T-17",
+      "follow_ups_open": []
     },
     {
       "id": "T-14",
@@ -523,7 +535,9 @@
         "SafeLogger.BeginScope drops the inner logger scopes",
         "Options XML docs omit the new timeout upper bound",
         "M4 regression test depends on GC timing (watch for flakes)"
-      ]
+      ],
+      "follow_ups_resolved_by": "T-16",
+      "follow_ups_open": []
     },
     {
       "id": "T-15",
@@ -554,7 +568,9 @@
         "Unconfirmed cancellation retires the connection after 30 s; alternative: free the user-facing ID and keep only the wire route reserved",
         "Retire timer is not unref()d (can keep a Node process alive up to 30 s)",
         "One extra catalog fetch per reconnect"
-      ]
+      ],
+      "follow_ups_resolved_by": "T-17",
+      "follow_ups_open": []
     },
     {
       "id": "T-16",
@@ -565,7 +581,7 @@
       "depends_on": [
         "T-14"
       ],
-      "status": "pending",
+      "status": "done",
       "retries": 0,
       "wave": 1,
       "branch": "agent/T-16-c-sdk-follow-ups",
@@ -587,7 +603,8 @@
         "Make the M4 regression test independent of GC timing (deterministic)",
         "If an item is already fixed or not reachable, say why in the summary instead of changing code",
         "Each behavioural fix has a deterministic regression test that fails before the fix; no regression: all existing tests pass 3 times in a row; build 0 warnings; lint/format clean"
-      ]
+      ],
+      "review_note": "Gemini APPROVED; main verify 750 .NET + 440/58 Vitest, e2e 2/2, smoke matched after merge"
     },
     {
       "id": "T-17",
@@ -598,7 +615,7 @@
       "depends_on": [
         "T-15"
       ],
-      "status": "pending",
+      "status": "done",
       "retries": 0,
       "wave": 1,
       "branch": "agent/T-17-ts-sdk-follow-ups",
@@ -621,7 +638,8 @@
         "Remove the extra catalog fetch per reconnect if it is redundant (keep correctness after a catalog revision change)",
         "If an item is already fixed or not reachable, say why in the summary instead of changing code",
         "Each behavioural fix has a deterministic regression test that fails before the fix; no regression: all existing tests pass 3 times in a row; build 0 warnings; lint/format clean"
-      ]
+      ],
+      "review_note": "Gemini APPROVED; main verify 750 .NET + 440/58 Vitest, e2e 2/2, smoke matched after merge"
     },
     {
       "id": "T-18",
@@ -632,7 +650,7 @@
       "depends_on": [
         "T-05"
       ],
-      "status": "pending",
+      "status": "done",
       "retries": 0,
       "wave": 1,
       "branch": "agent/T-18-provider-a-follow-ups",
@@ -652,7 +670,8 @@
         "Non-system clocks that advance continuously must not re-check about every 1 ms of real time; wait efficiently until each deadline",
         "If an item is already fixed or not reachable, say why in the summary instead of changing code",
         "Each behavioural fix has a deterministic regression test that fails before the fix; no regression: all existing tests pass 3 times in a row; build 0 warnings; lint/format clean"
-      ]
+      ],
+      "review_note": "Gemini APPROVED; main verify 750 .NET + 440/58 Vitest, e2e 2/2, smoke matched after merge"
     },
     {
       "id": "T-19",
@@ -663,7 +682,7 @@
       "depends_on": [
         "T-06"
       ],
-      "status": "pending",
+      "status": "done",
       "retries": 0,
       "wave": 1,
       "branch": "agent/T-19-ingestion-core-follow-ups",
@@ -684,7 +703,8 @@
         "Queue instrumentation: add metrics for producer waits and subscription-queue overflow and shutdown (System.Diagnostics.Metrics, consistent with existing meters); if the queue lives outside src/Moav.Application, say so and skip",
         "If an item is already fixed or not reachable, say why in the summary instead of changing code",
         "Each behavioural fix has a deterministic regression test that fails before the fix; no regression: all existing tests pass 3 times in a row; build 0 warnings; lint/format clean"
-      ]
+      ],
+      "review_note": "Gemini APPROVED; main verify 750 .NET + 440/58 Vitest, e2e 2/2, smoke matched after merge"
     },
     {
       "id": "T-20",
@@ -695,7 +715,7 @@
       "depends_on": [
         "T-07"
       ],
-      "status": "pending",
+      "status": "done",
       "retries": 0,
       "wave": 1,
       "branch": "agent/T-20-gateway-follow-ups",
@@ -718,7 +738,8 @@
         "SignalR: request-level HubExceptions must not be logged at Error level (use Debug/Information)",
         "If an item is already fixed or not reachable, say why in the summary instead of changing code",
         "Each behavioural fix has a deterministic regression test that fails before the fix; no regression: all existing tests pass 3 times in a row; build 0 warnings; lint/format clean"
-      ]
+      ],
+      "review_note": "Gemini APPROVED; main verify 750 .NET + 440/58 Vitest, e2e 2/2, smoke matched after merge"
     },
     {
       "id": "T-21",
@@ -733,7 +754,7 @@
         "T-19",
         "T-20"
       ],
-      "status": "pending",
+      "status": "in_progress",
       "retries": 0,
       "wave": 2,
       "branch": "agent/T-21-tooling-demo-ci-and-aspire-follow-ups",

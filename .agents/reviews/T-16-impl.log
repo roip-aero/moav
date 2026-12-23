@@ -1,0 +1,2247 @@
+OpenAI Codex v0.179.0
+--------
+workdir: C:\Workspaces\wt-T-16
+model: gpt-6.3-astra
+provider: openai
+approval: on-request
+sandbox: workspace-write [workdir, /tmp, $TMPDIR] (network access enabled)
+reasoning effort: medium
+reasoning summaries: none
+session id: 01a2a332-d035-7282-b01a-477c1d3977dd
+--------
+user
+Implement task T-16: C# SDK follow-ups.
+You are working in an isolated git worktree of the Moav repository on branch agent/T-16-c-sdk-follow-ups.
+Read C:/Workspaces/moav/.agents/GOAL.md and C:/Workspaces/moav/.agents/context/architecture.md (absolute paths in the main checkout; the "Orchestrator decisions" section is binding and newer than any copy in this worktree), and these ADR/spec references: docs/specification/sdk.md, .agents/context/architecture.md, docs/decisions/README.md.
+Files you own (do not touch anything else): src/Moav.Client/**, tests/Moav.Client.Tests/**.
+NEVER edit Moav.slnx or Directory.Packages.props: build/test your projects by path (dotnet build <csproj>, dotnet test <csproj>); if you need a NuGet package not centrally declared, use VersionOverride on the PackageReference.
+Acceptance criteria:
+- Document the new public ISignalSubscription.Discontinuities member and other T-12/T-14 caller-visible changes in src/Moav.Client/CHANGELOG.md (create it)
+- Include the user-facing subscription ID together with the wire ID in SDK log scopes/messages and Activity tags, so a caller ID can be correlated with gateway logs
+- SafeLogger.BeginScope must forward scopes to the inner logger (exception-safe)
+- CommunicationClientOptions XML docs state the new timeout upper bounds
+- Make the M4 regression test independent of GC timing (deterministic)
+- If an item is already fixed or not reachable, say why in the summary instead of changing code
+- Each behavioural fix has a deterministic regression test that fails before the fix; no regression: all existing tests pass 3 times in a row; build 0 warnings; lint/format clean
+If C:/Workspaces/moav/.agents/reviews/T-16-findings.md exists (absolute path, outside this worktree), fix every listed blocker in it first.
+Write tests first where the docs require it. Use only invented synthetic data.
+Before finishing run: dotnet build and dotnet test for your projects (-c Release, warnings are errors), dotnet format <csproj> --verify-no-changes, and for npm work: npm run lint, npm run format:check, npm test. Fix failures. Do NOT commit; leave changes in the working tree. End with a short summary of files changed and test results.
+
+codex
+I’ll check the main checkout’s decisions and review findings first, then use the `tdd` skill to verify each behavioral fix against a failing test.
+exec
+"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command '$a='"'C:/Workspaces/moav/.agents'; if(Test-Path \""'$a/reviews/T-16-findings.md"){Get-Content "$a/reviews/T-16-findings.md"}; Get-Content .agents/skills/tdd/SKILL.md; Get-Content "$a/GOAL.md"; Get-Content "$a/context/architecture.md",.agents/context/architecture.md,docs/specification/sdk.md,docs/decisions/README.md | Select-String '"'"'^#|SDK|T-16|T-12|T-14|test first'"'" in C:\Workspaces\wt-T-16
+ succeeded in 408ms:
+---
+name: tdd
+description: Test-driven development. Use when the user wants to build features or fix bugs test-first, mentions "red-green-refactor", or wants integration tests.
+---
+
+# Test-Driven Development
+
+TDD is the red â†’ green loop. This skill is the reference that makes that loop produce tests worth keeping: what a good test is, where tests go, the anti-patterns, and the rules of the loop. Every section applies on every cycle: consult them before and during the loop, not after.
+
+When exploring the codebase, read `GLOSSARY.md` (if it exists) so test names and interface vocabulary match the project's domain language, and respect ADRs in the area you're touching.
+
+## What a good test is
+
+Tests verify behavior through public interfaces, not implementation details. Code can change entirely; tests shouldn't. A good test reads like a specification: "user can checkout with valid cart" tells you exactly what capability exists, and it survives refactors because it doesn't care about internal structure.
+
+See [tests.md](tests.md) for examples and [mocking.md](mocking.md) for mocking guidelines.
+
+## Seams: where tests go
+
+A **seam** is the public boundary you test at: the interface where you observe behavior without reaching inside. Tests live at seams, never against internals.
+
+**Test only at pre-agreed seams.** Before writing any test, write down the seams under test and confirm them with the user. No test is written at an unconfirmed seam. You can't test everything, so agreeing the seams up front is how testing effort lands on the critical paths and complex logic instead of every edge case.
+
+Ask: "What's the public interface, and which seams should we test?" Give each proposed seam a one-line note on what it catches and what it misses.
+
+When the shape of that interface is itself in question (how deep the module is, where the seam belongs, what the interface should expose), call the Skill tool with "codebase-design" for the vocabulary. It is the shared source of the module, interface, depth, seam, adapter, leverage and locality terms, and it is a reference to consult, not a session to run.
+
+## Anti-patterns
+
+- **Implementation-coupled**: mocks internal collaborators, tests private methods, or verifies through a side channel (querying the database instead of using the interface). The tell: the test breaks when you refactor but behavior hasn't changed.
+- **Tautological**: the assertion recomputes the expected value the way the code does (`expect(add(a, b)).toBe(a + b)`, a snapshot derived by hand the same way, a constant asserted equal to itself), so it passes by construction and can never disagree with the code. Expected values must come from an independent source of truth: a known-good literal, a worked example, the spec.
+- **Mock drift**: a boundary mock returns, raises or writes something the real dependency never would, so the test passes against behaviour that doesn't exist. Take the mock's behaviour from an independent source of truth too: a recorded response, the dependency's docs or types, a contract test.
+- **Horizontal slicing**: writing all tests first, then all implementation. Bulk tests verify _imagined_ behavior: you test the _shape_ of things rather than user-facing behavior, the tests go insensitive to real changes, and you commit to test structure before understanding the implementation. Work in **vertical slices** instead: one test â†’ one implementation â†’ repeat, each test a **tracer bullet** that responds to what the last cycle taught you.
+
+## Rules of the loop
+
+- **Red before green.** Write the failing test first, then only enough code to pass it. Don't anticipate future tests or add speculative features.
+- **One slice at a time.** One seam, one test, one minimal implementation per cycle.
+- **Refactoring is not part of the loop.** It belongs to the review stage (see the `code-review` skill), not the red â†’ green implementation cycle.
+# Goal Â· Implement roadmap M0 (Foundation) and M1 (First working vertical slice)
+
+Source of truth: `docs/implementation/roadmap.md` (M0, M1), `docs/architecture/overview.md`,
+`docs/specification/*.md`, `docs/decisions/README.md` (ADR-001â€¦ADR-015), `GLOSSARY.md`.
+Where this file and the docs disagree, the docs win.
+
+## Done means
+
+**M0 exit** Â· A clean checkout can restore, build deterministically, lint/format-check, start the
+Gateway natively and through the Aspire AppHost, inspect `/health/live` and `/health/ready`,
+observe a traced HTTP request, and shut down cleanly. Fast tests pass with no distributed
+infrastructure and no OTLP exporter configured.
+
+**M1 exit** Â· One generated observation from synthetic provider A reaches the C# SDK, the
+TypeScript SDK and the Vue visualization with matching providerId, entityId, timestamp and value.
+One provider only (`demo.uav-a`). The three-source demo is M7â€“M8 and out of scope here.
+
+## Scope
+
+M0
+1. `global.json` pinning the .NET 10 SDK, `Moav.slnx`, `Directory.Build.props` (nullable,
+   deterministic, analyzers, warnings as errors), `Directory.Packages.props` (central versions),
+   `.editorconfig`, root `package.json` npm workspace with one lockfile, strict TypeScript,
+   ESLint, Prettier.
+2. `src/Moav.ServiceDefaults`, `src/Moav.Gateway`, `src/Moav.AppHost`: liveness, readiness,
+   structured logging, metrics, tracing, safe HTTP defaults. Before a provider exists the gateway
+   exposes only host probes and clearly reports data services as unavailable.
+3. Fast repository verification script (`scripts/verify.*`), project dependency-direction checks,
+   documented prerequisites and exact commands. No empty future projects.
+
+M1
+1. Shared JSON fixture (`synthetic/` or `contracts/fixtures/`) for `a.overview`: two fictional A
+   entities, two numeric measurements, one boolean, one enum. Failing schema, stream-identity,
+   snapshot and cancellation tests first. Test doubles use manually controlled time (TimeProvider).
+2. Minimal immutable contracts (`Moav.Contracts`), provider ports (`Moav.Provider.Abstractions`),
+   deterministic source A (`providers/Moav.Provider.SyntheticUavA`). Validate the catalog and
+   prepare JSON Pointer extraction paths. Atomic rejection of an invalid report; independent
+   current state per entity.
+3. Bounded channel, single ordered processor, snapshot store (`Moav.Domain`/`Moav.Application`).
+   REST: `/api/v1/system/info`, `/api/v1/catalog`, `/api/v1/signals`, `/api/v1/current/signals/query`.
+   Thin SignalR hub `/hubs/v1/communication` (SubscribeSignals, Unsubscribe, Snapshot,
+   SnapshotComplete, SignalBatch). Test: an observation arriving during snapshot initialization is
+   neither lost nor applied twice.
+4. Minimal C# (`Moav.Client`) and TypeScript (`packages/client`, `@moav/client`) SDKs: discovery,
+   connect, subscribe, unsubscribe, dispose. Both run against a real local gateway with the same
+   fixtures. Zero leaked subscriptions.
+5. Vue 3 + Vite + TS app (`apps/demo`) consuming `@moav/client` through the workspace only.
+   Discover a numeric stream, show live values. Browser automation (Playwright) verifies a changed
+   descriptor is discoverable and disconnect is visible.
+6. Startup instructions, trace evidence, end-to-end smoke test. No history, operations, scenarios
+   or station controls.
+
+## Constraints
+
+- All data invented. No restricted ICDs, real logs, production addresses or network bridges (spec README "Scope and trust").
+- Gateway core, SDKs and consumers never branch on fixture names (`demo.uav-a`, `unit-a`, â€¦).
+- Dependency direction per `docs/architecture/overview.md` "Proposed repository" table.
+- Keep every increment runnable. Update `docs/implementation/requirements.md` / roadmap exit notes with actual evidence and known limits.
+
+## Retry-cap policy (user decision, 2026-12-21)
+When a task reaches its 3-fix-round cap with blockers left, it gets ONE extra fix round. After that round, run Codex once more, then merge unless the review finds a crash or a data-correctness bug. Any other remaining findings go into the final report as follow-ups. This applies to T-05 (approved rounds 4â€“6), T-09 (round 4) and any later task that hits the cap (T-06, T-07, T-08, T-10, T-11).
+
+## Advisory Gemini review (user decision, 2026-12-21)
+Every Codex review also runs Gemini (`gemini-3.5-flash-lite`, because the default model returns 503 for high demand) in parallel. Its output goes to `.agents/reviews/<id>-gemini-advisory.md`. The orchestrator triages Gemini's findings, but only Codex's verdict decides a merge. Set `ADVISORY_GEMINI=0` to skip it.
+
+## Token budget (user decision, 2026-12-21)
+To save Claude tokens, Gemini (`gemini-3.5-flash-lite`, via `.agents/bin/gemini-impl.sh`) implements T-11 and handles the remaining mechanical fix work. Codex reviews all of it. Claude only orchestrates: it dispatches work, triages findings, merges, and makes short verification runs. Claude subagents already in flight (T-06/T-07, T-08, T-09) finish their current round; any further rounds on those tasks go to Gemini, falling back to Codex when Gemini can't converge.
+
+Update: Gemini free tier (250k input tokens/min) cannot sustain implementation sessions (T-06 r4 attempt hit 429 and made no changes). Implementation rounds therefore go to Codex (`codex-impl.sh <id> <instructions>`). The Codex reviewer then confirms its own findings are resolved, and Gemini gives the independent advisory review. Gemini remains the advisory reviewer.
+
+# Architecture context for M0 + M1
+## Target layout
+- **src/Moav.Client**: C# NuGet SDK. References: `Moav.Contracts`.
+## ADR map
+- **ADR-010**: Constrains M1. SDK behavioral parity between C# and TS (`docs/specification/sdk.md`).
+- **ADR-011**: Deferred to M6. M1 uses direct SDK-to-Gateway connection.
+## Contracts in scope
+## Toolchain and commands
+- **Runtime**: .NET 10 SDK (pinned in `global.json`), Node LTS (Node 20 compatibility floor).
+## Test obligations
+- **SDK Parity**: Verify C# and TS SDKs against the same gateway fixture and check for zero leaked subscriptions.
+- **E2E Smoke**: Full path (Source A -> Gateway -> SDK -> Vue) with matching values and timestamps.
+## Conflicts, ambiguities and risks
+## Orchestrator decisions (Claude, binding for all tasks)
+- **Toolchain.** .NET SDK 10.0.405 is installed and pinned (`rollForward: latestFeature`). TFM `net10.0`. Node 24 LTS 
+for development. The Node 20 compatibility floor applies to published/consumed packages (`@moav/client` declares 
+`engines.node >= 20` and must avoid APIs newer than Node 20.0); the private root dev workspace may require newer Node 
+for its tooling (`>= 20.19`, required by ESLint 9 dependencies). Testing on Node 20 is a separate matrix job scheduled 
+for M9 (roadmap verification cadence) and is recorded as a known limit until then. Test framework: xUnit v3 + 
+`Microsoft.Extensions.TimeProvider.Testing` (FakeTimeProvider). Packages shipped with the .NET 10 runtime/ASP.NET Core 
+(Microsoft.AspNetCore.*, Microsoft.Extensions.* from dotnet/runtime) stay on 10.0.x. Packages from dotnet/extensions 
+(Http.Resilience, ServiceDiscovery, TimeProvider.Testing, Diagnostics.Testing) use their own 10.N line, which targets 
+net10.0. JSON Schema validation uses Corvus.Json.Validator (Apache-2.0, Draft 2020-12); JsonSchema.Net is excluded 
+because of its OSMF EULA licence.
+- **Fixture names.** Only provider, fixture and test code may mention `demo.uav-a`, `unit-a`, `a.overview`. Gateway 
+core, SDKs and the Vue app must discover them.
+- **Hosting decisions from T-02.** `/health/ready` returns 503 (provider entry Unhealthy, "no provider configured") 
+until a provider is composed; T-07 turns it healthy once the catalog validates and the provider starts. Default dev 
+URL is `http://127.0.0.1:5080` (launch profile only; Aspire/Compose set `ASPNETCORE_URLS`). `AllowedHosts` is limited 
+to loopback names; Compose must override it. Known limit: Aspire 17 marks `Aspire.AppHost.Sdk` and `AddProject<T>` 
+obsolete; the AppHost suppresses ASPIRE012/CS0618 locally. Migrating to `Aspire.Hosting.Dotnet`/`AddDotnetProject` is 
+a follow-up, not M0/M1 scope.
+### Decisions after the T-05/T-06/T-07 Codex reviews (2026-12-20, binding)
+- **Subscription acknowledgement ordering.** After an accepted `SubscribeSignals`, the gateway first sends the 
+`SubscriptionAck` event (HubNames.SubscriptionAck, same payload as the invocation result) to the caller, then 
+`Snapshot`* and `SnapshotComplete` (when requested), then live `SignalBatch`es. The event stream therefore follows 
+api.md exactly; the invocation result repeats the ack. SDKs drive state from the events and treat the invocation 
+result as confirmation/rejection.
+### Decision after the T-09 round-3 review: OpenAPI-generated TS REST types are deferred
+- `sdk.md` asks for TypeScript REST types generated from OpenAPI, but M1 has no OpenAPI document: the gateway does not 
+publish one, and no M0/M1 task owns one. For M1, `@moav/client` keeps hand-written REST wire types, backed by the 
+runtime validation in `validate.ts`.
+- Follow-up after M1: the gateway publishes an OpenAPI document (Microsoft.AspNetCore.OpenApi, with a checked-in 
+`contracts/openapi/v1.json` and a drift test), and the TS SDK generates its REST wire types from it, with a 
+drift-check script. Reviewers must not block M1 tasks on this.
+# Architecture context for M0 + M1
+## Target layout
+- **src/Moav.Client**: C# NuGet SDK. References: `Moav.Contracts`.
+## ADR map
+- **ADR-010**: Constrains M1. SDK behavioral parity between C# and TS (`docs/specification/sdk.md`).
+- **ADR-011**: Deferred to M6. M1 uses direct SDK-to-Gateway connection.
+## Contracts in scope
+## Toolchain and commands
+- **Runtime**: .NET 10 SDK (pinned in `global.json`), Node LTS (Node 20 compatibility floor).
+## Test obligations
+- **SDK Parity**: Verify C# and TS SDKs against the same gateway fixture and check for zero leaked subscriptions.
+- **E2E Smoke**: Full path (Source A -> Gateway -> SDK -> Vue) with matching values and timestamps.
+## Conflicts, ambiguities and risks
+## Orchestrator decisions (Claude, binding for all tasks)
+- **Toolchain.** .NET SDK 10.0.405 is installed and pinned (`rollForward: latestFeature`). TFM `net10.0`. Node 24 LTS 
+for development. The Node 20 compatibility floor applies to published/consumed packages (`@moav/client` declares 
+`engines.node >= 20` and must avoid APIs newer than Node 20.0); the private root dev workspace may require newer Node 
+for its tooling (`>= 20.19`, required by ESLint 9 dependencies). Testing on Node 20 is a separate matrix job scheduled 
+for M9 (roadmap verification cadence) and is recorded as a known limit until then. Test framework: xUnit v3 + 
+`Microsoft.Extensions.TimeProvider.Testing` (FakeTimeProvider). Packages shipped with the .NET 10 runtime/ASP.NET Core 
+(Microsoft.AspNetCore.*, Microsoft.Extensions.* from dotnet/runtime) stay on 10.0.x. Packages from dotnet/extensions 
+(Http.Resilience, ServiceDiscovery, TimeProvider.Testing, Diagnostics.Testing) use their own 10.N line, which targets 
+net10.0. JSON Schema validation uses Corvus.Json.Validator (Apache-2.0, Draft 2020-12); JsonSchema.Net is excluded 
+because of its OSMF EULA licence.
+- **Fixture names.** Only provider, fixture and test code may mention `demo.uav-a`, `unit-a`, `a.overview`. Gateway 
+core, SDKs and the Vue app must discover them.
+- **Hosting decisions from T-02.** `/health/ready` returns 503 (provider entry Unhealthy, "no provider configured") 
+until a provider is composed; T-07 turns it healthy once the catalog validates and the provider starts. Default dev 
+URL is `http://127.0.0.1:5080` (launch profile only; Aspire/Compose set `ASPNETCORE_URLS`). `AllowedHosts` is limited 
+to loopback names; Compose must override it. Known limit: Aspire 17 marks `Aspire.AppHost.Sdk` and `AddProject<T>` 
+obsolete; the AppHost suppresses ASPIRE012/CS0618 locally. Migrating to `Aspire.Hosting.Dotnet`/`AddDotnetProject` is 
+a follow-up, not M0/M1 scope.
+### Decisions after the T-05/T-06/T-07 Codex reviews (2026-12-20, binding)
+- **Subscription acknowledgement ordering.** After an accepted `SubscribeSignals`, the gateway first sends the 
+`SubscriptionAck` event (HubNames.SubscriptionAck, same payload as the invocation result) to the caller, then 
+`Snapshot`* and `SnapshotComplete` (when requested), then live `SignalBatch`es. The event stream therefore follows 
+api.md exactly; the invocation result repeats the ack. SDKs drive state from the events and treat the invocation 
+result as confirmation/rejection.
+### Decision after the T-09 round-3 review: OpenAPI-generated TS REST types are deferred
+- `sdk.md` asks for TypeScript REST types generated from OpenAPI, but M1 has no OpenAPI document: the gateway does not 
+publish one, and no M0/M1 task owns one. For M1, `@moav/client` keeps hand-written REST wire types, backed by the 
+runtime validation in `validate.ts`.
+- Follow-up after M1: the gateway publishes an OpenAPI document (Microsoft.AspNetCore.OpenApi, with a checked-in 
+`contracts/openapi/v1.json` and a drift test), and the TS SDK generates its REST wire types from it, with a 
+drift-check script. Reviewers must not block M1 tasks on this.
+# SDK and consumer contracts
+## Reference consumers
+- Vue 3, Vite, TypeScript, Vuetify 3 and Pinia use one shared SDK client. No direct endpoint access anywhere. Discover 
+all sources, entities, signals, nested reports and operations. Resolve scenarios by capability. Accept schema-aware 
+structured JSON input. Inspect lifecycle, results and cancellation. No JSONForms or provider presentation metadata.
+- Reference ASP.NET Core BFF owns one long-lived SDK client per gateway instance. A reusable optional manager shares 
+only equivalent selections and delivery, quality, snapshot and recovery semantics. Reference count independent 
+consumers, isolate queues and release on last unsubscribe. Prove two consumers, local transformation, background 
+collection, upstream health, recovery and separate frontend contracts. Persist application checkpoints only with 
+corresponding local records.
+# Architecture decision records
+| ADR-004 | Fixed synthetic composition brings two UAVs and a station into one catalog | Keep one configured adapter 
+and SDK connection. Preserve origin, fairness, independent failures and standalone startup. General multi-provider 
+routing stays deferred |
+| ADR-010 | Framework-independent SDKs allow diverse consumers | Share wire fixtures and enforce behavioral parity |
+
+
+
+exec
+"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command "Get-Content C:/Workspaces/moav/.agents/GOAL.md | Select-Object -Last 22; Get-Content C:/Workspaces/moav/.agents/context/architecture.md | Select-String '"'^- '"' | Where-Object {"'$_ -notmatch '"'Toolchain|Hosting decisions|Fixture names|Subscription acknowledgement|OpenAPI'}; Get-Content docs/specification/sdk.md,docs/decisions/README.md; rg 'Subscription' GLOSSARY.md; rg -n 'BeginScope|SetTag|StartActivity|M4|GC\\.|SafeLogger|MaxTimeout' src/Moav.Client tests/Moav.Client.Tests; git log -6 --oneline -- src/Moav.Client; git status -sb" in C:\Workspaces\wt-T-16
+ succeeded in 852ms:
+   Discover a numeric stream, show live values. Browser automation (Playwright) verifies a changed
+   descriptor is discoverable and disconnect is visible.
+6. Startup instructions, trace evidence, end-to-end smoke test. No history, operations, scenarios
+   or station controls.
+
+## Constraints
+
+- All data invented. No restricted ICDs, real logs, production addresses or network bridges (spec README "Scope and trust").
+- Gateway core, SDKs and consumers never branch on fixture names (`demo.uav-a`, `unit-a`, â€¦).
+- Dependency direction per `docs/architecture/overview.md` "Proposed repository" table.
+- Keep every increment runnable. Update `docs/implementation/requirements.md` / roadmap exit notes with actual evidence and known limits.
+
+## Retry-cap policy (user decision, 2026-12-21)
+When a task reaches its 3-fix-round cap with blockers left, it gets ONE extra fix round. After that round, run Codex once more, then merge unless the review finds a crash or a data-correctness bug. Any other remaining findings go into the final report as follow-ups. This applies to T-05 (approved rounds 4â€“6), T-09 (round 4) and any later task that hits the cap (T-06, T-07, T-08, T-10, T-11).
+
+## Advisory Gemini review (user decision, 2026-12-21)
+Every Codex review also runs Gemini (`gemini-3.5-flash-lite`, because the default model returns 503 for high demand) in parallel. Its output goes to `.agents/reviews/<id>-gemini-advisory.md`. The orchestrator triages Gemini's findings, but only Codex's verdict decides a merge. Set `ADVISORY_GEMINI=0` to skip it.
+
+## Token budget (user decision, 2026-12-21)
+To save Claude tokens, Gemini (`gemini-3.5-flash-lite`, via `.agents/bin/gemini-impl.sh`) implements T-11 and handles the remaining mechanical fix work. Codex reviews all of it. Claude only orchestrates: it dispatches work, triages findings, merges, and makes short verification runs. Claude subagents already in flight (T-06/T-07, T-08, T-09) finish their current round; any further rounds on those tasks go to Gemini, falling back to Codex when Gemini can't converge.
+
+Update: Gemini free tier (250k input tokens/min) cannot sustain implementation sessions (T-06 r4 attempt hit 429 and made no changes). Implementation rounds therefore go to Codex (`codex-impl.sh <id> <instructions>`). The Codex reviewer then confirms its own findings are resolved, and Gemini gives the independent advisory review. Gemini remains the advisory reviewer.
+
+- **src/Moav.Contracts**: Immutable public envelopes, IDs, and error models. References: None.
+- **src/Moav.ServiceDefaults**: Shared Aspire/OpenTelemetry hosting configuration. References: None.
+- **src/Moav.Domain**: M1 ordering, quality invariants, and snapshot models. References: `Moav.Contracts`.
+- **src/Moav.Provider.Abstractions**: M1 provider ports (`IMetadataProvider`, `IReportSource`, `IProviderLifecycle`). 
+References: `Moav.Contracts`.
+- **src/Moav.Application**: M1 bounded channel, ordered processor, and in-memory snapshot store. References: 
+`Moav.Domain`, `Moav.Contracts`, `Moav.Provider.Abstractions`.
+- **src/Moav.Gateway**: REST/SignalR entry point and composition root. References: `Moav.Contracts`, 
+`Moav.ServiceDefaults`, `Moav.Domain`, `Moav.Application`, `Moav.Provider.Abstractions`.
+- **src/Moav.AppHost**: .NET Aspire orchestration. References: `Moav.Gateway`.
+- **providers/Moav.Provider.SyntheticUavA**: M1 deterministic source A implementation. References: 
+`Moav.Provider.Abstractions`, `Moav.Contracts`.
+- **src/Moav.Client**: C# NuGet SDK. References: `Moav.Contracts`.
+- **packages/client**: TypeScript npm package (`@moav/client`). References: None.
+- **apps/demo**: Vue 3 reference application. References: `@moav/client` (via workspace).
+- **contracts/fixtures/ (or synthetic/)**: Shared JSON fixtures for `a.overview`.
+- **ADR-001**: Constrains M1. Single gateway process per deployment (`docs/architecture/overview.md`).
+- **ADR-002**: Constrains M1. Signal has one owning report and explicit `valuePath` 
+(`docs/specification/contracts.md`).
+- **ADR-003**: Constrains M1. Use JSON Schema Draft 2020-12 for report validation (`docs/specification/contracts.md`).
+- **ADR-004**: Constrains M1. Uses exactly one provider (`demo.uav-a`) for the first slice.
+- **ADR-005**: Constrains M1. Bounded channels for backpressure/loss disclosure (`docs/specification/contracts.md`).
+- **ADR-006**: Constrains M1. Live publication may precede persistence (M1 is in-memory only).
+- **ADR-007**: Deferred to M3. M1 uses in-memory snapshot store.
+- **ADR-008**: Constrains M1. REST for queries/actions; SignalR for live events (`docs/specification/api.md`).
+- **ADR-009**: Deferred to M5. M1 excludes durable asynchronous requests.
+- **ADR-010**: Constrains M1. SDK behavioral parity between C# and TS (`docs/specification/sdk.md`).
+- **ADR-011**: Deferred to M6. M1 uses direct SDK-to-Gateway connection.
+- **ADR-012**: Constrains M0. Aspire/OpenTelemetry for service orchestration (`docs/specification/operations.md`).
+- **ADR-013**: Constrains M0/M1. Synthetic-only data, no authentication (`docs/specification/README.md`).
+- **ADR-014**: Deferred to M4. M1 focuses on simple delivery without complex recovery.
+- **ADR-015**: Constrains M1. Generic JSON data only; no provider-supplied UI (`docs/specification/operations.md`).
+- **IncomingReport**: `providerId`, `entityId?`, `schemaVersion`, `sourceSessionId?`, `observationId`, 
+`sourceTimestamp`, `receivedTimestamp`, `data` (JSON object).
+- **Descriptors**: `providerId`, `id`, `reportId`, `valuePath` (JSON Pointer), `valueType`, `unit`, `categoryPath[]`.
+- **Signal Observation**: `parentRef`, `signalId`, `value`, `sourceTimestamp`, `receivedTimestamp`, `flags`.
+- **Stream Key**: `(providerId, entityId?, signalId|reportId)`.
+- **Quality/Freshness**: `validity` (valid, invalid), `availability` (present, null, absent), `freshness` (fresh, 
+stale).
+- **REST Routes**: `GET /system/info`, `GET /catalog`, `POST /current/signals/query`.
+- **SignalR Methods**: `SubscribeSignals`, `Unsubscribe`.
+- **SignalR Events**: `Snapshot`, `SnapshotComplete`, `SignalBatch`.
+- **Runtime**: .NET 10 SDK (pinned in `global.json`), Node LTS (Node 20 compatibility floor).
+- **Orchestration**: .NET Aspire AppHost.
+- **Workspaces**: npm workspaces with a single `package-lock.json`.
+- **Formatting/Lint**: `.editorconfig`, `Directory.Build.props` (Analyzers, WarningsAsErrors), ESLint, Prettier.
+- **Verification**: `dotnet build`, `dotnet test`, `npm test`, `scripts/verify.*` (fast verification script).
+- **TDD-First**: Failing schema, stream-identity, and cancellation tests must precede implementation.
+- **Controlled Time**: All time-dependent logic (stale-after, source vs receipt) must use `TimeProvider` fakes.
+- **Snapshot Race**: Explicit test for observations arriving during snapshot initialization.
+- **SDK Parity**: Verify C# and TS SDKs against the same gateway fixture and check for zero leaked subscriptions.
+- **Playwright**: Browser automation must verify descriptor discovery and live value updates in the Vue app.
+- **E2E Smoke**: Full path (Source A -> Gateway -> SDK -> Vue) with matching values and timestamps.
+- **Persistence Gap**: `docs/specification/contracts.md` requires "restored provenance," but SQLite is M3. 
+**Resolution**: M1 uses a mock/null persistence layer; state is volatile.
+- **API Availability**: `api.md` lists `/system/info`, but M0 roadmap says "expose only host probes" before a provider 
+exists. **Resolution**: M0 implements `/health/live` and `/health/ready`; M1 adds catalog/info once Provider A is 
+wired.
+- **Schema Dialect**: `contracts.md` proposes JSON Schema Draft 2020-12. **Risk**: Cross-language validator parity (C# 
+vs TS). **Resolution**: M1 uses a strictly tested subset of Draft 2020-12 as specified in `VAL-01`.
+- **Versioning**: Roadmap mentions "catalog revisions" and "API versions." **Ambiguity**: Is the catalog revision a 
+hash or a GUID? **Resolution**: M1 uses the fixture ID `demo-r1` as the revision string.
+- **Corrections to the map above.** `IncomingReport` carries no gateway fields: the gateway stamps 
+`receivedTimestamp`, `observationRef`, `ingestionSequence` and `gatewaySessionId` on admission and never trusts 
+provider values (contracts.md "Processing order" 1). Provider supplies `providerId`, optional `entityId`, `reportId`, 
+`schemaVersion`, optional `sourceSessionId`, optional `observationId`, optional `sourceTimestamp`, `data`. Signal 
+observations carry `observationRef` (parent), `signalId`, stream key, logical `value`, `availability`, `validity`, 
+`flags`, `sourceTimestamp?`, `receivedTimestamp`, `effectiveTimestamp`, `ingestionSequence` (decimal string). 
+`/system/info` is added in M1 (T-07), not M0.
+- **Shared-file ownership (agent workflow only).** `Moav.slnx` and `Directory.Packages.props` are created by T-01 and 
+afterwards edited ONLY by the orchestrator at merge time. A task adding a project builds/tests it by path; the 
+orchestrator adds it to `Moav.slnx` in the merge commit. If a task needs a NuGet package not in 
+`Directory.Packages.props`, it uses `VersionOverride` on its `PackageReference`; the orchestrator centralizes it on 
+merge. `package.json` (root) workspaces are `packages/*` and `apps/*`, so npm tasks never edit the root file. This is 
+a rule for concurrent agent tasks, not a repository convention: `docs/development.md` documents the permanent human 
+workflow (add projects to `Moav.slnx`, versions to `Directory.Packages.props`) and must NOT mention agent ownership.
+- **Verification commands** (all tasks must leave these green): `dotnet build Moav.slnx -c Release`, `dotnet test 
+Moav.slnx -c Release`, `dotnet format Moav.slnx --verify-no-changes`, `npm run lint`, `npm run format:check`, `npm 
+test` â€” wrapped by `scripts/verify.sh` / `scripts/verify.ps1`.
+- **Fixture revision.** The a.overview fixture catalog revision is `demo-a-r1` (single-provider M1 fixture). `demo-r1` 
+in the contracts.md example belongs to the future combined catalog; do not align them.
+- **Test runner.** `dotnet test` runs in Microsoft.Testing.Platform mode (`global.json`). Use `dotnet test --project 
+<csproj>` for one project and `dotnet test --solution Moav.slnx` for all. Test projects (name ends in `.Tests`) get 
+xunit.v3 automatically; use `TestContext.Current.CancellationToken` and `FakeTimeProvider`.
+- **JSON Schema runtime compilation.** Corvus.Json.Validator compiles validators with Roslyn at runtime. Every entry 
+project that loads catalogs through `Moav.Application` (Gateway, its test projects, any host) MUST set 
+`<PreserveCompilationContext>true</PreserveCompilationContext>`; otherwise schema preparation fails with "type or 
+namespace 'System' could not be found". Schema preparation is serialized and happens once per schema at catalog load 
+(~0.5 s each).
+- **StreamKey wire name.** The third component of a signal stream key is `signalId` on the wire (api.md), C# property 
+`Id`. Fixture `expected/extractions.json` uses `signalId`.
+- **Loss is never silent.** When a subscription's bounded queue loses observations (overflow, including during 
+snapshot initialization), the gateway sends `DeliveryGap` (lost count, last delivered batchSequence, reason 
+`queueOverflow`, closed=true) and closes the subscription; the client must resubscribe with a snapshot. Full in-place 
+reinitialization is a later milestone.
+- **No provider configured = host probes only** (as in M0): REST /api/v1 and the hub are not mapped; /health/live 200, 
+/health/ready 503.
+- **Receipt time is stamped at admission** (when the pump takes a report from the provider), carried with the report 
+through the bounded channel; the single processor assigns ingestion sequence and observationRef in channel order (= 
+admission order with one pump per provider).
+- **Report value validation.** A report whose declared signal values contradict the descriptor's logical type (integer 
+ranges, finite numbers, enum membership, boolean/string kinds) or whose declared per-signal timestamp is present but 
+not a valid UTC timestamp is rejected atomically, before the duplicate window is touched.
+- **Freshness** uses the receipt time of the last eligible measurement (availability present or null); absences do not 
+refresh it.
+- **Delivery modes.** `Latest` routes only observations that changed current state; `OnChange` delivers when value, 
+availability, validity or quality flags (excluding duplicate) change per stream; `EveryObservation` delivers every 
+eligible occurrence.
+- **Report state** (latest eligible occurrence per origin/entity/report) is maintained alongside signal state; REST 
+exposure is a later milestone.
+- **--validate-config** is part of T-07: validates options and prepares the configured catalog, exits 0/1, never 
+starts ingestion.
+- **Batching:** split by 500 items and 256 KiB serialized size; the 50 ms delay counts from the oldest pending 
+eligible observation.
+- **Synthetic provider sessions** are unique per start (start time + random suffix) and excluded from determinism 
+comparisons.
+# SDK and consumer contracts
+
+Distribute Moav.Contracts, Moav.Client, Moav.Provider.Abstractions and Moav.Provider.Testing as NuGet packages and @moav/client as an independent npm package. The client packages have no provider, storage, gateway host, UI or Aspire dependencies. Generate TS REST types from OpenAPI. Hand-design the public interfaces and test SignalR envelopes in both languages.
+
+| Service | Responsibility |
+| --- | --- |
+| Catalog | Manifest, revision caching, lazy schemas, search and stream resolution |
+| Signals and Reports | Authoritative current queries, optional bounded subscribed cache, dynamic and typed subscriptions |
+| History | Paged and iterative queries, aggregation, transitions, parent lookup, recovery and exports |
+| Operations | Submit returning a handle or execute and await an outcome |
+| Requests | Watch, get, cancel, query events and reconcile results |
+| Health | Compatibility, diagnostics, connectivity, provider, storage and subscription state |
+
+Use ICommunicationClient and CommunicationClient with language-native names. Configure base URL, application ID, timeouts and retry policies per client. No global state. REST is independent. ConnectAsync or connect explicitly starts real-time communication, checking compatibility first. Share concurrent connection attempts. Disconnect permits reuse. Disposal is idempotent, stops timers, reconnects and owned work, releases handles and owned transports, and prevents reuse.
+
+C# supports direct construction, optional DI, injected HttpClient and ILogger, thread-safe BFF usage, CancellationToken, IAsyncDisposable and IAsyncEnumerable batches. Optional hosted integration lives outside core. TypeScript supports browser and Node, ES modules, declarations, source maps, callbacks or async iteration per handle, AbortSignal and explicit disposal. No mandatory reactive library.
+
+Keep dynamic payloads safe with logical value kinds and checked accessors. Validate envelopes and representations by default. Offer strict full schema validation. Typed subscriptions require verified schema version and runtime validation before exposing T. TypeScript uses unknown and discriminated outcomes. Preserve exact numeric and timestamp representations. Distinguish connection, validation, compatibility, resource and subscription exceptions from terminal operation outcomes.
+
+Retry safe REST calls up to three total attempts with jitter, Retry-After and caller deadline. Retry submissions only with the same key. Use a single retry owner. Retry initial and interrupted real-time connections immediately, then after 1, 2, 5, 10 and 30 seconds with jitter, capped at 30 seconds until stopped or permanently incompatible. Follow [recovery rules](api.md). Handle states are pending, initializing, live, interrupted, recovering, closed and faulted. Report stale cache provenance on disconnect.
+
+## Reference consumers
+
+- Vue 3, Vite, TypeScript, Vuetify 3 and Pinia use one shared SDK client. No direct endpoint access anywhere. Discover all sources, entities, signals, nested reports and operations. Resolve scenarios by capability. Accept schema-aware structured JSON input. Inspect lifecycle, results and cancellation. No JSONForms or provider presentation metadata.
+- Compare up to 20 numeric streams across sources with original units, quality and timestamps. Support raw and aggregated investigation, state transitions, visible gaps, parent report drill-down and export. Application-owned live window defaults to five minutes, 20,000 observations per stream and 200,000 total. Disclose truncation. Persist only scoped, revalidated preferences. Release inactive interests. Keep health and active request tracking independent.
+- Reference ASP.NET Core BFF owns one long-lived SDK client per gateway instance. A reusable optional manager shares only equivalent selections and delivery, quality, snapshot and recovery semantics. Reference count independent consumers, isolate queues and release on last unsubscribe. Prove two consumers, local transformation, background collection, upstream health, recovery and separate frontend contracts. Persist application checkpoints only with corresponding local records.
+- Supply runnable C# and TypeScript examples for discovery, signal and report streaming, history and operations. Use public exports, deterministic cleanup and isolated package smoke tests. No hardcoded fixture IDs in the reference applications.
+# Architecture decision records
+
+Accepted V1 design decisions. The composition strategy in ADR-004 implements the final demonstration requirement and should be checked during the first integration test. These records describe design consequences, not completed code.
+
+| ID | Decision and reason | Consequence |
+| --- | --- | --- |
+| ADR-001 | Modular monolith with ports and adapters keeps deployment local | Single gateway writer and process per deployment |
+| ADR-002 | Reports preserve observation context. Stable signals support independent consumers | Each signal has one owning report and an explicit path |
+| ADR-003 | JSON Schema supports unknown payloads without consumer rebuilds | Validate dynamic boundaries and preserve old schemas |
+| ADR-004 | Fixed synthetic composition brings two UAVs and a station into one catalog | Keep one configured adapter and SDK connection. Preserve origin, fairness, independent failures and standalone startup. General multi-provider routing stays deferred |
+| ADR-005 | Bounded channels contain resource use | Backpressure controllable inputs and disclose uncontrollable loss |
+| ADR-006 | Independent live publication limits database-induced delay | Recent data may be uncommitted or lost |
+| ADR-007 | SQLite minimizes deployment requirements | Individual rows and indexes require an early measured feasibility gate |
+| ADR-008 | REST handles queries and actions, SignalR handles live events | Reconcile notifications from authoritative state |
+| ADR-009 | Durable asynchronous acceptance resolves ambiguous submission retries | Persist before 202 and avoid automatic reexecution |
+| ADR-010 | Framework-independent SDKs allow diverse consumers | Share wire fixtures and enforce behavioral parity |
+| ADR-011 | Support direct applications and application-owned BFFs | Domain logic, downstream sessions and long-term records belong to consumers |
+| ADR-012 | Aspire and OpenTelemetry standardize service development | Native and Compose paths remain independent of AppHost |
+| ADR-013 | Synthetic-only, trusted development deployments | No production inputs or network bridge. Shared clients have equal access |
+| ADR-014 | Recoverable delivery with explicit gaps keeps resources bounded | Durable positions, coverage and idempotent backfill, without lossless guarantees |
+| ADR-015 | Separate data validation from presentation | Generic JSON operation inputs and outputs. No provider UI or JSONForms |
+| Subscription | Consumer-owned selection of streams and a delivery policy |
+tests/Moav.Client.Tests\TransportTests.cs:296:                GC.Collect();
+tests/Moav.Client.Tests\TransportTests.cs:297:                GC.WaitForPendingFinalizers();
+tests/Moav.Client.Tests\HubFaultTests.cs:93:        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+src/Moav.Client\CommunicationClient.cs:96:        this.logger = logger is null ? NullLogger.Instance : new SafeLogger(logger);
+src/Moav.Client\CommunicationClient.cs:1893:    private sealed class SafeLogger(ILogger sink) : ILogger
+src/Moav.Client\CommunicationClient.cs:1895:        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+77f3bfa T-14: C# SDK medium/low findings M1-M7, L1-L2 (Codex-implemented)
+7d0cbd1 T-12: C# SDK hardening: per-attempt nonce wire IDs, reconnect ownership, observation validation, callback isolation, discontinuity reporting (Codex-implemented)
+f2311cf T-08: ambiguous-failure release, ID kept until drain, overflow policy validation, per-request content type (Codex-implemented)
+f6e5060 T-08: round 4 fixes: rejection drain, reservation until settle, epoch interruption, nested validation, handler isolation (Codex-implemented)
+18f8e92 T-08: run against the merged gateway; remove synthetic SubscriptionAck shim (Codex-implemented)
+14d5703 T-08: review fix rounds 1-3
+## agent/T-16-c-sdk-follow-ups
+
+
+
+exec
+"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command "rg -n 'logger|Activity|WireId|Observe|Timeout' src/Moav.Client/CommunicationClient.cs; Get-Content tests/Moav.Client.Tests/TransportTests.cs | Select-Object -Skip 244 -First 79; Get-Content src/Moav.Client/CommunicationClientOptions.cs; git show --stat -1 77f3bfa; Get-ChildItem tests/Moav.Client.Tests -Name; Test-Path C:/Workspaces/moav/.agents/reviews/T-16-findings.md" in C:\Workspaces\wt-T-16
+ succeeded in 582ms:
+35:/// <see cref="CommunicationClientOptions.RequestTimeout"/> and the caller's token. Other 4xx and 5xx responses are never retried.</para>
+38:/// <see cref="CommunicationClientOptions.ConnectTimeout"/>; the connect loop is the only retry owner for these requests. A lost
+58:    private readonly ILogger logger;
+89:    /// <param name="logger">Optional logger.</param>
+90:    public CommunicationClient(CommunicationClientOptions options, HttpClient? httpClient = null, ILogger<CommunicationClient>? logger = null)
+96:        this.logger = logger is null ? NullLogger.Instance : new SafeLogger(logger);
+99:            // Timeouts are owned by the client (RequestTimeout across retries), not by HttpClient.
+100:            http = new HttpClient(new SocketsHttpHandler { PooledConnectionLifetime = TimeSpan.FromMinutes(2) }) { Timeout = Timeout.InfiniteTimeSpan };
+108:        rest = new RestTransport(http, this.options, this.logger);
+355:        // One shared attempt, bounded by ConnectTimeout; a waiting caller giving up does not cancel it for the others.
+361:    /// outcome within ConnectTimeout counted from then.
+367:            if (reconnectWaitStarted is not { } since || options.ConnectTimeout == Timeout.InfiniteTimeSpan)
+373:            var remaining = options.ConnectTimeout - (time.GetUtcNow() - since);
+376:                throw new TimeoutException();
+381:        catch (TimeoutException ex)
+383:            throw new MoavConnectionException($"The connection to {hubUri} was not re-established and verified within {options.ConnectTimeout}.", ex);
+520:    /// <summary>Handle disposal: close it and wait (bounded by RequestTimeout) for the gateway to confirm the release.</summary>
+527:            await release.WaitAsync(options.RequestTimeout, time, CancellationToken.None).ConfigureAwait(false);
+529:        catch (TimeoutException)
+532:            LogReleasePending(logger, subscription.SubscriptionId);
+547:            LogOverflow(logger, subscription.SubscriptionId, subscription.BufferCapacity);
+575:        LogGap(logger, gap.SubscriptionId, gap.Lost, gap.Reason, gap.Closed);
+609:        using var deadline = options.RequestTimeout == Timeout.InfiniteTimeSpan ? new CancellationTokenSource() : new CancellationTokenSource(options.RequestTimeout, time);
+622:            if (wireRoutes.TryAdd(subscription.WireId, subscription) && IsCurrent(connection, connectionEpoch))
+638:                result = await InvokeAsync<SubscriptionAck>(subscription, HubNames.SubscribeSignals, request with { SubscriptionId = subscription.WireId }, cancellationToken).ConfigureAwait(false)
+649:            if (result.SubscriptionId != subscription.WireId)
+733:                    throw ex as MoavException ?? new MoavConnectionException($"The snapshot of subscription '{request.SubscriptionId}' did not complete within {options.RequestTimeout}.", ex);
+742:            LogSubscribed(logger, request.SubscriptionId, request.Streams.Count, result.Generation);
+767:            LogProtocolViolation(logger, subscription.SubscriptionId, violation);
+773:    /// <summary>Time left of the RequestTimeout budget that started at <paramref name="started"/>.</summary>
+776:        if (options.RequestTimeout == Timeout.InfiniteTimeSpan)
+778:            return Timeout.InfiniteTimeSpan;
+781:        var left = options.RequestTimeout - (time.GetUtcNow() - started);
+877:        using var deadline = options.RequestTimeout == Timeout.InfiniteTimeSpan ? new CancellationTokenSource() : new CancellationTokenSource(options.RequestTimeout, time);
+899:            throw new MoavConnectionException($"{method} timed out after {options.RequestTimeout}.", ex);
+967:                    await InvokeAsync<bool>(subscription, HubNames.Unsubscribe, subscription.WireId, CancellationToken.None).ConfigureAwait(false);
+975:                    LogReleaseFailed(logger, subscription.SubscriptionId, retry, ex);
+1030:                using var deadline = options.ConnectTimeout == Timeout.InfiniteTimeSpan ? new CancellationTokenSource() : new CancellationTokenSource(options.ConnectTimeout, time);
+1047:                    if (options.ConnectTimeout != Timeout.InfiniteTimeSpan && time.GetUtcNow() - started + delay >= options.ConnectTimeout)
+1049:                        throw new MoavConnectionException($"Connecting to {hubUri} failed after {retry + 1} attempts within {options.ConnectTimeout}: {last.Message}", last);
+1052:                    LogConnectRetry(logger, retry + 1, delay.TotalMilliseconds, last.Message);
+1071:                    : $"Connecting to {hubUri} timed out after {options.ConnectTimeout}{(last is null ? string.Empty : ": " + last.Message)}.",
+1133:            LogConnected(logger, hubUri, info.GatewaySessionId);
+1265:            LogReconnecting(logger, error?.Message);
+1308:            await drain.WaitAsync(options.RequestTimeout, time, stop.Token).ConfigureAwait(false);
+1310:        catch (TimeoutException)
+1312:            LogDrainTimeout(logger);
+1319:        wireRoutes.TryRemove(new KeyValuePair<string, SignalSubscription>(subscription.WireId, subscription));
+1356:            var (state, id) = Observe(connection);
+1427:    private static (HubConnectionState State, string? Id) Observe(HubConnection connection)
+1444:        && Observe(hub) is (HubConnectionState.Connected, var id)
+1464:                        LogIncompatible(logger, info.ApiVersion);
+1504:                    LogReconnected(logger);
+1514:                LogVerifyRetry(logger, retry + 1, delay.TotalMilliseconds, failure);
+1597:        && !transportLost && transportId == transport && Observe(connection) == (HubConnectionState.Connected, transport);
+1723:            LogStopFailed(logger, ex);
+1849:    private static partial void LogConnected(ILogger logger, Uri hubUri, string gatewaySessionId);
+1852:    private static partial void LogConnectRetry(ILogger logger, int attempt, double delayMs, string reason);
+1855:    private static partial void LogReconnecting(ILogger logger, string? reason);
+1858:    private static partial void LogReconnected(ILogger logger);
+1861:    private static partial void LogVerifyRetry(ILogger logger, int attempt, double delayMs, Exception exception);
+1864:    private static partial void LogIncompatible(ILogger logger, string? apiVersion);
+1867:    private static partial void LogSubscribed(ILogger logger, string subscriptionId, int streamCount, long generation);
+1870:    private static partial void LogOverflow(ILogger logger, string subscriptionId, int capacity);
+1873:    private static partial void LogGap(ILogger logger, string subscriptionId, long lost, string reason, bool closed);
+1876:    private static partial void LogReleaseFailed(ILogger logger, string subscriptionId, int attempt, Exception exception);
+1879:    private static partial void LogProtocolViolation(ILogger logger, string subscriptionId, string violation);
+1882:    private static partial void LogReleasePending(ILogger logger, string subscriptionId);
+1885:    private static partial void LogDrainTimeout(ILogger logger);
+1888:    private static partial void LogStopFailed(ILogger logger, Exception exception);
+        clock.Advance(TimeSpan.FromSeconds(9.9));
+        Assert.False(call.IsCompleted);
+        Assert.Equal(1, handler.Count);
+        clock.Advance(TimeSpan.FromSeconds(0.1));
+
+        Assert.Equal("1.0", (await call.WaitAsync(KestrelGateway.HangGuard, Ct)).ApiVersion);
+        Assert.Equal(2, handler.Count);
+    }
+
+    [Fact]
+    public async Task Abandoned_connection_failure_is_observed_after_all_waiters_cancel()
+    {
+        const string version = "9876.54";
+        var leaked = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        void OnUnobserved(object? sender, UnobservedTaskExceptionEventArgs args)
+        {
+            if (args.Exception.InnerException is MoavCompatibilityException { ServerApiVersion: version })
+            {
+                args.SetObserved();
+                leaked.TrySetResult();
+            }
+        }
+
+        static async Task<WeakReference> AbandonAsync()
+        {
+            var clock = new FakeTimeProvider();
+            var (client, handler, http) = Create((_, attempt) => attempt <= 2
+                ? throw new HttpRequestException("offline")
+                : FakeHandler.Json(HttpStatusCode.OK, FakeHandler.SystemInfo(version)), o => o.TimeProvider = clock);
+            await using var sdk = client;
+            using var transport = http;
+            using var cancel = CancellationTokenSource.CreateLinkedTokenSource(Ct);
+            var waiter = sdk.ConnectAsync(cancel.Token);
+            await Eventually.TrueAsync(() => handler.Count == 2, "shared attempt in backoff");
+            await cancel.CancelAsync();
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => waiter);
+
+            await Eventually.TrueAsync(() =>
+            {
+                clock.Advance(TimeSpan.FromSeconds(2));
+                return sdk.Status == ConnectionStatus.Incompatible;
+            }, "abandoned attempt failed");
+            return new WeakReference(sdk);
+        }
+
+        TaskScheduler.UnobservedTaskException += OnUnobserved;
+        try
+        {
+            var abandoned = await Task.Run(AbandonAsync, Ct);
+            await Eventually.TrueAsync(() =>
+            {
+                GC.Collect();
+                GC.WaitForPendingFinalizers();
+                return !abandoned.IsAlive;
+            }, "abandoned client collected");
+            Assert.False(leaked.Task.IsCompleted);
+        }
+        finally
+        {
+            TaskScheduler.UnobservedTaskException -= OnUnobserved;
+        }
+    }
+
+    [Fact]
+    public async Task Initial_connection_failures_are_retried_on_the_schedule_and_incompatibility_stops_them()
+    {
+        var clock = new FakeTimeProvider();
+        var (client, handler, http) = Create(
+            (_, attempt) => attempt <= 2 ? throw new HttpRequestException("refused") : FakeHandler.Json(HttpStatusCode.OK, FakeHandler.SystemInfo("2.0")),
+            options => options.TimeProvider = clock);
+        await using var _ = client;
+        using var __ = http;
+
+        var connect = client.ConnectAsync(Ct);
+
+        // One retry owner: the REST layer makes single attempts (MaxRetryAttempts 3 does not multiply them). Attempt 1 fails,
+        // attempt 2 follows immediately, attempt 3 after about one second.
+        await Eventually.TrueAsync(() => handler.Count == 2, "the immediate second attempt");
+        await Task.Delay(TimeSpan.FromMilliseconds(100), Ct);
+namespace Moav.Client;
+
+/// <summary>Configuration of one <see cref="CommunicationClient"/>. Each client owns its own copy; there is no global state.</summary>
+public sealed class CommunicationClientOptions
+{
+    // System timers reserve uint.MaxValue milliseconds for an infinite wait.
+    internal static readonly TimeSpan MaxTimerDelay = TimeSpan.FromMilliseconds(uint.MaxValue - 1);
+
+    /// <summary>Default per-request timeout covering every retry attempt of one REST call.</summary>
+    public static readonly TimeSpan DefaultRequestTimeout = TimeSpan.FromSeconds(30);
+
+    /// <summary>Default timeout for one <see cref="ICommunicationClient.ConnectAsync"/> attempt.</summary>
+    public static readonly TimeSpan DefaultConnectTimeout = TimeSpan.FromSeconds(15);
+
+    /// <summary>Default capacity, in batches, of each subscription's receive buffer.</summary>
+    public const int DefaultSubscriptionBufferCapacity = 1024;
+
+    /// <summary>Default total attempts for a safe REST call (first attempt plus two retries).</summary>
+    public const int DefaultMaxRetryAttempts = 3;
+
+    /// <summary>Upper bound of <see cref="MaxRetryAttempts"/>: safe REST calls make at most three total attempts.</summary>
+    public const int MaxAllowedRetryAttempts = 3;
+
+    /// <summary>
+    /// Gateway root address, e.g. <c>http://127.0.0.1:5080/</c>. REST calls go to <c>{BaseAddress}api/v1/...</c> and the hub to
+    /// <c>{BaseAddress}hubs/v1/communication</c>. A path is allowed (reverse proxy prefix); a missing trailing slash is added.
+    /// </summary>
+    public Uri? BaseAddress { get; set; }
+
+    /// <summary>Optional caller identity sent as <c>X-Moav-Application-Id</c> on every REST request and on the hub connection.</summary>
+    public string? ApplicationId { get; set; }
+
+    /// <summary>Upper bound for one REST call including retries and backoff, and for one hub invocation.</summary>
+    public TimeSpan RequestTimeout { get; set; } = DefaultRequestTimeout;
+
+    /// <summary>Upper bound for one connection attempt (compatibility check plus hub handshake).</summary>
+    public TimeSpan ConnectTimeout { get; set; } = DefaultConnectTimeout;
+
+    /// <summary>
+    /// Total attempts for safe REST calls (GET and the idempotent current-state query), 1 to <see cref="MaxAllowedRetryAttempts"/>
+    /// (sdk.md). Retries happen only on transient failures: transport errors (including a response body that fails while it is
+    /// read), timeouts, 408, 429, 502, 503 and 504. Every other status is permanent. Connection attempts do not use this setting:
+    /// they follow the reconnect schedule within <see cref="ConnectTimeout"/>.
+    /// </summary>
+    public int MaxRetryAttempts { get; set; } = DefaultMaxRetryAttempts;
+
+    /// <summary>Base delay of the jittered exponential REST backoff. A larger <c>Retry-After</c> from the gateway wins.</summary>
+    public TimeSpan RetryBaseDelay { get; set; } = TimeSpan.FromMilliseconds(200);
+
+    /// <summary>
+    /// Clock for REST backoff, request and connect deadlines and initial connection retry delays. Tests can supply a manually
+    /// controlled provider. SignalR's own automatic reconnect timing always uses the system clock.
+    /// </summary>
+    public TimeProvider TimeProvider { get; set; } = TimeProvider.System;
+
+    /// <summary>Default per-subscription buffer capacity in batches (see <see cref="SubscriptionOverflowPolicy"/>).</summary>
+    public int SubscriptionBufferCapacity { get; set; } = DefaultSubscriptionBufferCapacity;
+
+    /// <summary>Default behaviour when a subscription's buffer is full because the consumer reads too slowly.</summary>
+    public SubscriptionOverflowPolicy SubscriptionOverflowPolicy { get; set; } = SubscriptionOverflowPolicy.DropOldest;
+
+    /// <summary>Throws <see cref="ArgumentException"/> when a setting is out of range.</summary>
+    public void Validate()
+    {
+        if (BaseAddress is null || !BaseAddress.IsAbsoluteUri || (BaseAddress.Scheme != Uri.UriSchemeHttp && BaseAddress.Scheme != Uri.UriSchemeHttps))
+        {
+            throw new ArgumentException("BaseAddress must be an absolute http or https URI.", nameof(BaseAddress));
+        }
+
+        if (ApplicationId is not null && (string.IsNullOrWhiteSpace(ApplicationId) || ApplicationId.Any(char.IsControl)))
+        {
+            throw new ArgumentException("ApplicationId must be null or a non-blank header-safe value.", nameof(ApplicationId));
+        }
+
+        if (RequestTimeout != Timeout.InfiniteTimeSpan && (RequestTimeout <= TimeSpan.Zero || RequestTimeout > MaxTimerDelay))
+        {
+            throw new ArgumentException($"RequestTimeout must be positive and at most {MaxTimerDelay}, or infinite.", nameof(RequestTimeout));
+        }
+
+        if (ConnectTimeout != Timeout.InfiniteTimeSpan && (ConnectTimeout <= TimeSpan.Zero || ConnectTimeout > MaxTimerDelay))
+        {
+            throw new ArgumentException($"ConnectTimeout must be positive and at most {MaxTimerDelay}, or infinite.", nameof(ConnectTimeout));
+        }
+
+        if (MaxRetryAttempts is < 1 or > MaxAllowedRetryAttempts)
+        {
+            throw new ArgumentException($"MaxRetryAttempts must be between 1 and {MaxAllowedRetryAttempts}.", nameof(MaxRetryAttempts));
+        }
+
+        if (TimeProvider is null)
+        {
+            throw new ArgumentException("TimeProvider is required.", nameof(TimeProvider));
+        }
+
+        if (RetryBaseDelay < TimeSpan.Zero)
+        {
+            throw new ArgumentException("RetryBaseDelay must not be negative.", nameof(RetryBaseDelay));
+        }
+
+        if (SubscriptionBufferCapacity < 1)
+        {
+            throw new ArgumentException("SubscriptionBufferCapacity must be at least 1.", nameof(SubscriptionBufferCapacity));
+        }
+
+        if (!Enum.IsDefined(SubscriptionOverflowPolicy))
+        {
+            throw new ArgumentException("SubscriptionOverflowPolicy is not defined.", nameof(SubscriptionOverflowPolicy));
+        }
+    }
+
+    /// <summary>A copy, so later changes to the caller's instance do not affect a constructed client.</summary>
+    internal CommunicationClientOptions Clone() => new()
+    {
+        BaseAddress = BaseAddress,
+        ApplicationId = ApplicationId,
+        RequestTimeout = RequestTimeout,
+        ConnectTimeout = ConnectTimeout,
+        MaxRetryAttempts = MaxRetryAttempts,
+        RetryBaseDelay = RetryBaseDelay,
+        TimeProvider = TimeProvider,
+        SubscriptionBufferCapacity = SubscriptionBufferCapacity,
+        SubscriptionOverflowPolicy = SubscriptionOverflowPolicy,
+    };
+}
+
+/// <summary>What a subscription does when its bounded receive buffer is full.</summary>
+public enum SubscriptionOverflowPolicy
+{
+    /// <summary>
+    /// Discard the oldest buffered batch to make room. The subscription stays live, <see cref="ISignalSubscription.DroppedBatches"/>
+    /// counts the loss and consumers see a gap in <see cref="Contracts.Subscriptions.SignalBatch.BatchSequence"/>.
+    /// </summary>
+    DropOldest,
+
+    /// <summary>
+    /// Stop the subscription: it becomes <see cref="SubscriptionStatus.Faulted"/>, is released on the gateway, and readers get a
+    /// <see cref="MoavSubscriptionException"/> with code <see cref="MoavSubscriptionException.BufferOverflowCode"/> after the
+    /// batches buffered before the overflow.
+    /// </summary>
+    Fault,
+}
+
+/// <summary>Per-subscription settings for <see cref="ICommunicationClient.SubscribeSignalsAsync(IReadOnlyList{Contracts.Identity.StreamKey}, SignalSubscriptionOptions?, CancellationToken)"/>.</summary>
+public sealed record SignalSubscriptionOptions
+{
+    /// <summary>Connection-scoped ID. Generated as <c>sub-{guid}</c> when null.</summary>
+    public string? SubscriptionId { get; init; }
+
+    /// <summary>Delivery mode. The gateway default for signals is <see cref="Contracts.Subscriptions.DeliveryMode.Latest"/>.</summary>
+    public Contracts.Subscriptions.DeliveryMode Delivery { get; init; } = Contracts.Subscriptions.DeliveryMode.Latest;
+
+    /// <summary>Coalescing interval for <see cref="Contracts.Subscriptions.DeliveryMode.Latest"/>; null uses the gateway default.</summary>
+    public int? IntervalMs { get; init; }
+
+    /// <summary>Quality policy.</summary>
+    public Contracts.Subscriptions.QualityPolicy QualityPolicy { get; init; } = Contracts.Subscriptions.QualityPolicy.AllObservations;
+
+    /// <summary>Receive the current state of every stream before live batches.</summary>
+    public bool IncludeSnapshot { get; init; } = true;
+
+    /// <summary>Buffer capacity in batches; null uses <see cref="CommunicationClientOptions.SubscriptionBufferCapacity"/>.</summary>
+    public int? BufferCapacity { get; init; }
+
+    /// <summary>Overflow policy; null uses <see cref="CommunicationClientOptions.SubscriptionOverflowPolicy"/>.</summary>
+    public SubscriptionOverflowPolicy? OverflowPolicy { get; init; }
+}
+commit 77f3bfa99e5c59d9ec302c188927c93af9894210
+Author: roip <roip@aeronautics-sys.com>
+Date:   Wed Dec 23 15:50:56 2026 +0200
+
+    T-14: C# SDK medium/low findings M1-M7, L1-L2 (Codex-implemented)
+    
+    Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+ src/Moav.Client/CommunicationClient.cs             |  88 +++++++++++--
+ src/Moav.Client/CommunicationClientOptions.cs      |  11 +-
+ src/Moav.Client/ISignalSubscription.cs             |   2 +
+ src/Moav.Client/Internal/ObservationValidator.cs   |   6 +
+ src/Moav.Client/Internal/ReconnectPolicy.cs        |  13 ++
+ src/Moav.Client/Internal/RestTransport.cs          |   2 +-
+ src/Moav.Client/Internal/SignalSubscription.cs     |  19 ++-
+ tests/Moav.Client.Tests/HubFaultTests.cs           |  23 +++-
+ tests/Moav.Client.Tests/InterceptingHandler.cs     |   9 ++
+ tests/Moav.Client.Tests/LifecycleTests.cs          |  62 ++++++++-
+ tests/Moav.Client.Tests/SubscriptionHandleTests.cs |  28 +++-
+ tests/Moav.Client.Tests/TransportTests.cs          | 141 ++++++++++++++++++++-
+ 12 files changed, 367 insertions(+), 37 deletions(-)
+DeliveryGapTests.cs
+DiscoveryTests.cs
+Eventually.cs
+FakeHandler.cs
+GatewayProbe.cs
+HubFaultTests.cs
+InterceptingHandler.cs
+KestrelGateway.cs
+LifecycleTests.cs
+Moav.Client.Tests.csproj
+SubscriptionHandleTests.cs
+SubscriptionTests.cs
+TransportTests.cs
+False
+
+exec
+"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command 'Get-Content tests/Moav.Client.Tests/HubFaultTests.cs -First 111; $c=Get-Content src/Moav.Client/CommunicationClient.cs; $c[550..583]; $c[1865..1930]; rg -n '"'Forget|Exception;|OnlyOnFaulted|connecting|ConnectCore' src/Moav.Client/CommunicationClient.cs; rg -n 'Wire|SubscriptionId|Discontinu' src/Moav.Client/Internal/SignalSubscription.cs; rg 'Activity|subscription.id' src/Moav.Gateway | Select-Object -First 15; git diff f2311cf 77f3bfa -- tests/Moav.Client.Tests | Select-String '"'^'"\\+    public .*Task'" in C:\Workspaces\wt-T-16
+ succeeded in 647ms:
+using Microsoft.AspNetCore.SignalR;
+using Microsoft.Extensions.Logging;
+using Moav.Contracts.Identity;
+using Moav.Contracts.Subscriptions;
+
+namespace Moav.Client.Tests;
+
+public sealed class HubFaultTests : IAsyncLifetime
+{
+    private const string ProviderA = "demo.uav-a";
+    private static readonly StreamKey LevelA = new(ProviderA, "unit-a", "a.level");
+
+    private readonly HubSeams faults = new();
+    private readonly KestrelGateway gateway;
+
+    public HubFaultTests() => gateway = new KestrelGateway(faults);
+
+    private static CancellationToken Ct => TestContext.Current.CancellationToken;
+
+    private GatewayProbe Probe => gateway.Probe;
+
+    public ValueTask InitializeAsync() => gateway.InitializeAsync();
+
+    public async ValueTask DisposeAsync() => await gateway.DisposeAsync();
+
+    [Fact]
+    public async Task Undefined_overflow_override_is_rejected_before_reservation()
+    {
+        await using var client = gateway.CreateSdkClient();
+        await client.ConnectAsync(Ct);
+        var invalid = new SignalSubscriptionOptions { OverflowPolicy = (SubscriptionOverflowPolicy)999 };
+
+        await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() => client.SubscribeSignalsAsync([LevelA], invalid, Ct));
+
+        Assert.Equal(0, client.ActiveSubscriptionCount);
+        Assert.Equal(0, Probe.SubscriptionCount);
+    }
+
+    [Fact]
+    public async Task Reuse_waits_for_old_events_even_after_the_dispatch_timeout()
+    {
+        var timeout = TimeSpan.FromSeconds(1);
+        await using var client = gateway.CreateSdkClient(options => options.RequestTimeout = timeout);
+        await client.ConnectAsync(Ct);
+        var resume = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        client.BeforeAckDispatchForTests = () => resume.Task.WaitAsync(KestrelGateway.HangGuard, Ct);
+        var original = new SignalSubscriptionOptions { SubscriptionId = "delayed", IncludeSnapshot = true };
+        try
+        {
+            var error = await Assert.ThrowsAsync<MoavSubscriptionException>(() => client.SubscribeSignalsAsync([LevelA], original, Ct));
+            Assert.Equal(MoavSubscriptionException.ProtocolErrorCode, error.Code);
+            await Eventually.TrueAsync(() => faults.UnsubscribeInvocations == 1 && Probe.SubscriptionCount == 0, "gateway release");
+            await Task.Delay(timeout + TimeSpan.FromMilliseconds(250), Ct);
+
+            var replacement = client.SubscribeSignalsAsync([LevelA], new SignalSubscriptionOptions
+            {
+                SubscriptionId = original.SubscriptionId,
+                IncludeSnapshot = false,
+            }, Ct);
+            Assert.Equal(1, client.ActiveSubscriptionCount);
+            await Task.Delay(TimeSpan.FromMilliseconds(100), Ct);
+            Assert.Equal(0, Probe.SubscriptionCount);
+            resume.TrySetResult();
+
+            await using var renewed = await replacement.WaitAsync(KestrelGateway.HangGuard, Ct);
+            Assert.Null(renewed.Snapshot);
+            Assert.Equal(SubscriptionStatus.Live, renewed.Status);
+        }
+        finally
+        {
+            resume.TrySetResult();
+        }
+    }
+
+    [Fact]
+    public async Task Failure_after_registration_releases_the_subscription_without_disconnect()
+    {
+        await using var client = gateway.CreateSdkClient();
+        await client.ConnectAsync(Ct);
+        faults.RewriteSubscribeResult = _ => throw new InvalidOperationException("Synthetic failure after registration");
+
+        await Assert.ThrowsAsync<MoavSubscriptionException>(() =>
+            client.SubscribeSignalsAsync([LevelA], new SignalSubscriptionOptions(), Ct));
+
+        await Eventually.TrueAsync(() => Probe.SubscriptionCount == 0 && client.ActiveSubscriptionCount == 0, "registration released");
+        Assert.Equal(1, faults.UnsubscribeInvocations);
+        Assert.Equal(1, Probe.ConnectionCount);
+        Assert.Equal(ConnectionStatus.Connected, client.Status);
+    }
+
+    internal sealed class BrokenSink : ILogger<CommunicationClient>
+    {
+        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+        public bool IsEnabled(LogLevel logLevel) => true;
+        public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter)
+        {
+            if (logLevel == LogLevel.Warning)
+            {
+                throw new InvalidOperationException("Synthetic sink failure");
+            }
+        }
+    }
+
+    [Fact]
+    public async Task A_throwing_status_handler_cannot_prevent_notification_or_cleanup()
+    {
+        await using var client = new CommunicationClient(gateway.Options(), logger: new BrokenSink());
+        await client.ConnectAsync(Ct);
+        var handle = await client.SubscribeSignalsAsync([LevelA], new SignalSubscriptionOptions(), Ct);
+        var notified = new TaskCompletionSource<SubscriptionStatus>(TaskCreationOptions.RunContinuationsAsynchronously);
+        handle.StatusChanged += (_, _) => throw new InvalidOperationException("Synthetic callback failure");
+
+    /// <summary>Called when a <c>DeliveryGap</c> with <c>closed: true</c> was accepted: the gateway closed the subscription.</summary>
+    internal void OnGatewayClosedSubscription(SignalSubscription subscription, DeliveryGap gap)
+    {
+        subscription.TakeRegistration();
+        Close(
+            subscription,
+            SubscriptionStatus.Faulted,
+            new MoavSubscriptionException(
+                gap.SubscriptionId,
+                MoavSubscriptionException.DeliveryGapCode,
+                $"The gateway lost {gap.Lost} observations of subscription '{gap.SubscriptionId}' after batch {gap.AfterBatchSequence} ({gap.Reason}) and closed it. Subscribe again with a snapshot.",
+                gap: gap));
+        _ = StartRelease(subscription);
+    }
+
+    private void OnDeliveryGap(HubConnection connection, DeliveryGap gap)
+    {
+        if (Route(connection, gap.SubscriptionId) is not { } subscription)
+        {
+            return;
+        }
+
+        gap = gap with { SubscriptionId = subscription.SubscriptionId };
+        LogGap(logger, gap.SubscriptionId, gap.Lost, gap.Reason, gap.Closed);
+        subscription.OnGap(gap);
+    }
+
+    private static TaskCompletionSource Completed()
+    {
+        var source = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        source.SetResult();
+        return source;
+    }
+    [LoggerMessage(Level = LogLevel.Debug, Message = "Subscribed {SubscriptionId} to {StreamCount} streams (generation {Generation})")]
+    private static partial void LogSubscribed(ILogger logger, string subscriptionId, int streamCount, long generation);
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "Subscription {SubscriptionId} faulted: buffer of {Capacity} batches overflowed")]
+    private static partial void LogOverflow(ILogger logger, string subscriptionId, int capacity);
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "Delivery gap on {SubscriptionId}: {Lost} observations lost ({Reason}), closed={Closed}")]
+    private static partial void LogGap(ILogger logger, string subscriptionId, long lost, string reason, bool closed);
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "Releasing subscription {SubscriptionId} on the gateway failed (attempt {Attempt}); retrying")]
+    private static partial void LogReleaseFailed(ILogger logger, string subscriptionId, int attempt, Exception exception);
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "Subscription {SubscriptionId} faulted on a protocol error and was released: {Violation}")]
+    private static partial void LogProtocolViolation(ILogger logger, string subscriptionId, string violation);
+
+    [LoggerMessage(Level = LogLevel.Debug, Message = "Release of subscription {SubscriptionId} is still pending; it continues in the background")]
+    private static partial void LogReleasePending(ILogger logger, string subscriptionId);
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "Events received before an invocation result were not dispatched within the request timeout")]
+    private static partial void LogDrainTimeout(ILogger logger);
+
+    [LoggerMessage(Level = LogLevel.Debug, Message = "Stopping the hub connection failed")]
+    private static partial void LogStopFailed(ILogger logger, Exception exception);
+
+    private sealed record CachedCatalog(EntityTagHeaderValue ETag, CatalogManifest Manifest);
+
+    // Diagnostics must never interrupt delivery, cleanup or reconnect verification.
+    private sealed class SafeLogger(ILogger sink) : ILogger
+    {
+        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+
+        public bool IsEnabled(LogLevel logLevel)
+        {
+            try
+            {
+                return sink.IsEnabled(logLevel);
+            }
+            catch (Exception)
+            {
+                return false;
+            }
+        }
+
+        public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter)
+        {
+            try
+            {
+                sink.Log(logLevel, eventId, state, exception, formatter);
+            }
+            catch (Exception)
+            {
+                // A failed sink cannot report its own failure.
+            }
+        }
+    }
+
+    private sealed class ConnectAttempt(CancellationTokenSource abort)
+    {
+        private int cancelledByDisconnect;
+
+        public CancellationTokenSource Abort { get; } = abort;
+
+        public Task Task { get; set; } = Task.CompletedTask;
+
+        public bool CancelledByDisconnect
+        {
+41:/// <see cref="ConnectionStatus.Connected"/> or accepts subscriptions, and an incompatible gateway stops reconnecting
+131:                    HubConnectionState.Connected => IsVerifiedLocked() ? ConnectionStatus.Connected : ConnectionStatus.Reconnecting,
+133:                    HubConnectionState.Reconnecting => ConnectionStatus.Reconnecting,
+159:    /// <summary>Test seam: awaited when SignalR reports Reconnecting, before the client processes the loss.</summary>
+312:                joinedAttempt = !(attempt is null && hub is { State: HubConnectionState.Connected or HubConnectionState.Reconnecting });
+348:            created.Task = Task.Run(() => ConnectCoreAsync(created), CancellationToken.None);
+351:                TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+804:                if (hub.State is not (HubConnectionState.Connected or HubConnectionState.Reconnecting))
+809:                // While reconnecting or verifying, wait (within the request deadline) for a verified connection.
+1001:    private async Task ConnectCoreAsync(ConnectAttempt current)
+1258:        connection.Reconnecting += async error =>
+1265:            LogReconnecting(logger, error?.Message);
+1336:    /// Brings the client's view of <paramref name="connection"/> in line with SignalR's. SignalR raises Reconnecting, Reconnected
+1433:            : (state == HubConnectionState.Connected ? HubConnectionState.Reconnecting : state, null);
+1636:            _ = source.Task.Exception;
+1647:                // Processed as lost here, so a late Reconnecting handler does not replace the failed verification.
+1854:    [LoggerMessage(Level = LogLevel.Warning, Message = "Real-time connection lost, reconnecting: {Reason}. Subscriptions are interrupted.")]
+1855:    private static partial void LogReconnecting(ILogger logger, string? reason);
+1863:    [LoggerMessage(Level = LogLevel.Error, Message = "The gateway came back with incompatible API version {ApiVersion}; reconnecting stopped")]
+83:    public string WireId { get; } = Guid.NewGuid().ToString("N");
+101:    public string SubscriptionId => Request.SubscriptionId;
+121:    public long Discontinuities => Interlocked.Read(ref discontinuities);
+163:            if (!string.Equals(acknowledgement.SubscriptionId, SubscriptionId, StringComparison.Ordinal))
+256:            return $"the gateway accepted subscription '{SubscriptionId}' but sent no SubscriptionAck event within {timeout}";
+272:        if (!string.Equals(received.SubscriptionId, result.SubscriptionId, StringComparison.Ordinal))
+274:            contradictions.Add($"subscriptionId {received.SubscriptionId} vs {result.SubscriptionId}");
+310:            : $"the SubscriptionAck event of subscription '{SubscriptionId}' contradicts the invocation result ({string.Join(", ", contradictions)})";
+440:            snapshotReady.TrySetException(new MoavSubscriptionException(SubscriptionId, MoavSubscriptionException.ClosedCode, $"Subscription '{SubscriptionId}' was closed."));
+489:                            owner.LogStatusHandlerFailure(SubscriptionId, error);
+534:            && string.Equals(subscriptionId, SubscriptionId, StringComparison.Ordinal)
+549:        if (!Matches(chunk.GatewaySessionId, chunk.Generation, chunk.SubscriptionId, chunk.SubscriptionRevision))
+573:                violation ??= $"the snapshot of subscription '{SubscriptionId}' contains a state for {stream}, which is not selected";
+582:                violation ??= $"the snapshot of subscription '{SubscriptionId}' contains more than one state for {stream}";
+593:        if (!Matches(complete.GatewaySessionId, complete.Generation, complete.SubscriptionId, complete.SubscriptionRevision))
+613:            violation = $"the snapshot of subscription '{SubscriptionId}' has no state for {missing}";
+627:        if (!Matches(batch.GatewaySessionId, batch.Generation, batch.SubscriptionId, batch.SubscriptionRevision))
+663:        if (!Matches(gap.GatewaySessionId, gap.Generation, gap.SubscriptionId, gap.SubscriptionRevision))
+src/Moav.Gateway\Api\ApiProblems.cs:    public static string TraceId(HttpContext context) => Activity.Current?.Id ?? context.TraceIdentifier;
+
++    public async Task A_paused_send_cannot_cross_transports(string method)
++    public async Task A_malformed_batch_cannot_leave_a_live_handle(bool invalidTimestamp)
++    public async Task A_non_closing_gap_releases_the_registration_even_if_logging_fails()
++    public async Task A_closing_gap_during_initialization_survives_interruption()
++    public async Task Reconnect_verification_resolves_after_a_long_retry_or_timer_failure(bool fail)
++    public async Task A_stale_verification_failure_cannot_stop_a_verified_transport(bool missingEndpoint)
++    public async Task A_null_snapshot_state_faults_even_after_all_states_arrive(bool completeSelection)
++    public async Task A_non_closing_gap_is_counted_and_faults_the_handle()
++    public async Task Current_values_match_availability_and_discovered_type(string kind, string availability, string? 
+value, bool valid = false)
++    public async Task A_256_character_subscription_id_is_preserved_through_live_delivery()
++    public async Task Current_state_requires_the_requested_streams_and_consistent_observations(string fault)
++    public async Task Abandoned_connection_failure_is_observed_after_all_waiters_cancel()
++    public async Task Enumeration_rejects_invalid_cursors(string? fault)
++    public async Task Options_enforce_timer_limits()
++    public async Task Enumeration_checks_cancellation_or_disposal_before_every_item(bool dispose)
+
+
+
+exec
+"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command '$c=Get-Content src/Moav.Client/CommunicationClient.cs; $c[344..354];$c[590..622];$c[930..962]; rg -n '"'LogStatus|DrainAsync|ForTests|Log[A-Z]' src/Moav.Client/CommunicationClient.cs | Select-Object -First 28; rg 'RewriteSubscribeResult' tests/Moav.Client.Tests; Get-Content src/Moav.Client/ISignalSubscription.cs | Select-String 'Discontinu|gap|batch'; Get-Content src/Moav.Client/CommunicationClient.cs -First 12; dotnet --version" in C:\Workspaces\wt-T-16
+ succeeded in 729ms:
+            // Publish the attempt and its cancellation together, so DisconnectAsync always sees and cancels it.
+            incompatible = null;
+            var created = new ConnectAttempt(CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token));
+            created.Task = Task.Run(() => ConnectCoreAsync(created), CancellationToken.None);
+            // All callers may cancel their waits before this shared attempt fails.
+            _ = created.Task.ContinueWith(static task => _ = task.Exception, CancellationToken.None,
+                TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+            attempt = created;
+        }
+
+        // One shared attempt, bounded by ConnectTimeout; a waiting caller giving up does not cancel it for the others.
+        {
+            throw new ArgumentException("Streams are required.", nameof(request));
+        }
+
+        var bufferCapacity = capacity ?? options.SubscriptionBufferCapacity;
+        ArgumentOutOfRangeException.ThrowIfLessThan(bufferCapacity, 1, nameof(capacity));
+        var overflowPolicy = policy ?? options.SubscriptionOverflowPolicy;
+        if (!Enum.IsDefined(overflowPolicy))
+        {
+            throw new ArgumentOutOfRangeException(nameof(policy), overflowPolicy, "Undefined subscription overflow policy.");
+        }
+
+        if (string.IsNullOrWhiteSpace(request.SubscriptionId))
+        {
+            request = request with { SubscriptionId = "sub-" + Guid.NewGuid().ToString("N") };
+        }
+
+        var started = time.GetUtcNow();
+        using var deadline = options.RequestTimeout == Timeout.InfiniteTimeSpan ? new CancellationTokenSource() : new CancellationTokenSource(options.RequestTimeout, time);
+        using var bounded = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, lifetime.Token, deadline.Token);
+        SignalSubscription subscription;
+        HubConnection connection;
+        while (true)
+        {
+            (connection, var connectionEpoch) = await AcquireConnectionAsync(bounded.Token, cancellationToken).ConfigureAwait(false);
+            subscription = new SignalSubscription(this, connection, connectionEpoch, request, bufferCapacity, overflowPolicy);
+            subscription.BeginInvocation();
+            await ReserveAsync(subscription, bounded.Token, cancellationToken).ConfigureAwait(false);
+
+            // The reservation may have waited through a reconnect: invoke only on the same verified connection epoch, else
+            // start over with the current one.
+            if (wireRoutes.TryAdd(subscription.WireId, subscription) && IsCurrent(connection, connectionEpoch))
+            {
+        var completion = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var winner = subscription.SetCleanup(completion.Task);
+        if (!ReferenceEquals(winner, completion.Task))
+        {
+            return winner;
+        }
+
+        _ = Task.Run(() => ReleaseUntilConfirmedAsync(subscription, completion), CancellationToken.None);
+        return completion.Task;
+    }
+
+    private async Task ReleaseUntilConfirmedAsync(SignalSubscription subscription, TaskCompletionSource completion)
+    {
+        try
+        {
+            // Decide only once the subscribe invocation's outcome (and the epoch it may be registered in) is settled.
+            await subscription.InvocationSettled.ConfigureAwait(false);
+            if (!subscription.TakeRegistration())
+            {
+                return;
+            }
+
+            for (var retry = 1; !lifetime.IsCancellationRequested; retry++)
+            {
+                var connection = subscription.Connection;
+                var ended = EpochEndedToken();
+                if (connection.State != HubConnectionState.Connected || Interlocked.Read(ref epoch) != subscription.Epoch)
+                {
+                    // The connection it was registered on is gone; the gateway released it with that connection.
+                    return;
+                }
+
+                try
+160:    internal Func<Task>? ConnectionLostHookForTests { get; set; }
+163:    internal Func<Task>? VerificationReadHookForTests { get; set; }
+167:    internal Action? BeforeInterruptForTests { get; set; }
+169:    internal Func<SignalSubscription, Task>? SnapshotWaitForTests { get; set; }
+171:    internal Action? VerificationFailureProcessedForTests { get; set; }
+173:    internal Func<Task>? BeforeVerificationFailureForTests { get; set; }
+175:    internal Func<string, Task>? BeforeSendForTests { get; set; }
+177:    internal Action? SubscribeResultForTests { get; set; }
+179:    internal Func<Task>? BeforeAckDispatchForTests { get; set; }
+532:            LogReleasePending(logger, subscription.SubscriptionId);
+547:            LogOverflow(logger, subscription.SubscriptionId, subscription.BufferCapacity);
+575:        LogGap(logger, gap.SubscriptionId, gap.Lost, gap.Reason, gap.Closed);
+656:            SubscribeResultForTests?.Invoke();
+721:                    if (SnapshotWaitForTests is { } wait)
+742:            LogSubscribed(logger, request.SubscriptionId, request.Streams.Count, result.Generation);
+767:            LogProtocolViolation(logger, subscription.SubscriptionId, violation);
+881:            if (BeforeSendForTests is { } pause)
+975:                    LogReleaseFailed(logger, subscription.SubscriptionId, retry, ex);
+1052:                    LogConnectRetry(logger, retry + 1, delay.TotalMilliseconds, last.Message);
+1133:            LogConnected(logger, hubUri, info.GatewaySessionId);
+1223:            if (BeforeAckDispatchForTests is { } hook)
+1260:            if (ConnectionLostHookForTests is { } hook)
+1265:            LogReconnecting(logger, error?.Message);
+1312:            LogDrainTimeout(logger);
+1401:            BeforeInterruptForTests?.Invoke();
+1464:                        LogIncompatible(logger, info.ApiVersion);
+1469:                    if (VerificationReadHookForTests is { } hook)
+1504:                    LogReconnected(logger);
+tests/Moav.Client.Tests\KestrelGateway.cs:    public Func<SubscriptionAck, SubscriptionAck>? RewriteSubscribeResult { get; set; }
+tests/Moav.Client.Tests\KestrelGateway.cs:            return RewriteSubscribeResult?.Invoke(ack) ?? ack;
+tests/Moav.Client.Tests\HubFaultTests.cs:        faults.RewriteSubscribeResult = _ => throw new InvalidOperationException("Synthetic failure after registration");
+tests/Moav.Client.Tests\HubFaultTests.cs:        faults.RewriteSubscribeResult = ack => ack with { Accepted = false };
+tests/Moav.Client.Tests\HubFaultTests.cs:        faults.RewriteSubscribeResult = ack => ack with { Revision = ack.Revision + 1 };
+tests/Moav.Client.Tests\HubFaultTests.cs:        faults.RewriteSubscribeResult = null;
+tests/Moav.Client.Tests\HubFaultTests.cs:        faults.RewriteSubscribeResult = ack => ack with { Effective = ack.Effective! with { Delivery = DeliveryMode.EveryObservation, IntervalMs = 999 } };
+
+    /// <summary>Accepted and receiving live batches.</summary>
+    /// The real-time connection was lost; the gateway released the subscription with the connection. Buffered batches 
+stay
+    /// <see cref="MoavSubscriptionException"/> with <see cref="MoavSubscriptionException.DeliveryGapCode"/> (the 
+gateway lost
+/// <param name="BoundarySequence">Ingestion sequence of the boundary. Live batches contain only later 
+admissions.</param>
+/// Handle of one live signal subscription. Batches are buffered per handle in a bounded buffer of
+/// <see cref="BufferCapacity"/> batches; when the consumer falls behind, <see cref="OverflowPolicy"/> applies.
+    /// the accepted acknowledgement, a snapshot chunk with a different boundary, a stale or repeated batch sequence, 
+a batch
+    /// <summary>Capacity of the receive buffer in batches.</summary>
+    /// <summary>Batches discarded under <see cref="SubscriptionOverflowPolicy.DropOldest"/> because the consumer fell 
+behind.</summary>
+    long DroppedBatches { get; }
+    /// <summary>Forward gaps between accepted batch sequences, independent of local drops and gateway loss 
+counts.</summary>
+    long Discontinuities { get; }
+    /// <summary>Observations the gateway reported lost in <c>DeliveryGap</c> events (gateway-side loss).</summary>
+    /// The last <c>DeliveryGap</c> the gateway reported, or null. When its <see cref="DeliveryGap.Closed"/> is true 
+the gateway
+    /// of code <see cref="MoavSubscriptionException.DeliveryGapCode"/>, and the caller must subscribe again (with a 
+snapshot).
+    /// A non-closing gap faults the handle with <see cref="MoavSubscriptionException.ProtocolErrorCode"/> and the SDK
+    DeliveryGap? LastDeliveryGap { get; }
+    /// Yields live batches in arrival order, beginning with any batches buffered before the call. Enumeration ends 
+when the
+    /// handle is closed and throws <see cref="Failure"/> once the batches buffered before a fault were read. 
+Cancellation is
+    /// checked before every batch. Concurrent readers compete for batches.
+    IAsyncEnumerable<SignalBatch> ReadAllAsync(CancellationToken cancellationToken = default);
+using System.Collections.Concurrent;
+using System.Collections.Frozen;
+using System.Globalization;
+using System.Net.Http.Headers;
+using System.Runtime.CompilerServices;
+using System.Text.RegularExpressions;
+using Microsoft.AspNetCore.SignalR;
+using Microsoft.AspNetCore.SignalR.Client;
+using Microsoft.AspNetCore.SignalR.Protocol;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
+10.0.405
+
+
+
+codex
+No T-16 findings file was present. The SDK already observes abandoned connection failures, but the test relies on finalizers. I’ll use the requested logger and Activity boundaries to check diagnostics against the wire ID captured by the synthetic gateway, and replace the GC check with a direct signal from the fault observer.
+exec
+"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command "rg -n 'LogStatus|Drain' src/Moav.Client/CommunicationClient.cs; Get-Content tests/Moav.Client.Tests/TransportTests.cs -First 48; "'$c=Get-Content src/Moav.Client/CommunicationClient.cs; $c[623..637]; $c[1820..1848]; Get-Content tests/Moav.Client.Tests/Moav.Client.Tests.csproj' in C:\Workspaces\wt-T-16
+ succeeded in 441ms:
+663:                        await ordering.WhenDrainedAsync().WaitAsync(bounded.Token).ConfigureAwait(false);
+968:                    await DrainEventsAsync(connection, ended).ConfigureAwait(false);
+1297:    private async Task DrainEventsAsync(HubConnection connection, CancellationToken ended)
+1305:        var drain = ordering.WhenDrainedAsync();
+1312:            LogDrainTimeout(logger);
+1846:    internal partial void LogStatusHandlerFailure(string subscriptionId, Exception exception);
+1885:    private static partial void LogDrainTimeout(ILogger logger);
+using System.Net;
+using System.Net.Http.Headers;
+using Microsoft.AspNetCore.SignalR.Client;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Time.Testing;
+using Moav.Client.Internal;
+using Moav.Contracts.Errors;
+using Moav.Contracts.Identity;
+
+namespace Moav.Client.Tests;
+
+/// <summary>REST behaviour against scripted responses: retries, compatibility, problem mapping, cancellation, ownership.</summary>
+public sealed class TransportTests
+{
+    private static readonly Uri Base = new("http://gateway.test/");
+    private static readonly StreamKey Level = new("demo.uav-a", "unit-a", "a.level");
+
+    private static CancellationToken Ct => TestContext.Current.CancellationToken;
+
+    private static (CommunicationClient Client, FakeHandler Handler, HttpClient Http) Create(
+        Func<HttpRequestMessage, int, HttpResponseMessage> respond,
+        Action<CommunicationClientOptions>? configure = null)
+    {
+        var handler = new FakeHandler(respond);
+        var http = new HttpClient(handler);
+        var options = new CommunicationClientOptions { BaseAddress = Base, RetryBaseDelay = TimeSpan.FromMilliseconds(1) };
+        configure?.Invoke(options);
+        return (new CommunicationClient(options, http), handler, http);
+    }
+
+    [Theory]
+    [InlineData("missing")]
+    [InlineData("duplicate")]
+    [InlineData("null")]
+    [InlineData("provider")]
+    [InlineData("entity")]
+    [InlineData("latest")]
+    [InlineData("lastValid")]
+    [InlineData("session")]
+    public async Task Current_state_requires_the_requested_streams_and_consistent_observations(string fault)
+    {
+        var provider = fault == "provider" ? "other" : "p";
+        var entity = fault == "entity" ? "other" : "a";
+        var session = fault == "session" ? "other" : "gw";
+        var nested = fault is "latest" or "lastValid" ? "other" : "a";
+        var field = fault == "lastValid" ? "lastValid" : "latest";
+        var observation = $$"""{"gatewaySessionId":"{{session}}","providerId":"p","entityId":"{{nested}}","signalId":"x","availability":"present","value":1,"ingestionSequence":"1"}""";
+        var state = $$"""{"providerId":"{{provider}}","entityId":"{{entity}}","signalId":"x","{{field}}":{{observation}}}""";
+                break;
+            }
+
+            subscription.EndInvocation();
+            RemoveSubscription(subscription);
+        }
+
+        // Routed before invoking: the SubscriptionAck event drives the handle; the invocation result only confirms or rejects.
+        // Releases wait for the whole operation, including snapshot initialization.
+        SubscriptionAck result;
+        try
+        {
+            try
+            {
+                result = await InvokeAsync<SubscriptionAck>(subscription, HubNames.SubscribeSignals, request with { SubscriptionId = subscription.WireId }, cancellationToken).ConfigureAwait(false)
+            cursor = page.NextCursor;
+            if (cursor is not null && !seen.Add(cursor))
+            {
+                throw new MoavConnectionException("Repeated discovery page cursor.");
+            }
+
+            foreach (var item in page.Items)
+            {
+                // Checked per item, not only per page.
+                cancellationToken.ThrowIfCancellationRequested();
+                ThrowIfDisposed();
+                yield return item;
+            }
+        }
+        while (cursor is not null);
+    }
+
+    private void ThrowIfDisposed() => ObjectDisposedException.ThrowIf(Volatile.Read(ref disposed) == 1, this);
+
+    private static ObjectDisposedException DisposedError() => new(nameof(CommunicationClient));
+
+    [GeneratedRegex(@"(?<code>[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+): (?<detail>.*)\z", RegexOptions.Singleline | RegexOptions.CultureInvariant)]
+    private static partial Regex HubErrorCodePattern();
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "StatusChanged handler failed for subscription {SubscriptionId}")]
+    internal partial void LogStatusHandlerFailure(string subscriptionId, Exception exception);
+
+    [LoggerMessage(Level = LogLevel.Information, Message = "Connected to {HubUri} (gateway session {GatewaySessionId})")]
+    private static partial void LogConnected(ILogger logger, Uri hubUri, string gatewaySessionId);
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <!-- The hosted gateway compiles catalog schema validators with Roslyn at runtime (Corvus.Json.Validator). -->
+    <PreserveCompilationContext>true</PreserveCompilationContext>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.AspNetCore.Mvc.Testing" />
+    <PackageReference Include="Microsoft.Extensions.TimeProvider.Testing" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\Moav.Client\Moav.Client.csproj" />
+    <!-- Hosted in-process on a real loopback socket so the SDK's own HttpClient and SignalR transport run unmodified. -->
+    <ProjectReference Include="..\..\src\Moav.Gateway\Moav.Gateway.csproj" />
+  </ItemGroup>
+
+</Project>
+
+exec
+"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command "@'
+from pathlib import Path
+h=Path('tests/Moav.Client.Tests/HubFaultTests.cs')
+c=Path('src/Moav.Client/CommunicationClient.cs')
+s=h.read_text()
+i=s.index('    internal sealed class BrokenSink')
+h.write_text('using System.Diagnostics;\\n'+s[:i]+'''    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Subscription_scope_is_forwarded_and_sink_failures_are_isolated(bool failOnBegin)
+    {
+        var sink = new ScopeSink(failOnBegin);
+        await using var client = new CommunicationClient(gateway.Options(), logger: sink);
+        await client.ConnectAsync(Ct);
+        string? wireId = null;
+        faults.RewriteSubscribeResult = ack =>
+        {
+            wireId = ack.SubscriptionId;
+            return ack;
+        };
+
+        await using var handle = await client.SubscribeSignalsAsync([LevelA], new SignalSubscriptionOptions { SubscriptionId = \"reader\" }, Ct);
+        Assert.Equal(SubscriptionStatus.Live, handle.Status);
+        Assert.NotNull(wireId);
+        Assert.NotEqual(handle.SubscriptionId, wireId);
+        Assert.Contains(handle.SubscriptionId, sink.Scope);
+        Assert.Contains(wireId, sink.Scope);
+        Assert.Equal("'!failOnBegin, sink.Disposed);
+    }
+
+    private sealed class ScopeSink(bool failOnBegin) : ILogger<CommunicationClient>, IDisposable
+    {
+        public string? Scope { get; private set; }
+        public bool Disposed { get; private set; }
+
+        public IDisposable BeginScope<TState>(TState state) where TState : notnull
+        {
+            Scope = state.ToString();
+            return failOnBegin ? throw new InvalidOperationException() : this;
+        }
+
+        public void Dispose()
+        {
+            Disposed = true;
+            throw new InvalidOperationException();
+        }
+
+        public bool IsEnabled(LogLevel logLevel) => true;
+        public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter) { }
+    }
+
+'"'''+s[i:])
+'@ | python -
+dotnet test --project tests/Moav.Client.Tests/Moav.Client.Tests.csproj -c Release -p:TreatWarningsAsErrors=true --filter-method \"*Subscription_scope*\" " in C:\Workspaces\wt-T-16
+ exited 1 in 3794ms:
+Build failed with exit code: 1.
+
+exec
+"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command 'dotnet build tests/Moav.Client.Tests/Moav.Client.Tests.csproj -c Release -warnaserror' in C:\Workspaces\wt-T-16
+ exited 1 in 3637ms:
+  Determining projects to restore...
+
+Build FAILED.
+    0 Warning(s)
+    0 Error(s)
+
+Time Elapsed 00:00:02.89
+
+exec
+"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command 'dotnet build tests/Moav.Client.Tests/Moav.Client.Tests.csproj -c Release -warnaserror -m:1 -v:n | Select-Object -Last 20' in C:\Workspaces\wt-T-16
+ exited 1 in 21696ms:
+  --- End of stack trace from previous location ---
+     at System.Threading.ExecutionContext.RunFromThreadPoolDispatchLoop(Thread threadPoolThread, ExecutionContext executionContext, ContextCallback callback, Object state)
+     at System.Threading.Tasks.Task.ExecuteWithThreadLocal(Task& currentTaskSlot, Thread threadPoolThread)
+  --- End of stack trace from previous location ---
+     at Microsoft.CodeAnalysis.CommandLine.BuildServerConnection.TryConnectToServerAsync(String pipeName, Int32 timeoutMs, ICompilerServerLogger logger, CancellationToken cancellationToken)
+  
+  CompilerServer: server failed - cannot connect to the server - Moav.Client.Tests (net10.0)
+C:\Workspaces\wt-T-16\tests\Moav.Client.Tests\HubFaultTests.cs(1,1): error IDE0005: Using directive is unnecessary. (https://learn.microsoft.com/dotnet/fundamentals/code-analysis/style-rules/ide0005) [C:\Workspaces\wt-T-16\tests\Moav.Client.Tests\Moav.Client.Tests.csproj]
+Done Building Project "C:\Workspaces\wt-T-16\tests\Moav.Client.Tests\Moav.Client.Tests.csproj" (default targets) -- FAILED.
+
+Build FAILED.
+
+"C:\Workspaces\wt-T-16\tests\Moav.Client.Tests\Moav.Client.Tests.csproj" (default target) (1:7) ->
+(CoreCompile target) -> 
+  C:\Workspaces\wt-T-16\tests\Moav.Client.Tests\HubFaultTests.cs(1,1): error IDE0005: Using directive is unnecessary. (https://learn.microsoft.com/dotnet/fundamentals/code-analysis/style-rules/ide0005) [C:\Workspaces\wt-T-16\tests\Moav.Client.Tests\Moav.Client.Tests.csproj]
+
+    0 Warning(s)
+    1 Error(s)
+
+Time Elapsed 00:00:20.86
+
+exec
+"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command "git diff --stat; Get-Content src/Moav.Client/CommunicationClient.cs | Select-Object -Skip 1296 -First 20; Get-ChildItem tests/Moav.Client.Tests/obj; Get-Content Directory.Build.props | Select-String 'Warning|NuGet'" in C:\Workspaces\wt-T-16
+ succeeded in 554ms:
+warning: in the working copy of 'tests/Moav.Client.Tests/HubFaultTests.cs', CRLF will be replaced by LF the next time Git touches it
+ tests/Moav.Client.Tests/HubFaultTests.cs | 46 ++++++++++++++++++++++++++++++++
+ 1 file changed, 46 insertions(+)
+    private async Task DrainEventsAsync(HubConnection connection, CancellationToken ended)
+    {
+        if (!orderings.TryGetValue(connection, out var ordering))
+        {
+            return;
+        }
+
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token, ended);
+        var drain = ordering.WhenDrainedAsync();
+        try
+        {
+            await drain.WaitAsync(options.RequestTimeout, time, stop.Token).ConfigureAwait(false);
+        }
+        catch (TimeoutException)
+        {
+            LogDrainTimeout(logger);
+            await drain.WaitAsync(stop.Token).ConfigureAwait(false);
+        }
+    }
+
+
+
+    Directory: C:\Workspaces\wt-T-16\tests\Moav.Client.Tests\obj
+
+
+Mode                 LastWriteTime         Length Name                                                                 
+----                 -------------         ------ ----                                                                 
+d-----        12/23/2026   4:00 PM                Release                                                              
+-a----        12/23/2026   4:00 PM         235187 Moav.Client.Tests.csproj.nuget.dgspec.json                           
+-a----        12/23/2026   4:00 PM           3930 Moav.Client.Tests.csproj.nuget.g.props                               
+-a----        12/23/2026   4:00 PM           3597 Moav.Client.Tests.csproj.nuget.g.targets                             
+-a----        12/23/2026   4:00 PM         261341 project.assets.json                                                  
+-a----        12/23/2026   4:00 PM          15545 project.nuget.cache                                                  
+
+IgnoreCase : True
+LineNumber : 8
+Line       :     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+Filename   : InputStream
+Path       : InputStream
+Pattern    : Warning|NuGet
+Context    : 
+Matches    : {0}
+
+
+
+
+exec
+"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command 'dotnet test --project tests/Moav.Client.Tests/Moav.Client.Tests.csproj -c Release -p:TreatWarningsAsErrors=true --no-build --filter-method Moav.Client.Tests.HubFaultTests.Subscription_scope_is_forwarded_and_sink_failures_are_isolated' in C:\Workspaces\wt-T-16
+ exited 1 in 816ms:
+The following exception occurred when running the test module with RunCommand 'C:\Workspaces\wt-T-16\tests\Moav.Client.Tests\bin\Release\net10.0\Moav.Client.Tests.exe' and RunArguments '':
+
+System.ComponentModel.Win32Exception (2): An error occurred trying to start process 'C:\Workspaces\wt-T-16\tests\Moav.Client.Tests\bin\Release\net10.0\Moav.Client.Tests.exe' with working directory 'C:\Workspaces\wt-T-16'. The system cannot find the file specified.
+   at System.Diagnostics.Process.StartWithCreateProcess(ProcessStartInfo startInfo)
+   at System.Diagnostics.Process.Start(ProcessStartInfo startInfo)
+   at Microsoft.DotNet.Cli.Commands.Test.TestApplication.RunAsync()
+   at Microsoft.DotNet.Cli.Commands.Test.TestApplication.RunAsync()
+   at Microsoft.DotNet.Cli.Commands.Test.TestApplicationActionQueue.Read(BuildOptions buildOptions, TestOptions testOptions, TestResultsDirectoryResolver resultsDirectoryResolver, TerminalTestReporter output, Action`1 onHelpRequested)
+
+Test run summary: Zero tests ran
+  total: 0
+  failed: 0
+  succeeded: 0
+  skipped: 0
+  duration: 16ms
+Test run completed with non-success exit code: 1 (see: https://aka.ms/testingplatform/exitcodes)
+
+exec
+"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command "@'
+from pathlib import Path
+h=Path('tests/Moav.Client.Tests/HubFaultTests.cs')
+c=Path('src/Moav.Client/CommunicationClient.cs')
+h.write_text(h.read_text().split('\\n',1)[1])
+'@ | python -
+dotnet build tests/Moav.Client.Tests/Moav.Client.Tests.csproj -c Release -warnaserror --no-restore -m:1 -p:UseSharedCompilation=false -v:q; if ("'$LASTEXITCODE -eq 0) { dotnet test --project tests/Moav.Client.Tests/Moav.Client.Tests.csproj -c Release -p:TreatWarningsAsErrors=true --no-build --filter-method Moav.Client.Tests.HubFaultTests.Subscription_scope_is_forwarded_and_sink_failures_are_isolated }' in C:\Workspaces\wt-T-16
+exec
+"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command 'dotnet test --project tests/Moav.Client.Tests/Moav.Client.Tests.csproj -c Release -p:TreatWarningsAsErrors=true --no-build --filter-method Moav.Client.Tests.HubFaultTests.Subscription_scope_is_forwarded_and_sink_failures_are_isolated' in C:\Workspaces\wt-T-16
+ exited 1 in 4611ms:
+Running tests from C:\Workspaces\wt-T-16\tests\Moav.Client.Tests\bin\Release\net10.0\Moav.Client.Tests.dll (net10.0|x64)
+failed Moav.Client.Tests.HubFaultTests.Subscription_scope_is_forwarded_and_sink_failures_are_isolated(failOnBegin: False) (2s 869ms)
+  from C:\Workspaces\wt-T-16\tests\Moav.Client.Tests\bin\Release\net10.0\Moav.Client.Tests.dll (net10.0|x64)
+  Assert.Contains() Failure: Sub-string not found
+  String:    null
+  Not found: "reader"
+    at Moav.Client.Tests.HubFaultTests.Subscription_scope_is_forwarded_and_sink_failures_are_isolated(Boolean failOnBegin) in C:\Workspaces\wt-T-16\tests\Moav.Client.Tests\HubFaultTests.cs:110
+    at Moav.Client.Tests.HubFaultTests.Subscription_scope_is_forwarded_and_sink_failures_are_isolated(Boolean failOnBegin) in C:\Workspaces\wt-T-16\tests\Moav.Client.Tests\HubFaultTests.cs:112
+    at Moav.Client.Tests.HubFaultTests.Subscription_scope_is_forwarded_and_sink_failures_are_isolated(Boolean failOnBegin) in C:\Workspaces\wt-T-16\tests\Moav.Client.Tests\HubFaultTests.cs:112
+    --- End of stack trace from previous location ---
+failed Moav.Client.Tests.HubFaultTests.Subscription_scope_is_forwarded_and_sink_failures_are_isolated(failOnBegin: True) (75ms)
+  from C:\Workspaces\wt-T-16\tests\Moav.Client.Tests\bin\Release\net10.0\Moav.Client.Tests.dll (net10.0|x64)
+  Assert.Contains() Failure: Sub-string not found
+  String:    null
+  Not found: "reader"
+    at Moav.Client.Tests.HubFaultTests.Subscription_scope_is_forwarded_and_sink_failures_are_isolated(Boolean failOnBegin) in C:\Workspaces\wt-T-16\tests\Moav.Client.Tests\HubFaultTests.cs:110
+    at Moav.Client.Tests.HubFaultTests.Subscription_scope_is_forwarded_and_sink_failures_are_isolated(Boolean failOnBegin) in C:\Workspaces\wt-T-16\tests\Moav.Client.Tests\HubFaultTests.cs:112
+    at Moav.Client.Tests.HubFaultTests.Subscription_scope_is_forwarded_and_sink_failures_are_isolated(Boolean failOnBegin) in C:\Workspaces\wt-T-16\tests\Moav.Client.Tests\HubFaultTests.cs:112
+    --- End of stack trace from previous location ---
+C:\Workspaces\wt-T-16\tests\Moav.Client.Tests\bin\Release\net10.0\Moav.Client.Tests.dll (net10.0|x64) failed with 2 error(s) (3s 656ms)
+Exit code: 2
+  Standard output: info: Microsoft.Hosting.Lifetime[14]
+        Now listening on: http://127.0.0.1:56856
+  info: Microsoft.Hosting.Lifetime[0]
+        Application started. Press Ctrl+C to shut down.
+  info: Microsoft.Hosting.Lifetime[0]
+        Hosting environment: Production
+  info: Microsoft.Hosting.Lifetime[0]
+        Content root path: C:\Workspaces\wt-T-16\src\Moav.Gateway
+  info: Moav.Gateway.Runtime.ProviderHostedService[841691176]
+        Provider synthetic-uav-a ready with catalog demo-a-r1; gateway session gw-7c1d2be1d794
+  info: Microsoft.Hosting.Lifetime[0]
+        Application is shutting down...
+  info: Moav.Gateway.Runtime.ProviderHostedService[112729106]
+        Ingestion stopped after 8 accepted reports
+  info: Moav.Gateway.Runtime.ProviderHostedService[841691176]
+        Provider synthetic-uav-a ready with catalog demo-a-r1; gateway session gw-02cacd5adf7b
+  info: Microsoft.Hosting.Lifetime[14]
+        Now listening on: http://127.0.0.1:56864
+  info: Microsoft.Hosting.Lifetime[0]
+        Application started. Press Ctrl+C to shut down.
+  info: Microsoft.Hosting.Lifetime[0]
+        Hosting environment: Production
+  info: Microsoft.Hosting.Lifetime[0]
+        Content root path: C:\Workspaces\wt-T-16\src\Moav.Gateway
+  info: Microsoft.Hosting.Lifetime[0]
+        Application is shutting down...
+  info: Moav.Gateway.Runtime.ProviderHostedService[112729106]
+        Ingestion stopped after 2 accepted reports
+
+Test run summary: Failed!
+  total: 2
+  failed: 2
+  succeeded: 0
+  skipped: 0
+  duration: 3s 912ms
+Test run completed with non-success exit code: 2 (see: https://aka.ms/testingplatform/exitcodes)
+
+codex
+Both scope tests failed as expected. The inner logger received no scope in either case. I’ll forward the scope and guard both creation and disposal so a throwing logger can’t disrupt a subscription.
+ exited 1 in 48712ms:
+
+Build succeeded.
+    0 Warning(s)
+    0 Error(s)
+
+Time Elapsed 00:00:03.86
+C:\Workspaces\wt-T-16\tests\Moav.Client.Tests\bin\Release\net10.0\Moav.Client.Tests.dll (net10.0) Zero tests ran
+Exit code: -532462766
+  Error output: Unhandled exception. System.UnauthorizedAccessException: Access to the path is denied.
+     at System.IO.Pipes.NamedPipeClientStream.TryConnect(Int32 timeout)
+     at System.IO.Pipes.NamedPipeClientStream.ConnectInternal(Int32 timeout, CancellationToken cancellationToken, Int32 startTime)
+     at System.Threading.ExecutionContext.RunFromThreadPoolDispatchLoop(Thread threadPoolThread, ExecutionContext executionContext, ContextCallback callback, Object state)
+  --- End of stack trace from previous location ---
+     at System.Threading.ExecutionContext.RunFromThreadPoolDispatchLoop(Thread threadPoolThread, ExecutionContext executionContext, ContextCallback callback, Object state)
+     at System.Threading.Tasks.Task.ExecuteWithThreadLocal(Task& currentTaskSlot, Thread threadPoolThread)
+  --- End of stack trace from previous location ---
+     at Microsoft.Testing.Platform.IPC.NamedPipeClient.ConnectAsync(CancellationToken cancellationToken)
+     at Microsoft.Testing.Platform.DotnetTestConnection.AfterCommonServiceSetupAsync()
+     at Microsoft.Testing.Platform.Hosts.TestHostBuilder.BuildHostAsync(BuildContext context)
+     at Microsoft.Testing.Platform.Hosts.TestHostBuilder.BuildAsync(ApplicationLoggingState loggingState, TestApplicationOptions testApplicationOptions, IUnhandledExceptionsHandler unhandledExceptionsHandler, DateTimeOffset createBuilderStart)
+     at Microsoft.Testing.Platform.Builder.TestApplicationBuilder.BuildAsync()
+     at Xunit.MicrosoftTestingPlatform.TestPlatformTestFramework.RunAsync(String[] args, Action`2 extensionRegistration) in /_/src/common/MicrosoftTestingPlatform/TestPlatformTestFramework.cs:line 395
+     at Xunit.AutoGenerated._O0HSJFhhf.XunitAutoGeneratedEntryPoint.Main(String[] args) in C:\Workspaces\wt-T-16\tests\Moav.Client.Tests\obj\Release\net10.0\XunitAutoGeneratedEntryPoint.cs:line 15
+
+Test run summary: Failed!
+  error: 1
+
+  total: 0
+  failed: 0
+  succeeded: 0
+  skipped: 0
+  duration: 43s 564ms
+Test run completed with non-success exit code: -532462766 (see: https://aka.ms/testingplatform/exitcodes)
+
+Handshake failures:
+  C:\Workspaces\wt-T-16\tests\Moav.Client.Tests\bin\Release\net10.0\Moav.Client.Tests.dll (net10.0)
+Exit code: -532462766
+  Error output: Unhandled exception. System.UnauthorizedAccessException: Access to the path is denied.
+     at System.IO.Pipes.NamedPipeClientStream.TryConnect(Int32 timeout)
+     at System.IO.Pipes.NamedPipeClientStream.ConnectInternal(Int32 timeout, CancellationToken cancellationToken, Int32 startTime)
+     at System.Threading.ExecutionContext.RunFromThreadPoolDispatchLoop(Thread threadPoolThread, ExecutionContext executionContext, ContextCallback callback, Object state)
+  --- End of stack trace from previous location ---
+     at System.Threading.ExecutionContext.RunFromThreadPoolDispatchLoop(Thread threadPoolThread, ExecutionContext executionContext, ContextCallback callback, Object state)
+     at System.Threading.Tasks.Task.ExecuteWithThreadLocal(Task& currentTaskSlot, Thread threadPoolThread)
+  --- End of stack trace from previous location ---
+     at Microsoft.Testing.Platform.IPC.NamedPipeClient.ConnectAsync(CancellationToken cancellationToken)
+     at Microsoft.Testing.Platform.DotnetTestConnection.AfterCommonServiceSetupAsync()
+     at Microsoft.Testing.Platform.Hosts.TestHostBuilder.BuildHostAsync(BuildContext context)
+     at Microsoft.Testing.Platform.Hosts.TestHostBuilder.BuildAsync(ApplicationLoggingState loggingState, TestApplicationOptions testApplicationOptions, IUnhandledExceptionsHandler unhandledExceptionsHandler, DateTimeOffset createBuilderStart)
+     at Microsoft.Testing.Platform.Builder.TestApplicationBuilder.BuildAsync()
+     at Xunit.MicrosoftTestingPlatform.TestPlatformTestFramework.RunAsync(String[] args, Action`2 extensionRegistration) in /_/src/common/MicrosoftTestingPlatform/TestPlatformTestFramework.cs:line 395
+     at Xunit.AutoGenerated._O0HSJFhhf.XunitAutoGeneratedEntryPoint.Main(String[] args) in C:\Workspaces\wt-T-16\tests\Moav.Client.Tests\obj\Release\net10.0\XunitAutoGeneratedEntryPoint.cs:line 15
+
+exec
+"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command "@'
+from pathlib import Path
+h=Path('tests/Moav.Client.Tests/HubFaultTests.cs')
+c=Path('src/Moav.Client/CommunicationClient.cs')
+s=c.read_text().replace('        // Routed before','        using var scope = BeginSubscriptionScope(subscription);\\n        // Routed before').replace('    // Diagnostics must','''    private static readonly Func<ILogger, string, string, IDisposable?> SubscriptionScope =
+        LoggerMessage.DefineScope<string, string>(\"Subscription {SubscriptionId} (wire {WireSubscriptionId})\");
+
+    private IDisposable? BeginSubscriptionScope(SignalSubscription subscription) =>
+        SubscriptionScope(logger, subscription.SubscriptionId, subscription.WireId);
+
+    // Diagnostics must''').replace('where TState : notnull => null;', '''where TState : notnull
+        {
+            try
+            {
+                return sink.BeginScope(state) is { } scope ? new SafeScope(scope) : null;
+            }
+            catch (Exception)
+            {
+                return null;
+            }
+        }
+
+        private sealed class SafeScope(IDisposable scope) : IDisposable
+        {
+            public void Dispose()
+            {
+                try
+                {
+                    scope.Dispose();
+                }
+                catch (Exception)
+                {
+                    // A failed sink cannot report its own failure.
+                }
+            }
+        }''')
+c.write_text(s)
+'@ | python -
+dotnet build tests/Moav.Client.Tests/Moav.Client.Tests.csproj -c Release -warnaserror --no-restore -m:1 -p:UseSharedCompilation=false -v:q; if ("'$LASTEXITCODE -eq 0) { tests/Moav.Client.Tests/bin/Release/net10.0/Moav.Client.Tests.exe --filter-method Moav.Client.Tests.HubFaultTests.Subscription_scope_is_forwarded_and_sink_failures_are_isolated }' in C:\Workspaces\wt-T-16
+ exited 1 in 6537ms:
+
+Build succeeded.
+    0 Warning(s)
+    0 Error(s)
+
+Time Elapsed 00:00:05.66
+error: unknown option: --filter-method
+
+exec
+"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command 'tests/Moav.Client.Tests/bin/Release/net10.0/Moav.Client.Tests.exe -method Moav.Client.Tests.HubFaultTests.Subscription_scope_is_forwarded_and_sink_failures_are_isolated | Select-Object -Last 5' in C:\Workspaces\wt-T-16
+ exited 1 in 1343ms:
+           at System.Net.Http.HttpConnectionResponseContent.<SerializeToStreamAsync>g__Impl|6_0(Stream stream, CancellationToken cancellationToken)
+           at System.Net.Http.HttpContent.LoadIntoBufferAsyncCore(Task serializeToStreamTask, LimitArrayPoolWriteStream tempBuffer)
+  Finished:    Moav.Client.Tests (ID = 'abb5aba9e4fd3c49219f5bb31b9196c552a304c7eff691ae48f64f36c6373a57')
+=== TEST EXECUTION SUMMARY ===
+   Moav.Client.Tests  Total: 2, Errors: 0, Failed: 2, Skipped: 0, Not Run: 0, Time: 0.746s
+
+exec
+"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command 'dotnet test --project tests/Moav.Client.Tests/Moav.Client.Tests.csproj -c Release -p:TreatWarningsAsErrors=true --no-build --filter-method Moav.Client.Tests.HubFaultTests.Subscription_scope_is_forwarded_and_sink_failures_are_isolated' in C:\Workspaces\wt-T-16
+ succeeded in 4854ms:
+Running tests from C:\Workspaces\wt-T-16\tests\Moav.Client.Tests\bin\Release\net10.0\Moav.Client.Tests.dll (net10.0|x64)
+C:\Workspaces\wt-T-16\tests\Moav.Client.Tests\bin\Release\net10.0\Moav.Client.Tests.dll (net10.0|x64) passed (3s 740ms)
+
+Test run summary: Passed!
+  total: 2
+  failed: 0
+  succeeded: 2
+  skipped: 0
+  duration: 4s 030ms
+
+exec
+"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command "@'
+from pathlib import Path
+h=Path('tests/Moav.Client.Tests/HubFaultTests.cs')
+c=Path('src/Moav.Client/CommunicationClient.cs')
+s=h.read_text().replace('        var sink = new ScopeSink', '''        using var listener = new ActivityListener
+        {
+            ShouldListenTo = source => source.Name == \"Moav.Client\",
+            Sample = (ref ActivityCreationOptions<ActivityContext> _) => ActivitySamplingResult.AllData,
+        };
+        ActivitySource.AddActivityListener(listener);
+        var sink = new ScopeSink''').replace('        Assert.Equal("'!failOnBegin, sink.Disposed);'"','''        Assert.Equal("'!failOnBegin, sink.Disposed);
+        Assert.Contains(handle.SubscriptionId, sink.Message);
+        Assert.Contains(wireId, sink.Message);
+        Assert.Equal(handle.SubscriptionId, sink.Activity?.GetTagItem("moav.subscription.id"));
+        Assert.Equal(wireId, sink.Activity?.GetTagItem("moav.subscription.wire_id"));'"''').replace('        public string? Scope', '''        public Activity? Activity { get; private set; }
+        public string? Message { get; private set; }
+        public string? Scope''').replace('string> formatter) { }','''string> formatter)
+        {
+            if (eventId.Name == \"LogSubscribed\")
+            {
+                Message = formatter(state, exception);
+                Activity = System.Diagnostics.Activity.Current;
+            }
+        }''')
+h.write_text('using System.Diagnostics;\\n'+s)
+'@ | python -
+" in C:\Workspaces\wt-T-16
+ succeeded in 322ms:
+exec
+"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command 'dotnet build tests/Moav.Client.Tests/Moav.Client.Tests.csproj -c Release -warnaserror --no-restore -m:1 -p:UseSharedCompilation=false -v:q; if ($LASTEXITCODE -eq 0) { dotnet test --project tests/Moav.Client.Tests/Moav.Client.Tests.csproj -c Release -p:TreatWarningsAsErrors=true --no-build --filter-method Moav.Client.Tests.HubFaultTests.Subscription_scope_is_forwarded_and_sink_failures_are_isolated }' in C:\Workspaces\wt-T-16
+exec
+"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command "@'
+from pathlib import Path
+h=Path('tests/Moav.Client.Tests/HubFaultTests.cs')
+c=Path('src/Moav.Client/CommunicationClient.cs')
+p=h.with_name(\"TransportTests.cs\")
+s=p.read_text()
+i=s.index('        var leaked')
+j=s.index('    [Fact]',i)
+body=s[s.index('            var clock',i):s.index('            return new WeakReference',i)]
+body='\\n'.join(line[4:] for line in body.splitlines()).replace('        var waiter', '''        var observed = new TaskCompletionSource<AggregateException>(TaskCreationOptions.RunContinuationsAsynchronously);
+        sdk.ConnectionFaultObservedForTests = error => observed.TrySetResult(error);
+        var waiter''')
+p.write_text(s[:i]+body+'''
+        var failure = await observed.Task.WaitAsync(KestrelGateway.HangGuard, Ct);
+        var error = Assert.IsType<MoavCompatibilityException>(failure.InnerException);
+        Assert.Equal(version, error.ServerApiVersion);
+    }
+
+'''+s[j:])
+'@ | python -
+" in C:\Workspaces\wt-T-16
+ succeeded in 371ms:
+ exited 1 in 4055ms:
+C:\Workspaces\wt-T-16\tests\Moav.Client.Tests\TransportTests.cs(266,13): error CS1061: 'CommunicationClient' does not contain a definition for 'ConnectionFaultObservedForTests' and no accessible extension method 'ConnectionFaultObservedForTests' accepting a first argument of type 'CommunicationClient' could be found (are you missing a using directive or an assembly reference?) [C:\Workspaces\wt-T-16\tests\Moav.Client.Tests\Moav.Client.Tests.csproj]
+
+Build FAILED.
+
+C:\Workspaces\wt-T-16\tests\Moav.Client.Tests\TransportTests.cs(266,13): error CS1061: 'CommunicationClient' does not contain a definition for 'ConnectionFaultObservedForTests' and no accessible extension method 'ConnectionFaultObservedForTests' accepting a first argument of type 'CommunicationClient' could be found (are you missing a using directive or an assembly reference?) [C:\Workspaces\wt-T-16\tests\Moav.Client.Tests\Moav.Client.Tests.csproj]
+    0 Warning(s)
+    1 Error(s)
+
+Time Elapsed 00:00:03.49
+
+exec
+"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command "@'
+from pathlib import Path
+h=Path('tests/Moav.Client.Tests/HubFaultTests.cs')
+c=Path('src/Moav.Client/CommunicationClient.cs')
+s=c.read_text().replace('    internal Action? SubscribeResultForTests', '    internal Action<AggregateException>? ConnectionFaultObservedForTests { get; set; }\\n\\n    internal Action? SubscribeResultForTests').replace('ContinueWith(static task => _ = task.Exception, CancellationToken.None,','''ContinueWith(task =>
+            {
+                var failure = task.Exception"'!;
+                ConnectionFaultObservedForTests?.Invoke(failure);
+            }, CancellationToken.None,'"''')
+c.write_text(s)
+'@ | python -
+dotnet build tests/Moav.Client.Tests/Moav.Client.Tests.csproj -c Release -warnaserror --no-restore -m:1 -p:UseSharedCompilation=false -v:q" in C:\Workspaces\wt-T-16
+ succeeded in 6361ms:
+
+Build succeeded.
+    0 Warning(s)
+    0 Error(s)
+
+Time Elapsed 00:00:05.67
+
+exec
+"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command 'dotnet test --project tests/Moav.Client.Tests/Moav.Client.Tests.csproj -c Release -p:TreatWarningsAsErrors=true --no-build --filter-method Moav.Client.Tests.HubFaultTests.Subscription_scope_is_forwarded_and_sink_failures_are_isolated' in C:\Workspaces\wt-T-16
+exec
+"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command "@'
+from pathlib import Path
+h=Path('tests/Moav.Client.Tests/HubFaultTests.cs')
+c=Path('src/Moav.Client/CommunicationClient.cs')
+p=c.with_name('CommunicationClientOptions.cs')
+s=p.read_text()
+for name in ['RequestTimeout','ConnectTimeout']:
+ s=s.replace('    public TimeSpan '+name, '    /// <remarks>Use a positive duration up to and including 4,294,967,294 milliseconds, or <see cref=\"Timeout.InfiniteTimeSpan\"/>.</remarks>\\n    public TimeSpan '+name)
+p.write_text(s)
+
+'@ | python -
+rg 'discontinuities|lastBatch' src/Moav.Client/Internal/SignalSubscription.cs; git diff f2311cf 77f3bfa -- src/Moav.Client/ISignalSubscription.cs" in C:\Workspaces\wt-T-16
+ succeeded in 452ms:
+    private long discontinuities;
+    private long lastBatchSequence;
+    public long Discontinuities => Interlocked.Read(ref discontinuities);
+        if ((Request.IncludeSnapshot && snapshot is null) || batch.BatchSequence <= lastBatchSequence)
+        if (lastBatchSequence != 0 && batch.BatchSequence - lastBatchSequence > 1)
+            Interlocked.Increment(ref discontinuities);
+        lastBatchSequence = batch.BatchSequence;
+diff --git a/src/Moav.Client/ISignalSubscription.cs b/src/Moav.Client/ISignalSubscription.cs
+index ce28690..34ae7b7 100644
+--- a/src/Moav.Client/ISignalSubscription.cs
++++ b/src/Moav.Client/ISignalSubscription.cs
+@@ -110,6 +110,9 @@ public interface ISignalSubscription : IAsyncDisposable
+     /// <summary>Batches discarded under <see cref="SubscriptionOverflowPolicy.DropOldest"/> because the consumer fell behind.</summary>
+     long DroppedBatches { get; }
+ 
++    /// <summary>Forward gaps between accepted batch sequences, independent of local drops and gateway loss counts.</summary>
++    long Discontinuities { get; }
++
+     /// <summary>Observations the gateway reported lost in <c>DeliveryGap</c> events (gateway-side loss).</summary>
+     long LostObservations { get; }
+ 
+@@ -117,6 +120,8 @@ public interface ISignalSubscription : IAsyncDisposable
+     /// The last <c>DeliveryGap</c> the gateway reported, or null. When its <see cref="DeliveryGap.Closed"/> is true the gateway
+     /// closed the subscription: the handle is <see cref="SubscriptionStatus.Faulted"/> with a <see cref="MoavSubscriptionException"/>
+     /// of code <see cref="MoavSubscriptionException.DeliveryGapCode"/>, and the caller must subscribe again (with a snapshot).
++    /// A non-closing gap faults the handle with <see cref="MoavSubscriptionException.ProtocolErrorCode"/> and the SDK
++    /// releases the registration. Subscribe again with a snapshot in either case.
+     /// </summary>
+     DeliveryGap? LastDeliveryGap { get; }
+ 
+
+ exited 1 in 5304ms:
+Running tests from C:\Workspaces\wt-T-16\tests\Moav.Client.Tests\bin\Release\net10.0\Moav.Client.Tests.dll (net10.0|x64)
+failed Moav.Client.Tests.HubFaultTests.Subscription_scope_is_forwarded_and_sink_failures_are_isolated(failOnBegin: False) (3s 220ms)
+  from C:\Workspaces\wt-T-16\tests\Moav.Client.Tests\bin\Release\net10.0\Moav.Client.Tests.dll (net10.0|x64)
+  Assert.Contains() Failure: Sub-string not found
+  String:    "Subscribed reader to 1 streams (generation 1)"
+  Not found: "67a681d423464f12bf1924e14a11fe0f"
+    at Moav.Client.Tests.HubFaultTests.Subscription_scope_is_forwarded_and_sink_failures_are_isolated(Boolean failOnBegin) in C:\Workspaces\wt-T-16\tests\Moav.Client.Tests\HubFaultTests.cs:121
+    at Moav.Client.Tests.HubFaultTests.Subscription_scope_is_forwarded_and_sink_failures_are_isolated(Boolean failOnBegin) in C:\Workspaces\wt-T-16\tests\Moav.Client.Tests\HubFaultTests.cs:123
+    at Moav.Client.Tests.HubFaultTests.Subscription_scope_is_forwarded_and_sink_failures_are_isolated(Boolean failOnBegin) in C:\Workspaces\wt-T-16\tests\Moav.Client.Tests\HubFaultTests.cs:123
+    --- End of stack trace from previous location ---
+failed Moav.Client.Tests.HubFaultTests.Subscription_scope_is_forwarded_and_sink_failures_are_isolated(failOnBegin: True) (69ms)
+  from C:\Workspaces\wt-T-16\tests\Moav.Client.Tests\bin\Release\net10.0\Moav.Client.Tests.dll (net10.0|x64)
+  Assert.Contains() Failure: Sub-string not found
+  String:    "Subscribed reader to 1 streams (generation 1)"
+  Not found: "7b897ef490a24d64b95bc5cd67916d12"
+    at Moav.Client.Tests.HubFaultTests.Subscription_scope_is_forwarded_and_sink_failures_are_isolated(Boolean failOnBegin) in C:\Workspaces\wt-T-16\tests\Moav.Client.Tests\HubFaultTests.cs:121
+    at Moav.Client.Tests.HubFaultTests.Subscription_scope_is_forwarded_and_sink_failures_are_isolated(Boolean failOnBegin) in C:\Workspaces\wt-T-16\tests\Moav.Client.Tests\HubFaultTests.cs:123
+    at Moav.Client.Tests.HubFaultTests.Subscription_scope_is_forwarded_and_sink_failures_are_isolated(Boolean failOnBegin) in C:\Workspaces\wt-T-16\tests\Moav.Client.Tests\HubFaultTests.cs:123
+    --- End of stack trace from previous location ---
+C:\Workspaces\wt-T-16\tests\Moav.Client.Tests\bin\Release\net10.0\Moav.Client.Tests.dll (net10.0|x64) failed with 2 error(s) (4s 177ms)
+Exit code: 2
+  Standard output: info: Microsoft.Hosting.Lifetime[14]
+        Now listening on: http://127.0.0.1:64510
+  info: Microsoft.Hosting.Lifetime[0]
+        Application started. Press Ctrl+C to shut down.
+  info: Microsoft.Hosting.Lifetime[0]
+        Hosting environment: Production
+  info: Microsoft.Hosting.Lifetime[0]
+        Content root path: C:\Workspaces\wt-T-16\src\Moav.Gateway
+  info: Moav.Gateway.Runtime.ProviderHostedService[841691176]
+        Provider synthetic-uav-a ready with catalog demo-a-r1; gateway session gw-c10522c5e1a5
+  info: Microsoft.Hosting.Lifetime[0]
+        Application is shutting down...
+  info: Moav.Gateway.Runtime.ProviderHostedService[112729106]
+        Ingestion stopped after 14 accepted reports
+  info: Moav.Gateway.Runtime.ProviderHostedService[841691176]
+        Provider synthetic-uav-a ready with catalog demo-a-r1; gateway session gw-00fbe75930ad
+  info: Microsoft.Hosting.Lifetime[14]
+        Now listening on: http://127.0.0.1:64523
+  info: Microsoft.Hosting.Lifetime[0]
+        Application started. Press Ctrl+C to shut down.
+  info: Microsoft.Hosting.Lifetime[0]
+        Hosting environment: Production
+  info: Microsoft.Hosting.Lifetime[0]
+        Content root path: C:\Workspaces\wt-T-16\src\Moav.Gateway
+  info: Microsoft.Hosting.Lifetime[0]
+        Application is shutting down...
+  info: Moav.Gateway.Runtime.ProviderHostedService[112729106]
+        Ingestion stopped after 0 accepted reports
+
+Test run summary: Failed!
+  total: 2
+  failed: 2
+  succeeded: 0
+  skipped: 0
+  duration: 4s 485ms
+Test run completed with non-success exit code: 2 (see: https://aka.ms/testingplatform/exitcodes)
+
+codex
+The scope tests passed after forwarding. The next check caught the missing wire ID in the rendered subscription log. I’ll add both IDs to subscription messages and to SDK activities for subscribe and release.
+exec
+"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command "@'
+from pathlib import Path
+h=Path('tests/Moav.Client.Tests/HubFaultTests.cs')
+c=Path('src/Moav.Client/CommunicationClient.cs')
+s=c.read_text().replace('using System.Globalization;', 'using System.Diagnostics;\\nusing System.Globalization;')
+s=s.replace('        using var scope = BeginSubscriptionScope(subscription);','''        using var activity = StartSubscriptionActivity(\"Moav.Client.SubscribeSignals\", subscription);
+        using var scope = BeginSubscriptionScope(subscription);''')
+s=s.replace('            for (var retry = 1; "'!lifetime'"', '''            using var activity = StartSubscriptionActivity(\"Moav.Client.Unsubscribe\", subscription);
+            using var scope = BeginSubscriptionScope(subscription);
+            for (var retry = 1; "'!lifetime'"''')
+s=s.replace('    private static readonly Func<ILogger, string, string, IDisposable?> SubscriptionScope', '''    private static readonly ActivitySource Activities = new(\"Moav.Client\");
+
+    private static Activity? StartSubscriptionActivity(string name, SignalSubscription subscription) =>
+        Activities.StartActivity(name, ActivityKind.Client)?
+            .SetTag(\"moav.subscription.id\", subscription.SubscriptionId)
+            .SetTag(\"moav.subscription.wire_id\", subscription.WireId);
+
+    private static readonly Func<ILogger, string, string, IDisposable?> SubscriptionScope''')
+s=s.replace('DrainEventsAsync(connection, ended)', 'DrainEventsAsync(subscription, ended)').replace('DrainEventsAsync(HubConnection connection, CancellationToken ended)\\n    {\\n        if ("'!orderings.TryGetValue(connection,'"','DrainEventsAsync(SignalSubscription subscription, CancellationToken ended)\\n    {\\n        if ("'!orderings.TryGetValue(subscription.Connection,'"').replace('LogDrainTimeout(logger);','LogDrainTimeout(logger, subscription.SubscriptionId);').replace('LogDrainTimeout(ILogger logger);','LogDrainTimeout(ILogger logger, string subscriptionId);').replace('Events received before an invocation result','Events for {SubscriptionId} received before an invocation result')
+import re
+s=re.sub(r'(Log(?:Subscribed|Gap|Overflow|ProtocolViolation|ReleasePending|ReleaseFailed|DrainTimeout)\\(logger, \\w+.SubscriptionId)',r'\\1, subscription.WireId',s)
+i=s.index('    [LoggerMessage',s.index('private static partial Regex HubError'))
+j=s.index('    private sealed record CachedCatalog',i)
+s=s[:i]+s[i:j].replace('{SubscriptionId}', '{SubscriptionId} (wire {WireSubscriptionId})').replace('string subscriptionId','string subscriptionId, string wireSubscriptionId')+s[j:]
+c.write_text(s)
+p=c.parent/'Internal/SignalSubscription.cs'
+p.write_text(p.read_text().replace('LogStatusHandlerFailure(SubscriptionId, error)', 'LogStatusHandlerFailure(SubscriptionId, WireId, error)'))
+'@ | python -
+dotnet build tests/Moav.Client.Tests/Moav.Client.Tests.csproj -c Release -warnaserror --no-restore -m:1 -p:UseSharedCompilation=false -v:q; rg 'StartSubscriptionActivity|LogDrainTimeout' src/Moav.Client/CommunicationClient.cs" in C:\Workspaces\wt-T-16
+ succeeded in 6496ms:
+
+Build succeeded.
+    0 Warning(s)
+    0 Error(s)
+
+Time Elapsed 00:00:05.63
+        using var activity = StartSubscriptionActivity("Moav.Client.SubscribeSignals", subscription);
+            using var activity = StartSubscriptionActivity("Moav.Client.Unsubscribe", subscription);
+            LogDrainTimeout(logger, subscription.SubscriptionId, subscription.WireId);
+    private static partial void LogDrainTimeout(ILogger logger, string subscriptionId, string wireSubscriptionId);
+    private static Activity? StartSubscriptionActivity(string name, SignalSubscription subscription) =>
+
+exec
+"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command '1..3 | ForEach-Object { dotnet test --project tests/Moav.Client.Tests/Moav.Client.Tests.csproj -c Release -p:TreatWarningsAsErrors=true --no-build; if ($LASTEXITCODE) {exit $LASTEXITCODE} }' in C:\Workspaces\wt-T-16
+exec
+"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command "git diff --stat; git diff -- tests/Moav.Client.Tests/TransportTests.cs | Select-Object -Last 44; rg 'StatusChanged|callback|sequence' src/Moav.Client/ISignalSubscription.cs; rg 'end_of_line' .editorconfig; git diff 7d0cbd1 77f3bfa -- src/Moav.Client/Internal/RestTransport.cs" in C:\Workspaces\wt-T-16
+ succeeded in 743ms:
+warning: in the working copy of 'src/Moav.Client/CommunicationClient.cs', CRLF will be replaced by LF the next time Git touches it
+warning: in the working copy of 'src/Moav.Client/CommunicationClientOptions.cs', CRLF will be replaced by LF the next time Git touches it
+warning: in the working copy of 'src/Moav.Client/Internal/SignalSubscription.cs', CRLF will be replaced by LF the next time Git touches it
+warning: in the working copy of 'tests/Moav.Client.Tests/HubFaultTests.cs', CRLF will be replaced by LF the next time Git touches it
+warning: in the working copy of 'tests/Moav.Client.Tests/TransportTests.cs', CRLF will be replaced by LF the next time Git touches it
+ src/Moav.Client/CommunicationClient.cs         | 105 ++++++++++++++++++-------
+ src/Moav.Client/CommunicationClientOptions.cs  |   2 +
+ src/Moav.Client/Internal/SignalSubscription.cs |   2 +-
+ tests/Moav.Client.Tests/HubFaultTests.cs       |  65 +++++++++++++++
+ tests/Moav.Client.Tests/TransportTests.cs      |  68 +++++-----------
+ 5 files changed, 166 insertions(+), 76 deletions(-)
+warning: in the working copy of 'tests/Moav.Client.Tests/TransportTests.cs', CRLF will be replaced by LF the next time Git touches it
+-            }, "abandoned attempt failed");
+-            return new WeakReference(sdk);
+-        }
+-
+-        TaskScheduler.UnobservedTaskException += OnUnobserved;
+-        try
+-        {
+-            var abandoned = await Task.Run(AbandonAsync, Ct);
+-            await Eventually.TrueAsync(() =>
+-            {
+-                GC.Collect();
+-                GC.WaitForPendingFinalizers();
+-                return !abandoned.IsAlive;
+-            }, "abandoned client collected");
+-            Assert.False(leaked.Task.IsCompleted);
+-        }
+-        finally
++        var clock = new FakeTimeProvider();
++        var (client, handler, http) = Create((_, attempt) => attempt <= 2
++            ? throw new HttpRequestException("offline")
++            : FakeHandler.Json(HttpStatusCode.OK, FakeHandler.SystemInfo(version)), o => o.TimeProvider = clock);
++        await using var sdk = client;
++        using var transport = http;
++        using var cancel = CancellationTokenSource.CreateLinkedTokenSource(Ct);
++        var observed = new TaskCompletionSource<AggregateException>(TaskCreationOptions.RunContinuationsAsynchronously);
++        sdk.ConnectionFaultObservedForTests = error => observed.TrySetResult(error);
++        var waiter = sdk.ConnectAsync(cancel.Token);
++        await Eventually.TrueAsync(() => handler.Count == 2, "shared attempt in backoff");
++        await cancel.CancelAsync();
++        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => waiter);
++
++        await Eventually.TrueAsync(() =>
+         {
+-            TaskScheduler.UnobservedTaskException -= OnUnobserved;
+-        }
++            clock.Advance(TimeSpan.FromSeconds(2));
++            return sdk.Status == ConnectionStatus.Incompatible;
++        }, "abandoned attempt failed");
++        var failure = await observed.Task.WaitAsync(KestrelGateway.HangGuard, Ct);
++        var error = Assert.IsType<MoavCompatibilityException>(failure.InnerException);
++        Assert.Equal(version, error.ServerApiVersion);
+     }
+ 
+     [Fact]
+/// <param name="BoundarySequence">Ingestion sequence of the boundary. Live batches contain only later admissions.</param>
+    event EventHandler? StatusChanged;
+    /// the accepted acknowledgement, a snapshot chunk with a different boundary, a stale or repeated batch sequence, a batch
+    /// <summary>Forward gaps between accepted batch sequences, independent of local drops and gateway loss counts.</summary>
+end_of_line = lf
+end_of_line = crlf
+diff --git a/src/Moav.Client/Internal/RestTransport.cs b/src/Moav.Client/Internal/RestTransport.cs
+index eb8f689..97693af 100644
+--- a/src/Moav.Client/Internal/RestTransport.cs
++++ b/src/Moav.Client/Internal/RestTransport.cs
+@@ -161,7 +161,7 @@ internal sealed partial class RestTransport
+             LogRetry(logger, method.Method, uri.AbsolutePath, attempt, delay.TotalMilliseconds, failure.Message);
+             try
+             {
+-                await Task.Delay(delay, time, budget.Token).ConfigureAwait(false);
++                await ReconnectPolicy.DelayAsync(delay, time, budget.Token).ConfigureAwait(false);
+             }
+             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+             {
+
+exec
+"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command "git diff f2311cf 77f3bfa -- src/Moav.Client/CommunicationClient.cs | Select-String '"'^'"\\+.*(throw |//)' | Select-Object -First 32; Get-Content src/Moav.Client/ISignalSubscription.cs | Select-Object -Skip 67 -First 23; git status -sb" in C:\Workspaces\wt-T-16
+ succeeded in 596ms:
+
++                throw new MoavConnectionException("Invalid current state session or stream count.");
++            // The gateway returns one state per request entry, including repeated keys.
++                    throw new MoavConnectionException("Null current state.");
++                    throw new MoavConnectionException($"Unexpected current state for {key}.");
++                    throw new MoavConnectionException($"Invalid observation for signal '{state.SignalId}'.");
++            // All callers may cancel their waits before this shared attempt fails.
++                throw subscription.Failure!;
++                throw closing;
++            // An invocation may fail independently after the gateway has already disclosed loss.
++            throw loss;
++            throw new MoavSubscriptionException(subscription.SubscriptionId, code, detail, null, ex);
++                throw new InvalidDataException($"Cannot route malformed {target} event.");
++            // Permanent failures and unexpected errors must both resolve the pending verification.
++    // Called under gate, immediately before publishing success or detaching the failed connection.
++    /// Checks <paramref name="stillCurrent"/> under the gate, detaches the current connection, ends its 
+subscriptions and starts stopping it.
++                    throw new MoavConnectionException("Invalid discovery page cursor.");
++                throw new MoavConnectionException("Repeated discovery page cursor.");
++    // Diagnostics must never interrupt delivery, cleanup or reconnect verification.
++                // A failed sink cannot report its own failure.
+    /// <summary>Requested streams.</summary>
+    IReadOnlyList<StreamKey> Streams { get; }
+
+    /// <summary>
+    /// The gateway's acknowledgement (session, generation, revision, effective policy), from the <c>SubscriptionAck</c> event and
+    /// confirmed by the subscribe result.
+    /// </summary>
+    SubscriptionAck Ack { get; }
+
+    /// <summary>Effective delivery policy after gateway limits and defaults.</summary>
+    EffectiveDelivery? Effective { get; }
+
+    /// <summary>
+    /// The complete snapshot when one was requested; null otherwise. Always complete when the handle is returned.
+    /// </summary>
+    SignalSnapshot? Snapshot { get; }
+
+    /// <summary>Current status.</summary>
+    SubscriptionStatus Status { get; }
+
+    /// <summary>Why the handle became <see cref="SubscriptionStatus.Interrupted"/> or <see cref="SubscriptionStatus.Faulted"/>.</summary>
+    Exception? Failure { get; }
+
+## agent/T-16-c-sdk-follow-ups
+ M src/Moav.Client/CommunicationClient.cs
+ M src/Moav.Client/CommunicationClientOptions.cs
+ M src/Moav.Client/Internal/SignalSubscription.cs
+ M tests/Moav.Client.Tests/HubFaultTests.cs
+ M tests/Moav.Client.Tests/TransportTests.cs
+
+
+
+exec
+"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command "@'
+from pathlib import Path
+h=Path('tests/Moav.Client.Tests/HubFaultTests.cs')
+c=Path('src/Moav.Client/CommunicationClient.cs')
+c.with_name(\"CHANGELOG.md\").write_text(\"\"\"# Moav.Client changelog
+
+## Unreleased
+
+### Subscription changes
+
+- **Interface change for implementers**. Add a read-only "'`long Discontinuities` property to custom
+  `ISignalSubscription` implementations and test doubles. It counts forward jumps between accepted
+  batch sequences. For example, sequences 3, 7, 8 count as one discontinuity. The first batch sets
+  the baseline. Check `DroppedBatches` for local buffer drops and `LostObservations` for gateway
+  loss reports.
+- Each subscribe attempt uses a fresh wire ID so delayed events cannot reach a replacement handle.
+  The handle, acknowledgement, batches and delivery gaps retain the caller'"'s ID. To match gateway
+  logs, use "'`SubscriptionId` and `WireSubscriptionId` in SDK logs or `moav.subscription.id` and
+  `moav.subscription.wire_id` on subscribe and unsubscribe activities from `Moav.Client`.
+- A closing delivery gap faults the subscription with `DeliveryGapCode`, including during initialization.
+  A non-closing gap records the loss, faults with `ProtocolErrorCode` and triggers release.
+  Subscribe again with a snapshot after either gap.
+- Malformed snapshots and live observations can now fault a subscription. Exceptions from
+  `StatusChanged` handlers and logging providers no longer prevent notification or cleanup.
+
+### Requests and connections
+
+- Current-state queries reject mismatched streams, invalid observations and inconsistent value
+  types with `MoavConnectionException`. Discovery rejects invalid or repeated cursors and checks
+  cancellation and disposal before yielding each item.
+- `RequestTimeout` and `ConnectTimeout` must be positive and at most 4,294,967,294 milliseconds
+  or equal to `Timeout.InfiniteTimeSpan`. Longer finite settings fail validation. Long retry
+  delays are split into timer-safe intervals.
+- Pending sends stay on their original connection. Stale reconnect verification results cannot
+  close a newer verified connection. Cancelling a wait for a shared connection leaves the attempt
+  running and the SDK observes any subsequent failure.
+""")
+for p in [c,c.with_name('"'CommunicationClientOptions.cs'),c.parent/'Internal/SignalSubscription.cs',h,h.with_name('TransportTests.cs'),c.with_name('CHANGELOG.md')]:
+ p.write_bytes(p.read_text().encode())
+'@ | python -
+" in C:\Workspaces\wt-T-16
+ succeeded in 420ms:
+codex
+All 178 tests passed twice, and the third run is underway. The new M4 test checks the actual compatibility exception observed after cancellation. I’ll finish with Release builds and format checks for both projects.
+exec
+"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command 'foreach ($project in @("src/Moav.Client/Moav.Client.csproj","tests/Moav.Client.Tests/Moav.Client.Tests.csproj")) { dotnet build $project -c Release -warnaserror -v:q; if ($LASTEXITCODE) {exit $LASTEXITCODE}; dotnet format $project --verify-no-changes --no-restore; if ($LASTEXITCODE) {exit $LASTEXITCODE}; Write-Output "Verified $project" }' in C:\Workspaces\wt-T-16
+ succeeded in 40973ms:
+Running tests from C:\Workspaces\wt-T-16\tests\Moav.Client.Tests\bin\Release\net10.0\Moav.Client.Tests.dll (net10.0|x64)
+C:\Workspaces\wt-T-16\tests\Moav.Client.Tests\bin\Release\net10.0\Moav.Client.Tests.dll (net10.0|x64) passed (13s 553ms)
+
+Test run summary: Passed!
+  total: 178
+  failed: 0
+  succeeded: 178
+  skipped: 0
+  duration: 13s 834ms
+Running tests from C:\Workspaces\wt-T-16\tests\Moav.Client.Tests\bin\Release\net10.0\Moav.Client.Tests.dll (net10.0|x64)
+C:\Workspaces\wt-T-16\tests\Moav.Client.Tests\bin\Release\net10.0\Moav.Client.Tests.dll (net10.0|x64) passed (13s 209ms)
+
+Test run summary: Passed!
+  total: 178
+  failed: 0
+  succeeded: 178
+  skipped: 0
+  duration: 13s 515ms
+Running tests from C:\Workspaces\wt-T-16\tests\Moav.Client.Tests\bin\Release\net10.0\Moav.Client.Tests.dll (net10.0|x64)
+C:\Workspaces\wt-T-16\tests\Moav.Client.Tests\bin\Release\net10.0\Moav.Client.Tests.dll (net10.0|x64) passed (11s 153ms)
+
+Test run summary: Passed!
+  total: 178
+  failed: 0
+  succeeded: 178
+  skipped: 0
+  duration: 11s 445ms
+
+exec
+"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command 'git diff --check; git status --short; rg "SubscriptionId.*wire|Log.*subscription.WireId" src/Moav.Client/CommunicationClient.cs' in C:\Workspaces\wt-T-16
+ succeeded in 572ms:
+ M src/Moav.Client/CommunicationClient.cs
+ M src/Moav.Client/CommunicationClientOptions.cs
+ M src/Moav.Client/Internal/SignalSubscription.cs
+ M tests/Moav.Client.Tests/HubFaultTests.cs
+ M tests/Moav.Client.Tests/TransportTests.cs
+?? src/Moav.Client/CHANGELOG.md
+            LogReleasePending(logger, subscription.SubscriptionId, subscription.WireId);
+            LogOverflow(logger, subscription.SubscriptionId, subscription.WireId, subscription.BufferCapacity);
+        LogGap(logger, gap.SubscriptionId, subscription.WireId, gap.Lost, gap.Reason, gap.Closed);
+            LogSubscribed(logger, request.SubscriptionId, subscription.WireId, request.Streams.Count, result.Generation);
+            LogProtocolViolation(logger, subscription.SubscriptionId, subscription.WireId, violation);
+                    LogReleaseFailed(logger, subscription.SubscriptionId, subscription.WireId, retry, ex);
+            LogDrainTimeout(logger, subscription.SubscriptionId, subscription.WireId);
+    [LoggerMessage(Level = LogLevel.Warning, Message = "StatusChanged handler failed for subscription {SubscriptionId} (wire {WireSubscriptionId})")]
+    [LoggerMessage(Level = LogLevel.Debug, Message = "Subscribed {SubscriptionId} (wire {WireSubscriptionId}) to {StreamCount} streams (generation {Generation})")]
+    [LoggerMessage(Level = LogLevel.Warning, Message = "Subscription {SubscriptionId} (wire {WireSubscriptionId}) faulted: buffer of {Capacity} batches overflowed")]
+    [LoggerMessage(Level = LogLevel.Warning, Message = "Delivery gap on {SubscriptionId} (wire {WireSubscriptionId}): {Lost} observations lost ({Reason}), closed={Closed}")]
+    [LoggerMessage(Level = LogLevel.Warning, Message = "Releasing subscription {SubscriptionId} (wire {WireSubscriptionId}) on the gateway failed (attempt {Attempt}); retrying")]
+    [LoggerMessage(Level = LogLevel.Warning, Message = "Subscription {SubscriptionId} (wire {WireSubscriptionId}) faulted on a protocol error and was released: {Violation}")]
+    [LoggerMessage(Level = LogLevel.Debug, Message = "Release of subscription {SubscriptionId} (wire {WireSubscriptionId}) is still pending; it continues in the background")]
+    [LoggerMessage(Level = LogLevel.Warning, Message = "Events for {SubscriptionId} (wire {WireSubscriptionId}) received before an invocation result were not dispatched within the request timeout")]
+        LoggerMessage.DefineScope<string, string>("Subscription {SubscriptionId} (wire {WireSubscriptionId})");
+
+ succeeded in 32908ms:
+
+Build succeeded.
+    0 Warning(s)
+    0 Error(s)
+
+Time Elapsed 00:00:01.27
+Verified src/Moav.Client/Moav.Client.csproj
+
+Build succeeded.
+    0 Warning(s)
+    0 Error(s)
+
+Time Elapsed 00:00:14.04
+Verified tests/Moav.Client.Tests/Moav.Client.Tests.csproj
+
+codex
+Implemented T-16 in six files under `src/Moav.Client/` and `tests/Moav.Client.Tests/`.
+
+- Added the changelog and documented timeout limits.
+- Correlated caller and wire subscription IDs in logs, scopes, and Activity tags.
+- Made scope forwarding exception-safe.
+- Replaced the GC-dependent M4 regression test with deterministic fault observation. The production fault observer was already present.
+
+**Verification:** Both Release builds passed with zero warnings. All 178 tests passed three consecutive times. Both format checks and `git diff --check` passed.
+
+No T-16 findings file existed. No npm files changed. Changes remain uncommitted.
+tokens used
+42,652
+Implemented T-16 in six files under `src/Moav.Client/` and `tests/Moav.Client.Tests/`.
+
+- Added the changelog and documented timeout limits.
+- Correlated caller and wire subscription IDs in logs, scopes, and Activity tags.
+- Made scope forwarding exception-safe.
+- Replaced the GC-dependent M4 regression test with deterministic fault observation. The production fault observer was already present.
+
+**Verification:** Both Release builds passed with zero warnings. All 178 tests passed three consecutive times. Both format checks and `git diff --check` passed.
+
+No T-16 findings file existed. No npm files changed. Changes remain uncommitted.

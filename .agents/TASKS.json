@@ -1690,11 +1690,13 @@
       "reviewer": "gemini",
       "reviewer_fallback": "claude",
       "depends_on": [
-        "T-39"
+        "T-39",
+        "T-41",
+        "T-42"
       ],
       "status": "pending",
       "retries": 0,
-      "wave": 6,
+      "wave": 7,
       "branch": "agent/T-40-m3-feasibility-exit",
       "worktree": "../wt-T-40",
       "adr_refs": [
@@ -1724,7 +1726,8 @@
         "STO-01, history.md §Persistence contract and ADR-007. Compare measured p95 commit latency against 2 seconds, 200-signal current lookup against 100 ms, 10,000-observation raw reads against 500 ms and parent lookup against 200 ms. Compare projected storage against the provisional 10 GiB budget. If the adapter misses a target, diagnose and revise batching, row layout or indexes within the adapter, rerun the same fixture and retain before/after evidence. Report unresolved misses as an open gate.",
         "DOC-01, STO-01, OBS-01 and ING-01, roadmap.md §Remaining milestones and verification.md §Workloads. Check in reproducible commands, machine and build details, seed, dataset revision, configuration, percentile method, raw measurements and limitations. Document native history configuration, disabling, database location and recovery behavior. Distinguish this feasibility run from the M7 Benchmark provider and M9 endurance evidence.",
         "DOC-01, requirements.md §Requirements. After the orchestrator integrates all projects, run full verification and update roadmap.md with M3 exit notes and evidence links. Refresh requirements.md suite rows and totals from actual results, including provider conformance and skipped counts. Update STO-01, ING-01, OBS-01 and DOC-01 status cells and record partial STO-02, HIS-01, API-01, COV-01, REL-01 and ENV-01 evidence where verified. Preserve outstanding M4–M9 obligations and do not claim an exit when required checks fail.",
-        "Do not edit Moav.slnx or Directory.Packages.props: list needed projects/packages in the summary (the orchestrator adds them)"
+        "Do not edit Moav.slnx or Directory.Packages.props: list needed projects/packages in the summary (the orchestrator adds them)",
+        "Resolves M3 gate finding H1 (.agents/reviews/M3-gate-review.md): the feasibility evidence and exit verification are recorded"
       ],
       "verify": [
         "dotnet build scripts/history-load/Moav.HistoryLoad.csproj -c Release",
@@ -1739,6 +1742,112 @@
         "npm run build",
         "npm test",
         "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/verify.ps1"
+      ]
+    },
+    {
+      "id": "T-41",
+      "key": "m3-gate-storage",
+      "milestone": "M3",
+      "title": "M3 gate fixes: SQLite retention, recovery, restoration and contract tests",
+      "owner": "codex",
+      "reviewer": "gemini",
+      "reviewer_fallback": "claude",
+      "depends_on": [
+        "T-39"
+      ],
+      "status": "pending",
+      "retries": 0,
+      "wave": 6,
+      "branch": "agent/T-41-m3-gate-storage",
+      "worktree": "../wt-T-41",
+      "adr_refs": [
+        ".agents/reviews/M3-gate-review.md",
+        "docs/decisions/README.md"
+      ],
+      "files": [
+        "src/Moav.Infrastructure.Sqlite/Maintenance/**",
+        "src/Moav.Infrastructure.Sqlite/Writing/**",
+        "src/Moav.Infrastructure.Sqlite/Migrations/**",
+        "src/Moav.Infrastructure.Sqlite/Restoration/**",
+        "src/Moav.Infrastructure.Sqlite/Reading/**",
+        "src/Moav.Infrastructure.Sqlite/Coverage/**",
+        "src/Moav.Infrastructure.Sqlite/Storage/Recovery.cs",
+        "src/Moav.Infrastructure.Sqlite/Storage/Queries.cs",
+        "src/Moav.Contracts/History/**",
+        "src/Moav.Application/IngestionOptions.cs",
+        "src/Moav.Application/History/Restoration/**",
+        "src/Moav.Application/History/Contracts/**",
+        "src/Moav.Application/History/Maintenance/**",
+        "src/Moav.Gateway/Api/RawHistoryEndpoints.cs",
+        "tests/Moav.Application.Tests/History/Contracts/**",
+        "tests/Moav.Application.Tests/History/SqliteWriting/**",
+        "tests/Moav.Application.Tests/History/Reading/**",
+        "tests/Moav.Application.Tests/History/Maintenance/**",
+        "tests/Moav.Application.Tests/History/Coverage/**",
+        "tests/Moav.Application.Tests/History/Restoration/**",
+        "tests/Moav.Gateway.Tests/History/Api/**",
+        "tests/Moav.Contracts.Tests/History/**",
+        "contracts/fixtures/history-api/**",
+        "packages/client/test/history-wire.test.ts",
+        "packages/client/src/generated/rest.ts"
+      ],
+      "acceptance_criteria": [
+        "Fix every finding in C:/Workspaces/moav/.agents/reviews/T-41-findings.md, each with a deterministic regression test that fails before the fix",
+        "No regression: all verify commands pass (tests 3 times); build 0 warnings; dotnet format clean",
+        "If a REST contract changes, regenerate packages/client/src/generated/rest.ts with npm run generate:openapi --workspace @moav/client and keep npm test passing",
+        "Do not edit Moav.slnx or Directory.Packages.props"
+      ],
+      "verify": [
+        "dotnet build src/Moav.Infrastructure.Sqlite/Moav.Infrastructure.Sqlite.csproj -c Release",
+        "dotnet test --project tests/Moav.Application.Tests/Moav.Application.Tests.csproj -c Release",
+        "dotnet test --project tests/Moav.Gateway.Tests/Moav.Gateway.Tests.csproj -c Release",
+        "npm test --workspace @moav/client"
+      ]
+    },
+    {
+      "id": "T-42",
+      "key": "m3-gate-recording",
+      "milestone": "M3",
+      "title": "M3 gate fixes: recorder checkpoints, retries, shutdown, uncertainty intervals and history options",
+      "owner": "codex",
+      "reviewer": "gemini",
+      "reviewer_fallback": "claude",
+      "depends_on": [
+        "T-39"
+      ],
+      "status": "pending",
+      "retries": 0,
+      "wave": 6,
+      "branch": "agent/T-42-m3-gate-recording",
+      "worktree": "../wt-T-42",
+      "adr_refs": [
+        ".agents/reviews/M3-gate-review.md",
+        "docs/decisions/README.md"
+      ],
+      "files": [
+        "src/Moav.Application/History/Recording/**",
+        "src/Moav.Application/History/Coverage/**",
+        "src/Moav.Application/Ingestion/ReportPump.cs",
+        "src/Moav.Infrastructure.Sqlite/Storage/SqliteHistoryStore.cs",
+        "src/Moav.Gateway/Runtime/**",
+        "src/Moav.Gateway/Api/HistoryRecoveryEndpoints.cs",
+        "src/Moav.Gateway/Api/HistoryEndpoints.cs",
+        "src/Moav.Gateway/Composition/HistoryOptions.cs",
+        "tests/Moav.Application.Tests/History/Recording/**",
+        "tests/Moav.Gateway.Tests/History/Hosting/**",
+        "tests/Moav.Gateway.Tests/History/Recording/**"
+      ],
+      "acceptance_criteria": [
+        "Fix every finding in C:/Workspaces/moav/.agents/reviews/T-42-findings.md, each with a deterministic regression test that fails before the fix",
+        "No regression: all verify commands pass (tests 3 times); build 0 warnings; dotnet format clean",
+        "If a REST contract changes, regenerate packages/client/src/generated/rest.ts with npm run generate:openapi --workspace @moav/client and keep npm test passing",
+        "Do not edit Moav.slnx or Directory.Packages.props"
+      ],
+      "verify": [
+        "dotnet build src/Moav.Gateway/Moav.Gateway.csproj -c Release",
+        "dotnet test --project tests/Moav.Application.Tests/Moav.Application.Tests.csproj -c Release",
+        "dotnet test --project tests/Moav.Gateway.Tests/Moav.Gateway.Tests.csproj -c Release",
+        "dotnet test --project tests/Moav.Provider.Conformance.Tests/Moav.Provider.Conformance.Tests.csproj -c Release"
       ]
     }
   ],

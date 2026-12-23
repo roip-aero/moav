@@ -202,7 +202,7 @@ export class SubscriptionHandle implements SignalSubscription {
   readonly #callbacks = new Set<BatchCallback>();
   readonly #errorCallbacks = new Set<ErrorCallback>();
   readonly #gaps: DeliveryGap[] = [];
-  readonly #snapshotStates: CurrentSignalState[] = [];
+  readonly #snapshotStates = new Map<string, CurrentSignalState>();
   #snapshotDone = false;
   readonly #pendingLive: SignalBatch[] = [];
   #flushingSnapshot = false;
@@ -546,6 +546,8 @@ export class SubscriptionHandle implements SignalSubscription {
       if (!this.#streams.has(key)) {
         throw new MoavProtocolError('Snapshot', path, 'must be one of the requested streams');
       }
+      if (this.#snapshotStates.has(key)) throw new MoavProtocolError('Snapshot', path, 'duplicate stream state');
+      this.#snapshotStates.set(key, state);
       if (state.latest) {
         this.#checkObservation(state.latest, 'Snapshot', `${path}.latest`, key);
       }
@@ -553,7 +555,6 @@ export class SubscriptionHandle implements SignalSubscription {
         this.#checkObservation(state.lastValid, 'Snapshot', `${path}.lastValid`, key);
       }
     });
-    this.#snapshotStates.push(...chunk.states);
   }
 
   /**
@@ -603,9 +604,9 @@ export class SubscriptionHandle implements SignalSubscription {
       return;
     }
     this.#snapshotDone = true;
-    this.#resolveSnapshot([...this.#snapshotStates]);
+    this.#resolveSnapshot([...this.#snapshotStates.values()]);
+    this.#snapshotStates.clear();
     for (const batch of this.#pendingLive) this.#checkLiveBoundary(batch);
-    this.#snapshotStates.length = 0;
     if (this.#state === 'initializing') {
       this.#state = 'live';
       // Let snapshot promise continuations run before callbacks, preserving arrival order during the handoff.
@@ -623,12 +624,10 @@ export class SubscriptionHandle implements SignalSubscription {
   #applyGap(gap: DeliveryGap): void {
     this.#gaps.push(gap);
     this.#logger?.warn?.(`moav: delivery gap on '${this.subscriptionId}': ${gap.lost} lost (${gap.reason})`);
-    if (gap.closed) {
-      // The gateway closed the subscription itself: nothing to release.
-      this.claimRelease();
-      this.#closedByGateway = true;
-      this.terminate('faulted', new MoavDeliveryGapError(gap));
-    }
+    // The gateway closed the subscription itself: nothing to release.
+    this.claimRelease();
+    this.#closedByGateway = true;
+    this.terminate('faulted', new MoavDeliveryGapError(gap));
   }
 
   #sessionMatches(gatewaySessionId: string): boolean {
@@ -677,6 +676,7 @@ export class SubscriptionHandle implements SignalSubscription {
     this.#errorCallbacks.clear();
     if (!this.#snapshotDone) {
       this.#snapshotDone = true;
+      this.#snapshotStates.clear();
       this.#rejectSnapshot(error ?? new Error('The subscription ended before its snapshot completed.'));
     }
     if (!this.#ack) {

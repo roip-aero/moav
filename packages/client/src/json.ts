@@ -65,6 +65,12 @@ const MAX_BIGINT_EXPONENT = 100_000;
 
 const NUMBER_PATTERN = /^-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?$/;
 
+// Keep representation metadata off the public object and let it expire with the observation.
+const nonIntegerTokens = new WeakSet<object>();
+export function hasNonIntegerToken(observation: object): boolean {
+  return nonIntegerTokens.has(observation);
+}
+
 /** Parses JSON text. Numbers that do not round-trip through `Number` become {@link LosslessNumber}. */
 export function parseJson(text: string): unknown {
   const parser = new Parser(text);
@@ -203,7 +209,19 @@ class Parser {
       }
       this.#index++;
       this.skipWhitespace();
+      const start = this.#index;
       const value = this.parseValue(depth + 1);
+      if (key === 'value') {
+        if (
+          typeof value === 'number' &&
+          Number.isInteger(value) &&
+          /[.eE]/.test(this.#text.slice(start, this.#index))
+        ) {
+          nonIntegerTokens.add(result);
+        } else {
+          nonIntegerTokens.delete(result);
+        }
+      }
       if (key === '__proto__') {
         Object.defineProperty(result, key, { value, enumerable: true, configurable: true, writable: true });
       } else {

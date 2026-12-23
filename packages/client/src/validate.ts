@@ -2,7 +2,7 @@
 // Validators check required fields, types, int64 decimal strings, UTC timestamps, known enum strings and the
 // availability/value rule, then return the input typed. Unknown extra properties are tolerated (forward compatible).
 import { MoavProtocolError } from './errors.js';
-import { isLosslessNumber } from './json.js';
+import { isLosslessNumber, hasNonIntegerToken } from './json.js';
 import type {
   CatalogManifest,
   CurrentSignalState,
@@ -473,6 +473,7 @@ export function validateDeliveryGap(value: unknown): DeliveryGap {
   r.int64(o, 'lost', ROOT);
   r.string(o, 'reason', ROOT);
   r.boolean(o, 'closed', ROOT);
+  if (o['closed'] !== true) throw new MoavProtocolError('DeliveryGap', '$.closed', 'M1 requires a closing gap');
   return value as DeliveryGap;
 }
 
@@ -598,6 +599,9 @@ export function checkObservationValue(
 ): void {
   if (observation.availability !== 'present') {
     return;
+  }
+  if ((descriptor.valueType === 'int32' || descriptor.valueType === 'uint32') && hasNonIntegerToken(observation)) {
+    throw new MoavProtocolError(context, path + '.value', 'must be a plain integer literal');
   }
   const problem = representationProblem(observation.value, descriptor);
   if (problem) {

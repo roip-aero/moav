@@ -163,13 +163,14 @@ describe('iterators are owned individually', () => {
 describe('snapshot boundary consistency', () => {
   const at = (boundary: string) => (id: string) => ({ ...snapshotChunk(id, 1), boundarySequence: boundary });
 
-  it('combines chunks and completion of one boundary', async () => {
+  it.each(['within', 'across'])('rejects duplicate states %s chunks', async (mode) => {
     const { handle, hub } = await live(true);
-    hub.emit('Snapshot', at('10')(handle.subscriptionId));
-    hub.emit('Snapshot', at('10')(handle.subscriptionId));
-    hub.emit('SnapshotComplete', snapshotComplete(handle.subscriptionId));
-    expect(await handle.snapshot).toHaveLength(2);
-    expect(handle.state).toBe('live');
+    const chunk = at('10')(handle.subscriptionId);
+    if (mode === 'across') hub.emit('Snapshot', chunk);
+    hub.emit('Snapshot', mode === 'across' ? chunk : { ...chunk, states: [...chunk.states, ...chunk.states] });
+    expect(handle.state).toBe('faulted');
+    await expect(handle.snapshot).rejects.toBeInstanceOf(MoavProtocolError);
+    expect(unsubscribes(hub)).toEqual([handle.subscriptionId]);
   });
 
   it('faults and releases on a chunk from another boundary', async () => {

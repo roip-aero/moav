@@ -3,6 +3,7 @@ import {
   CommunicationClient,
   MoavConnectionError,
   MoavDeliveryGapError,
+  MoavProtocolError,
   MoavSubscriptionError,
   parseHubError,
 } from '../src/index.js';
@@ -368,15 +369,15 @@ describe('delivery gaps', () => {
     expect(hub.invocations.some((i) => i.method === 'Unsubscribe')).toBe(false);
   });
 
-  it('records a non-closing gap and keeps delivering', async () => {
+  it('faults and releases on a non-closing gap', async () => {
     const { client, hub } = await connected();
     onSubscribe(hub, (id) => ack(id));
     const handle = await client.subscribeSignals({ streams: [KEY], includeSnapshot: false });
     hub.emit('DeliveryGap', gap(handle.subscriptionId, false));
     hub.emit('SignalBatch', batch(handle.subscriptionId, 3, 3));
-    expect(handle.state).toBe('live');
-    expect(handle.deliveryGaps).toHaveLength(1);
-    expect((await take(handle, 1))[0]?.batchSequence).toBe('3');
+    expect(handle.state).toBe('faulted');
+    expect((await handle.closed).error).toBeInstanceOf(MoavProtocolError);
+    expect(hub.invocations.filter((i) => i.method === 'Unsubscribe')).toHaveLength(1);
   });
 
   it('rejects the subscribe call when a closing gap arrives before the invocation result', async () => {

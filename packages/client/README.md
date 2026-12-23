@@ -120,7 +120,8 @@ try {
   `dispose()`. Aborts reject with the signal's reason. Cancellation is decided by `signal.aborted`, so custom reasons and
   `AbortSignal.timeout()` behave the same.
 - **AbortSignal.** Every async method accepts `{ signal }`. For `subscribeSignals`, aborting before the acknowledgement
-  cancels the call and releases a late acceptance. Aborting after the acknowledgement unsubscribes the handle.
+  cancels the call and releases a late acceptance. If removal remains unconfirmed after 30 seconds,
+  the client stops the owning connection, interrupting other subscriptions on it. Aborting after the acknowledgement unsubscribes the handle.
 - **Retries.** GET requests and the current-state query make up to 3 total attempts. They retry on network errors,
   timeouts, 408, 429 and 5xx (except 501). The delay is exponential backoff with jitter, or `Retry-After` up to
   `retry.maxDelayMs`. No other 4xx is retried. `requestTimeoutMs` (default 30 s) applies to each attempt.
@@ -146,7 +147,7 @@ try {
     wait for it to settle. The next `connect()` starts a fresh attempt.
   - `disconnect()` closes every handle, and the client can connect again.
   - `dispose()` is idempotent: it aborts REST calls and connection attempts, stops the hub and closes every handle.
-    Repeated calls return the same settled outcome.
+    Concurrent calls share cleanup. Successful disposal is permanent.
   - `disconnect()` and `dispose()` resolve only after every transport stop has settled, including stops started by a
     concurrent `disconnect()`, by a connection attempt, or by an unconfirmed `Unsubscribe`; concurrent callers share
     each stop. If `stop()` fails while the transport still reports itself connected, they reject with

@@ -1,0 +1,209 @@
+using System.Text.Json;
+using Moav.Application.History.Contracts;
+using Moav.Application.History.Models;
+using Moav.Application.History.Queries;
+using Moav.Application.Tests.History.InMemory;
+using Moav.Contracts.Catalog;
+using Moav.Contracts.Identity;
+using Moav.Contracts.Observations;
+using Moav.Contracts.Quality;
+using Moav.Infrastructure.Sqlite;
+
+namespace Moav.Application.Tests.History.Reading;
+
+public sealed class ReadTests : IDisposable
+{
+    private readonly DirectoryInfo directory = Directory.CreateTempSubdirectory();
+    private string PathName => Path.Combine(directory.FullName, "read.db");
+    private static CancellationToken Token => TestContext.Current.CancellationToken;
+    private static readonly DateTimeOffset Start = DateTimeOffset.UnixEpoch;
+    public void Dispose() => directory.Delete(true);
+
+    private static CatalogManifest Catalog(string revision) => new("1.0", revision, "lab.adapter",
+        [new("lab.one", "Lab", revision, [])], [],
+        [new("lab.one", "lab.packet", revision, "shape", 1, false, null, [], [])],
+        [new("lab.one", "lab.x", "lab.packet", "/x", LogicalValueType.Boolean, "X", null, null, null, null, null, null, [], [])],
+        [new("shape", 1, JsonSerializer.SerializeToElement(new { title = revision, type = "object" }))]);
+
+    private static AcceptedOccurrence Row(int number, int source)
+    {
+        var time = Start.AddSeconds(source);
+        var received = Start.AddSeconds(number);
+        var report = new ReportObservation("lab.one", null, "lab.packet", "old", 1, null, null, "run", number,
+            $"row-{number}", time, received, JsonElement.Parse("""{"x":true,"extra":42}"""), Validity.Valid, ObservationFlags.None);
+        return new(report, [new SignalObservation("lab.one", null, "lab.x", "lab.packet", report.ObservationRef, "old", "run",
+            number, time, received, time, report.Data.GetProperty("x"), Availability.Present, report.Validity, report.Flags)]);
+    }
+
+    [Fact]
+    public async Task Drill_down_resolves_the_recorded_revision_and_original_payload()
+    {
+        using var store = new SqliteHistoryStore(PathName);
+        await store.SaveCatalogAsync(Catalog("old"), Token);
+        IParentQuery parents = store;
+        await store.SetPendingAsync("row-1", true, Token);
+        Assert.Equal(ParentStatus.Pending, (await parents.ResolveParentAsync("row-1", Token)).Status);
+        await store.WriteBatchAsync([Row(1, 1)], Token);
+        await store.SaveCatalogAsync(Catalog("new"), Token);
+        var result = await parents.ResolveParentAsync("row-1", Token);
+        Assert.Equal(ParentStatus.Committed, result.Status);
+        Assert.Equal(42, result.Item!.Occurrence.Report.Data.GetProperty("extra").GetInt32());
+        Assert.Equal("old", result.Definition!.DisplayName);
+        Assert.Equal("old", result.Schema!.Schema.GetProperty("title").GetString());
+        Assert.Equal(ParentStatus.Unknown, (await parents.ResolveParentAsync("ROW-1", Token)).Status);
+        await store.ApplyRetentionAsync(new(Start.AddSeconds(2), 1), Token);
+        Assert.Equal(ParentStatus.Expired, (await parents.ResolveParentAsync("row-1", Token)).Status);
+    }
+
+    [Fact]
+    public async Task Recovery_pins_the_high_water_mark_across_pages_and_releases_reads_on_cancellation()
+    {
+        using var store = new SqliteHistoryStore(PathName);
+        using var writer = new SqliteHistoryStore(PathName);
+        await store.SaveCatalogAsync(Catalog("old"), Token);
+        var after = await store.WriteBatchAsync([Row(1, 3)], Token);
+        var end = await store.WriteBatchAsync([Row(2, 2), Row(3, 1)], Token);
+        using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(Token);
+        await using var pages = store.RecoverPagesAsync(after, 1, cancellation.Token).GetAsyncEnumerator(Token);
+        Assert.True(await pages.MoveNextAsync());
+        Assert.Equal("row-2", Assert.Single(pages.Current.Items).Occurrence.Report.ObservationRef);
+        await writer.WriteBatchAsync([Row(4, 0)], Token);
+        Assert.True(await pages.MoveNextAsync());
+        Assert.Equal(end, pages.Current.Through);
+        Assert.Equal("row-3", Assert.Single(Assert.Single(pages.Current.Items).Occurrence.Signals).ObservationRef);
+        Assert.False(await pages.MoveNextAsync());
+
+        await using var interrupted = store.RecoverPagesAsync(after, 1, cancellation.Token).GetAsyncEnumerator(Token);
+        Assert.True(await interrupted.MoveNextAsync());
+        cancellation.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(async () => await interrupted.MoveNextAsync());
+        using var exclusive = File.Open(PathName, FileMode.Open, FileAccess.Read, FileShare.None);
+    }
+
+    [Fact]
+    public async Task Held_wal_reader_keeps_its_snapshot_while_an_independent_writer_commits()
+    {
+        using var store = new SqliteHistoryStore(PathName);
+        using var writer = new SqliteHistoryStore(PathName);
+        await writer.SaveCatalogAsync(Catalog("old"), Token);
+        var before = await writer.WriteBatchAsync([Row(1, 2)], Token);
+        using var reader = store.OpenReader();
+        using var snapshot = reader.BeginTransaction(deferred: true);
+        Assert.Equal(before, SqliteHistoryStore.Boundary(snapshot));
+        var after = await writer.WriteBatchAsync([Row(2, 1)], Token);
+        Assert.NotEqual(before, after);
+        Assert.Equal(before, SqliteHistoryStore.Boundary(snapshot));
+        Assert.Equal(after, await store.GetPositionAsync(Token));
+        var query = new RawQuery<ReportStreamKey>([new("lab.one", null, "lab.packet")], Start, Start.AddSeconds(3));
+        var frozen = await store.QueryReportsAsync(query with { Boundary = before }, Token);
+        Assert.Equal("row-1", Assert.Single(Assert.Single(frozen.Series).Items).Observation.ObservationRef);
+        var live = await store.QueryReportsAsync(query, Token);
+        Assert.Equal(["row-2", "row-1"], Assert.Single(live.Series).Items.Select(i => i.Observation.ObservationRef));
+    }
+
+    [Theory]
+    [InlineData("signal", "source")]
+    [InlineData("signal", "received")]
+    [InlineData("report", "source")]
+    [InlineData("report", "received")]
+    public void Range_plan_seeks_by_stream_and_clock_in_order(string kind, string clock)
+    {
+        using var store = new SqliteHistoryStore(PathName);
+        using var reader = store.OpenReader();
+        using var command = reader.CreateCommand();
+        var table = kind == "signal" ? "signals t JOIN reports r USING(position)" : "reports t";
+        var value = kind == "signal" ? "t.value,r.revision" : "t.payload,t.revision";
+        command.CommandText = $"""
+            EXPLAIN QUERY PLAN SELECT t.position,{value},i.ref
+            FROM {table} JOIN identities i USING(position)
+            WHERE t.provider=$provider AND t.entity IS $entity AND t.{kind}=$id
+            AND t.position<=$end AND (t.flags & $required)=$required AND (t.flags & $excluded)=0
+            AND t.{clock}>=$from AND t.{clock}<$to ORDER BY t.{clock},t.position LIMIT $limit
+            """;
+        foreach (var name in new[] { "$provider", "$entity", "$id", "$end", "$required", "$excluded", "$from", "$to", "$limit" })
+        {
+            command.Parameters.AddWithValue(name, DBNull.Value);
+        }
+        using var plan = command.ExecuteReader();
+        var steps = new List<string>();
+        while (plan.Read())
+        {
+            steps.Add(plan.GetString(3));
+        }
+        Assert.Contains(steps, s => s.Contains($"SEARCH t USING INDEX {kind}_{clock}", StringComparison.Ordinal)
+            && s.Contains($"{clock}>?", StringComparison.Ordinal));
+        Assert.DoesNotContain(steps, s => s.Contains("TEMP B-TREE", StringComparison.Ordinal));
+    }
+
+    [Theory]
+    [InlineData("01")]
+    [InlineData("-1")]
+    [InlineData("1 ")]
+    [InlineData("2")]
+    [InlineData("invalid")]
+    public async Task Recovery_rejects_noncanonical_or_future_checkpoints(string malformed)
+    {
+        using var store = new SqliteHistoryStore(PathName);
+        await store.SaveCatalogAsync(Catalog("old"), Token);
+        var end = await store.WriteBatchAsync([Row(1, 1)], Token);
+        var invalid = end with { Token = malformed };
+        Assert.Equal(PositionStatus.Invalid, (await store.RecoverAsync(new(invalid, end), Token)).Status);
+        Assert.Equal(PositionStatus.Invalid, (await store.RecoverAsync(new(null, invalid), Token)).Status);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Streams_share_a_limit_and_keep_separate_predecessors_on_each_clock(bool sqlite)
+    {
+        using var disk = sqlite ? new SqliteHistoryStore(PathName) : null;
+        IHistoryStore store = sqlite ? disk! : new MemoryHistory();
+        var catalog = Catalog("old");
+        string[] origins = ["lab.one", "lab.two"];
+        await store.SaveCatalogAsync(catalog with
+        {
+            Sources = [.. origins.Select(p => new SourceDescriptor(p, p, "old", []))],
+            Entities = [new("lab.one", "a", "A"), new("lab.one", "b", "B"), new("lab.two", "a", "A")],
+            Reports = [.. origins.Select(p => catalog.Reports[0] with { ProviderId = p, EntityScoped = true })],
+            Signals = [.. origins.Select(p => catalog.Signals[0] with { ProviderId = p })],
+        }, Token);
+
+        static AcceptedOccurrence Sample(int number, string provider, string entity, int? source)
+        {
+            var row = Row(number, source ?? number);
+            var time = source.HasValue ? row.Report.SourceTimestamp : null;
+            var flags = source.HasValue ? ObservationFlags.None : ObservationFlags.SourceTimeUnavailable;
+            return new(row.Report with { ProviderId = provider, EntityId = entity, SourceTimestamp = time, Flags = flags },
+                [row.Signals[0] with { ProviderId = provider, EntityId = entity, SourceTimestamp = time, Flags = flags }]);
+        }
+
+        await store.WriteBatchAsync([
+            Sample(1, "lab.one", "a", 1), Sample(2, "lab.one", "b", 2), Sample(3, "lab.two", "a", 3),
+            Sample(4, "lab.two", "a", 5), Sample(5, "lab.one", "a", 4), Sample(6, "lab.one", "b", null),
+            Sample(7, "lab.one", "b", 5), Sample(8, "lab.one", "a", 8)
+        ], Token);
+        var query = new RawQuery<StreamKey>(
+            [new("lab.one", "a", "lab.x"), new("lab.one", "b", "lab.x"), new("lab.two", "a", "lab.x")],
+            Start.AddSeconds(4), Start.AddSeconds(8), IncludePrevious: true);
+        var reports = new RawQuery<ReportStreamKey>(
+            [.. query.Streams.Select(k => new ReportStreamKey(k.ProviderId, k.EntityId, "lab.packet"))],
+            query.From, query.To, IncludePrevious: true);
+        var source = await store.QueryReportsAsync(reports, Token);
+        Assert.Equal(1, source.MissingSourceCount);
+        Assert.Equal(["row-1", "row-2", "row-3"], source.Series.Select(s => s.Previous!.Observation.ObservationRef));
+        Assert.Equal(["row-5", "row-7", "row-4"], source.Series.Select(s => Assert.Single(s.Items).Observation.ObservationRef));
+        var limited = await store.QuerySignalsAsync(query with { Limit = 5 }, Token);
+        Assert.True(limited.Truncated);
+        Assert.Equal(1, limited.MissingSourceCount);
+        Assert.Equal(["row-1", "row-2", "row-3"], limited.Series.Select(s => s.Previous!.Observation.ObservationRef));
+        Assert.Empty(limited.Series[1].Items);
+        Assert.Equal(["row-5", "row-4"], limited.Series.SelectMany(s => s.Items).Select(i => i.Observation.ObservationRef));
+        var received = await store.QuerySignalsAsync(query with { TimeBasis = HistoryClock.Received }, Token);
+        Assert.Equal(["row-6", "row-7"], received.Series[1].Items.Select(i => i.Observation.ObservationRef));
+        Assert.False(received.Series[1].Items[0].UsedReceiptFallback);
+        var effective = await store.QueryReportsAsync(reports with { TimeBasis = HistoryClock.Effective }, Token);
+        Assert.Equal(["row-7", "row-6"], effective.Series[1].Items.Select(i => i.Observation.ObservationRef));
+        Assert.True(effective.Series[1].Items[1].UsedReceiptFallback);
+        Assert.Equal(Start.AddSeconds(6), effective.Series[1].Items[1].Timestamp);
+    }
+}

@@ -132,9 +132,17 @@ public sealed class IngestionProcessor
         }
 
         var raw = report.Data.GetRawText();
-        if (Encoding.UTF8.GetByteCount(raw) > options.MaxReportBytes || ExceedsDepth(report.Data, options.MaxDepth))
+        try
         {
-            return Reject(report, receivedAt, IngestionCodes.PayloadTooLarge, $"Payload exceeds {options.MaxReportBytes} bytes or depth {options.MaxDepth}.");
+            if (Encoding.UTF8.GetByteCount(raw) > options.MaxReportBytes || ExceedsDepthOrThrowOnInvalidText(report.Data, options.MaxDepth))
+            {
+                return Reject(report, receivedAt, IngestionCodes.PayloadTooLarge, $"Payload exceeds {options.MaxReportBytes} bytes or depth {options.MaxDepth}.");
+            }
+        }
+        catch (InvalidOperationException)
+        {
+            // JsonElement defers decoding escaped surrogates until a property name or string is read.
+            return Reject(report, receivedAt, IngestionCodes.InvalidValue, "Invalid Unicode in JSON property name or string.");
         }
 
         if (plan.Schema.Validate(report.Data) is { } violation)
@@ -319,13 +327,18 @@ public sealed class IngestionProcessor
     /// True when <paramref name="root"/> nests containers deeper than <paramref name="maxDepth"/>. Iterative, and stops at
     /// the first container beyond the limit, so an arbitrarily deep provider element can never exhaust the stack.
     /// </summary>
-    private static bool ExceedsDepth(JsonElement root, int maxDepth)
+    private static bool ExceedsDepthOrThrowOnInvalidText(JsonElement root, int maxDepth)
     {
         var pending = new Stack<(JsonElement Element, int Depth)>();
         pending.Push((root, 0));
         while (pending.TryPop(out var item))
         {
             var (element, depth) = item;
+            if (element.ValueKind == JsonValueKind.String)
+            {
+                _ = element.GetString();
+            }
+
             if (element.ValueKind is not (JsonValueKind.Object or JsonValueKind.Array))
             {
                 continue;
@@ -341,6 +354,7 @@ public sealed class IngestionProcessor
             {
                 foreach (var property in element.EnumerateObject())
                 {
+                    _ = property.Name;
                     pending.Push((property.Value, depth + 1));
                 }
             }

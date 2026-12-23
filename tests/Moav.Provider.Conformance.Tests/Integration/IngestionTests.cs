@@ -178,7 +178,7 @@ public sealed class IngestionTests
         foreach (var input in run.Inputs)
         {
             await input.Fake.StepAsync(Token);
-            await run.NextAsync(1);
+            await run.NextAsync();
         }
 
         var initial = run.Current(b)!;
@@ -205,7 +205,7 @@ public sealed class IngestionTests
         b.RewindFourthSlot = true;
         await b.Fake.StepAsync(Token, Injection.Delay);
         await b.Fake.StepAsync(Token);
-        var reset = (await run.NextAsync(2)).Report!;
+        var reset = (await run.NextAsync()).Report!;
         Assert.True(reset.SourceTimestamp < initial.SourceTimestamp);
         Assert.Equal("restart", reset.SourceSessionId);
         Assert.Equal(initial.ObservationId, reset.ObservationId);
@@ -245,6 +245,8 @@ public sealed class IngestionTests
         using var cleanup = connection.Token.Register(() => run.Live.RemoveConnection("client"));
         using var release = new ManualResetEventSlim();
         var capturing = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var committing = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        run.Live.CommitHookForTests = () => committing.TrySetResult();
         run.SnapshotClock.OnCapture = () =>
         {
             capturing.SetResult();
@@ -253,6 +255,7 @@ public sealed class IngestionTests
         var subscribing = Task.Run(() => run.Live.Subscribe("client",
             new("slow", [input.Count], DeliveryMode.EveryObservation)), Token);
         Task burst;
+        Task<ProcessResult> atBoundary;
         try
         {
             await capturing.Task.WaitAsync(Token);
@@ -261,6 +264,9 @@ public sealed class IngestionTests
             Assert.Equal(1, run.Queue.Depth);
             Assert.False(burst.IsCompleted);
             run.Clock.Advance(TimeSpan.FromMinutes(1));
+            atBoundary = Task.Run(() => run.NextAsync(), Token);
+            await committing.Task.WaitAsync(Token);
+            Assert.False(atBoundary.IsCompleted);
         }
         finally
         {
@@ -275,8 +281,15 @@ public sealed class IngestionTests
         var stalled = slow.Subscription!;
         for (int slot = 2; slot <= 13; slot++)
         {
-            var next = (await run.NextAsync()).Report!;
+            var next = (await (slot == 2 ? atBoundary : run.NextAsync())).Report!;
             Assert.Equal($"slot-{slot}", next.ObservationId);
+            if (slot == 2)
+            {
+                var boundaryBatch = stalled.Drain(2);
+                Assert.Equal(0, boundaryBatch.Lost);
+                Assert.Equal(next.ObservationRef, Assert.Single(boundaryBatch.Observations).ObservationRef);
+                Assert.Equal(0, stalled.PendingCount);
+            }
             if (slot <= 3)
             {
                 Assert.True(next.ReceivedTimestamp < run.Clock.GetUtcNow().AddSeconds(-59));
@@ -287,7 +300,7 @@ public sealed class IngestionTests
             var delivered = Assert.Single(batch.Observations);
             Assert.Equal(next.ObservationRef, delivered.ObservationRef);
             Assert.Equal(slow.BoundarySequence + slot - 1, delivered.IngestionSequence);
-            Assert.InRange(stalled.PendingCount, 1, 2);
+            Assert.Equal(Math.Min(slot - 2, 2), stalled.PendingCount);
         }
 
         await burst;
@@ -295,11 +308,11 @@ public sealed class IngestionTests
         Assert.Equal(13, run.Processor.Counters.Accepted);
         // The transport uses Lost to issue DeliveryGap and closes this subscription.
         var gap = stalled.Drain(1);
-        Assert.Equal(10, gap.Lost);
+        Assert.Equal(9, gap.Lost);
         Assert.Equal(12, Assert.Single(gap.Observations).IngestionSequence);
         var seal = stalled.Seal();
         Assert.Equal(1, seal.Pending);
-        Assert.Equal(12, gap.Lost + gap.Observations.Count + seal.Total);
+        Assert.Equal(11, gap.Lost + gap.Observations.Count + seal.Total);
         Assert.True(run.Live.Unsubscribe(stalled));
         Assert.True(stalled.IsClosed);
         await connection.CancelAsync();

@@ -1,5 +1,6 @@
 using System.Diagnostics.Metrics;
 using System.Runtime.CompilerServices;
+using System.Text.Json;
 using Microsoft.Extensions.Time.Testing;
 using Moav.Application.Ingestion;
 using Moav.Contracts.Identity;
@@ -12,6 +13,53 @@ public class StateAndAdmissionTests
 {
     private static readonly StreamKey LevelA = new(TestFixture.ProviderId, "unit-a", "a.level");
     private static readonly StreamKey ReadingY = new(TestFixture.ProviderId, "unit-a", "a.reading-y");
+
+    [Theory]
+    [InlineData("""{"note":"ok","\uD800":1}""")]
+    [InlineData("""{"nested":["\uDC00"]}""")]
+    public async Task Malformed_json_string_is_rejected_without_stopping_ordered_ingestion(string malformed)
+    {
+        var catalog = TestFixture.ExtendedCatalog();
+        var f = new TestFixture(catalog: catalog with
+        {
+            Schemas = [catalog.Schemas[0], catalog.Schemas[^1] with { Schema = JsonElement.Parse("""{"type":"object"}""") }],
+        });
+        var channel = new IngestionChannel(f.Options);
+        foreach (var json in new[] { malformed, """{"note":"ok"}""" })
+        {
+            using var data = JsonDocument.Parse(json);
+            var report = new IncomingReport(TestFixture.ProviderId, "unit-a", "a.status", 1, data.RootElement,
+                TestFixture.Start, "session", "same-id");
+            Assert.True(channel.Writer.TryWrite(new(report, TestFixture.Start)));
+        }
+
+        channel.Writer.Complete();
+        await f.Processor.RunAsync(channel.Reader, TestContext.Current.CancellationToken);
+
+        Assert.Equal(new IngestionCounters(1, 1, 0, 0, 0, 0), f.Processor.Counters);
+        Assert.Equal(IngestionCodes.InvalidValue, Assert.Single(f.Diagnostics.Recent()).Code);
+        Assert.Equal(2, f.Live.QueryReport(TestFixture.ProviderId, "unit-a", "a.status")!.IngestionSequence);
+    }
+
+    [Fact]
+    public void Confirming_a_fenced_duplicate_advances_the_session_without_applying_the_duplicate()
+    {
+        var f = new TestFixture();
+        var old = TestFixture.Make("unit-a", 1, TestFixture.Start, "first", "old");
+        var early = TestFixture.Make("unit-a", 2, TestFixture.Start.AddHours(-1), "first", "new");
+        var initial = f.Processor.Process(new AdmittedReport(old, TestFixture.Start) { SyntheticSessionGeneration = 1 });
+        Assert.Equal(ObservationFlags.OutOfOrder, f.Processor.Process(early).Report!.Flags);
+
+        var confirmed = f.Processor.Process(new AdmittedReport(early, TestFixture.Start) { SyntheticSessionGeneration = 2 });
+        Assert.True(confirmed.Report!.Flags.HasFlag(ObservationFlags.Duplicate));
+        Assert.Equal(initial.Report, f.Live.QueryReport(old.ProviderId, old.EntityId, old.ReportId));
+        Assert.Equal(1, Assert.Single(f.Live.Query([LevelA])).Latest!.IngestionSequence);
+
+        var next = f.Processor.Process(TestFixture.Make("unit-a", 3, TestFixture.Start.AddMinutes(-59), "second", "new"));
+        Assert.Equal(ObservationFlags.None, next.Report!.Flags);
+        Assert.Equal(next.Report, f.Live.QueryReport(old.ProviderId, old.EntityId, old.ReportId));
+        Assert.Equal(4, Assert.Single(f.Live.Query([LevelA])).Latest!.IngestionSequence);
+    }
 
     [Fact]
     public async Task Receipt_time_is_stamped_at_admission_not_at_dequeue()

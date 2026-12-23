@@ -146,7 +146,9 @@ internal sealed class Pipeline : IReportSource, IAsyncDisposable
         Processor = new(catalog, Live, clock, options, Diagnostics, "gateway");
         var writer = new ObservedWriter(Queue.Writer);
         BlockedWrite = writer.Blocked.Task;
-        pump = ReportPump.RunAsync(this, writer, clock, stop.Token);
+        pump = ReportPump.RunAsync(this, writer, clock, stop.Token, (origin, session) =>
+            session == "shared" ? 1 :
+            session == "restart" && inputs.Any(i => i.Profile.Origin == origin && i.RewindFourthSlot) ? 2 : null);
     }
 
     public static async Task<Pipeline> StartAsync(string mode, CancellationToken token, bool script = false)
@@ -188,13 +190,13 @@ internal sealed class Pipeline : IReportSource, IAsyncDisposable
     public ReportObservation? Current(Input source) =>
         Live.QueryReport(source.Profile.Origin, source.Profile.Entity, source.Profile.Report);
 
-    public async Task<ProcessResult> NextAsync(long? confirmedGeneration = null)
+    public async Task<ProcessResult> NextAsync()
     {
         var admitted = await Queue.Reader.ReadAsync(stop.Token);
         var expected = await taken.Reader.ReadAsync(stop.Token);
         Assert.Equal(expected.Report, admitted.Report);
         Assert.Equal(expected.Receipt, admitted.ReceivedAt);
-        var result = Processor.Process(admitted with { SyntheticSessionGeneration = confirmedGeneration });
+        var result = Processor.Process(admitted);
         sequence++;
         if (result.Accepted)
         {

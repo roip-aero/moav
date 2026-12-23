@@ -17,12 +17,15 @@ internal static class CatalogEndpoints
     public static void Map(RouteGroupBuilder api)
     {
         api.MapGet("/catalog", GetCatalog);
-        api.MapGet("/reports", (HttpContext context, GatewayRuntime runtime, string? providerId, int? limit, string? cursor) =>
-            List(context, runtime, catalog => catalog.Reports, report => report.ProviderId, providerId, limit, cursor));
-        api.MapGet("/signals", (HttpContext context, GatewayRuntime runtime, string? providerId, int? limit, string? cursor) =>
-            List(context, runtime, catalog => catalog.Signals, signal => signal.ProviderId, providerId, limit, cursor));
-        api.MapGet("/entities", (HttpContext context, GatewayRuntime runtime, string? providerId, int? limit, string? cursor) =>
-            List(context, runtime, catalog => catalog.Entities, entity => entity.ProviderId, providerId, limit, cursor));
+        api.MapGet("/reports", (HttpContext context, GatewayRuntime runtime, string? providerId, string? search, int? limit, string? cursor) =>
+            List(context, runtime, catalog => catalog.Reports, d => d.ProviderId,
+                d => [d.Id, d.DisplayName, d.Description, .. d.CategoryPath, .. d.Tags], providerId, search, limit, cursor));
+        api.MapGet("/signals", (HttpContext context, GatewayRuntime runtime, string? providerId, string? search, int? limit, string? cursor) =>
+            List(context, runtime, catalog => catalog.Signals, d => d.ProviderId,
+                d => [d.Id, d.DisplayName, d.Description, .. d.CategoryPath, .. d.Tags], providerId, search, limit, cursor));
+        api.MapGet("/entities", (HttpContext context, GatewayRuntime runtime, string? providerId, string? search, int? limit, string? cursor) =>
+            List(context, runtime, catalog => catalog.Entities, d => d.ProviderId,
+                d => [d.Id, d.DisplayName, d.Description, d.EntityType], providerId, search, limit, cursor));
         api.MapGet("/reports/{id}", (HttpContext context, GatewayRuntime runtime, string id, string? providerId) =>
             Get(context, runtime, "Report", catalog => catalog.Reports, report => report.ProviderId, report => report.Id, id, providerId));
         api.MapGet("/signals/{id}", (HttpContext context, GatewayRuntime runtime, string id, string? providerId) =>
@@ -86,7 +89,9 @@ internal static class CatalogEndpoints
         GatewayRuntime runtime,
         Func<CatalogManifest, IReadOnlyList<T>> select,
         Func<T, string> provider,
+        Func<T, IEnumerable<string?>> searchableFields,
         string? providerId,
+        string? search,
         int? limit,
         string? cursor)
     {
@@ -96,7 +101,10 @@ internal static class CatalogEndpoints
         }
 
         var all = select(data.Catalog.Manifest);
-        IReadOnlyList<T> items = providerId is null ? all : [.. all.Where(item => string.Equals(provider(item), providerId, StringComparison.Ordinal))];
+        var term = search?.Trim();
+        IReadOnlyList<T> items = providerId is null && string.IsNullOrEmpty(term) ? all : [.. all.Where(item =>
+            (providerId is null || string.Equals(provider(item), providerId, StringComparison.Ordinal)) &&
+            (string.IsNullOrEmpty(term) || searchableFields(item).Any(field => field?.Contains(term, StringComparison.OrdinalIgnoreCase) == true)))];
         var (page, error) = PageCursor.Build(items, data.Catalog.Revision, limit, cursor);
         return page is null ? ApiProblems.Validation(context, error!) : TypedResults.Ok(page);
     }

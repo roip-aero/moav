@@ -23,6 +23,19 @@ public sealed class RestApiTests(ProviderGatewayFactory factory) : IClassFixture
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
 
     [Fact]
+    public async Task Descriptor_search_filters_before_paging_and_combines_with_source()
+    {
+        var signals = await GetAsync<Page<SignalDescriptor>>("/api/v1/signals?limit=1&search=ING%20x");
+        Assert.Equal("a.reading-x", Assert.Single(signals.Items).Id);
+        Assert.False(signals.HasMore);
+        var entities = await GetAsync<Page<EntityDescriptor>>("/api/v1/entities?search=IT-A2");
+        Assert.Equal("unit-a2", Assert.Single(entities.Items).Id);
+        Assert.Empty((await GetAsync<Page<ReportDescriptor>>("/api/v1/reports?search=missing")).Items);
+        Assert.Single((await GetAsync<Page<ReportDescriptor>>("/api/v1/reports?search=fictional")).Items);
+        Assert.Empty((await GetAsync<Page<SignalDescriptor>>("/api/v1/signals?search=level&providerId=other")).Items);
+    }
+
+    [Fact]
     public async Task Posting_to_catalog_returns_a_complete_method_not_allowed_problem()
     {
         using var response = await client.PostAsync(new Uri("/api/v1/catalog", UriKind.Relative), null, Ct);

@@ -53,6 +53,7 @@ internal sealed partial class SubscriptionDispatcher(
     private int activeLoops;
     private volatile bool admissionClosed;
     private volatile bool shuttingDown;
+    private readonly ConcurrentDictionary<Task, byte> initializing = new();
     private readonly ConcurrentQueue<Task> releasedAtShutdown = new();
 
     /// <summary>Delivery loops that have not yet finished.</summary>
@@ -159,12 +160,14 @@ internal sealed partial class SubscriptionDispatcher(
         var limit = ingestionOptions.Value.MaxSignalStreamsPerSubscription;
         var requested = request.Streams.Distinct().Count();
         SubscribeOutcome outcome;
+        TaskCompletionSource initialized;
+        CancellationTokenSource initialization;
         lock (connection.Sync)
         {
             // Admission is re-checked under the lock that shutdown and disconnect take to clear registrations.
-            if (admissionClosed)
+            if (admissionClosed || !runtime.AcceptsSubscriptions)
             {
-                throw Reject(ErrorCodes.ProviderUnavailable, "The gateway is shutting down.");
+                throw Reject(ErrorCodes.ProviderUnavailable, "The gateway is not ready.");
             }
 
             if (connection.Closed)
@@ -183,27 +186,28 @@ internal sealed partial class SubscriptionDispatcher(
             }
 
             outcome = data.Live.Subscribe(connectionId, request);
-            if (outcome.Accepted)
+            if (!outcome.Accepted)
             {
-                connection.Subscriptions.Add(request.SubscriptionId, new Registration(outcome.Subscription!, requested));
-                connection.StreamCount += requested;
-            }
-        }
+                if (outcome.Rejections.Count > 0)
+                {
+                    return new SubscriptionAck(runtime.GatewaySessionId, connection.Generation, request.SubscriptionId, 0, false, null, outcome.Rejections);
+                }
 
-        if (!outcome.Accepted)
-        {
-            if (outcome.Rejections.Count > 0)
-            {
-                return new SubscriptionAck(runtime.GatewaySessionId, connection.Generation, request.SubscriptionId, 0, false, null, outcome.Rejections);
+                var code = outcome.RejectionCode ?? ErrorCodes.ValidationFailed;
+                throw Reject(code, code switch
+                {
+                    ErrorCodes.DuplicateSubscription => $"Subscription '{request.SubscriptionId}' already exists on this connection.",
+                    ErrorCodes.LimitExceeded => $"A subscription may select at most {limit} signal streams.",
+                    _ => "The subscription request is invalid.",
+                });
             }
 
-            var code = outcome.RejectionCode ?? ErrorCodes.ValidationFailed;
-            throw Reject(code, code switch
-            {
-                ErrorCodes.DuplicateSubscription => $"Subscription '{request.SubscriptionId}' already exists on this connection.",
-                ErrorCodes.LimitExceeded => $"A subscription may select at most {limit} signal streams.",
-                _ => "The subscription request is invalid.",
-            });
+            var registration = new Registration(outcome.Subscription!, requested);
+            initialization = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, registration.Cancellation.Token);
+            initialized = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            initializing.TryAdd(initialized.Task, 0);
+            connection.Subscriptions.Add(request.SubscriptionId, registration);
+            connection.StreamCount += requested;
         }
 
         // Event order (api.md): SubscriptionAck, then Snapshot* and SnapshotComplete when requested, then live batches.
@@ -211,20 +215,32 @@ internal sealed partial class SubscriptionDispatcher(
         var ack = new SubscriptionAck(runtime.GatewaySessionId, connection.Generation, subscription.SubscriptionId, subscription.Revision, true, subscription.Delivery, []);
         try
         {
-            await SendAsync(caller, HubNames.SubscriptionAck, subscription.SubscriptionId, ack, cancellationToken).ConfigureAwait(false);
+            await SendAsync(caller, HubNames.SubscriptionAck, subscription.SubscriptionId, ack, initialization.Token).ConfigureAwait(false);
             if (request.IncludeSnapshot)
             {
-                await SendSnapshotAsync(caller, connection.Generation, subscription, outcome, cancellationToken).ConfigureAwait(false);
+                await SendSnapshotAsync(caller, connection.Generation, subscription, outcome, initialization.Token).ConfigureAwait(false);
             }
+
+            initialization.Token.ThrowIfCancellationRequested();
+            StartDelivery(connectionId, connection, subscription);
+            return ack;
+        }
+        catch (OperationCanceledException) when (admissionClosed)
+        {
+            ReleaseIfCurrent(connectionId, subscription);
+            throw Reject(ErrorCodes.ProviderUnavailable, "The gateway is shutting down.");
         }
         catch
         {
             ReleaseIfCurrent(connectionId, subscription);
             throw;
         }
-
-        StartDelivery(connectionId, connection, subscription);
-        return ack;
+        finally
+        {
+            initialization.Dispose();
+            initialized.SetResult();
+            initializing.TryRemove(initialized.Task, out _);
+        }
     }
 
     /// <summary>Releases one subscription of a connection and stops its delivery loop.</summary>
@@ -279,6 +295,8 @@ internal sealed partial class SubscriptionDispatcher(
 
         try
         {
+            // Include sends still unwinding after disconnect or BeginShutdown removed their registrations.
+            loops.AddRange(initializing.Keys);
             await Task.WhenAll(loops).WaitAsync(cancellationToken).ConfigureAwait(false);
         }
         catch (OperationCanceledException)

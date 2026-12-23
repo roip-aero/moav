@@ -39,6 +39,8 @@ internal static class GatewayComposition
     public static IServiceCollection AddGatewayCore(this IServiceCollection services)
     {
         services.AddGatewayConfiguration();
+        services.AddSingleton<LoggerFactory>();
+        services.Replace(ServiceDescriptor.Singleton<ILoggerFactory, GatewayLoggerFactory>());
         services.AddSingleton<GatewayRuntime>();
         services.AddSingleton<GatewayMetrics>();
         services.AddSingleton<SubscriptionDispatcher>();

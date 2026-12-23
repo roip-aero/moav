@@ -1,0 +1,76 @@
+using Microsoft.Data.Sqlite;
+
+namespace Moav.Infrastructure.Sqlite;
+
+public sealed partial class SqliteHistoryStore
+{
+    private static void Migrate(SqliteConnection db)
+    {
+        using var command = db.CreateCommand();
+        command.CommandText = "PRAGMA user_version";
+        if ((long)command.ExecuteScalar()! is < 0 or > 1)
+        {
+            throw new NotSupportedException("Unsupported history schema.");
+        }
+        command.CommandText = "PRAGMA journal_mode=WAL";
+        if (command.ExecuteScalar() is not "wal")
+        {
+            throw new InvalidOperationException("History requires write-ahead logging.");
+        }
+
+        using var tx = db.BeginTransaction();
+        command.Transaction = tx;
+        command.CommandText = "PRAGMA user_version";
+        switch ((long)command.ExecuteScalar()!)
+        {
+            case 0:
+                command.CommandText = InitialSchema;
+                command.Parameters.AddWithValue("$lineage", Guid.NewGuid().ToString("N"));
+                command.ExecuteNonQuery();
+                break;
+            case 1:
+                break;
+            default:
+                throw new NotSupportedException("Unsupported history schema.");
+        }
+        _ = Boundary(tx);
+        tx.Commit();
+    }
+
+    private const string InitialSchema = """
+        CREATE TABLE storage (
+            singleton INTEGER PRIMARY KEY CHECK(singleton=1), lineage TEXT NOT NULL,
+            high INTEGER NOT NULL, expired_through INTEGER NOT NULL, retention_cutoff INTEGER);
+        INSERT INTO storage VALUES(1,$lineage,0,-1,NULL);
+
+        -- Each manifest includes its immutable schema documents.
+        CREATE TABLE catalogs (revision TEXT PRIMARY KEY NOT NULL, manifest TEXT NOT NULL);
+        CREATE TABLE batches (digest BLOB PRIMARY KEY NOT NULL, last_position INTEGER NOT NULL);
+        CREATE TABLE identities (ref TEXT PRIMARY KEY NOT NULL, position INTEGER UNIQUE NOT NULL);
+        CREATE TABLE reports (
+            position INTEGER PRIMARY KEY REFERENCES identities(position),
+            provider TEXT NOT NULL, entity TEXT, report TEXT NOT NULL,
+            revision TEXT NOT NULL REFERENCES catalogs(revision), schema_version INTEGER NOT NULL,
+            source_session TEXT, observation TEXT, gateway TEXT NOT NULL, sequence INTEGER NOT NULL,
+            source INTEGER, received INTEGER NOT NULL, payload TEXT NOT NULL,
+            validity INTEGER NOT NULL, flags INTEGER NOT NULL, generation INTEGER);
+        CREATE TABLE signals (
+            position INTEGER NOT NULL REFERENCES reports(position) ON DELETE CASCADE,
+            ordinal INTEGER NOT NULL, provider TEXT NOT NULL, entity TEXT, signal TEXT NOT NULL,
+            source INTEGER, received INTEGER NOT NULL, effective INTEGER NOT NULL,
+            value TEXT, availability INTEGER NOT NULL, flags INTEGER NOT NULL,
+            PRIMARY KEY(position,ordinal), UNIQUE(position,signal)) WITHOUT ROWID;
+        CREATE INDEX report_source ON reports(provider,entity,report,source,position);
+        CREATE INDEX report_received ON reports(provider,entity,report,received,position);
+        CREATE INDEX signal_source ON signals(provider,entity,signal,source,position);
+        CREATE INDEX signal_received ON signals(provider,entity,signal,received,position);
+        CREATE INDEX retention ON reports(received,position);
+
+        CREATE TABLE recorder_markers (id INTEGER PRIMARY KEY, gateway TEXT NOT NULL,
+            event INTEGER NOT NULL, received INTEGER NOT NULL);
+        CREATE TABLE coverage (start INTEGER NOT NULL, end INTEGER NOT NULL);
+        CREATE TABLE gaps (start INTEGER NOT NULL, end INTEGER NOT NULL, reason TEXT NOT NULL,
+            uncertain INTEGER NOT NULL, lost_count INTEGER, provider TEXT);
+        PRAGMA user_version=1;
+        """;
+}

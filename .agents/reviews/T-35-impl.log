@@ -1,0 +1,2191 @@
+OpenAI Codex v0.179.0
+--------
+workdir: C:\Workspaces\wt-T-35
+model: gpt-6.3-astra
+provider: openai
+approval: on-request
+sandbox: workspace-write [workdir, /tmp, $TMPDIR] (network access enabled)
+reasoning effort: medium
+reasoning summaries: none
+session id: 01a2a484-d908-78b1-8e3d-62f3da7eb27e
+--------
+user
+Implement task T-35: Connect ordered ingestion to independent bounded history recording.
+You are working in an isolated git worktree of the Moav repository on branch agent/T-35-m3-recording-pipeline.
+Read C:/Workspaces/moav/.agents/GOAL.md and C:/Workspaces/moav/.agents/context/architecture.md (absolute paths in the main checkout; the "Orchestrator decisions" section is binding and newer than any copy in this worktree), and these ADR/spec references: docs/decisions/README.md, .agents/context/architecture.md, .agents/context/roadmap-map.md#milestone-m3.
+Files you own (do not touch anything else): src/Moav.Application/Ingestion/IngestionProcessor.cs, src/Moav.Application/Ingestion/IngestionChannel.cs, src/Moav.Application/Ingestion/ReportPump.cs, src/Moav.Application/Ingestion/IngestionMetrics.cs, src/Moav.Application/Ingestion/IngestionDiagnostics.cs, src/Moav.Application/History/Recording/**, tests/Moav.Application.Tests/History/Recording/**.
+NEVER edit Moav.slnx or Directory.Packages.props: build/test your projects by path (dotnet build <csproj>, dotnet test <csproj>); if you need a NuGet package not centrally declared, use VersionOverride on the PackageReference.
+Acceptance criteria:
+- ING-01 and OBS-01, contracts.md §Processing order 2–6. Offer exactly one immutable occurrence after LiveState.Commit using its final report and signal flags. Rejected reports produce bounded diagnostic evidence and no history writes. Existing callers without recording retain their behavior.
+- ING-01, history.md §Persistence contract and ADR-005/006. A bounded FIFO recorder batches whole occurrences by configurable count and elapsed time. A blocked writer cannot stop current queries, subscription delivery or the ingestion processor. Deterministic barriers demonstrate live publication before durable commit and no reordering after release.
+- ING-01 and COV-01, contracts.md §Processing order 6 and history.md §Coverage and recovery. Saturation drops explicitly accounted whole occurrences, records receipt-time loss intervals when known and marks uncertainty otherwise. Propagate known uncontrollable ingestion losses into recording evidence without double-counting. Verify exact accepted, queued, committed and lost totals using a tiny capacity.
+- STO-01, history.md §Persistence contract. Retry transient failures with capped attempts and bounded TimeProvider-driven backoff. Preserve batch order, avoid duplicate commits and keep live delivery active through persistent failure. Expose committed position, recording lag, queue depth, waits, overflows, retries, failures and unresolved shutdown counts.
+- ING-01, contracts.md §Processing order 6. Controlled-time tests cover timer flush, count flush, disabled recording, graceful completion, cancellation, retry exhaustion and deadline expiry without wall-clock sleeps. Diagnostics contain no unrestricted report payloads.
+- Do not edit Moav.slnx or Directory.Packages.props: list needed projects/packages in the summary (the orchestrator adds them)
+If C:/Workspaces/moav/.agents/reviews/T-35-findings.md exists (absolute path, outside this worktree), fix every listed blocker in it first.
+Write tests first where the docs require it. Use only invented synthetic data.
+Before finishing run: dotnet build and dotnet test for your projects (-c Release, warnings are errors), dotnet format <csproj> --verify-no-changes, and for npm work: npm run lint, npm run format:check, npm test. Fix failures. Do NOT commit; leave changes in the working tree. End with a short summary of files changed and test results.
+
+codex
+I’ll check the main checkout for review blockers and binding decisions, then use the repository’s `tdd` skill to test the recording behavior before implementing it.
+exec
+"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command '$a='"'C:/Workspaces/moav/.agents'; if(Test-Path \""'$a/reviews/T-35-findings.md"){Get-Content "$a/reviews/T-35-findings.md"}; Get-Content "$a/GOAL.md",.agents/skills/tdd/SKILL.md; Get-Content "$a/context/architecture.md" | Select-String '"'Orchestrator decisions' -Context 0,60; git status --short; rg --files | rg '(contracts.md|history.md|Application/(History|Ingestion)|005-|006-)'" in C:\Workspaces\wt-T-35
+ succeeded in 484ms:
+# Goal Â· Implement roadmap M0 (Foundation) and M1 (First working vertical slice)
+
+Source of truth: `docs/implementation/roadmap.md` (M0, M1), `docs/architecture/overview.md`,
+`docs/specification/*.md`, `docs/decisions/README.md` (ADR-001â€¦ADR-015), `GLOSSARY.md`.
+Where this file and the docs disagree, the docs win.
+
+## Done means
+
+**M0 exit** Â· A clean checkout can restore, build deterministically, lint/format-check, start the
+Gateway natively and through the Aspire AppHost, inspect `/health/live` and `/health/ready`,
+observe a traced HTTP request, and shut down cleanly. Fast tests pass with no distributed
+infrastructure and no OTLP exporter configured.
+
+**M1 exit** Â· One generated observation from synthetic provider A reaches the C# SDK, the
+TypeScript SDK and the Vue visualization with matching providerId, entityId, timestamp and value.
+One provider only (`demo.uav-a`). The three-source demo is M7â€“M8 and out of scope here.
+
+## Scope
+
+M0
+1. `global.json` pinning the .NET 10 SDK, `Moav.slnx`, `Directory.Build.props` (nullable,
+   deterministic, analyzers, warnings as errors), `Directory.Packages.props` (central versions),
+   `.editorconfig`, root `package.json` npm workspace with one lockfile, strict TypeScript,
+   ESLint, Prettier.
+2. `src/Moav.ServiceDefaults`, `src/Moav.Gateway`, `src/Moav.AppHost`: liveness, readiness,
+   structured logging, metrics, tracing, safe HTTP defaults. Before a provider exists the gateway
+   exposes only host probes and clearly reports data services as unavailable.
+3. Fast repository verification script (`scripts/verify.*`), project dependency-direction checks,
+   documented prerequisites and exact commands. No empty future projects.
+
+M1
+1. Shared JSON fixture (`synthetic/` or `contracts/fixtures/`) for `a.overview`: two fictional A
+   entities, two numeric measurements, one boolean, one enum. Failing schema, stream-identity,
+   snapshot and cancellation tests first. Test doubles use manually controlled time (TimeProvider).
+2. Minimal immutable contracts (`Moav.Contracts`), provider ports (`Moav.Provider.Abstractions`),
+   deterministic source A (`providers/Moav.Provider.SyntheticUavA`). Validate the catalog and
+   prepare JSON Pointer extraction paths. Atomic rejection of an invalid report; independent
+   current state per entity.
+3. Bounded channel, single ordered processor, snapshot store (`Moav.Domain`/`Moav.Application`).
+   REST: `/api/v1/system/info`, `/api/v1/catalog`, `/api/v1/signals`, `/api/v1/current/signals/query`.
+   Thin SignalR hub `/hubs/v1/communication` (SubscribeSignals, Unsubscribe, Snapshot,
+   SnapshotComplete, SignalBatch). Test: an observation arriving during snapshot initialization is
+   neither lost nor applied twice.
+4. Minimal C# (`Moav.Client`) and TypeScript (`packages/client`, `@moav/client`) SDKs: discovery,
+   connect, subscribe, unsubscribe, dispose. Both run against a real local gateway with the same
+   fixtures. Zero leaked subscriptions.
+5. Vue 3 + Vite + TS app (`apps/demo`) consuming `@moav/client` through the workspace only.
+   Discover a numeric stream, show live values. Browser automation (Playwright) verifies a changed
+   descriptor is discoverable and disconnect is visible.
+6. Startup instructions, trace evidence, end-to-end smoke test. No history, operations, scenarios
+   or station controls.
+
+## Constraints
+
+- All data invented. No restricted ICDs, real logs, production addresses or network bridges (spec README "Scope and trust").
+- Gateway core, SDKs and consumers never branch on fixture names (`demo.uav-a`, `unit-a`, â€¦).
+- Dependency direction per `docs/architecture/overview.md` "Proposed repository" table.
+- Keep every increment runnable. Update `docs/implementation/requirements.md` / roadmap exit notes with actual evidence and known limits.
+
+## Retry-cap policy (user decision, 2026-12-21)
+When a task reaches its 3-fix-round cap with blockers left, it gets ONE extra fix round. After that round, run Codex once more, then merge unless the review finds a crash or a data-correctness bug. Any other remaining findings go into the final report as follow-ups. This applies to T-05 (approved rounds 4â€“6), T-09 (round 4) and any later task that hits the cap (T-06, T-07, T-08, T-10, T-11).
+
+## Advisory Gemini review (user decision, 2026-12-21)
+Every Codex review also runs Gemini (`gemini-3.5-flash-lite`, because the default model returns 503 for high demand) in parallel. Its output goes to `.agents/reviews/<id>-gemini-advisory.md`. The orchestrator triages Gemini's findings, but only Codex's verdict decides a merge. Set `ADVISORY_GEMINI=0` to skip it.
+
+## Token budget (user decision, 2026-12-21)
+To save Claude tokens, Gemini (`gemini-3.5-flash-lite`, via `.agents/bin/gemini-impl.sh`) implements T-11 and handles the remaining mechanical fix work. Codex reviews all of it. Claude only orchestrates: it dispatches work, triages findings, merges, and makes short verification runs. Claude subagents already in flight (T-06/T-07, T-08, T-09) finish their current round; any further rounds on those tasks go to Gemini, falling back to Codex when Gemini can't converge.
+
+Update: Gemini free tier (250k input tokens/min) cannot sustain implementation sessions (T-06 r4 attempt hit 429 and made no changes). Implementation rounds therefore go to Codex (`codex-impl.sh <id> <instructions>`). The Codex reviewer then confirms its own findings are resolved, and Gemini gives the independent advisory review. Gemini remains the advisory reviewer.
+---
+name: tdd
+description: Test-driven development. Use when the user wants to build features or fix bugs test-first, mentions "red-green-refactor", or wants integration tests.
+---
+
+# Test-Driven Development
+
+TDD is the red â†’ green loop. This skill is the reference that makes that loop produce tests worth keeping: what a good test is, where tests go, the anti-patterns, and the rules of the loop. Every section applies on every cycle: consult them before and during the loop, not after.
+
+When exploring the codebase, read `GLOSSARY.md` (if it exists) so test names and interface vocabulary match the project's domain language, and respect ADRs in the area you're touching.
+
+## What a good test is
+
+Tests verify behavior through public interfaces, not implementation details. Code can change entirely; tests shouldn't. A good test reads like a specification: "user can checkout with valid cart" tells you exactly what capability exists, and it survives refactors because it doesn't care about internal structure.
+
+See [tests.md](tests.md) for examples and [mocking.md](mocking.md) for mocking guidelines.
+
+## Seams: where tests go
+
+A **seam** is the public boundary you test at: the interface where you observe behavior without reaching inside. Tests live at seams, never against internals.
+
+**Test only at pre-agreed seams.** Before writing any test, write down the seams under test and confirm them with the user. No test is written at an unconfirmed seam. You can't test everything, so agreeing the seams up front is how testing effort lands on the critical paths and complex logic instead of every edge case.
+
+Ask: "What's the public interface, and which seams should we test?" Give each proposed seam a one-line note on what it catches and what it misses.
+
+When the shape of that interface is itself in question (how deep the module is, where the seam belongs, what the interface should expose), call the Skill tool with "codebase-design" for the vocabulary. It is the shared source of the module, interface, depth, seam, adapter, leverage and locality terms, and it is a reference to consult, not a session to run.
+
+## Anti-patterns
+
+- **Implementation-coupled**: mocks internal collaborators, tests private methods, or verifies through a side channel (querying the database instead of using the interface). The tell: the test breaks when you refactor but behavior hasn't changed.
+- **Tautological**: the assertion recomputes the expected value the way the code does (`expect(add(a, b)).toBe(a + b)`, a snapshot derived by hand the same way, a constant asserted equal to itself), so it passes by construction and can never disagree with the code. Expected values must come from an independent source of truth: a known-good literal, a worked example, the spec.
+- **Mock drift**: a boundary mock returns, raises or writes something the real dependency never would, so the test passes against behaviour that doesn't exist. Take the mock's behaviour from an independent source of truth too: a recorded response, the dependency's docs or types, a contract test.
+- **Horizontal slicing**: writing all tests first, then all implementation. Bulk tests verify _imagined_ behavior: you test the _shape_ of things rather than user-facing behavior, the tests go insensitive to real changes, and you commit to test structure before understanding the implementation. Work in **vertical slices** instead: one test â†’ one implementation â†’ repeat, each test a **tracer bullet** that responds to what the last cycle taught you.
+
+## Rules of the loop
+
+- **Red before green.** Write the failing test first, then only enough code to pass it. Don't anticipate future tests or add speculative features.
+- **One slice at a time.** One seam, one test, one minimal implementation per cycle.
+- **Refactoring is not part of the loop.** It belongs to the review stage (see the `code-review` skill), not the red â†’ green implementation cycle.
+
+> ## Orchestrator decisions (Claude, binding for all tasks)
+  
+  - **Corrections to the map above.** `IncomingReport` carries no gateway fields: the gateway stamps 
+`receivedTimestamp`, `observationRef`, `ingestionSequence` and `gatewaySessionId` on admission and never trusts 
+provider values (contracts.md "Processing order" 1). Provider supplies `providerId`, optional `entityId`, `reportId`, 
+`schemaVersion`, optional `sourceSessionId`, optional `observationId`, optional `sourceTimestamp`, `data`. Signal 
+observations carry `observationRef` (parent), `signalId`, stream key, logical `value`, `availability`, `validity`, 
+`flags`, `sourceTimestamp?`, `receivedTimestamp`, `effectiveTimestamp`, `ingestionSequence` (decimal string). 
+`/system/info` is added in M1 (T-07), not M0.
+  - **Shared-file ownership (agent workflow only).** `Moav.slnx` and `Directory.Packages.props` are created by T-01 
+and afterwards edited ONLY by the orchestrator at merge time. A task adding a project builds/tests it by path; the 
+orchestrator adds it to `Moav.slnx` in the merge commit. If a task needs a NuGet package not in 
+`Directory.Packages.props`, it uses `VersionOverride` on its `PackageReference`; the orchestrator centralizes it on 
+merge. `package.json` (root) workspaces are `packages/*` and `apps/*`, so npm tasks never edit the root file. This is 
+a rule for concurrent agent tasks, not a repository convention: `docs/development.md` documents the permanent human 
+workflow (add projects to `Moav.slnx`, versions to `Directory.Packages.props`) and must NOT mention agent ownership.
+  - **Toolchain.** .NET SDK 10.0.405 is installed and pinned (`rollForward: latestFeature`). TFM `net10.0`. Node 24 
+LTS for development. The Node 20 compatibility floor applies to published/consumed packages (`@moav/client` declares 
+`engines.node >= 20` and must avoid APIs newer than Node 20.0); the private root dev workspace may require newer Node 
+for its tooling (`>= 20.19`, required by ESLint 9 dependencies). Testing on Node 20 is a separate matrix job scheduled 
+for M9 (roadmap verification cadence) and is recorded as a known limit until then. Test framework: xUnit v3 + 
+`Microsoft.Extensions.TimeProvider.Testing` (FakeTimeProvider). Packages shipped with the .NET 10 runtime/ASP.NET Core 
+(Microsoft.AspNetCore.*, Microsoft.Extensions.* from dotnet/runtime) stay on 10.0.x. Packages from dotnet/extensions 
+(Http.Resilience, ServiceDiscovery, TimeProvider.Testing, Diagnostics.Testing) use their own 10.N line, which targets 
+net10.0. JSON Schema validation uses Corvus.Json.Validator (Apache-2.0, Draft 2020-12); JsonSchema.Net is excluded 
+because of its OSMF EULA licence.
+  - **Verification commands** (all tasks must leave these green): `dotnet build Moav.slnx -c Release`, `dotnet test 
+Moav.slnx -c Release`, `dotnet format Moav.slnx --verify-no-changes`, `npm run lint`, `npm run format:check`, `npm 
+test` â€” wrapped by `scripts/verify.sh` / `scripts/verify.ps1`.
+  - **Fixture revision.** The a.overview fixture catalog revision is `demo-a-r1` (single-provider M1 fixture). 
+`demo-r1` in the contracts.md example belongs to the future combined catalog; do not align them.
+  - **Fixture names.** Only provider, fixture and test code may mention `demo.uav-a`, `unit-a`, `a.overview`. Gateway 
+core, SDKs and the Vue app must discover them.
+  - **Hosting decisions from T-02.** `/health/ready` returns 503 (provider entry Unhealthy, "no provider configured") 
+until a provider is composed; T-07 turns it healthy once the catalog validates and the provider starts. Default dev 
+URL is `http://127.0.0.1:5080` (launch profile only; Aspire/Compose set `ASPNETCORE_URLS`). `AllowedHosts` is limited 
+to loopback names; Compose must override it. Known limit: Aspire 17 marks `Aspire.AppHost.Sdk` and `AddProject<T>` 
+obsolete; the AppHost suppresses ASPIRE012/CS0618 locally. Migrating to `Aspire.Hosting.Dotnet`/`AddDotnetProject` is 
+a follow-up, not M0/M1 scope.
+  - **Test runner.** `dotnet test` runs in Microsoft.Testing.Platform mode (`global.json`). Use `dotnet test --project 
+<csproj>` for one project and `dotnet test --solution Moav.slnx` for all. Test projects (name ends in `.Tests`) get 
+xunit.v3 automatically; use `TestContext.Current.CancellationToken` and `FakeTimeProvider`.
+  - **JSON Schema runtime compilation.** Corvus.Json.Validator compiles validators with Roslyn at runtime. Every entry 
+project that loads catalogs through `Moav.Application` (Gateway, its test projects, any host) MUST set 
+`<PreserveCompilationContext>true</PreserveCompilationContext>`; otherwise schema preparation fails with "type or 
+namespace 'System' could not be found". Schema preparation is serialized and happens once per schema at catalog load 
+(~0.5 s each).
+  
+  ### Decisions after the T-05/T-06/T-07 Codex reviews (2026-12-20, binding)
+  - **StreamKey wire name.** The third component of a signal stream key is `signalId` on the wire (api.md), C# 
+property `Id`. Fixture `expected/extractions.json` uses `signalId`.
+  - **Subscription acknowledgement ordering.** After an accepted `SubscribeSignals`, the gateway first sends the 
+`SubscriptionAck` event (HubNames.SubscriptionAck, same payload as the invocation result) to the caller, then 
+`Snapshot`* and `SnapshotComplete` (when requested), then live `SignalBatch`es. The event stream therefore follows 
+api.md exactly; the invocation result repeats the ack. SDKs drive state from the events and treat the invocation 
+result as confirmation/rejection.
+  - **Loss is never silent.** When a subscription's bounded queue loses observations (overflow, including during 
+snapshot initialization), the gateway sends `DeliveryGap` (lost count, last delivered batchSequence, reason 
+`queueOverflow`, closed=true) and closes the subscription; the client must resubscribe with a snapshot. Full in-place 
+reinitialization is a later milestone.
+  - **No provider configured = host probes only** (as in M0): REST /api/v1 and the hub are not mapped; /health/live 
+200, /health/ready 503.
+  - **Receipt time is stamped at admission** (when the pump takes a report from the provider), carried with the report 
+through the bounded channel; the single processor assigns ingestion sequence and observationRef in channel order (= 
+admission order with one pump per provider).
+  - **Report value validation.** A report whose declared signal values contradict the descriptor's logical type 
+(integer ranges, finite numbers, enum membership, boolean/string kinds) or whose declared per-signal timestamp is 
+present but not a valid UTC timestamp is rejected atomically, before the duplicate window is touched.
+  - **Freshness** uses the receipt time of the last eligible measurement (availability present or null); absences do 
+not refresh it.
+  - **Delivery modes.** `Latest` routes only observations that changed current state; `OnChange` delivers when value, 
+availability, validity or quality flags (excluding duplicate) change per stream; `EveryObservation` delivers every 
+eligible occurrence.
+  - **Report state** (latest eligible occurrence per origin/entity/report) is maintained alongside signal state; REST 
+exposure is a later milestone.
+  - **--validate-config** is part of T-07: validates options and prepares the configured catalog, exits 0/1, never 
+starts ingestion.
+  - **Batching:** split by 500 items and 256 KiB serialized size; the 50 ms delay counts from the oldest pending 
+eligible observation.
+  - **Synthetic provider sessions** are unique per start (start time + random suffix) and excluded from determinism 
+comparisons.
+  
+  ### Decision after the T-09 round-3 review: OpenAPI-generated TS REST types are deferred
+  - `sdk.md` asks for TypeScript REST types generated from OpenAPI, but M1 has no OpenAPI document: the gateway does 
+not publish one, and no M0/M1 task owns one. For M1, `@moav/client` keeps hand-written REST wire types, backed by the 
+runtime validation in `validate.ts`.
+  - Follow-up after M1: the gateway publishes an OpenAPI document (Microsoft.AspNetCore.OpenApi, with a checked-in 
+`contracts/openapi/v1.json` and a drift test), and the TS SDK generates its REST wire types from it, with a 
+drift-check script. Reviewers must not block M1 tasks on this.
+  
+  ## Update (2026-12-23): OpenAPI deferral reversed
+  
+  T-22 implemented the deferred follow-up. The gateway now publishes `/openapi/v1.json`, generated at build time with 
+Microsoft.AspNetCore.OpenApi. `packages/client/src/generated/rest.ts` is generated from it with openapi-typescript and 
+replaces the hand-written REST types; runtime validation stays. `npm test` (`node scripts/openapi.mjs --check`) fails 
+when the gateway document and the checked-in types diverge.
+docs\specification\history.md
+docs\specification\contracts.md
+
+
+
+exec
+"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command "rg -in 'record|history|M3' C:/Workspaces/moav/.agents/context/architecture.md .agents/context/architecture.md .agents/context/roadmap-map.md docs/decisions/README.md GLOSSARY.md; rg --files src/Moav.Application tests/Moav.Application.Tests | rg 'History|Ingestion'; rg -A15 'Processing order|Persistence contract|Coverage and recovery' docs/specification/contracts.md docs/specification/history.md" in C:\Workspaces\wt-T-35
+ succeeded in 369ms:
+GLOSSARY.md:22:| Coverage | Evidence about continuity of gateway recording over a defined interval |
+docs/decisions/README.md:1:# Architecture decision records
+docs/decisions/README.md:3:Accepted V1 design decisions. The composition strategy in ADR-004 implements the final demonstration requirement and should be checked during the first integration test. These records describe design consequences, not completed code.
+docs/decisions/README.md:17:| ADR-011 | Support direct applications and application-owned BFFs | Domain logic, downstream sessions and long-term records belong to consumers |
+.agents/context/architecture.md:28:- **ADR-007**: Deferred to M3. M1 uses in-memory snapshot store.
+.agents/context/architecture.md:70:- **Persistence Gap**: `docs/specification/contracts.md` requires "restored provenance," but SQLite is M3. **Resolution**: M1 uses a mock/null persistence layer; state is volatile.
+.agents/context/architecture.md:79:- **Toolchain.** .NET SDK 10.0.405 is installed and pinned (`rollForward: latestFeature`). TFM `net10.0`. Node 24 LTS for development. The Node 20 compatibility floor applies to published/consumed packages (`@moav/client` declares `engines.node >= 20` and must avoid APIs newer than Node 20.0); the private root dev workspace may require newer Node for its tooling (`>= 20.19`, required by ESLint 9 dependencies). Testing on Node 20 is a separate matrix job scheduled for M9 (roadmap verification cadence) and is recorded as a known limit until then. Test framework: xUnit v3 + `Microsoft.Extensions.TimeProvider.Testing` (FakeTimeProvider). Packages shipped with the .NET 10 runtime/ASP.NET Core (Microsoft.AspNetCore.*, Microsoft.Extensions.* from dotnet/runtime) stay on 10.0.x. Packages from dotnet/extensions (Http.Resilience, ServiceDiscovery, TimeProvider.Testing, Diagnostics.Testing) use their own 10.N line, which targets net10.0. JSON Schema validation uses Corvus.Json.Validator (Apache-2.0, Draft 2020-12); JsonSchema.Net is excluded because of its OSMF EULA licence.
+.agents/context/roadmap-map.md:34:## Milestone M3 · SQLite Persistence, Queries & Retention
+.agents/context/roadmap-map.md:38:- **Roadmap Exit Evidence:** SQLite, raw queries, retention, coverage, restoration and durable positions. Use a small load fixture before full Benchmark provider exists. Measure storage and query feasibility before expanding history. Revise adapter if required.
+.agents/context/roadmap-map.md:41:- `docs/specification/history.md#persistence-contract`
+.agents/context/roadmap-map.md:42:- `docs/specification/history.md#queries`
+.agents/context/roadmap-map.md:43:- `docs/specification/history.md#coverage-and-recovery`
+.agents/context/roadmap-map.md:44:- `docs/specification/history.md#retention-and-export`
+.agents/context/roadmap-map.md:67:- `docs/specification/history.md#queries`
+.agents/context/roadmap-map.md:68:- `docs/specification/history.md#retention-and-export`
+.agents/context/roadmap-map.md:76:- `Moav.Gateway` (REST controllers for history, export, queries)
+.agents/context/roadmap-map.md:80:- **Dependencies:** Relies on M3 SQLite persistence and reliable batch transactions.
+.agents/context/roadmap-map.md:103:- **Dependencies:** Relies on M3/M4 storage architecture and reliable transaction handling.
+C:/Workspaces/moav/.agents/context/architecture.md:28:- **ADR-007**: Deferred to M3. M1 uses in-memory snapshot store.
+C:/Workspaces/moav/.agents/context/architecture.md:70:- **Persistence Gap**: `docs/specification/contracts.md` requires "restored provenance," but SQLite is M3. **Resolution**: M1 uses a mock/null persistence layer; state is volatile.
+C:/Workspaces/moav/.agents/context/architecture.md:79:- **Toolchain.** .NET SDK 10.0.405 is installed and pinned (`rollForward: latestFeature`). TFM `net10.0`. Node 24 LTS for development. The Node 20 compatibility floor applies to published/consumed packages (`@moav/client` declares `engines.node >= 20` and must avoid APIs newer than Node 20.0); the private root dev workspace may require newer Node for its tooling (`>= 20.19`, required by ESLint 9 dependencies). Testing on Node 20 is a separate matrix job scheduled for M9 (roadmap verification cadence) and is recorded as a known limit until then. Test framework: xUnit v3 + `Microsoft.Extensions.TimeProvider.Testing` (FakeTimeProvider). Packages shipped with the .NET 10 runtime/ASP.NET Core (Microsoft.AspNetCore.*, Microsoft.Extensions.* from dotnet/runtime) stay on 10.0.x. Packages from dotnet/extensions (Http.Resilience, ServiceDiscovery, TimeProvider.Testing, Diagnostics.Testing) use their own 10.N line, which targets net10.0. JSON Schema validation uses Corvus.Json.Validator (Apache-2.0, Draft 2020-12); JsonSchema.Net is excluded because of its OSMF EULA licence.
+tests/Moav.Application.Tests\IngestionProcessorTests.cs
+src/Moav.Application\IngestionOptions.cs
+tests/Moav.Application.Tests\History\InMemory\MemoryRecording.cs
+tests/Moav.Application.Tests\History\InMemory\MemoryQueries.cs
+tests/Moav.Application.Tests\History\InMemory\MemoryHistory.cs
+tests/Moav.Application.Tests\History\Contracts\HistoryContract.cs
+src/Moav.Application\Ingestion\AdmittedReport.cs
+src/Moav.Application\Ingestion\ExactDecimal.cs
+src/Moav.Application\Ingestion\IngestionChannel.cs
+src/Moav.Application\Ingestion\IngestionDiagnostics.cs
+src/Moav.Application\Ingestion\SignalValueValidator.cs
+src/Moav.Application\Ingestion\ReportPump.cs
+src/Moav.Application\Ingestion\IngestionProcessor.cs
+src/Moav.Application\Ingestion\IngestionMetrics.cs
+src/Moav.Application\History\Models\Recording.cs
+src/Moav.Application\History\Models\RawQuery.cs
+src/Moav.Application\History\Models\Occurrences.cs
+src/Moav.Application\History\Contracts\IHistoryReader.cs
+src/Moav.Application\History\Contracts\HistoryPorts.cs
+docs/specification/history.md:## Persistence contract
+docs/specification/history.md-
+docs/specification/history.md-Define IHistoryWriter.WriteBatchAsync, IHistoryReader.QuerySignalsAsync and QueryReportsAsync, plus IHistoryMaintenance.ApplyRetentionAsync with cancellation. Expose query and result models only. Provide an in-memory test adapter and a Microsoft.Data.Sqlite adapter. No SQL, connections, ORM objects or IQueryable cross this boundary.
+docs/specification/history.md-
+docs/specification/history.md-Start with compact relational rows, parameterized prepared statements, one serialized batch writer, separate read connections, WAL, timeouts and versioned migrations. A single transaction commits report payloads, all declared signal occurrences, original schema references and committed positions together. Preserve explicit nulls, absence information, flags, repeated values, duplicates and late arrivals. Invalid reports use bounded diagnostics. Keep catalog snapshots as long as referenced. Index stream plus source or receipt time and deterministic occurrence order. Reassess layout at M3.
+docs/specification/history.md-
+docs/specification/history.md-| Logical records | Required keys and content |
+docs/specification/history.md-| --- | --- |
+docs/specification/history.md-| Catalog and schema revisions | Source, revision, descriptor and schema versions, immutable definitions |
+docs/specification/history.md-| Report occurrences | Unique observationRef, source/session/entity, schema, both timestamps, gateway order, payload, quality |
+docs/specification/history.md-| Signal occurrences | Parent reference and signal ID, typed value or availability, time and flags |
+docs/specification/history.md-| Coverage and checkpoints | Storage lineage, committed order, covered intervals, known gaps, uncertainty |
+docs/specification/history.md-| Diagnostics | Bounded reasons and correlation context without unrestricted payloads |
+docs/specification/history.md-
+docs/specification/history.md-Maintain independent publication and persistence. A live parent reference may be pending. Expose committed position, lag and coverage. Retry transient errors with bounded backoff. On buffer exhaustion keep live delivery active, record losses when possible and mark uncertainty when evidence is unavailable.
+docs/specification/history.md-
+--
+docs/specification/history.md:## Coverage and recovery
+docs/specification/history.md-
+docs/specification/history.md-Return complete, partial or unknown coverage for a declared scope, available interval, gap intervals with reasons, storage lineage and a committed position. Complete requires positive evidence of recorder continuity. Mark retention truncation or known overflow partial. Mark unprovable intervals unknown, including crash windows that lack reliable markers. A silent source can coexist with continuous recording. Report source activity separately. Express recording gaps in receipt time, even for source-time queries.
+docs/specification/history.md-
+docs/specification/history.md-A storage position is an opaque committed boundary within a lineage. Keep positions stable across restarts and never reuse them after retention. Recovery reads strictly after a stored position up to a fixed committed boundary, in commit order. Advance only after processing complete occurrences. A BFF commits its local application records and checkpoint atomically. Deduplicate by parent reference and signal ID. A changed lineage or expired checkpoint requires explicit recovery failure and a new snapshot. A cursor paginates one query and cannot replace a checkpoint. No guarantee of lossless ingestion.
+docs/specification/history.md-
+docs/specification/history.md-## Retention and export
+docs/specification/history.md-
+docs/specification/history.md-Use receipt time, one hour rolling by default. Check every minute, remove oldest occurrences incrementally in batches initially capped at 10,000, and include WAL and reusable file space in accounting. Treat 10 GiB as a provisional disk budget. Apply earlier cleanup under pressure, surface the shortened interval and protect request storage. History can be disabled globally. No per-stream sampling or pinned intervals.
+docs/specification/history.md-
+docs/specification/history.md-Stream CSV for scalar investigations and a ZIP with manifest.json, catalog.json, schemas/, reports.ndjson, signals.ndjson and optional diagnostics.ndjson. Describe selected sources, interval, clock, filters, schema revisions, coverage, related parent content and format version. Export only selected data and disclosed context. Bound memory, support cancellation, and report incomplete exports. Interactive replay remains deferred.
+--
+docs/specification/contracts.md:## Processing order
+docs/specification/contracts.md-
+docs/specification/contracts.md-1. Admit immutable IncomingReport with origin, optional entity, schema, optional source session, source ID and timestamp. Snapshot payload lifetime. Gateway stamps receipt UTC, unique occurrence reference and per-runtime monotonic ingestion sequence. Never trust these fields from providers.
+docs/specification/contracts.md-2. Consume a bounded channel with one ordered processor initially. Resolve the prepared plan. Validate a complete snapshot atomically. Invalid reports update neither state nor normal history. Retain bounded diagnostic context and metrics. Preserve permitted optional absences without inheriting fields.
+docs/specification/contracts.md-3. Extract declared signal observations with parent observationRef and signal ID. Prefer a declared per-signal timestamp when present, otherwise report time. Preserve source and receipt independently. Mark missing source time. Use effective time for current ordering, with ingestion order breaking ties within a runtime. Compare restored ties using durable order before newly admitted occurrences. Flag earlier times as out of order. Do not compare clocks across origins.
+docs/specification/contracts.md-4. Identify repeats within a bounded configurable window by origin, source session, entity, report and nonempty provider observation ID. Identical values alone never imply duplication. An identity conflict with changed content raises a diagnostic. Store each accepted occurrence distinctly. Duplicates cannot refresh current state.
+docs/specification/contracts.md-5. Update eligible report and signal state separately. A newer explicit null makes the measurement unavailable while retaining the last valid value. Missing optional fields preserve last-known timestamps and mark absence in the latest snapshot. A late report cannot roll back newer state. Publish coherent snapshots at an ingestion boundary.
+docs/specification/contracts.md-6. Offer independent bounded batches to persistence and subscription routing. Keep live operation available on historical failure. Instrument every queue's depth, waits, overflow and shutdown. Slow cooperative producers. For uncontrollable inputs discard oldest queued items on saturation, count loss, record available gap evidence and degrade health. Never silently discard observations.
+docs/specification/contracts.md-
+docs/specification/contracts.md-## Quality and restoration
+docs/specification/contracts.md-
+docs/specification/contracts.md-Separate validity (valid, invalid, unknown), flags (duplicate, out of order, outside expected range, source time unavailable), availability (present, null, absent) and freshness (fresh, stale, never received, unknown). Compute freshness from elapsed receipt time of the last eligible measurement and descriptor threshold, including across pauses. Without a threshold report unknown once observed. Expose restored provenance separately. Preserve the most recent arrival for diagnostics.
+docs/specification/contracts.md-
+docs/specification/contracts.md-Restore compatible persisted state per source and entity on startup, preserving original timestamps. Start a new gateway session. On a new synthetic session the prior session is historical context until replaced. Bound state by admitted streams and catalog entities. Account for evicted identity windows and unknown loss honestly.
+
+exec
+"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command 'Get-Content src/Moav.Application/History/Contracts/HistoryPorts.cs,src/Moav.Application/History/Models/Recording.cs,src/Moav.Application/History/Models/Occurrences.cs,src/Moav.Application/Ingestion/IngestionProcessor.cs,src/Moav.Application/Ingestion/IngestionChannel.cs,src/Moav.Application/Ingestion/ReportPump.cs,src/Moav.Application/Ingestion/IngestionMetrics.cs,src/Moav.Application/Ingestion/IngestionDiagnostics.cs' in C:\Workspaces\wt-T-35
+ succeeded in 264ms:
+using System.Collections.Immutable;
+using Moav.Application.History.Models;
+using Moav.Contracts.Catalog;
+
+namespace Moav.Application.History.Contracts;
+
+public interface IHistoryWriter
+{
+    /// <summary>Atomically append whole occurrences in input order and return the new high-water mark.
+    /// Save referenced catalogs first. Reject unresolved revisions or schemas with InvalidOperationException,
+    /// and incomplete signal sets or reused observation references with ArgumentException.</summary>
+    Task<StoragePosition> WriteBatchAsync(ImmutableArray<AcceptedOccurrence> batch, CancellationToken cancellationToken);
+}
+
+public interface IHistoryRecovery
+{
+    Task<StoragePosition> GetPositionAsync(CancellationToken cancellationToken);
+    Task<RecoveryPage> RecoverAsync(RecoveryRequest request, CancellationToken cancellationToken);
+}
+
+public interface IHistoryMaintenance
+{
+    Task<RetentionResult> ApplyRetentionAsync(RetentionRequest request, CancellationToken cancellationToken);
+}
+
+public interface IHistoryParents
+{
+    Task SetPendingAsync(string observationRef, bool pending, CancellationToken cancellationToken);
+    Task<ParentResult> LookupParentAsync(string observationRef, CancellationToken cancellationToken);
+}
+
+public interface IHistoryCoverage
+{
+    Task<HistoryCoverage> GetCoverageAsync(ReceiptInterval interval, CancellationToken cancellationToken);
+    Task RecordLifecycleAsync(RecorderMarker marker, CancellationToken cancellationToken);
+    Task RecordLossAsync(RecordingGap gap, CancellationToken cancellationToken);
+}
+
+public interface IHistoryRestoration
+{
+    /// <summary>Replay retained occurrences in commit order. The caller checks compatibility against the active catalog.</summary>
+    Task<RecoveryPage> ReadRestorationAsync(RecoveryRequest request, CancellationToken cancellationToken);
+}
+
+public interface IHistoryCatalog
+{
+    Task SaveCatalogAsync(CatalogManifest catalog, CancellationToken cancellationToken);
+    Task<CatalogManifest?> GetCatalogAsync(string revision, CancellationToken cancellationToken);
+}
+
+public interface IHistoryStore : IHistoryWriter, IHistoryRecovery, IHistoryReader, IHistoryMaintenance,
+    IHistoryParents, IHistoryCoverage, IHistoryRestoration, IHistoryCatalog;
+using System.Collections.Immutable;
+
+namespace Moav.Application.History.Models;
+
+public enum ParentStatus { Unknown, Pending, Committed, Expired }
+public sealed record ParentResult(ParentStatus Status, CommittedOccurrence? Item = null);
+
+public sealed record ReceiptInterval
+{
+    public ReceiptInterval(DateTimeOffset from, DateTimeOffset to)
+    {
+        if (from.Offset != TimeSpan.Zero || to.Offset != TimeSpan.Zero || from >= to)
+        {
+            throw new ArgumentException("Expected a nonempty UTC receipt interval.", nameof(from));
+        }
+        From = from;
+        To = to;
+    }
+
+    public DateTimeOffset From { get; }
+    public DateTimeOffset To { get; }
+}
+
+public enum RecorderEvent { Started, Checkpoint, Stopped }
+public sealed record RecorderMarker(string GatewaySessionId, RecorderEvent Event, DateTimeOffset ReceiptTime);
+public sealed record RecordingGap(ReceiptInterval Interval, string Reason, bool Uncertain, long? LostCount = null, string? ProviderId = null);
+public enum CoverageStatus { Unknown, Partial, Complete }
+
+/// <summary>Recorder-wide continuity. Available is the extent of retained receipt times, independent of continuity.</summary>
+public sealed record HistoryCoverage(ReceiptInterval Requested, CoverageStatus Status, StoragePosition Boundary,
+    ReceiptInterval? Available, ImmutableArray<RecordingGap> Gaps, ImmutableArray<ReceiptInterval> Covered);
+
+/// <summary>Delete at most Limit oldest reports strictly before ReceivedBefore, including all child signals.</summary>
+public sealed record RetentionRequest(DateTimeOffset ReceivedBefore, int Limit = 10_000, bool UnderPressure = false);
+public sealed record StorageAccounting(long DatabaseBytes, long WalBytes, long ReusableBytes);
+public sealed record RetentionResult(int Removed, bool HasMore, ReceiptInterval? Available, StorageAccounting Accounting);
+using System.Collections.Immutable;
+using Moav.Contracts.Observations;
+using Moav.Contracts.Quality;
+
+namespace Moav.Application.History.Models;
+
+/// <summary>The processor supplies every declared signal after final quality and session ordering decisions.</summary>
+public sealed class AcceptedOccurrence
+{
+    public AcceptedOccurrence(ReportObservation report, IEnumerable<SignalObservation> signals, long? syntheticSessionGeneration = null)
+    {
+        ArgumentNullException.ThrowIfNull(report);
+        ArgumentException.ThrowIfNullOrWhiteSpace(report.ObservationRef);
+        if (report.Validity == Validity.Invalid || report.SchemaVersion < 1)
+        {
+            throw new ArgumentException("Expected an accepted report with a schema version.", nameof(report));
+        }
+
+        Report = report;
+        Signals = signals.ToImmutableArray();
+        SyntheticSessionGeneration = syntheticSessionGeneration;
+        var ids = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var s in Signals)
+        {
+            if (s.ProviderId != report.ProviderId || s.EntityId != report.EntityId || s.ReportId != report.ReportId ||
+                s.ObservationRef != report.ObservationRef || s.CatalogRevision != report.CatalogRevision ||
+                s.GatewaySessionId != report.GatewaySessionId || s.IngestionSequence != report.IngestionSequence ||
+                s.ReceivedTimestamp != report.ReceivedTimestamp || s.Validity != report.Validity || !ids.Add(s.SignalId))
+            {
+                throw new ArgumentException("Signals must be distinct children of this report.", nameof(signals));
+            }
+        }
+    }
+
+    public ReportObservation Report { get; }
+    public ImmutableArray<SignalObservation> Signals { get; }
+    public long? SyntheticSessionGeneration { get; }
+}
+
+/// <summary>Only the issuing adapter interprets Token. Never compare tokens to determine order.</summary>
+public sealed record StoragePosition(string Lineage, string Token);
+public sealed record CommittedOccurrence(StoragePosition Position, AcceptedOccurrence Occurrence);
+public enum PositionStatus { Available, Expired, Foreign, Invalid }
+
+/// <summary>Read (After, Through] in durable order. Null After starts at the oldest retained occurrence.</summary>
+public sealed record RecoveryRequest(StoragePosition? After, StoragePosition Through, int Limit = 10_000);
+public sealed record RecoveryPage(PositionStatus Status, StoragePosition Through, ImmutableArray<CommittedOccurrence> Items, bool HasMore);
+using System.Globalization;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using System.Threading.Channels;
+using Moav.Application.Catalog;
+using Moav.Application.Live;
+using Moav.Contracts.Catalog;
+using Moav.Contracts.Observations;
+using Moav.Contracts.Quality;
+using Moav.Contracts.Serialization;
+using Moav.Domain.Extraction;
+using Moav.Domain.Identity;
+using Moav.Provider.Abstractions;
+
+namespace Moav.Application.Ingestion;
+
+/// <summary>Outcome of processing one incoming report.</summary>
+/// <param name="Accepted">True when the report was admitted to current state and live delivery.</param>
+/// <param name="Report">The admitted report occurrence (null when rejected).</param>
+/// <param name="Signals">Extracted signal observations with final flags (empty when rejected).</param>
+/// <param name="RejectionCode">Diagnostic code when rejected.</param>
+public sealed record ProcessResult(bool Accepted, ReportObservation? Report, IReadOnlyList<SignalObservation> Signals, string? RejectionCode);
+
+/// <summary>
+/// The single ordered processor (contracts.md "Processing order"). Uses the receipt time stamped at admission and assigns
+/// the occurrence reference and a per-runtime monotonic ingestion sequence in channel order; validates atomically
+/// (schema, logical value types, declared timestamps); detects duplicates; extracts declared signals by JSON Pointer; and
+/// commits report and signal state to <see cref="LiveState"/>. Invalid reports change no state. Not thread-safe by design:
+/// exactly one caller drives <see cref="Process(AdmittedReport)"/> (normally <see cref="RunAsync"/>).
+/// </summary>
+public sealed class IngestionProcessor
+{
+    private readonly CompiledCatalog catalog;
+    private readonly LiveState live;
+    private readonly TimeProvider time;
+    private readonly IngestionOptions options;
+    private readonly IngestionDiagnostics diagnostics;
+    private readonly IngestionMetrics? metrics;
+    private readonly DuplicateWindow duplicates;
+    private long sequence;
+    private long accepted;
+    private long rejected;
+    private long duplicateCount;
+    private long conflicts;
+    private long outOfOrder;
+
+    /// <summary>Creates the processor for one gateway runtime session.</summary>
+    public IngestionProcessor(
+        CompiledCatalog catalog,
+        LiveState live,
+        TimeProvider time,
+        IngestionOptions options,
+        IngestionDiagnostics diagnostics,
+        string gatewaySessionId,
+        IngestionMetrics? metrics = null)
+    {
+        this.catalog = catalog ?? throw new ArgumentNullException(nameof(catalog));
+        this.live = live ?? throw new ArgumentNullException(nameof(live));
+        this.time = time ?? throw new ArgumentNullException(nameof(time));
+        this.options = options ?? throw new ArgumentNullException(nameof(options));
+        this.diagnostics = diagnostics ?? throw new ArgumentNullException(nameof(diagnostics));
+        ArgumentException.ThrowIfNullOrEmpty(gatewaySessionId);
+        GatewaySessionId = gatewaySessionId;
+        this.metrics = metrics;
+        duplicates = new DuplicateWindow(options.DuplicateWindow);
+    }
+
+    /// <summary>Gateway runtime session stamped on every occurrence.</summary>
+    public string GatewaySessionId { get; }
+
+    /// <summary>Snapshot of the counters.</summary>
+    public IngestionCounters Counters => new(
+        Interlocked.Read(ref accepted),
+        Interlocked.Read(ref rejected),
+        Interlocked.Read(ref duplicateCount),
+        Interlocked.Read(ref conflicts),
+        Interlocked.Read(ref outOfOrder),
+        duplicates.Evicted);
+
+    /// <summary>Processes admitted reports from <paramref name="reader"/> in order until it completes or cancellation.</summary>
+    public async Task RunAsync(ChannelReader<AdmittedReport> reader, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(reader);
+        await foreach (var admitted in reader.ReadAllAsync(cancellationToken).ConfigureAwait(false))
+        {
+            Process(admitted);
+        }
+    }
+
+    /// <summary>Stamps <paramref name="report"/> with the current time and processes it. Convenience for tests.</summary>
+    public ProcessResult Process(IncomingReport report)
+    {
+        ArgumentNullException.ThrowIfNull(report);
+        return Process(new AdmittedReport(report, time.GetUtcNow()));
+    }
+
+    /// <summary>Processes one admitted report. Exposed for deterministic tests; production uses <see cref="RunAsync"/>.</summary>
+    public ProcessResult Process(AdmittedReport admitted)
+    {
+        ArgumentNullException.ThrowIfNull(admitted);
+        var report = admitted.Report;
+
+        // Step 1: receipt time was stamped at admission; sequence and reference follow channel (= admission) order.
+        // Gateway fields are never taken from providers.
+        var receivedAt = admitted.ReceivedAt;
+        var ingestionSequence = ++sequence;
+        var observationRef = string.Create(CultureInfo.InvariantCulture, $"occ-{GatewaySessionId}-{ingestionSequence}");
+
+        // Step 2: resolve the prepared plan and validate the complete snapshot atomically.
+        if (!catalog.TryGetReport(report.ProviderId, report.ReportId, out var plan))
+        {
+            return Reject(report, receivedAt, IngestionCodes.UnknownReport, $"Report '{report.ReportId}' is not declared by '{report.ProviderId}'.");
+        }
+
+        if (plan.Descriptor.EntityScoped)
+        {
+            if (report.EntityId is null || !catalog.HasEntity(report.ProviderId, report.EntityId))
+            {
+                return Reject(report, receivedAt, IngestionCodes.InvalidEntity, "Entity-scoped report requires a declared entity of its origin.");
+            }
+        }
+        else if (report.EntityId is not null)
+        {
+            return Reject(report, receivedAt, IngestionCodes.InvalidEntity, "Source-level report must not name an entity.");
+        }
+
+        if (report.SchemaVersion != plan.Descriptor.SchemaVersion)
+        {
+            return Reject(report, receivedAt, IngestionCodes.SchemaVersionMismatch,
+                $"Schema version {report.SchemaVersion} does not match catalog version {plan.Descriptor.SchemaVersion}.");
+        }
+
+        var raw = report.Data.GetRawText();
+        try
+        {
+            if (Encoding.UTF8.GetByteCount(raw) > options.MaxReportBytes || ExceedsDepthOrThrowOnInvalidText(report.Data, options.MaxDepth))
+            {
+                return Reject(report, receivedAt, IngestionCodes.PayloadTooLarge, $"Payload exceeds {options.MaxReportBytes} bytes or depth {options.MaxDepth}.");
+            }
+        }
+        catch (InvalidOperationException)
+        {
+            // JsonElement defers decoding escaped surrogates until a property name or string is read.
+            return Reject(report, receivedAt, IngestionCodes.InvalidValue, "Invalid Unicode in JSON property name or string.");
+        }
+
+        if (plan.Schema.Validate(report.Data) is { } violation)
+        {
+            return Reject(report, receivedAt, IngestionCodes.SchemaViolation, violation);
+        }
+
+        // Declared values must match their logical types and declared timestamps must be valid, before the duplicate
+        // window is touched: a rejected report never poisons duplicate detection.
+        var resolved = new ResolvedSignal[plan.Signals.Count];
+        for (var i = 0; i < plan.Signals.Count; i++)
+        {
+            var signal = plan.Signals[i];
+            var resolution = signal.ValuePointer.Resolve(report.Data, out var element);
+            if (resolution == PointerResolution.Present && !SignalValueValidator.IsValid(signal.Descriptor, element))
+            {
+                return Reject(report, receivedAt, IngestionCodes.InvalidValue,
+                    $"Signal '{signal.Descriptor.Id}' value does not match logical type {signal.Descriptor.ValueType}.");
+            }
+
+            DateTimeOffset? signalTime = null;
+            if (signal.TimestampPointer is { } tsPointer && tsPointer.Resolve(report.Data, out var tsElement) == PointerResolution.Present)
+            {
+                if (tsElement.ValueKind != JsonValueKind.String || !UtcTimestamp.TryParse(tsElement.GetString(), out var parsed))
+                {
+                    return Reject(report, receivedAt, IngestionCodes.InvalidTimestamp,
+                        $"Signal '{signal.Descriptor.Id}' timestamp is not a valid UTC timestamp.");
+                }
+
+                signalTime = parsed;
+            }
+
+            resolved[i] = new ResolvedSignal(signal, resolution, element, signalTime);
+        }
+
+        // Step 4: duplicate identity within the bounded window. Identical values alone never imply duplication.
+        var flags = report.SourceTimestamp is null ? ObservationFlags.SourceTimeUnavailable : ObservationFlags.None;
+        if (!string.IsNullOrEmpty(report.ObservationId))
+        {
+            var identity = new ObservationIdentity(report.ProviderId, report.SourceSessionId, report.EntityId, report.ReportId, report.ObservationId);
+            switch (duplicates.Check(identity, Fingerprint(report)))
+            {
+                case DuplicateCheck.Duplicate:
+                    flags |= ObservationFlags.Duplicate;
+                    break;
+                case DuplicateCheck.Conflict:
+                    flags |= ObservationFlags.Duplicate;
+                    Interlocked.Increment(ref conflicts);
+                    diagnostics.Record(new IngestionDiagnostic(receivedAt, IngestionCodes.IdentityConflict, report.ProviderId, report.ReportId,
+                        report.EntityId, report.ObservationId, "Repeated observation identity with different content."));
+                    break;
+            }
+        }
+
+        var label = MetricLabel(report.ProviderId);
+        if (flags.HasFlag(ObservationFlags.Duplicate))
+        {
+            Interlocked.Increment(ref duplicateCount);
+            metrics?.Duplicate(label);
+        }
+
+        var occurrence = new ReportObservation(
+            report.ProviderId, report.EntityId, report.ReportId, catalog.Revision, report.SchemaVersion, report.SourceSessionId,
+            report.ObservationId, GatewaySessionId, ingestionSequence, observationRef, report.SourceTimestamp, receivedAt,
+            report.Data, Validity.Valid, flags);
+
+        // Step 3: extract declared signals only.
+        var extracted = new List<SignalObservation>(resolved.Length);
+        foreach (var signal in resolved)
+        {
+            extracted.Add(Extract(signal, report, occurrence, flags));
+        }
+
+        // Step 5: commit report and signal state together at the ingestion boundary, and route live.
+        var committed = live.Commit(occurrence, extracted, admitted.SyntheticSessionGeneration);
+        var late = committed.Signals.Count(o => o.Flags.HasFlag(ObservationFlags.OutOfOrder));
+        if (late > 0)
+        {
+            Interlocked.Add(ref outOfOrder, late);
+            metrics?.OutOfOrder(label, late);
+        }
+
+        Interlocked.Increment(ref accepted);
+        metrics?.Accepted(label);
+        return new ProcessResult(true, committed.Report, committed.Signals, null);
+    }
+
+    private static SignalObservation Extract(ResolvedSignal resolved, IncomingReport report, ReportObservation occurrence, ObservationFlags reportFlags)
+    {
+        var descriptor = resolved.Plan.Descriptor;
+        var element = resolved.Element;
+        var availability = resolved.Resolution switch
+        {
+            PointerResolution.Present => Availability.Present,
+            PointerResolution.Null => Availability.Null,
+            _ => Availability.Absent,
+        };
+
+        // Prefer a declared (already validated) per-signal timestamp, otherwise report time; preserve source and
+        // receipt independently.
+        var flags = reportFlags & ObservationFlags.Duplicate;
+        var sourceTime = resolved.SignalTime ?? report.SourceTimestamp;
+        if (sourceTime is null)
+        {
+            flags |= ObservationFlags.SourceTimeUnavailable;
+        }
+
+        if (availability == Availability.Present && IsOutsideExpectedRange(descriptor, element))
+        {
+            flags |= ObservationFlags.OutsideExpectedRange;
+        }
+
+        JsonElement? value = availability switch
+        {
+            Availability.Present => element,
+            Availability.Null => element,
+            _ => null,
+        };
+
+        return new SignalObservation(
+            descriptor.ProviderId, report.EntityId, descriptor.Id, descriptor.ReportId, occurrence.ObservationRef, occurrence.CatalogRevision,
+            occurrence.GatewaySessionId, occurrence.IngestionSequence, sourceTime, occurrence.ReceivedTimestamp,
+            sourceTime ?? occurrence.ReceivedTimestamp, value, availability, Validity.Valid, flags);
+    }
+
+    private static bool IsOutsideExpectedRange(SignalDescriptor descriptor, JsonElement element)
+    {
+        if (descriptor.ExpectedRange is not { } range || !SignalValueValidator.TryGetExactNumber(descriptor, element, out var number))
+        {
+            return false;
+        }
+
+        // Exact comparison: no conversion of the value to double (the bounds are exact binary values).
+        return (range.Minimum is { } min && number.CompareTo(ExactDecimal.FromDouble(min)) < 0) ||
+               (range.Maximum is { } max && number.CompareTo(ExactDecimal.FromDouble(max)) > 0);
+    }
+
+    private static string Fingerprint(IncomingReport report)
+    {
+        var buffer = new System.Buffers.ArrayBufferWriter<byte>();
+        using (var writer = new Utf8JsonWriter(buffer))
+        {
+            writer.WriteStartArray();
+            writer.WriteStringValue(report.SourceTimestamp is { } ts ? UtcTimestamp.ToWire(ts) : null);
+            WriteCanonical(writer, report.Data);
+            writer.WriteEndArray();
+        }
+
+        return Convert.ToHexString(SHA256.HashData(buffer.WrittenSpan));
+    }
+
+    private static void WriteCanonical(Utf8JsonWriter writer, JsonElement element)
+    {
+        switch (element.ValueKind)
+        {
+            case JsonValueKind.Object:
+                writer.WriteStartObject();
+                foreach (var property in element.EnumerateObject().OrderBy(p => p.Name, StringComparer.Ordinal))
+                {
+                    writer.WritePropertyName(property.Name);
+                    WriteCanonical(writer, property.Value);
+                }
+
+                writer.WriteEndObject();
+                break;
+            case JsonValueKind.Array:
+                writer.WriteStartArray();
+                foreach (var item in element.EnumerateArray())
+                {
+                    WriteCanonical(writer, item);
+                }
+
+                writer.WriteEndArray();
+                break;
+            default:
+                element.WriteTo(writer);
+                break;
+        }
+    }
+
+    /// <summary>
+    /// True when <paramref name="root"/> nests containers deeper than <paramref name="maxDepth"/>. Iterative, and stops at
+    /// the first container beyond the limit, so an arbitrarily deep provider element can never exhaust the stack.
+    /// </summary>
+    private static bool ExceedsDepthOrThrowOnInvalidText(JsonElement root, int maxDepth)
+    {
+        var pending = new Stack<(JsonElement Element, int Depth)>();
+        pending.Push((root, 0));
+        while (pending.TryPop(out var item))
+        {
+            var (element, depth) = item;
+            if (element.ValueKind == JsonValueKind.String)
+            {
+                _ = element.GetString();
+            }
+
+            if (element.ValueKind is not (JsonValueKind.Object or JsonValueKind.Array))
+            {
+                continue;
+            }
+
+            // A container at this level makes the payload depth + 1 deep.
+            if (depth + 1 > maxDepth)
+            {
+                return true;
+            }
+
+            if (element.ValueKind == JsonValueKind.Object)
+            {
+                foreach (var property in element.EnumerateObject())
+                {
+                    _ = property.Name;
+                    pending.Push((property.Value, depth + 1));
+                }
+            }
+            else
+            {
+                foreach (var child in element.EnumerateArray())
+                {
+                    pending.Push((child, depth + 1));
+                }
+            }
+        }
+
+        return false;
+    }
+
+    /// <summary>Metric label for an origin: undeclared provider IDs collapse to one value to bound cardinality.</summary>
+    private string MetricLabel(string providerId) => catalog.HasSource(providerId) ? providerId : IngestionMetrics.UnknownProvider;
+
+    private ProcessResult Reject(IncomingReport report, DateTimeOffset at, string code, string detail)
+    {
+        Interlocked.Increment(ref rejected);
+        metrics?.Rejected(MetricLabel(report.ProviderId), code);
+        diagnostics.Record(new IngestionDiagnostic(at, code, report.ProviderId, report.ReportId, report.EntityId, report.ObservationId, detail));
+        return new ProcessResult(false, null, [], code);
+    }
+
+    private readonly record struct ResolvedSignal(SignalPlan Plan, PointerResolution Resolution, JsonElement Element, DateTimeOffset? SignalTime);
+}
+using System.Threading.Channels;
+namespace Moav.Application.Ingestion;
+
+/// <summary>
+/// Bounded provider-to-processor channel with one reader. A full channel makes cooperative producers wait (backpressure);
+/// nothing is discarded here. Items carry their admission receipt time.
+/// </summary>
+public sealed class IngestionChannel
+{
+    private readonly Channel<AdmittedReport> channel;
+
+    /// <summary>Creates a channel with the configured capacity.</summary>
+    public IngestionChannel(IngestionOptions options)
+    {
+        ArgumentNullException.ThrowIfNull(options);
+        Capacity = options.ChannelCapacity;
+        channel = Channel.CreateBounded<AdmittedReport>(new BoundedChannelOptions(Capacity)
+        {
+            FullMode = BoundedChannelFullMode.Wait,
+            SingleReader = true,
+            SingleWriter = false,
+        });
+    }
+
+    /// <summary>Configured capacity.</summary>
+    public int Capacity { get; }
+
+    /// <summary>Reports currently queued.</summary>
+    public int Depth => channel.Reader.Count;
+
+    /// <summary>Writer used by provider pumps.</summary>
+    public ChannelWriter<AdmittedReport> Writer => channel.Writer;
+
+    /// <summary>Reader used by the single ordered processor.</summary>
+    public ChannelReader<AdmittedReport> Reader => channel.Reader;
+}
+using System.Threading.Channels;
+using Moav.Provider.Abstractions;
+
+namespace Moav.Application.Ingestion;
+
+/// <summary>Moves reports from a provider's <see cref="IReportSource"/> into the bounded ingestion channel.</summary>
+public static class ReportPump
+{
+    /// <summary>
+    /// Reads until cancellation or the source completes. Each report is stamped with its receipt time from
+    /// <paramref name="time"/> when it is taken from the source, before awaiting channel room. Awaiting the bounded
+    /// writer propagates backpressure to the provider, which slows production instead of losing reports.
+    /// An optional trusted controller resolves (origin, source session) to its confirmed generation.
+    /// Return null for unconfirmed sessions. Never infer a restart from a change of ID alone.
+    /// </summary>
+    public static async Task RunAsync(IReportSource source, ChannelWriter<AdmittedReport> writer, TimeProvider time,
+        CancellationToken cancellationToken, Func<string, string, long?>? confirmedGeneration = null)
+    {
+        ArgumentNullException.ThrowIfNull(source);
+        ArgumentNullException.ThrowIfNull(writer);
+        ArgumentNullException.ThrowIfNull(time);
+        await foreach (var report in source.ReadAsync(cancellationToken).ConfigureAwait(false))
+        {
+            var admitted = new AdmittedReport(report, time.GetUtcNow())
+            {
+                SyntheticSessionGeneration = report.SourceSessionId is { Length: > 0 } session
+                    ? confirmedGeneration?.Invoke(report.ProviderId, session)
+                    : null,
+            };
+            var write = writer.WriteAsync(admitted, cancellationToken);
+            if (!write.IsCompleted)
+            {
+                QueueMetrics.ProducerWaits.Add(1);
+            }
+
+            await write.ConfigureAwait(false);
+        }
+    }
+}
+using System.Diagnostics.Metrics;
+
+namespace Moav.Application.Ingestion;
+
+// Pumps and subscriptions can run independently of a processor and its instance meter.
+internal static class QueueMetrics
+{
+    private static readonly Meter Meter = new(IngestionMetrics.MeterName);
+    internal static readonly Counter<long> ProducerWaits = Meter.CreateCounter<long>("moav.ingestion.queue.producer_waits", "{wait}", "Writes that waited for ingestion capacity.");
+    internal static readonly Counter<long> Overflow = Meter.CreateCounter<long>("moav.subscription.queue.overflow", "{observation}", "Observations evicted from full subscription queues.");
+    internal static readonly Counter<long> Shutdown = Meter.CreateCounter<long>("moav.subscription.queue.shutdown", "{queue}", "Subscription queues closed or sealed.");
+    internal static readonly Counter<long> Discarded = Meter.CreateCounter<long>("moav.subscription.queue.discarded", "{observation}", "Pending observations discarded at shutdown.");
+}
+
+/// <summary>
+/// Meter <c>Moav.Ingestion</c>. Labels are limited to a catalog-declared providerId (otherwise <see cref="UnknownProvider"/>),
+/// outcome and reason code to keep cardinality bounded;
+/// payloads, observation IDs and entity IDs are never used as labels.
+/// </summary>
+public sealed class IngestionMetrics : IDisposable
+{
+    /// <summary>Meter name.</summary>
+    public const string MeterName = "Moav.Ingestion";
+
+    /// <summary>Provider label used for provider IDs the catalog does not declare.</summary>
+    public const string UnknownProvider = "unknown";
+
+    private readonly Meter meter;
+    private readonly Counter<long> reports;
+    private readonly Counter<long> duplicates;
+    private readonly Counter<long> outOfOrder;
+
+    /// <summary>Creates the instruments. <paramref name="queueDepth"/> is observed for the channel depth gauge.</summary>
+    public IngestionMetrics(IMeterFactory? meterFactory, Func<int> queueDepth)
+    {
+        meter = meterFactory?.Create(MeterName) ?? new Meter(MeterName);
+        reports = meter.CreateCounter<long>("moav.ingestion.reports", unit: "{report}", description: "Incoming reports by outcome.");
+        duplicates = meter.CreateCounter<long>("moav.ingestion.duplicates", unit: "{report}", description: "Reports flagged as duplicates.");
+        outOfOrder = meter.CreateCounter<long>("moav.ingestion.out_of_order", unit: "{observation}", description: "Signal observations flagged out of order.");
+        meter.CreateObservableGauge("moav.ingestion.queue.depth", queueDepth, unit: "{report}", description: "Reports waiting in the ingestion channel.");
+    }
+
+    internal void Accepted(string providerId) => reports.Add(1, new KeyValuePair<string, object?>("moav.provider", providerId), new KeyValuePair<string, object?>("moav.outcome", "accepted"));
+
+    internal void Rejected(string providerId, string code) => reports.Add(1, new KeyValuePair<string, object?>("moav.provider", providerId), new KeyValuePair<string, object?>("moav.outcome", "rejected"), new KeyValuePair<string, object?>("moav.reason", code));
+
+    internal void Duplicate(string providerId) => duplicates.Add(1, new KeyValuePair<string, object?>("moav.provider", providerId));
+
+    internal void OutOfOrder(string providerId, int count) => outOfOrder.Add(count, new KeyValuePair<string, object?>("moav.provider", providerId));
+
+    /// <summary>The meter instance, so tests can listen to this instance only.</summary>
+    internal Meter Meter => meter;
+
+    /// <inheritdoc />
+    public void Dispose() => meter.Dispose();
+}
+namespace Moav.Application.Ingestion;
+
+/// <summary>Bounded diagnostic of a rejected or conflicting report. Never contains payload data.</summary>
+public sealed record IngestionDiagnostic(
+    DateTimeOffset At,
+    string Code,
+    string ProviderId,
+    string ReportId,
+    string? EntityId,
+    string? ObservationId,
+    string Detail);
+
+/// <summary>Counters of the ingestion path.</summary>
+public sealed record IngestionCounters(
+    long Accepted,
+    long Rejected,
+    long Duplicates,
+    long IdentityConflicts,
+    long OutOfOrder,
+    long DuplicateWindowEvictions);
+
+/// <summary>Diagnostic codes for rejected reports.</summary>
+public static class IngestionCodes
+{
+    /// <summary>Report definition unknown for the origin.</summary>
+    public const string UnknownReport = "UNKNOWN_REPORT";
+
+    /// <summary>Entity missing, unexpected or undeclared.</summary>
+    public const string InvalidEntity = "INVALID_ENTITY";
+
+    /// <summary>Schema version differs from the catalog.</summary>
+    public const string SchemaVersionMismatch = "SCHEMA_VERSION_MISMATCH";
+
+    /// <summary>Payload larger or deeper than allowed.</summary>
+    public const string PayloadTooLarge = "PAYLOAD_TOO_LARGE";
+
+    /// <summary>Payload violates the report schema.</summary>
+    public const string SchemaViolation = "SCHEMA_VIOLATION";
+
+    /// <summary>A declared signal value contradicts its descriptor's logical type.</summary>
+    public const string InvalidValue = "INVALID_VALUE";
+
+    /// <summary>A declared per-signal timestamp is present but not a valid UTC timestamp.</summary>
+    public const string InvalidTimestamp = "INVALID_TIMESTAMP";
+
+    /// <summary>A repeated observation identity carried different content.</summary>
+    public const string IdentityConflict = "IDENTITY_CONFLICT";
+}
+
+/// <summary>Thread-safe bounded ring of recent diagnostics. Retained identifiers and detail are truncated to <see cref="MaxFieldLength"/>.</summary>
+public sealed class IngestionDiagnostics
+{
+    /// <summary>Maximum retained length of each identifier and of the detail text.</summary>
+    public const int MaxFieldLength = 256;
+
+    private readonly object sync = new();
+    private readonly Queue<IngestionDiagnostic> recent = new();
+    private readonly int capacity;
+
+    /// <summary>Creates a ring holding at most <paramref name="capacity"/> entries.</summary>
+    public IngestionDiagnostics(int capacity)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(capacity);
+        this.capacity = capacity;
+    }
+
+    /// <summary>Total diagnostics recorded, including those no longer retained.</summary>
+    public long Total { get; private set; }
+
+    /// <summary>Number of diagnostics displaced by newer entries.</summary>
+    public long Evicted
+    {
+        get
+        {
+            lock (sync)
+            {
+                return Total - recent.Count;
+            }
+        }
+    }
+
+    /// <summary>Records a diagnostic, evicting the oldest when full.</summary>
+    public void Record(IngestionDiagnostic diagnostic)
+    {
+        ArgumentNullException.ThrowIfNull(diagnostic);
+        var bounded = diagnostic with
+        {
+            ProviderId = Bound(diagnostic.ProviderId),
+            ReportId = Bound(diagnostic.ReportId),
+            EntityId = BoundOptional(diagnostic.EntityId),
+            ObservationId = BoundOptional(diagnostic.ObservationId),
+            Detail = Bound(diagnostic.Detail),
+        };
+        lock (sync)
+        {
+            if (recent.Count >= capacity)
+            {
+                recent.Dequeue();
+            }
+
+            recent.Enqueue(bounded);
+            Total++;
+        }
+    }
+
+    private static string Bound(string value) => value.Length <= MaxFieldLength ? value : value[..MaxFieldLength];
+
+    private static string? BoundOptional(string? value) => value is null ? null : Bound(value);
+
+    /// <summary>Most recent diagnostics, oldest first.</summary>
+    public IReadOnlyList<IngestionDiagnostic> Recent()
+    {
+        lock (sync)
+        {
+            return [.. recent];
+        }
+    }
+}
+
+exec
+"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command "rg -n 'Commit|result|return new Process|Reject\\(' src/Moav.Application/Ingestion/IngestionProcessor.cs; rg -in 'uncontrollable|ingestionloss|lostreports|droppedreports|Transient.*Exception' src; Get-Content tests/Moav.Application.Tests/IngestionProcessorTests.cs -First 85; Get-Content tests/Moav.Application.Tests/History/InMemory/MemoryRecording.cs -First 95; rg 'ADR-00[56]' docs/decisions/README.md; rg 'public ' src/Moav.Application/Live/LiveState.cs; Get-Content tests/Moav.Application.Tests/*.csproj" in C:\Workspaces\wt-T-35
+ succeeded in 377ms:
+113:            return Reject(report, receivedAt, IngestionCodes.UnknownReport, $"Report '{report.ReportId}' is not declared by '{report.ProviderId}'.");
+120:                return Reject(report, receivedAt, IngestionCodes.InvalidEntity, "Entity-scoped report requires a declared entity of its origin.");
+125:            return Reject(report, receivedAt, IngestionCodes.InvalidEntity, "Source-level report must not name an entity.");
+130:            return Reject(report, receivedAt, IngestionCodes.SchemaVersionMismatch,
+139:                return Reject(report, receivedAt, IngestionCodes.PayloadTooLarge, $"Payload exceeds {options.MaxReportBytes} bytes or depth {options.MaxDepth}.");
+145:            return Reject(report, receivedAt, IngestionCodes.InvalidValue, "Invalid Unicode in JSON property name or string.");
+150:            return Reject(report, receivedAt, IngestionCodes.SchemaViolation, violation);
+162:                return Reject(report, receivedAt, IngestionCodes.InvalidValue,
+171:                    return Reject(report, receivedAt, IngestionCodes.InvalidTimestamp,
+220:        var committed = live.Commit(occurrence, extracted, admitted.SyntheticSessionGeneration);
+230:        return new ProcessResult(true, committed.Report, committed.Signals, null);
+376:    private ProcessResult Reject(IncomingReport report, DateTimeOffset at, string code, string detail)
+381:        return new ProcessResult(false, null, [], code);
+src\Moav.Client\CommunicationClient.cs:1156:    private static bool IsTransientConnectFailure(Exception error) => error switch
+using System.Text.Json;
+using Moav.Application.Ingestion;
+using Moav.Contracts.Identity;
+using Moav.Contracts.Quality;
+using Moav.Contracts.Serialization;
+
+namespace Moav.Application.Tests;
+
+public class IngestionProcessorTests
+{
+    private static readonly StreamKey LevelA = new(TestFixture.ProviderId, "unit-a", "a.level");
+    private static readonly StreamKey LevelA2 = new(TestFixture.ProviderId, "unit-a2", "a.level");
+
+    public static TheoryData<string> ValidReports() => new(TestFixture.ReportNames("valid-"));
+
+    public static TheoryData<string> InvalidReports() => new(TestFixture.ReportNames("invalid-"));
+
+    [Theory]
+    [MemberData(nameof(ValidReports))]
+    public void Valid_fixture_reports_extract_exactly_the_expected_signals(string name)
+    {
+        var f = new TestFixture();
+        var result = f.Processor.Process(TestFixture.Report(name));
+        Assert.True(result.Accepted, result.RejectionCode);
+
+        using var expected = TestFixture.Expected();
+        var items = expected.RootElement.GetProperty("valid").GetProperty(name).EnumerateArray().ToList();
+        Assert.Equal(items.Count, result.Signals.Count);
+        foreach (var item in items)
+        {
+            var signal = result.Signals.Single(s => s.SignalId == item.GetProperty("signalId").GetString());
+            var availability = JsonSerializer.Deserialize<Availability>(item.GetProperty("availability").GetRawText(), MoavJson.Options);
+            Assert.Equal(availability, signal.Availability);
+            if (item.TryGetProperty("value", out var value))
+            {
+                Assert.True(signal.Value.HasValue, $"{name} {signal.SignalId} lacks a value");
+                Assert.True(JsonElement.DeepEquals(value, signal.Value!.Value), $"{name} {signal.SignalId}");
+            }
+            else
+            {
+                Assert.Null(signal.Value);
+            }
+
+            if (item.TryGetProperty("flags", out var flags))
+            {
+                var expectedFlags = JsonSerializer.Deserialize<ObservationFlags>(flags.GetRawText(), MoavJson.Options);
+                Assert.Equal(expectedFlags, signal.Flags & expectedFlags);
+            }
+        }
+    }
+
+    [Theory]
+    [MemberData(nameof(InvalidReports))]
+    public void Invalid_fixture_reports_are_rejected_atomically(string name)
+    {
+        var f = new TestFixture();
+        f.Processor.Process(TestFixture.Report("valid-unit-a-1"));
+        var before = f.Live.Query([LevelA]).Single();
+
+        var result = f.Processor.Process(TestFixture.Report(name));
+
+        Assert.False(result.Accepted);
+        Assert.Equal(IngestionCodes.SchemaViolation, result.RejectionCode);
+        Assert.Empty(result.Signals);
+        Assert.Same(before.Latest, f.Live.Query([LevelA]).Single().Latest);
+        Assert.Equal(1, f.Processor.Counters.Rejected);
+        var diagnostic = Assert.Single(f.Diagnostics.Recent());
+        Assert.Equal(IngestionCodes.SchemaViolation, diagnostic.Code);
+        Assert.DoesNotContain("readings", diagnostic.Detail.Replace("/readings", "", StringComparison.Ordinal), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Gateway_stamps_receipt_time_reference_and_monotonic_sequence()
+    {
+        var f = new TestFixture();
+        var first = f.Processor.Process(TestFixture.Report("valid-unit-a-1"));
+        f.Time.Advance(TimeSpan.FromMilliseconds(3));
+        var second = f.Processor.Process(TestFixture.Report("valid-unit-a2-1"));
+
+        Assert.Equal(TestFixture.Start, first.Report!.ReceivedTimestamp);
+        Assert.Equal(TestFixture.Start.AddMilliseconds(3), second.Report!.ReceivedTimestamp);
+        Assert.True(second.Report.IngestionSequence > first.Report.IngestionSequence);
+        Assert.NotEqual(first.Report.ObservationRef, second.Report.ObservationRef);
+        Assert.All(first.Signals, s => Assert.Equal(first.Report.ObservationRef, s.ObservationRef));
+        Assert.Equal("gw-test", first.Report.GatewaySessionId);
+using System.Text.Json;
+using Moav.Application.History.Models;
+using Moav.Contracts.Catalog;
+
+namespace Moav.Application.Tests.History.InMemory;
+
+internal sealed partial class MemoryHistory
+{
+    private readonly Dictionary<string, CatalogManifest> catalogs = new(StringComparer.Ordinal);
+    private readonly HashSet<string> pending = new(StringComparer.Ordinal);
+    private readonly List<RecordingGap> gaps = [];
+    private readonly List<ReceiptInterval> covered = [];
+    private RecorderMarker? active;
+
+    public Task SaveCatalogAsync(CatalogManifest catalog, CancellationToken cancellationToken)
+    {
+        lock (gate)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (catalog.Schemas == null)
+            {
+                throw new ArgumentException("A storage snapshot must include schemas.", nameof(catalog));
+            }
+            if (catalogs.TryGetValue(catalog.Revision, out var existing) &&
+                !JsonElement.DeepEquals(JsonSerializer.SerializeToElement(existing), JsonSerializer.SerializeToElement(catalog)))
+            {
+                throw new InvalidOperationException("Catalog revision already has different definitions.");
+            }
+            catalogs.TryAdd(catalog.Revision, catalog);
+            return Task.CompletedTask;
+        }
+    }
+
+    public Task<CatalogManifest?> GetCatalogAsync(string revision, CancellationToken cancellationToken)
+    {
+        lock (gate)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            return Task.FromResult(catalogs.GetValueOrDefault(revision));
+        }
+    }
+
+    public Task<RecoveryPage> ReadRestorationAsync(RecoveryRequest request, CancellationToken cancellationToken) =>
+        RecoverAsync(request, cancellationToken);
+
+    public Task SetPendingAsync(string observationRef, bool pending, CancellationToken cancellationToken)
+    {
+        lock (gate)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (pending && !references.Contains(observationRef))
+            {
+                this.pending.Add(observationRef);
+            }
+            else
+            {
+                this.pending.Remove(observationRef);
+            }
+            return Task.CompletedTask;
+        }
+    }
+
+    public Task<ParentResult> LookupParentAsync(string observationRef, CancellationToken cancellationToken)
+    {
+        lock (gate)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var row = rows.FirstOrDefault(x => x.Value.Report.ObservationRef == observationRef);
+            if (row.Value != null)
+            {
+                return Task.FromResult(new ParentResult(ParentStatus.Committed, new(Position(row.Key), row.Value)));
+            }
+            var status = references.Contains(observationRef) ? ParentStatus.Expired :
+                pending.Contains(observationRef) ? ParentStatus.Pending : ParentStatus.Unknown;
+            return Task.FromResult(new ParentResult(status));
+        }
+    }
+
+    private ReceiptInterval? Available()
+    {
+        if (rows.Count == 0)
+        {
+            return null;
+        }
+        var times = rows.Values.Select(x => x.Report.ReceivedTimestamp);
+        return new(times.Min(), times.Max().AddTicks(1));
+    }
+
+    public Task<RetentionResult> ApplyRetentionAsync(RetentionRequest request, CancellationToken cancellationToken)
+    {
+        lock (gate)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            ArgumentOutOfRangeException.ThrowIfLessThan(request.Limit, 1);
+            ArgumentOutOfRangeException.ThrowIfGreaterThan(request.Limit, 10_000);
+| ADR-005 | Bounded channels contain resource use | Backpressure controllable inputs and disclose uncontrollable loss |
+| ADR-006 | Independent live publication limits database-induced delay | Recent data may be uncommitted or lost |
+public sealed record SubscribeOutcome(
+public sealed record CommittedReport(ReportObservation Report, IReadOnlyList<SignalObservation> Signals);
+public sealed class LiveState
+    public LiveState(CompiledCatalog catalog, TimeProvider time, IngestionOptions options)
+    public long CommittedSequence
+    public int SubscriptionCount
+    public int InterestedStreamCount
+    public CommittedReport Commit(ReportObservation report, IReadOnlyList<SignalObservation> observations,
+    public ReportObservation? QueryReport(string providerId, string? entityId, string reportId)
+    public ReportObservation? QueryReportArrival(string providerId, string? entityId, string reportId)
+    public (SignalObservation? LastArrival, DateTimeOffset? LastMeasurementReceived) QueryDiagnostics(StreamKey stream)
+    public IReadOnlyList<CurrentSignalState> Query(IReadOnlyList<StreamKey> streams)
+    public SubscribeOutcome Subscribe(string connectionId, SubscribeSignalsRequest request)
+    public bool Unsubscribe(string connectionId, string subscriptionId)
+    public bool Unsubscribe(LiveSubscription subscription)
+    public int RemoveConnection(string connectionId)
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <!-- Corvus.Json.Validator compiles schema validators with Roslyn at runtime and needs the compile context in the entry assembly. -->
+    <PreserveCompilationContext>true</PreserveCompilationContext>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\Moav.Application\Moav.Application.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <PackageReference Include="Microsoft.Extensions.TimeProvider.Testing" />
+  </ItemGroup>
+  <ItemGroup>
+    <None Include="..\..\contracts\fixtures\**\*.json" LinkBase="fixtures" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+</Project>
+
+exec
+"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command "Get-Content tests/Moav.Application.Tests/TestFixture.cs -First 85; rg -n 'Subscribe\\(|TryRead|ReadAsync' tests/Moav.Application.Tests/*Subscription* -g '*.cs'; rg -in 'loss|drop|overflow' src/Moav.Provider* src/Moav.Application; Get-Content src/Moav.Application/Ingestion/IngestionProcessor.cs | Select-Object -Skip 145 -First 35; git branch --show-current" in C:\Workspaces\wt-T-35
+ succeeded in 441ms:
+using System.Text.Json;
+using Microsoft.Extensions.Time.Testing;
+using Moav.Application.Catalog;
+using Moav.Application.Ingestion;
+using Moav.Application.Live;
+using Moav.Contracts.Serialization;
+using Moav.Provider.Abstractions;
+
+namespace Moav.Application.Tests;
+
+/// <summary>Shared a.overview fixture and a fully wired processor with manually controlled time.</summary>
+internal sealed class TestFixture
+{
+    public static readonly DateTimeOffset Start = new(2026, 1, 1, 10, 0, 0, TimeSpan.Zero);
+    private static readonly string Root = Path.Combine(AppContext.BaseDirectory, "fixtures", "a-overview");
+
+    public TestFixture(IngestionOptions? options = null, ProviderCatalog? catalog = null)
+    {
+        Options = options ?? new IngestionOptions();
+        Catalog = CatalogCompiler.Compile(catalog ?? LoadCatalog(), "example.adapter");
+        Live = new LiveState(Catalog, Time, Options);
+        Diagnostics = new IngestionDiagnostics(Options.DiagnosticCapacity);
+        Processor = new IngestionProcessor(Catalog, Live, Time, Options, Diagnostics, "gw-test");
+    }
+
+    public FakeTimeProvider Time { get; } = new(Start);
+
+    public IngestionOptions Options { get; }
+
+    public CompiledCatalog Catalog { get; }
+
+    public LiveState Live { get; }
+
+    public IngestionDiagnostics Diagnostics { get; }
+
+    public IngestionProcessor Processor { get; }
+
+    public static string ProviderId => "demo.uav-a";
+
+    public static ProviderCatalog LoadCatalog() =>
+        JsonSerializer.Deserialize<ProviderCatalog>(File.ReadAllText(Path.Combine(Root, "catalog.json")), MoavJson.Options)!;
+
+    /// <summary>
+    /// The fixture catalog plus an optional measurement <c>a.reading-y</c> (<c>/readings/y</c>), an object signal
+    /// <c>a.readings</c> (<c>/readings</c>) and a report
+    /// <c>a.status</c> that declares no signals.
+    /// </summary>
+    public static ProviderCatalog ExtendedCatalog()
+    {
+        var c = LoadCatalog();
+        var x = c.Signals.Single(s => s.Id == "a.reading-x");
+        using var statusSchema = JsonDocument.Parse("""{"type":"object","properties":{"note":{"type":"string"}}}""");
+        return c with
+        {
+            Reports = [.. c.Reports, c.Reports[0] with { Id = "a.status", DisplayName = "Status", SchemaId = "a.status" }],
+            Signals =
+            [
+                .. c.Signals,
+                x with { Id = "a.reading-y", ValuePath = "/readings/y", DisplayName = "Reading Y" },
+                x with { Id = "a.readings", ValuePath = "/readings", DisplayName = "Readings", ValueType = Contracts.Catalog.LogicalValueType.Object },
+            ],
+            Schemas = [.. c.Schemas, new Contracts.Catalog.SchemaDescriptor("a.status", 1, statusSchema.RootElement)],
+        };
+    }
+
+    public static IncomingReport Report(string name) =>
+        JsonSerializer.Deserialize<IncomingReport>(File.ReadAllText(Path.Combine(Root, "reports", name + ".json")), MoavJson.Options)!;
+
+    public static JsonDocument Expected() => JsonDocument.Parse(File.ReadAllText(Path.Combine(Root, "expected", "extractions.json")));
+
+    public static IEnumerable<string> ReportNames(string prefix) =>
+        Directory.EnumerateFiles(Path.Combine(Root, "reports"), prefix + "*.json").Select(Path.GetFileNameWithoutExtension).OfType<string>().Order(StringComparer.Ordinal);
+
+    /// <summary>Builds a valid report for <paramref name="entityId"/> with the given level and source time.</summary>
+    /// <remarks><paramref name="y"/> is omitted from the payload when null.</remarks>
+    public static IncomingReport Make(string entityId, int level, DateTimeOffset? sourceTime, string? observationId = null, string session = "run-1", double? x = 1.0, double? y = null)
+    {
+        var xJson = x is { } value ? value.ToString(System.Globalization.CultureInfo.InvariantCulture) : "null";
+        var yJson = y is { } yValue ? ",\"y\":" + yValue.ToString(System.Globalization.CultureInfo.InvariantCulture) : string.Empty;
+        using var doc = JsonDocument.Parse($$$"""{"sampleLevel":{{{level}}},"available":true,"phase":"survey","readings":{"x":{{{xJson}}}{{{yJson}}}}}""");
+        return new IncomingReport(ProviderId, entityId, "a.overview", 1, doc.RootElement, sourceTime, session, observationId);
+    }
+}
+rg: tests/Moav.Application.Tests/*Subscription*: IO error for operation on tests/Moav.Application.Tests/*Subscription*: The filename, directory name, or volume label syntax is incorrect. (os error 123)
+rg: src/Moav.Provider*: The filename, directory name, or volume label syntax is incorrect. (os error 123)
+src/Moav.Application\Live\SubscriptionQueue.cs:13:/// <param name="Lost">Observations dropped by overflow since the previous drain. Non-zero means a delivery gap.</param>
+src/Moav.Application\Live\SubscriptionQueue.cs:17:/// <param name="Lost">Observations dropped by overflow and not yet reported by a drain.</param>
+src/Moav.Application\Live\SubscriptionQueue.cs:21:    /// <summary>Every observation the seal discarded or had already counted as dropped.</summary>
+src/Moav.Application\Live\SubscriptionQueue.cs:30:/// every routed observation. Overflow drops the oldest item and counts it as lost (never silently). Each item records since
+src/Moav.Application\Live\SubscriptionQueue.cs:44:    private readonly Channel<byte> signal = Channel.CreateBounded<byte>(new BoundedChannelOptions(1) { FullMode = BoundedChannelFullMode.DropWrite });
+src/Moav.Application\Live\SubscriptionQueue.cs:97:        var overflow = false;
+src/Moav.Application\Live\SubscriptionQueue.cs:120:                // Not a loss.
+src/Moav.Application\Live\SubscriptionQueue.cs:134:                overflow = true;
+src/Moav.Application\Live\SubscriptionQueue.cs:145:        if (overflow)
+src/Moav.Application\Live\SubscriptionQueue.cs:147:            QueueMetrics.Overflow.Add(1);
+src/Moav.Application\Live\SubscriptionQueue.cs:186:            var dropped = lost;
+src/Moav.Application\Live\SubscriptionQueue.cs:193:            return new DrainedBatch(items, dropped);
+src/Moav.Application\IngestionOptions.cs:27:    /// <summary>Capacity of one subscription's outbound queue. Overflow drops the oldest item and records a gap.</summary>
+src/Moav.Application\History\Contracts\HistoryPorts.cs:36:    Task RecordLossAsync(RecordingGap gap, CancellationToken cancellationToken);
+src/Moav.Application\Ingestion\IngestionMetrics.cs:10:    internal static readonly Counter<long> Overflow = Meter.CreateCounter<long>("moav.subscription.queue.overflow", "{observation}", "Observations evicted from full subscription queues.");
+        }
+
+        if (plan.Schema.Validate(report.Data) is { } violation)
+        {
+            return Reject(report, receivedAt, IngestionCodes.SchemaViolation, violation);
+        }
+
+        // Declared values must match their logical types and declared timestamps must be valid, before the duplicate
+        // window is touched: a rejected report never poisons duplicate detection.
+        var resolved = new ResolvedSignal[plan.Signals.Count];
+        for (var i = 0; i < plan.Signals.Count; i++)
+        {
+            var signal = plan.Signals[i];
+            var resolution = signal.ValuePointer.Resolve(report.Data, out var element);
+            if (resolution == PointerResolution.Present && !SignalValueValidator.IsValid(signal.Descriptor, element))
+            {
+                return Reject(report, receivedAt, IngestionCodes.InvalidValue,
+                    $"Signal '{signal.Descriptor.Id}' value does not match logical type {signal.Descriptor.ValueType}.");
+            }
+
+            DateTimeOffset? signalTime = null;
+            if (signal.TimestampPointer is { } tsPointer && tsPointer.Resolve(report.Data, out var tsElement) == PointerResolution.Present)
+            {
+                if (tsElement.ValueKind != JsonValueKind.String || !UtcTimestamp.TryParse(tsElement.GetString(), out var parsed))
+                {
+                    return Reject(report, receivedAt, IngestionCodes.InvalidTimestamp,
+                        $"Signal '{signal.Descriptor.Id}' timestamp is not a valid UTC timestamp.");
+                }
+
+                signalTime = parsed;
+            }
+
+            resolved[i] = new ResolvedSignal(signal, resolution, element, signalTime);
+        }
+
+agent/T-35-m3-recording-pipeline
+
+exec
+"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command "rg -in 'loss|drop|uncontroll' src/Moav.Provider.Abstractions src/Moav.Gateway | Select-Object -First 22; rg 'Subscribe\\(|Drain\\(' tests/Moav.Application.Tests | Select-Object -First 14; Get-Content src/Moav.Application/IngestionOptions.cs; rg 'Transient|IOException|TimeoutException' src -g '*History*'" in C:\Workspaces\wt-T-35
+ exited 1 in 414ms:
+src/Moav.Provider.Abstractions\Ports.cs:15:    /// reader. Implementations must complete promptly on cancellation and slow down (not drop) when the reader applies backpressure.
+src/Moav.Gateway\Hubs\SubscriptionDispatcher.cs:401:                        // Loss is never silent: seal the queue (admission stops atomically, nothing more is accepted for
+src/Moav.Gateway\Hubs\SubscriptionDispatcher.cs:403:                        // subscription; the client resubscribes with a snapshot. Lost counts the dropped observations,
+src/Moav.Gateway\Hubs\SubscriptionDispatcher.cs:404:                        // the ones drained with the loss and everything still queued or dropped until the seal.
+src/Moav.Gateway\Diagnostics\GatewayMetrics.cs:42:            description: "Observations dropped by subscriber queue overflow.");
+tests/Moav.Application.Tests\LiveSubscriptionTests.cs:        var outcome = f.Live.Subscribe("c1", Request("s1"));
+tests/Moav.Application.Tests\LiveSubscriptionTests.cs:        var live = outcome.Subscription!.Drain(100);
+tests/Moav.Application.Tests\LiveSubscriptionTests.cs:            outcomes.Add(f.Live.Subscribe("c1", Request($"s{i}")));
+tests/Moav.Application.Tests\LiveSubscriptionTests.cs:            var live = outcome.Subscription!.Drain(int.MaxValue);
+tests/Moav.Application.Tests\LiveSubscriptionTests.cs:        var outcome = f.Live.Subscribe("c1", Request("s1", DeliveryMode.EveryObservation, LevelA, unknown, ambiguous));
+tests/Moav.Application.Tests\LiveSubscriptionTests.cs:        var outcome = f.Live.Subscribe("c1", Request("s1", DeliveryMode.EveryObservation,
+tests/Moav.Application.Tests\LiveSubscriptionTests.cs:        Assert.True(f.Live.Subscribe("c1", Request("s1")).Accepted);
+tests/Moav.Application.Tests\LiveSubscriptionTests.cs:        Assert.Equal("DUPLICATE_SUBSCRIPTION", f.Live.Subscribe("c1", Request("s1")).RejectionCode);
+tests/Moav.Application.Tests\LiveSubscriptionTests.cs:        Assert.True(f.Live.Subscribe("c2", Request("s1")).Accepted, "subscription IDs are connection-scoped");
+tests/Moav.Application.Tests\LiveSubscriptionTests.cs:        Assert.Equal("LIMIT_EXCEEDED", f.Live.Subscribe("c1", Request("s2", DeliveryMode.EveryObservation, LevelA, LevelA2)).RejectionCode);
+tests/Moav.Application.Tests\LiveSubscriptionTests.cs:        Assert.Equal("VALIDATION_FAILED", f.Live.Subscribe("c1", new SubscribeSignalsRequest("s3", [])).RejectionCode);
+tests/Moav.Application.Tests\LiveSubscriptionTests.cs:        var s1 = f.Live.Subscribe("c1", Request("s1", DeliveryMode.EveryObservation, LevelA, LevelA2)).Subscription!;
+tests/Moav.Application.Tests\LiveSubscriptionTests.cs:        f.Live.Subscribe("c1", Request("s2"));
+tests/Moav.Application.Tests\LiveSubscriptionTests.cs:        f.Live.Subscribe("c2", Request("s1"));
+namespace Moav.Application;
+
+/// <summary>Bounded resources of the ingestion path and live delivery (operations.md "Resource ceilings").</summary>
+public sealed class IngestionOptions
+{
+    /// <summary>Configuration section name.</summary>
+    public const string SectionName = "Ingestion";
+
+    /// <summary>Capacity of the provider-to-processor channel. Cooperative producers wait when it is full.</summary>
+    public int ChannelCapacity { get; set; } = 1024;
+
+    /// <summary>Number of recent observation identities remembered for duplicate detection.</summary>
+    public int DuplicateWindow { get; set; } = 10_000;
+
+    /// <summary>Number of rejected-report diagnostics retained.</summary>
+    public int DiagnosticCapacity { get; set; } = 100;
+
+    /// <summary>Maximum serialized size of one incoming report payload in bytes (256 KiB).</summary>
+    public int MaxReportBytes { get; set; } = 256 * 1024;
+
+    /// <summary>Maximum nesting depth of a report payload or schema.</summary>
+    public int MaxDepth { get; set; } = 32;
+
+    /// <summary>Maximum signal streams in one subscription (interactive profile).</summary>
+    public int MaxSignalStreamsPerSubscription { get; set; } = 500;
+
+    /// <summary>Capacity of one subscription's outbound queue. Overflow drops the oldest item and records a gap.</summary>
+    public int SubscriptionQueueCapacity { get; set; } = 10_000;
+
+    /// <summary>Throws when a value is outside its valid range.</summary>
+    public void Validate()
+    {
+        static void Positive(int value, string name)
+        {
+            if (value <= 0)
+            {
+                throw new ArgumentOutOfRangeException(name, value, $"{SectionName}:{name} must be positive.");
+            }
+        }
+
+        Positive(ChannelCapacity, nameof(ChannelCapacity));
+        Positive(DuplicateWindow, nameof(DuplicateWindow));
+        Positive(DiagnosticCapacity, nameof(DiagnosticCapacity));
+        Positive(MaxReportBytes, nameof(MaxReportBytes));
+        Positive(MaxDepth, nameof(MaxDepth));
+        Positive(MaxSignalStreamsPerSubscription, nameof(MaxSignalStreamsPerSubscription));
+        Positive(SubscriptionQueueCapacity, nameof(SubscriptionQueueCapacity));
+    }
+}
+
+exec
+"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command "Get-Content tests/Moav.Application.Tests/LiveSubscriptionTests.cs -First 39; rg -i 'recording|batch' docs/specification/operations.md; rg -i 'loss|uncontrollable' tests/Moav.Application.Tests -g '*.cs' | Select-Object -First 8; Get-Content src/Moav.Application/Ingestion/IngestionProcessor.cs | Select-Object -Skip 192 -First 39" in C:\Workspaces\wt-T-35
+ succeeded in 374ms:
+using Moav.Application.Live;
+using Moav.Contracts.Identity;
+using Moav.Contracts.Observations;
+using Moav.Contracts.Quality;
+using Moav.Contracts.Subscriptions;
+
+namespace Moav.Application.Tests;
+
+public class LiveSubscriptionTests
+{
+    private static readonly StreamKey LevelA = new(TestFixture.ProviderId, "unit-a", "a.level");
+    private static readonly StreamKey LevelA2 = new(TestFixture.ProviderId, "unit-a2", "a.level");
+
+    private static SubscribeSignalsRequest Request(string id, DeliveryMode mode = DeliveryMode.EveryObservation, params StreamKey[] streams) =>
+        new(id, streams.Length == 0 ? [LevelA] : streams, mode);
+
+    [Fact]
+    public void Observation_admitted_during_snapshot_initialization_is_delivered_exactly_once()
+    {
+        var f = new TestFixture();
+        f.Processor.Process(TestFixture.Make("unit-a", 1, TestFixture.Start));
+
+        // Capture the snapshot at boundary W, then admit a new observation before the snapshot is "sent".
+        var outcome = f.Live.Subscribe("c1", Request("s1"));
+        f.Processor.Process(TestFixture.Make("unit-a", 2, TestFixture.Start.AddSeconds(1)));
+
+        Assert.True(outcome.Accepted);
+        var snapshot = Assert.Single(outcome.Snapshot);
+        Assert.Equal(1, snapshot.Latest!.Value!.Value.GetInt32());
+        Assert.True(snapshot.Latest.IngestionSequence <= outcome.BoundarySequence);
+
+        var live = outcome.Subscription!.Drain(100);
+        var delivered = Assert.Single(live.Observations);
+        Assert.Equal(2, delivered.Value!.Value.GetInt32());
+        Assert.True(delivered.IngestionSequence > outcome.BoundarySequence);
+        Assert.Equal(0, live.Lost);
+    }
+
+    [Fact]
+Measure report intake, accepted/rejected observations, extraction, duplicates, late arrivals, known loss, queue depth and wait, persistence lag and batch duration, database size, retention and query times, client and subscription counts, batch latency, gaps, slow consumers, request counts, duration, timeouts and indeterminate outcomes. Distinguish source gaps from gateway loss.
+tests/Moav.Application.Tests\LiveSubscriptionTests.cs:    public void Latest_mode_coalesces_per_stream_without_counting_loss()
+tests/Moav.Application.Tests\LiveSubscriptionTests.cs:    public void Seal_returns_every_outstanding_loss_and_admits_nothing_afterwards()
+tests/Moav.Application.Tests\History\InMemory\MemoryRecording.cs:    public Task RecordLossAsync(RecordingGap gap, CancellationToken cancellationToken)
+tests/Moav.Application.Tests\History\InMemory\MemoryRecording.cs:            var losses = gaps.Where(g => Overlaps(g.Interval)).ToArray();
+tests/Moav.Application.Tests\History\InMemory\MemoryRecording.cs:            var status = losses.Any(g => g.Uncertain) ? CoverageStatus.Unknown :
+tests/Moav.Application.Tests\History\InMemory\MemoryRecording.cs:                losses.Length != 0 ? CoverageStatus.Partial :
+tests/Moav.Application.Tests\History\InMemory\MemoryRecording.cs:            return Task.FromResult(new HistoryCoverage(interval, status, Position(high), Available(), [.. losses], [.. evidence]));
+tests/Moav.Application.Tests\History\Contracts\HistoryContract.cs:        await store.RecordLossAsync(new(interval, "crash", true), Token);
+                    Interlocked.Increment(ref conflicts);
+                    diagnostics.Record(new IngestionDiagnostic(receivedAt, IngestionCodes.IdentityConflict, report.ProviderId, report.ReportId,
+                        report.EntityId, report.ObservationId, "Repeated observation identity with different content."));
+                    break;
+            }
+        }
+
+        var label = MetricLabel(report.ProviderId);
+        if (flags.HasFlag(ObservationFlags.Duplicate))
+        {
+            Interlocked.Increment(ref duplicateCount);
+            metrics?.Duplicate(label);
+        }
+
+        var occurrence = new ReportObservation(
+            report.ProviderId, report.EntityId, report.ReportId, catalog.Revision, report.SchemaVersion, report.SourceSessionId,
+            report.ObservationId, GatewaySessionId, ingestionSequence, observationRef, report.SourceTimestamp, receivedAt,
+            report.Data, Validity.Valid, flags);
+
+        // Step 3: extract declared signals only.
+        var extracted = new List<SignalObservation>(resolved.Length);
+        foreach (var signal in resolved)
+        {
+            extracted.Add(Extract(signal, report, occurrence, flags));
+        }
+
+        // Step 5: commit report and signal state together at the ingestion boundary, and route live.
+        var committed = live.Commit(occurrence, extracted, admitted.SyntheticSessionGeneration);
+        var late = committed.Signals.Count(o => o.Flags.HasFlag(ObservationFlags.OutOfOrder));
+        if (late > 0)
+        {
+            Interlocked.Add(ref outOfOrder, late);
+            metrics?.OutOfOrder(label, late);
+        }
+
+        Interlocked.Increment(ref accepted);
+        metrics?.Accepted(label);
+        return new ProcessResult(true, committed.Report, committed.Signals, null);
+    }
+
+codex
+The existing history ports already support atomic batches and receipt-time gaps. I’ll test through the processor, live queries, subscriptions, and writer port. I’ll also add an opt-in path for uncontrollable inputs, since the current channel only supports cooperative backpressure.
+apply patch
+patch: completed
+C:\Workspaces\wt-T-35\tests\Moav.Application.Tests\History\Recording\RecorderTests.cs
+diff --git a/tests/Moav.Application.Tests/History/Recording/RecorderTests.cs b/tests/Moav.Application.Tests/History/Recording/RecorderTests.cs
+new file mode 100644
+index 0000000000000000000000000000000000000000..bb5464c98c63e3b0b727611228b8b4171a68df5a
+--- /dev/null
++++ b/tests/Moav.Application.Tests/History/Recording/RecorderTests.cs
+@@ -0,0 +1,58 @@
++using System.Collections.Immutable;
++using Moav.Application.History.Contracts;
++using Moav.Application.History.Models;
++using Moav.Application.History.Recording;
++using Moav.Application.Ingestion;
++using Moav.Contracts.Identity;
++using Moav.Contracts.Subscriptions;
++
++namespace Moav.Application.Tests.History.Recording;
++
++public class RecorderTests
++{
++    private static CancellationToken Token => TestContext.Current.CancellationToken;
++    private readonly TestFixture fixture = new();
++    private readonly Writer writer = new();
++
++    private IngestionProcessor Processor(HistoryRecorder recorder) =>
++        new(fixture.Catalog, fixture.Live, fixture.Time, fixture.Options, fixture.Diagnostics, "gw", recorder: recorder);
++
++    [Fact]
++    public async Task Blocked_count_flush_does_not_delay_publication_or_reorder_final_occurrences()
++    {
++        await using var recorder = new HistoryRecorder(writer, fixture.Time, new(BatchSize: 2));
++        var processor = Processor(recorder);
++        var key = new StreamKey(TestFixture.ProviderId, "unit-a", "a.level");
++        var subscription = fixture.Live.Subscribe("c", new("s", [key], DeliveryMode.EveryObservation)).Subscription!;
++        processor.Process(TestFixture.Make("unit-a", 1, TestFixture.Start));
++        var late = processor.Process(TestFixture.Make("unit-a", 2, TestFixture.Start.AddSeconds(-1)));
++        await writer.Entered.Task.WaitAsync(Token);
++        processor.Process(TestFixture.Make("unit-a", 3, TestFixture.Start.AddSeconds(1)));
++        processor.Process(TestFixture.Report(TestFixture.ReportNames("invalid-").First()));
++        Assert.Single(fixture.Diagnostics.Recent());
++        Assert.Equal(3, fixture.Live.Query([key]).Single().Latest!.IngestionSequence);
++        Assert.Equal(3, subscription.Drain(10).Observations.Count);
++        Assert.Empty(writer.Rows);
++        writer.Release.SetResult();
++        await recorder.CompleteAsync(Token);
++        Assert.Equal([1L, 2, 3], writer.Rows.Select(x => x.Report.IngestionSequence));
++        Assert.Same(late.Report, writer.Rows[1].Report);
++        Assert.Equal(late.Signals, writer.Rows[1].Signals.AsEnumerable());
++        Assert.Equal(new StoragePosition("test", "3"), recorder.Status.Position);
++    }
++
++    private sealed class Writer : IHistoryWriter
++    {
++        public readonly TaskCompletionSource Entered = new(TaskCreationOptions.RunContinuationsAsynchronously);
++        public readonly TaskCompletionSource Release = new(TaskCreationOptions.RunContinuationsAsynchronously);
++        public readonly List<AcceptedOccurrence> Rows = [];
++
++        public async Task<StoragePosition> WriteBatchAsync(ImmutableArray<AcceptedOccurrence> batch, CancellationToken cancellationToken)
++        {
++            Entered.TrySetResult();
++            await Release.Task.WaitAsync(cancellationToken);
++            Rows.AddRange(batch);
++            return new("test", Rows.Count.ToString(System.Globalization.CultureInfo.InvariantCulture));
++        }
++    }
++}
+
+exec
+"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command 'dotnet test --project tests/Moav.Application.Tests/Moav.Application.Tests.csproj -c Release' in C:\Workspaces\wt-T-35
+ exited 1 in 4781ms:
+Build failed with exit code: 1.
+
+exec
+"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command 'dotnet build tests/Moav.Application.Tests/Moav.Application.Tests.csproj -c Release --no-restore | Select-Object -First 12' in C:\Workspaces\wt-T-35
+ exited 1 in 980ms:
+C:\Program Files\dotnet\sdk\10.0.405\Sdks\Microsoft.NET.Sdk\targets\Microsoft.PackageDependencyResolution.targets(266,5): error NETSDK1004: Assets file 'C:\Workspaces\wt-T-35\tests\Moav.Application.Tests\obj\project.assets.json' not found. Run a NuGet package restore to generate this file. [C:\Workspaces\wt-T-35\tests\Moav.Application.Tests\Moav.Application.Tests.csproj]
+
+Build FAILED.
+
+C:\Program Files\dotnet\sdk\10.0.405\Sdks\Microsoft.NET.Sdk\targets\Microsoft.PackageDependencyResolution.targets(266,5): error NETSDK1004: Assets file 'C:\Workspaces\wt-T-35\tests\Moav.Application.Tests\obj\project.assets.json' not found. Run a NuGet package restore to generate this file. [C:\Workspaces\wt-T-35\tests\Moav.Application.Tests\Moav.Application.Tests.csproj]
+    0 Warning(s)
+    1 Error(s)
+
+Time Elapsed 00:00:00.37
+
+exec
+"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command 'dotnet build tests/Moav.Application.Tests/Moav.Application.Tests.csproj -c Release' in C:\Workspaces\wt-T-35
+ exited 1 in 5013ms:
+  Determining projects to restore...
+
+Build FAILED.
+    0 Warning(s)
+    0 Error(s)
+
+Time Elapsed 00:00:04.38
+
+exec
+"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command 'dotnet build tests/Moav.Application.Tests/Moav.Application.Tests.csproj -c Release -m:1' in C:\Workspaces\wt-T-35
+ exited 1 in 9424ms:
+  Determining projects to restore...
+  Restored C:\Workspaces\wt-T-35\src\Moav.Contracts\Moav.Contracts.csproj (in 70 ms).
+  Restored C:\Workspaces\wt-T-35\src\Moav.Provider.Abstractions\Moav.Provider.Abstractions.csproj (in 78 ms).
+  Restored C:\Workspaces\wt-T-35\src\Moav.Domain\Moav.Domain.csproj (in 78 ms).
+  Restored C:\Workspaces\wt-T-35\src\Moav.Application\Moav.Application.csproj (in 273 ms).
+  Restored C:\Workspaces\wt-T-35\tests\Moav.Application.Tests\Moav.Application.Tests.csproj (in 273 ms).
+  Moav.Contracts -> C:\Workspaces\wt-T-35\src\Moav.Contracts\bin\Release\net10.0\Moav.Contracts.dll
+  Moav.Domain -> C:\Workspaces\wt-T-35\src\Moav.Domain\bin\Release\net10.0\Moav.Domain.dll
+  Moav.Provider.Abstractions -> C:\Workspaces\wt-T-35\src\Moav.Provider.Abstractions\bin\Release\net10.0\Moav.Provider.Abstractions.dll
+  Moav.Application -> C:\Workspaces\wt-T-35\src\Moav.Application\bin\Release\net10.0\Moav.Application.dll
+C:\Workspaces\wt-T-35\tests\Moav.Application.Tests\History\Recording\RecorderTests.cs(4,32): error CS0234: The type or namespace name 'Recording' does not exist in the namespace 'Moav.Application.History' (are you missing an assembly reference?) [C:\Workspaces\wt-T-35\tests\Moav.Application.Tests\Moav.Application.Tests.csproj]
+C:\Workspaces\wt-T-35\tests\Moav.Application.Tests\History\Recording\RecorderTests.cs(17,42): error CS0246: The type or namespace name 'HistoryRecorder' could not be found (are you missing a using directive or an assembly reference?) [C:\Workspaces\wt-T-35\tests\Moav.Application.Tests\Moav.Application.Tests.csproj]
+
+Build FAILED.
+
+C:\Workspaces\wt-T-35\tests\Moav.Application.Tests\History\Recording\RecorderTests.cs(4,32): error CS0234: The type or namespace name 'Recording' does not exist in the namespace 'Moav.Application.History' (are you missing an assembly reference?) [C:\Workspaces\wt-T-35\tests\Moav.Application.Tests\Moav.Application.Tests.csproj]
+C:\Workspaces\wt-T-35\tests\Moav.Application.Tests\History\Recording\RecorderTests.cs(17,42): error CS0246: The type or namespace name 'HistoryRecorder' could not be found (are you missing a using directive or an assembly reference?) [C:\Workspaces\wt-T-35\tests\Moav.Application.Tests\Moav.Application.Tests.csproj]
+    0 Warning(s)
+    2 Error(s)
+
+Time Elapsed 00:00:08.90
+
+apply patch
+patch: completed
+C:\Workspaces\wt-T-35\src\Moav.Application\Ingestion\IngestionProcessor.cs
+diff --git a/src/Moav.Application/Ingestion/IngestionProcessor.cs b/src/Moav.Application/Ingestion/IngestionProcessor.cs
+index 262b40da833bc8f9b4f09bddafaa4fb96cea75b2..06a4351e9420368c70206aade88c1bbe6a8000f7
+--- a/src/Moav.Application/Ingestion/IngestionProcessor.cs
++++ b/src/Moav.Application/Ingestion/IngestionProcessor.cs
+@@ -4,6 +4,8 @@
+ using System.Text.Json;
+ using System.Threading.Channels;
+ using Moav.Application.Catalog;
++using Moav.Application.History.Models;
++using Moav.Application.History.Recording;
+ using Moav.Application.Live;
+ using Moav.Contracts.Catalog;
+ using Moav.Contracts.Observations;
+@@ -37,6 +39,7 @@
+     private readonly IngestionOptions options;
+     private readonly IngestionDiagnostics diagnostics;
+     private readonly IngestionMetrics? metrics;
++    private readonly HistoryRecorder? recorder;
+     private readonly DuplicateWindow duplicates;
+     private long sequence;
+     private long accepted;
+@@ -53,7 +56,8 @@
+         IngestionOptions options,
+         IngestionDiagnostics diagnostics,
+         string gatewaySessionId,
+-        IngestionMetrics? metrics = null)
++        IngestionMetrics? metrics = null,
++        HistoryRecorder? recorder = null)
+     {
+         this.catalog = catalog ?? throw new ArgumentNullException(nameof(catalog));
+         this.live = live ?? throw new ArgumentNullException(nameof(live));
+@@ -63,6 +67,7 @@
+         ArgumentException.ThrowIfNullOrEmpty(gatewaySessionId);
+         GatewaySessionId = gatewaySessionId;
+         this.metrics = metrics;
++        this.recorder = recorder;
+         duplicates = new DuplicateWindow(options.DuplicateWindow);
+     }
+ 
+@@ -218,6 +223,7 @@
+ 
+         // Step 5: commit report and signal state together at the ingestion boundary, and route live.
+         var committed = live.Commit(occurrence, extracted, admitted.SyntheticSessionGeneration);
++        recorder?.Offer(new AcceptedOccurrence(committed.Report, committed.Signals, admitted.SyntheticSessionGeneration));
+         var late = committed.Signals.Count(o => o.Flags.HasFlag(ObservationFlags.OutOfOrder));
+         if (late > 0)
+         {
+diff --git a/tests/Moav.Application.Tests/History/Recording/RecorderTests.cs b/tests/Moav.Application.Tests/History/Recording/RecorderTests.cs
+new file mode 100644
+index 0000000000000000000000000000000000000000..bb5464c98c63e3b0b727611228b8b4171a68df5a
+--- /dev/null
++++ b/tests/Moav.Application.Tests/History/Recording/RecorderTests.cs
+@@ -0,0 +1,58 @@
++using System.Collections.Immutable;
++using Moav.Application.History.Contracts;
++using Moav.Application.History.Models;
++using Moav.Application.History.Recording;
++using Moav.Application.Ingestion;
++using Moav.Contracts.Identity;
++using Moav.Contracts.Subscriptions;
++
++namespace Moav.Application.Tests.History.Recording;
++
++public class RecorderTests
++{
++    private static CancellationToken Token => TestContext.Current.CancellationToken;
++    private readonly TestFixture fixture = new();
++    private readonly Writer writer = new();
++
++    private IngestionProcessor Processor(HistoryRecorder recorder) =>
++        new(fixture.Catalog, fixture.Live, fixture.Time, fixture.Options, fixture.Diagnostics, "gw", recorder: recorder);
++
++    [Fact]
++    public async Task Blocked_count_flush_does_not_delay_publication_or_reorder_final_occurrences()
++    {
++        await using var recorder = new HistoryRecorder(writer, fixture.Time, new(BatchSize: 2));
++        var processor = Processor(recorder);
++        var key = new StreamKey(TestFixture.ProviderId, "unit-a", "a.level");
++        var subscription = fixture.Live.Subscribe("c", new("s", [key], DeliveryMode.EveryObservation)).Subscription!;
++        processor.Process(TestFixture.Make("unit-a", 1, TestFixture.Start));
++        var late = processor.Process(TestFixture.Make("unit-a", 2, TestFixture.Start.AddSeconds(-1)));
++        await writer.Entered.Task.WaitAsync(Token);
++        processor.Process(TestFixture.Make("unit-a", 3, TestFixture.Start.AddSeconds(1)));
++        processor.Process(TestFixture.Report(TestFixture.ReportNames("invalid-").First()));
++        Assert.Single(fixture.Diagnostics.Recent());
++        Assert.Equal(3, fixture.Live.Query([key]).Single().Latest!.IngestionSequence);
++        Assert.Equal(3, subscription.Drain(10).Observations.Count);
++        Assert.Empty(writer.Rows);
++        writer.Release.SetResult();
++        await recorder.CompleteAsync(Token);
++        Assert.Equal([1L, 2, 3], writer.Rows.Select(x => x.Report.IngestionSequence));
++        Assert.Same(late.Report, writer.Rows[1].Report);
++        Assert.Equal(late.Signals, writer.Rows[1].Signals.AsEnumerable());
++        Assert.Equal(new StoragePosition("test", "3"), recorder.Status.Position);
++    }
++
++    private sealed class Writer : IHistoryWriter
++    {
++        public readonly TaskCompletionSource Entered = new(TaskCreationOptions.RunContinuationsAsynchronously);
++        public readonly TaskCompletionSource Release = new(TaskCreationOptions.RunContinuationsAsynchronously);
++        public readonly List<AcceptedOccurrence> Rows = [];
++
++        public async Task<StoragePosition> WriteBatchAsync(ImmutableArray<AcceptedOccurrence> batch, CancellationToken cancellationToken)
++        {
++            Entered.TrySetResult();
++            await Release.Task.WaitAsync(cancellationToken);
++            Rows.AddRange(batch);
++            return new("test", Rows.Count.ToString(System.Globalization.CultureInfo.InvariantCulture));
++        }
++    }
++}
+
+apply patch
+patch: completed
+C:\Workspaces\wt-T-35\src\Moav.Application\History\Recording\HistoryRecorder.cs
+diff --git a/src/Moav.Application/History/Recording/HistoryRecorder.cs b/src/Moav.Application/History/Recording/HistoryRecorder.cs
+new file mode 100644
+index 0000000000000000000000000000000000000000..7fdb7c9aa8eeb5d92efd95785ba0f0e2095d1c53
+--- /dev/null
++++ b/src/Moav.Application/History/Recording/HistoryRecorder.cs
+@@ -0,0 +1,188 @@
++using System.Collections.Immutable;
++using Moav.Application.History.Contracts;
++using Moav.Application.History.Models;
++
++namespace Moav.Application.History.Recording;
++
++public sealed record RecordingOptions(int Capacity = 1024, int BatchSize = 100)
++{
++    public TimeSpan FlushInterval { get; init; } = TimeSpan.FromMilliseconds(100);
++    public TimeSpan ShutdownTimeout { get; init; } = TimeSpan.FromSeconds(5);
++}
++
++public sealed record RecordingStatus(long Accepted, long Queued, long Committed, long Lost,
++    int Depth, int InFlight, long Overflows, long Waits, long Retries, long Failures,
++    long Unresolved, StoragePosition? Position, TimeSpan Lag, bool Uncertain);
++
++/// <summary>One consumer owns the writer. Complete after admission stops. No storage call runs under the queue lock.</summary>
++public sealed class HistoryRecorder : IAsyncDisposable
++{
++    private readonly object gate = new();
++    private readonly Queue<(AcceptedOccurrence Item, long Stamp)> queue = new();
++    private readonly IHistoryWriter writer;
++    private readonly TimeProvider time;
++    private readonly RecordingOptions options;
++    private readonly CancellationTokenSource stop = new();
++    private readonly Task worker;
++    private TaskCompletionSource? wake;
++    private bool closing;
++    private bool aborted;
++    private DateTimeOffset? writingSince;
++    private RecordingStatus status = new(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, null, TimeSpan.Zero, false);
++
++    public HistoryRecorder(IHistoryWriter writer, TimeProvider time, RecordingOptions options)
++    {
++        ArgumentNullException.ThrowIfNull(options);
++        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(options.Capacity);
++        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(options.BatchSize);
++        ValidateDelay(options.FlushInterval);
++        ValidateDelay(options.ShutdownTimeout);
++        this.writer = writer ?? throw new ArgumentNullException(nameof(writer));
++        this.time = time ?? throw new ArgumentNullException(nameof(time));
++        this.options = options;
++        worker = Task.Run(DrainAsync);
++    }
++
++    private static void ValidateDelay(TimeSpan delay)
++    {
++        ArgumentOutOfRangeException.ThrowIfLessThan(delay, TimeSpan.FromMilliseconds(1));
++        ArgumentOutOfRangeException.ThrowIfGreaterThan(delay, TimeSpan.FromMilliseconds(uint.MaxValue - 1));
++    }
++
++    public RecordingStatus Status
++    {
++        get
++        {
++            lock (gate)
++            {
++                var oldest = writingSince ?? (queue.TryPeek(out var head) ? head.Item.Report.ReceivedTimestamp : (DateTimeOffset?)null);
++                var lag = oldest.HasValue ? time.GetUtcNow() - oldest.Value : TimeSpan.Zero;
++                return status with { Depth = queue.Count, Lag = lag > TimeSpan.Zero ? lag : TimeSpan.Zero };
++            }
++        }
++    }
++
++    public void Offer(AcceptedOccurrence item)
++    {
++        ArgumentNullException.ThrowIfNull(item);
++        lock (gate)
++        {
++            status = status with { Accepted = status.Accepted + 1 };
++            if (closing)
++            {
++                status = status with { Lost = status.Lost + 1, Uncertain = true };
++                return;
++            }
++            if (queue.Count == options.Capacity)
++            {
++                queue.Dequeue();
++                status = status with { Lost = status.Lost + 1, Overflows = status.Overflows + 1, Uncertain = true };
++            }
++            queue.Enqueue((item, time.GetTimestamp()));
++            status = status with { Queued = status.Queued + 1 };
++            if (queue.Count == 1 || queue.Count >= options.BatchSize)
++            {
++                wake?.TrySetResult();
++            }
++        }
++    }
++
++    private async Task DrainAsync()
++    {
++        var token = stop.Token;
++        while (true)
++        {
++            Task? wait = null;
++            ImmutableArray<AcceptedOccurrence> batch = default;
++            lock (gate)
++            {
++                if (aborted || (closing && queue.Count == 0))
++                {
++                    return;
++                }
++                var delay = queue.TryPeek(out var head)
++                    ? options.FlushInterval - time.GetElapsedTime(head.Stamp)
++                    : Timeout.InfiniteTimeSpan;
++                if (!closing && queue.Count < options.BatchSize && (queue.Count == 0 || delay >= TimeSpan.FromMilliseconds(1)))
++                {
++                    wake = new(TaskCreationOptions.RunContinuationsAsynchronously);
++                    wait = wake.Task.WaitAsync(delay, time, token);
++                }
++                else
++                {
++                    wake = null;
++                    var items = ImmutableArray.CreateBuilder<AcceptedOccurrence>(Math.Min(options.BatchSize, queue.Count));
++                    while (items.Count < items.Capacity)
++                    {
++                        items.Add(queue.Dequeue().Item);
++                    }
++                    batch = items.MoveToImmutable();
++                    writingSince = batch[0].Report.ReceivedTimestamp;
++                    status = status with { InFlight = batch.Length };
++                }
++            }
++            if (wait != null)
++            {
++                try
++                {
++                    await wait.ConfigureAwait(false);
++                }
++                catch (TimeoutException)
++                {
++                    // Oldest occurrence reached its flush deadline.
++                }
++                continue;
++            }
++
++            var position = await writer.WriteBatchAsync(batch, token).ConfigureAwait(false);
++            lock (gate)
++            {
++                if (aborted)
++                {
++                    return;
++                }
++                writingSince = null;
++                status = status with { Committed = status.Committed + batch.Length, Position = position, InFlight = 0 };
++            }
++        }
++    }
++
++    public async Task CompleteAsync(CancellationToken cancellationToken)
++    {
++        lock (gate)
++        {
++            if (aborted)
++            {
++                return;
++            }
++            closing = true;
++            wake?.TrySetResult();
++        }
++        try
++        {
++            await worker.WaitAsync(options.ShutdownTimeout, time, cancellationToken).ConfigureAwait(false);
++        }
++        catch (Exception error) when (error is TimeoutException or OperationCanceledException)
++        {
++            lock (gate)
++            {
++                aborted = true;
++                var pending = queue.Count + status.InFlight;
++                status = status with { Unresolved = pending, Uncertain = status.Uncertain || pending > 0, InFlight = 0 };
++                queue.Clear();
++                writingSince = null;
++            }
++            _ = stop.CancelAsync();
++            if (error is OperationCanceledException)
++            {
++                throw;
++            }
++        }
++    }
++
++    public async ValueTask DisposeAsync()
++    {
++        await CompleteAsync(CancellationToken.None).ConfigureAwait(false);
++        stop.Dispose();
++    }
++}
+diff --git a/src/Moav.Application/Ingestion/IngestionProcessor.cs b/src/Moav.Application/Ingestion/IngestionProcessor.cs
+index 262b40da833bc8f9b4f09bddafaa4fb96cea75b2..06a4351e9420368c70206aade88c1bbe6a8000f7
+--- a/src/Moav.Application/Ingestion/IngestionProcessor.cs
++++ b/src/Moav.Application/Ingestion/IngestionProcessor.cs
+@@ -4,6 +4,8 @@
+ using System.Text.Json;
+ using System.Threading.Channels;
+ using Moav.Application.Catalog;
++using Moav.Application.History.Models;
++using Moav.Application.History.Recording;
+ using Moav.Application.Live;
+ using Moav.Contracts.Catalog;
+ using Moav.Contracts.Observations;
+@@ -37,6 +39,7 @@
+     private readonly IngestionOptions options;
+     private readonly IngestionDiagnostics diagnostics;
+     private readonly IngestionMetrics? metrics;
++    private readonly HistoryRecorder? recorder;
+     private readonly DuplicateWindow duplicates;
+     private long sequence;
+     private long accepted;
+@@ -53,7 +56,8 @@
+         IngestionOptions options,
+         IngestionDiagnostics diagnostics,
+         string gatewaySessionId,
+-        IngestionMetrics? metrics = null)
++        IngestionMetrics? metrics = null,
++        HistoryRecorder? recorder = null)
+     {
+         this.catalog = catalog ?? throw new ArgumentNullException(nameof(catalog));
+         this.live = live ?? throw new ArgumentNullException(nameof(live));
+@@ -63,6 +67,7 @@
+         ArgumentException.ThrowIfNullOrEmpty(gatewaySessionId);
+         GatewaySessionId = gatewaySessionId;
+         this.metrics = metrics;
++        this.recorder = recorder;
+         duplicates = new DuplicateWindow(options.DuplicateWindow);
+     }
+ 
+@@ -218,6 +223,7 @@
+ 
+         // Step 5: commit report and signal state together at the ingestion boundary, and route live.
+         var committed = live.Commit(occurrence, extracted, admitted.SyntheticSessionGeneration);
++        recorder?.Offer(new AcceptedOccurrence(committed.Report, committed.Signals, admitted.SyntheticSessionGeneration));
+         var late = committed.Signals.Count(o => o.Flags.HasFlag(ObservationFlags.OutOfOrder));
+         if (late > 0)
+         {
+diff --git a/tests/Moav.Application.Tests/History/Recording/RecorderTests.cs b/tests/Moav.Application.Tests/History/Recording/RecorderTests.cs
+new file mode 100644
+index 0000000000000000000000000000000000000000..bb5464c98c63e3b0b727611228b8b4171a68df5a
+--- /dev/null
++++ b/tests/Moav.Application.Tests/History/Recording/RecorderTests.cs
+@@ -0,0 +1,58 @@
++using System.Collections.Immutable;
++using Moav.Application.History.Contracts;
++using Moav.Application.History.Models;
++using Moav.Application.History.Recording;
++using Moav.Application.Ingestion;
++using Moav.Contracts.Identity;
++using Moav.Contracts.Subscriptions;
++
++namespace Moav.Application.Tests.History.Recording;
++
++public class RecorderTests
++{
++    private static CancellationToken Token => TestContext.Current.CancellationToken;
++    private readonly TestFixture fixture = new();
++    private readonly Writer writer = new();
++
++    private IngestionProcessor Processor(HistoryRecorder recorder) =>
++        new(fixture.Catalog, fixture.Live, fixture.Time, fixture.Options, fixture.Diagnostics, "gw", recorder: recorder);
++
++    [Fact]
++    public async Task Blocked_count_flush_does_not_delay_publication_or_reorder_final_occurrences()
++    {
++        await using var recorder = new HistoryRecorder(writer, fixture.Time, new(BatchSize: 2));
++        var processor = Processor(recorder);
++        var key = new StreamKey(TestFixture.ProviderId, "unit-a", "a.level");
++        var subscription = fixture.Live.Subscribe("c", new("s", [key], DeliveryMode.EveryObservation)).Subscription!;
++        processor.Process(TestFixture.Make("unit-a", 1, TestFixture.Start));
++        var late = processor.Process(TestFixture.Make("unit-a", 2, TestFixture.Start.AddSeconds(-1)));
++        await writer.Entered.Task.WaitAsync(Token);
++        processor.Process(TestFixture.Make("unit-a", 3, TestFixture.Start.AddSeconds(1)));
++        processor.Process(TestFixture.Report(TestFixture.ReportNames("invalid-").First()));
++        Assert.Single(fixture.Diagnostics.Recent());
++        Assert.Equal(3, fixture.Live.Query([key]).Single().Latest!.IngestionSequence);
++        Assert.Equal(3, subscription.Drain(10).Observations.Count);
++        Assert.Empty(writer.Rows);
++        writer.Release.SetResult();
++        await recorder.CompleteAsync(Token);
++        Assert.Equal([1L, 2, 3], writer.Rows.Select(x => x.Report.IngestionSequence));
++        Assert.Same(late.Report, writer.Rows[1].Report);
++        Assert.Equal(late.Signals, writer.Rows[1].Signals.AsEnumerable());
++        Assert.Equal(new StoragePosition("test", "3"), recorder.Status.Position);
++    }
++
++    private sealed class Writer : IHistoryWriter
++    {
++        public readonly TaskCompletionSource Entered = new(TaskCreationOptions.RunContinuationsAsynchronously);
++        public readonly TaskCompletionSource Release = new(TaskCreationOptions.RunContinuationsAsynchronously);
++        public readonly List<AcceptedOccurrence> Rows = [];
++
++        public async Task<StoragePosition> WriteBatchAsync(ImmutableArray<AcceptedOccurrence> batch, CancellationToken cancellationToken)
++        {
++            Entered.TrySetResult();
++            await Release.Task.WaitAsync(cancellationToken);
++            Rows.AddRange(batch);
++            return new("test", Rows.Count.ToString(System.Globalization.CultureInfo.InvariantCulture));
++        }
++    }
++}
+
+exec
+"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command 'dotnet build tests/Moav.Application.Tests/Moav.Application.Tests.csproj -c Release -m:1 --no-restore; if ($LASTEXITCODE -eq 0) { dotnet test --project tests/Moav.Application.Tests/Moav.Application.Tests.csproj -c Release --no-build }' in C:\Workspaces\wt-T-35
+ERROR: You’ve hit your usage limit. Upgrade to Pro (https://chatgpt.com/explore/pro), visit https://chatgpt.com/settings/usage to purchase more credits or try again at Dec 24th, 2026 1:44 AM.
+ERROR: You’ve hit your usage limit. Upgrade to Pro (https://chatgpt.com/explore/pro), visit https://chatgpt.com/settings/usage to purchase more credits or try again at Dec 24th, 2026 1:44 AM.
+tokens used
+29,982

@@ -49,7 +49,7 @@ This file is the orchestrator's run-book. **After any context summary, re-read t
 3. **Implement:** waves of up to 5 parallel tasks.
 4. **Verify:** build, lint and tests in each worktree.
 5. **Review:** cross-model review.
-6. **Merge and gate:** merge, run the main gate, push.
+6. **Merge and gate:** run `bash .agents/bin/merge-task.sh <id>` for each approved task (it commits only the owned paths that exist and refuses unowned changes), then `bash .agents/bin/gate.sh`, then push.
 7. **Milestone gate:** Codex full review of the milestone scope. Fix Critical and High; record the rest as follow-ups and fix them as a final wave of the milestone.
 8. **Record evidence:** update `docs/implementation/roadmap.md` (exit notes) and `requirements.md` (status cells, test counts) in a docs task, plus an addendum in `.agents/FINAL-REPORT.md`.
 9. **Status update:** brief the user (tasks done and open by agent).

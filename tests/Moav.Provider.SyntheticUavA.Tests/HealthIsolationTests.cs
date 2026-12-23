@@ -10,6 +10,24 @@ namespace Moav.Provider.SyntheticUavA.Tests;
 public sealed class HealthIsolationTests
 {
     [Fact]
+    public async Task First_timer_failure_reaches_the_starter_and_allows_retry()
+    {
+        var clock = new FailingTimerTimeProvider(new FakeTimeProvider(Harness.Epoch)) { FailTimerCreation = true };
+        await using var provider = new SyntheticUavAProvider(new SyntheticUavAOptions { Seed = 7 }, clock);
+        await provider.InitializeAsync(Harness.Token);
+
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(() => provider.StartAsync(Harness.Token));
+        Assert.Equal("Timer creation failed.", error.Message);
+        Assert.Null(provider.CurrentSessionId);
+        Assert.Equal(SourceConnectivity.Faulted, Assert.Single(provider.Current.Sources).Connectivity);
+
+        clock.FailTimerCreation = false;
+        await provider.StartAsync(Harness.Token);
+        clock.Inner.Advance(provider.Period);
+        Assert.Equal(2, provider.Statistics.Emitted);
+    }
+
+    [Fact]
     public async Task A_restart_right_after_the_reader_observes_a_fault_gets_a_session_that_keeps_running()
     {
         // Review regression: the reader observes the fault, and the caller restarts at once without waiting for any health

@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Threading.Channels;
 using Microsoft.Extensions.Time.Testing;
 using Moav.Provider.Abstractions;
 
@@ -87,7 +88,7 @@ public sealed class TimerPrecisionTests
         await provider.StartAsync(Harness.Token);
 
         // Re-arms after a moving registration happen asynchronously: wait until all six registrations have moved the clock.
-        await WaitForAsync(() => clock.ChangeAdvancesRemaining == 0);
+        await clock.ChangesRegistered.Task.WaitAsync(Harness.Guard, Harness.Token);
         Assert.Equal(Harness.Epoch.AddMilliseconds(600), clock.GetUtcNow());
 
         var deadline = Harness.Epoch.AddSeconds(1);
@@ -150,6 +151,54 @@ public sealed class TimerPrecisionTests
     }
 
     [Fact]
+    public async Task A_clock_moving_on_every_registration_waits_efficiently_until_the_deadline()
+    {
+        var tick = TimeSpan.FromTicks(1);
+        var clock = new MovingOnRegistrationTimeProvider(new FakeTimeProvider(Harness.Epoch))
+        {
+            NextRegistrationAdvance = tick,
+            ChangeAdvance = tick,
+            ChangeAdvancesRemaining = int.MaxValue,
+        };
+        var retries = new RetryClock();
+        await using var provider = new SyntheticUavAProvider(new SyntheticUavAOptions { Seed = 7 }, clock, retries);
+        await provider.InitializeAsync(Harness.Token);
+        await provider.StartAsync(Harness.Token);
+
+        // Drive both clocks to each scheduled retry. A fixed 1 ms poll exhausts this budget after just 10 ms.
+        var deadline = Harness.Epoch + provider.Period;
+        for (var checks = 1; ; checks++)
+        {
+            Assert.InRange(checks, 1, 10);
+            var delay = await retries.Delays.Reader.ReadAsync(Harness.Token).AsTask().WaitAsync(Harness.Guard, Harness.Token);
+            var remaining = deadline - clock.GetUtcNow();
+            if (delay >= remaining)
+            {
+                clock.Inner.Advance(remaining);
+                retries.Advance(delay); // The source clock stops exactly at the deadline, one tick before its timer.
+                break;
+            }
+
+            clock.Inner.Advance(delay);
+            retries.Advance(delay);
+        }
+
+        Assert.Equal(Harness.SlotOrder(1, 1), (await ReadAsync(provider, 2)).Select(Harness.Slot));
+    }
+
+    private sealed class RetryClock : FakeTimeProvider
+    {
+        public Channel<TimeSpan> Delays { get; } = Channel.CreateUnbounded<TimeSpan>();
+
+        public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
+        {
+            var timer = base.CreateTimer(callback, state, dueTime, period);
+            Delays.Writer.TryWrite(dueTime);
+            return timer;
+        }
+    }
+
+    [Fact]
     public async Task A_continuously_advancing_injected_clock_cannot_stall_start_stop_or_dispose()
     {
         // Review regression: a non-system clock that moves on every read never shows an unchanged registration. Re-arming in
@@ -198,6 +247,8 @@ public sealed class TimerPrecisionTests
             reports.Add(reader.Current);
         }
 
+        // The channel write can release the reader before the producer increments its counter.
+        await WaitForAsync(() => provider.Statistics.Emitted >= count);
         return reports;
     }
 
@@ -241,6 +292,8 @@ public sealed class TimerPrecisionTests
 
         public int ChangeAdvancesRemaining { get; set; }
 
+        public TaskCompletionSource ChangesRegistered { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
         public override DateTimeOffset GetUtcNow() => Inner.GetUtcNow();
 
         public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
@@ -265,7 +318,13 @@ public sealed class TimerPrecisionTests
                     owner.Inner.Advance(owner.ChangeAdvance);
                 }
 
-                return inner.Change(dueTime, period);
+                var registered = inner.Change(dueTime, period);
+                if (registered && owner.ChangeAdvancesRemaining == 0)
+                {
+                    owner.ChangesRegistered.TrySetResult();
+                }
+
+                return registered;
             }
 
             public void Dispose() => inner.Dispose();

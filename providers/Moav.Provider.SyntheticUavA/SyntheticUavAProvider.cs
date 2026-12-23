@@ -34,6 +34,7 @@ namespace Moav.Provider.SyntheticUavA;
 public sealed class SyntheticUavAProvider : IMetadataProvider, IReportSource, IProviderLifecycle, IProviderHealth
 {
     private readonly TimeProvider time;
+    private readonly TimeProvider retryClock;
     private readonly int seed;
     private readonly TimeSpan period;
     private readonly int bufferCapacity;
@@ -54,7 +55,14 @@ public sealed class SyntheticUavAProvider : IMetadataProvider, IReportSource, IP
     /// <param name="timeProvider">Clock and timers. Null uses <see cref="TimeProvider.System"/>.</param>
     /// <exception cref="ArgumentOutOfRangeException">An option is outside its accepted range.</exception>
     public SyntheticUavAProvider(SyntheticUavAOptions? options = null, TimeProvider? timeProvider = null)
+        : this(options, timeProvider, TimeProvider.System)
     {
+    }
+
+    // Registration retries need an independent clock because the source clock can stop at the deadline.
+    internal SyntheticUavAProvider(SyntheticUavAOptions? options, TimeProvider? timeProvider, TimeProvider retryClock)
+    {
+        this.retryClock = retryClock;
         options ??= new SyntheticUavAOptions();
         if (options.IntervalMs is { } intervalMs)
         {
@@ -173,7 +181,7 @@ public sealed class SyntheticUavAProvider : IMetadataProvider, IReportSource, IP
             var generators = catalog.Entities.Select(entity =>
                 new EntityGenerator(seed, ProviderId, entity.Id, catalog.Report.Id, catalog.Report.SchemaVersion));
             started = new ProductionSession(
-                id, time, period, bufferCapacity, generators, counters, CommitSessionFault, OnSessionFaultNotified);
+                id, time, retryClock, period, bufferCapacity, generators, counters, CommitSessionFault, OnSessionFaultNotified);
             session = started;
             state = State.Running;
 
@@ -183,9 +191,9 @@ public sealed class SyntheticUavAProvider : IMetadataProvider, IReportSource, IP
         }
 
         // A stop or release in the meantime has already cancelled the session; its loop then ends at once.
-        started.Start();
+        var startup = started.Start();
         PublishHealth();
-        return Task.CompletedTask;
+        return startup;
     }
 
     /// <inheritdoc />

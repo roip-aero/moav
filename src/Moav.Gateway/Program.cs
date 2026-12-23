@@ -18,6 +18,9 @@ builder.WebHost.ConfigureKestrel(kestrel => kestrel.AddServerHeader = false);
 
 // Options, the provider runtime (composed from Provider:Type), REST and hub serialization, problem details and readiness.
 builder.Services.AddGatewayCore();
+builder.Services.AddOpenApi(options => options
+    .AddSchemaTransformer(WireSchema.TransformAsync)
+    .AddDocumentTransformer(WireSchema.FinalizeAsync));
 
 var app = builder.Build();
 
@@ -32,6 +35,7 @@ app.MapDefaultEndpoints();
 if (app.Services.GetRequiredService<GatewayRuntime>().IsConfigured)
 {
     app.MapGatewayApi();
+    app.MapOpenApi();
     app.MapHub<CommunicationHub>(HubNames.Route);
 }
 

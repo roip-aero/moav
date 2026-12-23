@@ -23,6 +23,30 @@ public sealed class RestApiTests(ProviderGatewayFactory factory) : IClassFixture
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
 
     [Fact]
+    public async Task OpenApi_describes_rest_routes_and_custom_wire_types()
+    {
+        var document = await GetAsync<JsonElement>("/openapi/v1.json");
+        var paths = document.GetProperty("paths");
+        foreach (var route in new[] { "system/info", "catalog", "reports", "signals", "entities", "reports/{id}", "signals/{id}", "entities/{id}" })
+        {
+            var response = paths.GetProperty("/api/v1/" + route).GetProperty("get").GetProperty("responses").GetProperty("200");
+            Assert.True(response.GetProperty("content").GetProperty("application/json").TryGetProperty("schema", out _));
+        }
+
+        Assert.True(paths.GetProperty("/api/v1/current/signals/query").GetProperty("post").TryGetProperty("requestBody", out _));
+        var catalog = paths.GetProperty("/api/v1/catalog").GetProperty("get");
+        Assert.True(catalog.GetProperty("responses").GetProperty("200").GetProperty("headers").TryGetProperty("ETag", out _));
+        Assert.Contains(catalog.GetProperty("parameters").EnumerateArray(), p => p.GetProperty("name").GetString() == "If-None-Match");
+        var schemas = document.GetProperty("components").GetProperty("schemas");
+        var key = schemas.GetProperty("StreamKey");
+        Assert.Equal(["providerId", "entityId", "signalId"], key.GetProperty("properties").EnumerateObject().Select(p => p.Name));
+        Assert.Equal(["providerId", "signalId"], key.GetProperty("required").EnumerateArray().Select(p => p.GetString()));
+        var observation = schemas.GetProperty("SignalObservation").GetProperty("properties");
+        Assert.Equal("string", observation.GetProperty("ingestionSequence").GetProperty("type").GetString());
+        Assert.Equal("array", schemas.GetProperty("ObservationFlags").GetProperty("type").GetString());
+    }
+
+    [Fact]
     public async Task Descriptor_search_filters_before_paging_and_combines_with_source()
     {
         var signals = await GetAsync<Page<SignalDescriptor>>("/api/v1/signals?limit=1&search=ING%20x");

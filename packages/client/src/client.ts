@@ -18,6 +18,7 @@ import { DEFAULT_BUFFER_CAPACITY, sameAcknowledgement, SubscriptionHandle } from
 import type { OverflowPolicy, SignalSubscription } from './subscription.js';
 import type {
   CatalogManifest,
+  CurrentSignalsQuery,
   CurrentSignalsResult,
   DeliveryMode,
   EntityDescriptor,
@@ -348,7 +349,12 @@ export class CommunicationClient {
     const epoch = this.#catalogEpoch;
     const keys = streams.map(wireKey);
     const body = await this.#send(
-      { method: 'POST', path: 'current/signals/query', body: { streams: keys }, idempotent: true },
+      {
+        method: 'POST',
+        path: 'current/signals/query',
+        body: { streams: keys } satisfies CurrentSignalsQuery,
+        idempotent: true,
+      },
       options,
     );
     const result = validateCurrentSignals(body);

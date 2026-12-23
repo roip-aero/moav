@@ -10,7 +10,8 @@ namespace Moav.Gateway.Api;
 /// <summary><c>POST /current/signals/query</c>: current state of an explicit list of signal streams.</summary>
 internal static class CurrentSignalsEndpoints
 {
-    public static void Map(RouteGroupBuilder api) => api.MapPost("/current/signals/query", Query);
+    public static void Map(RouteGroupBuilder api) => api.MapPost("/current/signals/query", Query)
+        .Produces<CurrentSignalsResult>().ProducesProblem(400).ProducesProblem(415).ProducesProblem(503);
 
     private static IResult Query(HttpContext context, GatewayRuntime runtime, IOptions<IngestionOptions> ingestionOptions, CurrentSignalsQuery query)
     {

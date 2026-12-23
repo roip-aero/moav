@@ -1,0 +1,292 @@
+{
+  "milestone": "M3",
+  "notes": "M2 already provides catalog compatibility, synthetic session fencing, quality fixtures, ordered ingestion and live snapshots. Reuse these rules. M3 implements raw storage and REST reads, leaving general cursor pagination, advanced filtering, aggregation, export and SDK backfill to M4. No demo UI changes are needed. SQLite throughput, index cost and one-hour disk projection are exit risks. Treat 10 GiB as provisional and distinguish measured results from projections. The evidence matrix predates M2 and needs fresh suite counts. New projects and central package versions require orchestrator integration.",
+  "tasks": [
+    {
+      "key": "m3-history-ports",
+      "title": "Define history ports, immutable storage models and executable adapter contracts",
+      "wave": 1,
+      "files": [
+        "src/Moav.Application/History/Contracts/**",
+        "src/Moav.Application/History/Models/**",
+        "tests/Moav.Application.Tests/History/Contracts/**",
+        "tests/Moav.Application.Tests/History/InMemory/**",
+        "contracts/fixtures/history/**"
+      ],
+      "needs_projects": [],
+      "needs_packages": [],
+      "depends_on": [],
+      "acceptance_criteria": [
+        "STO-01, history.md §Persistence contract. Define cancellable IHistoryWriter.WriteBatchAsync, IHistoryReader.QuerySignalsAsync and QueryReportsAsync, and IHistoryMaintenance.ApplyRetentionAsync. Define application-owned ports for catalog snapshots, parent lookup, coverage, committed-position recovery and restoration. Public signatures contain no SQL, database connections, ORM types or IQueryable.",
+        "OBS-01, contracts.md §Processing order 1–5. Represent an immutable accepted occurrence using the existing ReportObservation and final SignalObservation values, including gateway and source sessions, original catalog revision, schema version, observationRef, receipt and source times, flags and synthetic session ordering context. Keep durable commit order separate from runtime ingestion sequence.",
+        "STO-01 and COV-01, history.md §§Persistence contract and Coverage and recovery. Define opaque lineage-bound positions, fixed recovery boundaries, explicit expired and foreign-position outcomes, receipt-time gaps, uncertainty, pending parent references and maintenance accounting. Define recorder lifecycle and loss-evidence operations needed by later tasks.",
+        "HIS-01, history.md §Queries. Define raw query models with explicit stream keys, UTC half-open intervals, source/received/effective clocks, AllObservations default, includePrevious, committed boundary, a global 10,000-item maximum and explicit truncation metadata. Unsupported modes and filters produce deterministic validation failures.",
+        "STO-01 and OBS-01, history.md §Persistence contract. Implement an in-memory test adapter and reusable adapter contract tests. Golden fixtures cover colliding local identities across origins, two entities, compatible revisions, repeated values, duplicates, late arrivals, missing source time, null, absence and exact logical values. Cancellation before mutation leaves the previous boundary unchanged."
+      ],
+      "verify": [
+        "dotnet build src/Moav.Application/Moav.Application.csproj -c Release",
+        "dotnet test --project tests/Moav.Application.Tests/Moav.Application.Tests.csproj -c Release",
+        "dotnet test --project tests/Moav.Architecture.Tests/Moav.Architecture.Tests.csproj -c Release"
+      ]
+    },
+    {
+      "key": "m3-sqlite-writer",
+      "title": "Implement transactional SQLite storage, migrations and durable commit ordering",
+      "wave": 2,
+      "files": [
+        "src/Moav.Infrastructure.Sqlite/Moav.Infrastructure.Sqlite.csproj",
+        "src/Moav.Infrastructure.Sqlite/Storage/**",
+        "src/Moav.Infrastructure.Sqlite/Migrations/**",
+        "src/Moav.Infrastructure.Sqlite/Writing/**",
+        "tests/Moav.Application.Tests/Moav.Application.Tests.csproj",
+        "tests/Moav.Application.Tests/History/SqliteWriting/**"
+      ],
+      "needs_projects": [
+        "src/Moav.Infrastructure.Sqlite/Moav.Infrastructure.Sqlite.csproj"
+      ],
+      "needs_packages": [
+        "Microsoft.Data.Sqlite (10.0.x)"
+      ],
+      "depends_on": [
+        "m3-history-ports"
+      ],
+      "acceptance_criteria": [
+        "STO-01, history.md §Persistence contract and ADR-001/007. Create the net10.0 SQLite adapter referencing only permitted Application, Domain and Contracts projects. Use one serialized writer shared with maintenance, parameterized prepared statements, WAL, bounded busy timeouts, foreign-key enforcement and independently opened read connections.",
+        "STO-01 and OBS-01, history.md §Persistence contract. Transactional forward migrations create storage lineage, immutable catalog/schema snapshots, report and signal occurrences, committed positions, recorder continuity and gap records, and retention metadata. Index origin/entity/stream with source and receipt time and deterministic occurrence order. Reopening the same version is idempotent. An unsupported newer version or failed migration preserves existing data.",
+        "STO-01, history.md §Persistence contract. Commit each batch's reports, every declared child, referenced definitions and committed high-water mark atomically. Inject failures after parent insertion, during child insertion and before boundary advancement. A separate connection and a reopened database observe either the entire batch or none of it.",
+        "OBS-01, contracts.md §Processing order 1–5. Round-trip payloads, exact logical values, original identities, revision references, optional entity IDs, source and receipt timestamps, absence versus explicit null, duplicate and late flags. Retrying an already committed batch cannot create another occurrence or advance the position twice.",
+        "COV-01, history.md §Coverage and recovery. Persist a unique lineage and increasing durable order across restart, independently of gateway sequence resets. Expose a shared internal connection and writer-coordination facility for subsequent reader and maintenance implementations. Run the applicable shared adapter tests against isolated temporary database files."
+      ],
+      "verify": [
+        "dotnet build src/Moav.Infrastructure.Sqlite/Moav.Infrastructure.Sqlite.csproj -c Release",
+        "dotnet test --project tests/Moav.Application.Tests/Moav.Application.Tests.csproj -c Release",
+        "dotnet test --project tests/Moav.Architecture.Tests/Moav.Architecture.Tests.csproj -c Release"
+      ]
+    },
+    {
+      "key": "m3-recording-pipeline",
+      "title": "Connect ordered ingestion to independent bounded history recording",
+      "wave": 2,
+      "files": [
+        "src/Moav.Application/Ingestion/IngestionProcessor.cs",
+        "src/Moav.Application/Ingestion/IngestionChannel.cs",
+        "src/Moav.Application/Ingestion/ReportPump.cs",
+        "src/Moav.Application/Ingestion/IngestionMetrics.cs",
+        "src/Moav.Application/Ingestion/IngestionDiagnostics.cs",
+        "src/Moav.Application/History/Recording/**",
+        "tests/Moav.Application.Tests/History/Recording/**"
+      ],
+      "needs_projects": [],
+      "needs_packages": [],
+      "depends_on": [
+        "m3-history-ports"
+      ],
+      "acceptance_criteria": [
+        "ING-01 and OBS-01, contracts.md §Processing order 2–6. Offer exactly one immutable occurrence after LiveState.Commit using its final report and signal flags. Rejected reports produce bounded diagnostic evidence and no history writes. Existing callers without recording retain their behavior.",
+        "ING-01, history.md §Persistence contract and ADR-005/006. A bounded FIFO recorder batches whole occurrences by configurable count and elapsed time. A blocked writer cannot stop current queries, subscription delivery or the ingestion processor. Deterministic barriers demonstrate live publication before durable commit and no reordering after release.",
+        "ING-01 and COV-01, contracts.md §Processing order 6 and history.md §Coverage and recovery. Saturation drops explicitly accounted whole occurrences, records receipt-time loss intervals when known and marks uncertainty otherwise. Propagate known uncontrollable ingestion losses into recording evidence without double-counting. Verify exact accepted, queued, committed and lost totals using a tiny capacity.",
+        "STO-01, history.md §Persistence contract. Retry transient failures with capped attempts and bounded TimeProvider-driven backoff. Preserve batch order, avoid duplicate commits and keep live delivery active through persistent failure. Expose committed position, recording lag, queue depth, waits, overflows, retries, failures and unresolved shutdown counts.",
+        "ING-01, contracts.md §Processing order 6. Controlled-time tests cover timer flush, count flush, disabled recording, graceful completion, cancellation, retry exhaustion and deadline expiry without wall-clock sleeps. Diagnostics contain no unrestricted report payloads."
+      ],
+      "verify": [
+        "dotnet build src/Moav.Application/Moav.Application.csproj -c Release",
+        "dotnet test --project tests/Moav.Application.Tests/Moav.Application.Tests.csproj -c Release",
+        "dotnet test --project tests/Moav.Provider.Conformance.Tests/Moav.Provider.Conformance.Tests.csproj -c Release"
+      ]
+    },
+    {
+      "key": "m3-raw-reads",
+      "title": "Implement indexed raw history reads, parent lookup and checkpoint recovery",
+      "wave": 3,
+      "files": [
+        "src/Moav.Infrastructure.Sqlite/Reading/**",
+        "src/Moav.Application/History/Queries/**",
+        "tests/Moav.Application.Tests/History/Reading/**"
+      ],
+      "needs_projects": [],
+      "needs_packages": [],
+      "depends_on": [
+        "m3-history-ports",
+        "m3-sqlite-writer"
+      ],
+      "acceptance_criteria": [
+        "STO-01 and HIS-01, history.md §Queries. Implement raw signal and report queries through dedicated SQLite read connections. The same golden fixtures return identical ordered results from memory and SQLite for explicit multi-origin, multi-entity streams and UTC [from,to) boundaries.",
+        "OBS-01 and HIS-01, history.md §Queries. Source is the default clock and excludes missing source times with disclosed omission counts where determinable. Received uses gateway receipt time. Effective applies the source-to-receipt fallback and preserves its flag. includePrevious returns a separate preceding occurrence per stream without implying freshness.",
+        "HIS-01, history.md §Queries. Preserve every accepted occurrence under AllObservations, including repeats, duplicates, late arrivals, nulls and absences. Sort by selected time, durable order and stream identity. Enforce a global 10,000-observation bound, disclose truncation and reject invalid ranges, unsupported modes and unsupported filters without silently changing semantics.",
+        "OBS-01 and STO-01, history.md §§Persistence contract and Queries. Exact observationRef lookup returns the original parent payload and revision across compatible catalog changes. Resolve referenced immutable definitions and distinguish committed, expired and unknown references. Allow the application recorder to supply pending status.",
+        "COV-01, history.md §Coverage and recovery. Recovery reads complete parent occurrences strictly after an opaque position through a fixed committed boundary in commit order. Concurrent commits and late arrivals beyond the boundary are excluded. Reject foreign lineage, malformed positions and expired checkpoints explicitly. Cancellation releases all read resources.",
+        "STO-01, history.md §Persistence contract. Verify representative query plans use stream/time indexes and a reader held at a controlled boundary does not prevent an independent writer from committing in WAL mode."
+      ],
+      "verify": [
+        "dotnet build src/Moav.Infrastructure.Sqlite/Moav.Infrastructure.Sqlite.csproj -c Release",
+        "dotnet test --project tests/Moav.Application.Tests/Moav.Application.Tests.csproj -c Release"
+      ]
+    },
+    {
+      "key": "m3-retention-coverage",
+      "title": "Maintain receipt-time retention, disk accounting and recording coverage",
+      "wave": 3,
+      "files": [
+        "src/Moav.Infrastructure.Sqlite/Maintenance/**",
+        "src/Moav.Infrastructure.Sqlite/Coverage/**",
+        "src/Moav.Application/History/Maintenance/**",
+        "src/Moav.Application/History/Coverage/**",
+        "tests/Moav.Application.Tests/History/Maintenance/**",
+        "tests/Moav.Application.Tests/History/Coverage/**"
+      ],
+      "needs_projects": [],
+      "needs_packages": [],
+      "depends_on": [
+        "m3-history-ports",
+        "m3-sqlite-writer",
+        "m3-recording-pipeline"
+      ],
+      "acceptance_criteria": [
+        "STO-01 and STO-02, history.md §Retention and export. Implement cancellable ApplyRetentionAsync and a TimeProvider-driven maintenance loop with one-hour rolling retention, one-minute checks, a maximum of 10,000 parent occurrences per deletion batch and a provisional 10 GiB budget. Controlled-time tests distinguish records immediately before, at and after the receipt-time cutoff regardless of source timestamps.",
+        "STO-01 and OBS-01, history.md §Persistence contract. Serialize maintenance through the shared writer facility. Delete parents and children atomically in oldest-receipt order. Preserve referenced catalogs and schemas, release only unreferenced definitions and retain lineage and monotonic durable positions even when all observations have expired.",
+        "STO-02, history.md §Retention and export. Account for database and WAL bytes and reusable pages separately. Inject deterministic pressure readings to trigger incremental early cleanup, disclose the shortened available interval and stop when pressure is relieved or no eligible data remains. Never touch request storage.",
+        "COV-01, history.md §Coverage and recovery. Persist positively evidenced continuity, recorder start/clean-stop markers, known overflow and retention intervals, and uncertainty across reopen. Return complete only for proven continuity, partial for known truncation or loss, and unknown for unprovable crash windows. Silent sources do not imply recording gaps.",
+        "COV-01 and HIS-01, history.md §Coverage and recovery. Return scoped available intervals, receipt-time gap reasons, lineage and committed position independently of the query clock. Tests cover overlapping gaps, clean restart, unclean reopen, retention during recovery and expired checkpoint detection. Cancellation or injected failure never leaves orphaned children or advances a retention boundary past undeleted records."
+      ],
+      "verify": [
+        "dotnet build src/Moav.Infrastructure.Sqlite/Moav.Infrastructure.Sqlite.csproj -c Release",
+        "dotnet test --project tests/Moav.Application.Tests/Moav.Application.Tests.csproj -c Release"
+      ]
+    },
+    {
+      "key": "m3-restore-host",
+      "title": "Restore compatible current state and compose SQLite in the gateway lifecycle",
+      "wave": 4,
+      "files": [
+        "src/Moav.Application/History/Restoration/**",
+        "src/Moav.Application/Live/LiveState.cs",
+        "src/Moav.Domain/State/SignalStateCell.cs",
+        "src/Moav.Contracts/Observations/**",
+        "src/Moav.Infrastructure.Sqlite/Restoration/**",
+        "src/Moav.Gateway/Moav.Gateway.csproj",
+        "src/Moav.Gateway/Composition/**",
+        "src/Moav.Gateway/Runtime/**",
+        "src/Moav.Gateway/Health/**",
+        "src/Moav.Gateway/Diagnostics/**",
+        "src/Moav.Gateway/Program.cs",
+        "src/Moav.Gateway/appsettings*.json",
+        "tests/Moav.Domain.Tests/History/**",
+        "tests/Moav.Application.Tests/History/Restoration/**",
+        "tests/Moav.Gateway.Tests/History/Hosting/**",
+        "tests/Moav.Gateway.Tests/GatewayFactory.cs",
+        "tests/Moav.Gateway.Tests/ProviderGatewayFactory.cs",
+        "packages/client/src/generated/rest.ts",
+        "packages/client/src/validate.ts",
+        ".gitignore"
+      ],
+      "needs_projects": [],
+      "needs_packages": [],
+      "depends_on": [
+        "m3-sqlite-writer",
+        "m3-recording-pipeline",
+        "m3-raw-reads",
+        "m3-retention-coverage"
+      ],
+      "acceptance_criteria": [
+        "OBS-01 and REL-01, contracts.md §§Processing order and Quality and restoration. Restore compatible committed report and signal state after catalog compilation and before provider ingestion or snapshot publication. Use existing CatalogCompatibility and session-fencing rules. Ignore incompatible or removed streams without discarding compatible entities or rewriting historical revisions.",
+        "OBS-01, contracts.md §Processing order 3–5. A temporary-file restart test preserves original timestamps, observation references, latest eligible report, last arrival, latest signal, last valid value and last measurement receipt time through late, duplicate, null and absent occurrences. Recompute freshness with FakeTimeProvider and expose restored provenance separately.",
+        "OBS-01 and ING-01, contracts.md §Quality and restoration. Start a new gateway session and runtime sequence. Resolve restored equal-time ties by durable order before new admissions. Verify a new synthetic session can replace historical context even with an earlier source clock. Restoration emits no live replay, duplicate history writes or artificial ingestion counts.",
+        "STO-01 and ENV-01, history.md §Persistence contract and operations.md startup/shutdown requirements. Compose the adapter, recorder and maintenance through gateway DI with typed History options for enablement, path, capacities, batching, retry, retention and budget. Invalid supplied options fail --validate-config with their paths and do not create a database. Disabled history and provider-free hosting create no recording workers.",
+        "ING-01 and REL-01, contracts.md §Processing order 6. Storage startup or runtime failure degrades history independently while live ingestion and current queries remain usable. Shutdown stops admission, drains processing, flushes recording and closes maintenance within the host deadline, reporting unresolved counts. Tests isolate database paths and leave no database handles or shared test state.",
+        "API-01 and OBS-01, api.md §REST under /api/v1. Preserve current-query and snapshot compatibility with restored values. Regenerate checked-in TypeScript REST types when the wire model changes and verify existing gateway and SDK tests remain green."
+      ],
+      "verify": [
+        "dotnet build src/Moav.Gateway/Moav.Gateway.csproj -c Release",
+        "dotnet test --project tests/Moav.Domain.Tests/Moav.Domain.Tests.csproj -c Release",
+        "dotnet test --project tests/Moav.Application.Tests/Moav.Application.Tests.csproj -c Release",
+        "dotnet test --project tests/Moav.Gateway.Tests/Moav.Gateway.Tests.csproj -c Release",
+        "dotnet test --project tests/Moav.Client.Tests/Moav.Client.Tests.csproj -c Release",
+        "npm run generate:openapi -w @moav/client",
+        "npm test -w @moav/client"
+      ]
+    },
+    {
+      "key": "m3-history-api",
+      "title": "Expose raw history, availability and durable recovery through versioned REST",
+      "wave": 5,
+      "files": [
+        "src/Moav.Contracts/History/**",
+        "src/Moav.Contracts/Errors/**",
+        "src/Moav.Gateway/Api/**",
+        "tests/Moav.Gateway.Tests/History/Api/**",
+        "tests/Moav.Contracts.Tests/History/**",
+        "contracts/fixtures/history-api/**",
+        "packages/client/src/generated/rest.ts",
+        "packages/client/test/history-wire.test.ts"
+      ],
+      "needs_projects": [],
+      "needs_packages": [],
+      "depends_on": [
+        "m3-raw-reads",
+        "m3-retention-coverage",
+        "m3-restore-host"
+      ],
+      "acceptance_criteria": [
+        "STO-01, HIS-01 and API-01, history.md §Queries and api.md §REST under /api/v1. Map POST /api/v1/history/signals/query and /api/v1/history/reports/query, GET /api/v1/history/reports/{observationRef} and /api/v1/history/availability, and POST /api/v1/history/recovery/query. Real gateway tests exercise all routes without opening a hub.",
+        "OBS-01 and HIS-01, history.md §Queries. Shared request/response fixtures verify explicit stream isolation, UTC boundaries, all three clocks, includePrevious, raw ordering, original revisions, exact logical values and the global 10,000-item ceiling. Reject unsupported aggregation, advanced filters and invalid bounds with stable ProblemDetails codes. Explicitly disclose incomplete results without promising M4 cursor support.",
+        "STO-01 and COV-01, history.md §§Persistence contract and Coverage and recovery. Availability and query metadata expose committed position, lineage, recording lag, available interval and receipt-time coverage. Controlled tests distinguish a blocked pending parent, committed parent, expired parent and unknown reference, including across restart.",
+        "COV-01, history.md §Coverage and recovery. Recovery returns complete occurrences strictly after the supplied checkpoint through a fixed committed boundary. Tests prove that later commits are excluded and foreign or expired checkpoints return explicit recovery failures. Never accept a query cursor as a checkpoint.",
+        "API-01 and REL-01, api.md §REST under /api/v1. Disabled and failed storage return documented structured responses without breaking current queries or live delivery. Propagate request cancellation, preserve provider-free probe-only behavior and publish accurate OpenAPI schemas. Regenerate TypeScript REST types and pass the existing drift check without adding SDK backfill behavior."
+      ],
+      "verify": [
+        "dotnet build src/Moav.Gateway/Moav.Gateway.csproj -c Release",
+        "dotnet test --project tests/Moav.Contracts.Tests/Moav.Contracts.Tests.csproj -c Release",
+        "dotnet test --project tests/Moav.Gateway.Tests/Moav.Gateway.Tests.csproj -c Release",
+        "npm run generate:openapi -w @moav/client",
+        "npm run build -w @moav/client",
+        "npm test -w @moav/client",
+        "npm run lint"
+      ]
+    },
+    {
+      "key": "m3-feasibility-exit",
+      "title": "Measure SQLite feasibility, resolve storage bottlenecks and record M3 exit evidence",
+      "wave": 6,
+      "files": [
+        "scripts/history-load/**",
+        "scripts/history-load.ps1",
+        "scripts/history-load.sh",
+        "src/Moav.Infrastructure.Sqlite/**",
+        "tests/Moav.Application.Tests/History/Feasibility/**",
+        "docs/implementation/evidence/m3/**",
+        "docs/implementation/roadmap.md",
+        "docs/implementation/requirements.md",
+        "docs/development.md"
+      ],
+      "needs_projects": [
+        "scripts/history-load/Moav.HistoryLoad.csproj"
+      ],
+      "needs_packages": [],
+      "depends_on": [
+        "m3-history-api"
+      ],
+      "acceptance_criteria": [
+        "STO-01 and ING-01, history.md §Persistence contract and verification.md §Workloads. Supply a seeded, noninteractive Release harness using the real ordered processor, snapshot store, recorder and file-backed SQLite adapter. Provide a small deterministic correctness mode and a separately invoked measured mode. Use 50 fast reports with 25 signals at 5 Hz and 50 slow reports with 75 descriptors at 1 Hz cycling 25 present fields, recording absent fields separately.",
+        "ING-01 and OBS-01, contracts.md §Processing order and verification.md §Workloads. Correctness mode asserts exact generated, accepted, rejected, committed, dropped and retained counts, parent/child integrity, monotonic positions, cross-source isolation, ordered snapshot lookups and restart equivalence. Deliberate saturation produces bounded queues and disclosed loss. Return a nonzero exit code for unexplained loss or incorrect results.",
+        "STO-01 and ING-01, verification.md §Workloads. Run a 15-minute sustained fixture targeting 300 reports/s and 7,500 present observations/s with concurrent current queries, raw reads and parent lookups. Report offered and admitted rates, backpressure, queue growth, commit lag, p95 timings, database/index/WAL bytes, reusable space, memory and a clearly labelled one-hour storage projection.",
+        "STO-01, history.md §Persistence contract and ADR-007. Compare measured p95 commit latency against 2 seconds, 200-signal current lookup against 100 ms, 10,000-observation raw reads against 500 ms and parent lookup against 200 ms. Compare projected storage against the provisional 10 GiB budget. If the adapter misses a target, diagnose and revise batching, row layout or indexes within the adapter, rerun the same fixture and retain before/after evidence. Report unresolved misses as an open gate.",
+        "DOC-01, STO-01, OBS-01 and ING-01, roadmap.md §Remaining milestones and verification.md §Workloads. Check in reproducible commands, machine and build details, seed, dataset revision, configuration, percentile method, raw measurements and limitations. Document native history configuration, disabling, database location and recovery behavior. Distinguish this feasibility run from the M7 Benchmark provider and M9 endurance evidence.",
+        "DOC-01, requirements.md §Requirements. After the orchestrator integrates all projects, run full verification and update roadmap.md with M3 exit notes and evidence links. Refresh requirements.md suite rows and totals from actual results, including provider conformance and skipped counts. Update STO-01, ING-01, OBS-01 and DOC-01 status cells and record partial STO-02, HIS-01, API-01, COV-01, REL-01 and ENV-01 evidence where verified. Preserve outstanding M4–M9 obligations and do not claim an exit when required checks fail."
+      ],
+      "verify": [
+        "dotnet build scripts/history-load/Moav.HistoryLoad.csproj -c Release",
+        "dotnet run --project scripts/history-load/Moav.HistoryLoad.csproj -c Release --no-build -- --mode correctness --seed 53",
+        "dotnet run --project scripts/history-load/Moav.HistoryLoad.csproj -c Release --no-build -- --mode sustained --seed 53 --duration-seconds 900 --output docs/implementation/evidence/m3/sustained.json",
+        "dotnet test --project tests/Moav.Application.Tests/Moav.Application.Tests.csproj -c Release",
+        "dotnet test --project tests/Moav.Gateway.Tests/Moav.Gateway.Tests.csproj -c Release",
+        "dotnet test --project tests/Moav.Architecture.Tests/Moav.Architecture.Tests.csproj -c Release",
+        "dotnet test --project tests/Moav.Provider.Conformance.Tests/Moav.Provider.Conformance.Tests.csproj -c Release",
+        "npm run lint",
+        "npm run format:check",
+        "npm run build",
+        "npm test",
+        "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/verify.ps1"
+      ]
+    }
+  ]
+}

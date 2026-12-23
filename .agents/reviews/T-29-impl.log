@@ -1,0 +1,2067 @@
+OpenAI Codex v0.179.0
+--------
+workdir: C:\Workspaces\wt-T-29
+model: gpt-6.3-astra
+provider: openai
+approval: on-request
+sandbox: workspace-write [workdir, /tmp, $TMPDIR] (network access enabled)
+reasoning effort: medium
+reasoning summaries: none
+session id: 01a2a474-c447-73d1-9803-ec800d541eee
+--------
+user
+Implement task T-29: Run the milestone gate and record M2 exit evidence.
+You are working in an isolated git worktree of the Moav repository on branch agent/T-29-m2-exit-evidence.
+Read C:/Workspaces/moav/.agents/GOAL.md and C:/Workspaces/moav/.agents/context/architecture.md (absolute paths in the main checkout; the "Orchestrator decisions" section is binding and newer than any copy in this worktree), and these ADR/spec references: docs/decisions/README.md, .agents/context/architecture.md, .agents/context/roadmap-map.md#milestone-m2.
+Files you own (do not touch anything else): docs/implementation/roadmap.md, docs/implementation/requirements.md, docs/implementation/m2-evidence.md.
+NEVER edit Moav.slnx or Directory.Packages.props: build/test your projects by path (dotnet build <csproj>, dotnet test <csproj>); if you need a NuGet package not centrally declared, use VersionOverride on the PackageReference.
+Acceptance criteria:
+- DOC-01, roadmap.md M2 and requirements.md: Run the repository verification gate after orchestrator integration. Record actual environment versions, commands, suite counts, skipped tests, failures and evidence links. Do not infer passing results from prior milestone counts.
+- CAT-01, contracts.md#catalog and simulation.md#composition-rules: Update the requirement status with links to identifier, compatibility, explicit extraction, fixed-index, collision and three-origin isolation fixtures and executable tests. Mark the M2 gate complete only when its corresponding evidence passes.
+- OBS-02, contracts.md#quality-and-restoration and simulation.md#anomaly-tests: Update the status with linked evidence for each quality outcome, identity conflict, controlled freshness boundary, late arrival and session transition. Include the expected and observed anomaly counts.
+- VAL-01, PRV-01, OBS-01, ING-01, SIM-01, SIM-02, DEMO-01, TST-01 and DOC-01: Update only substantiated incremental evidence in the status cells, preserving later milestone gates. Reconcile stale OpenAPI generation statements using the existing generated REST types and measured drift-check results.
+- Add M2 exit notes to roadmap.md linking the detailed evidence and requirements matrix. Record the tested JSON Schema subset, exact fairness assertion, duplicate-window limits, source revision lookup and remaining storage assumptions.
+- Explicitly distinguish fake-source composition from the M7 real demonstration, volatile session handling from M3 durable restoration, and fixture parity from complete SDK conformance. Preserve historical M0 and M1 verification results and leave unresolved gates open.
+- Do not edit Moav.slnx or Directory.Packages.props: list needed projects/packages in the summary (the orchestrator adds them)
+If C:/Workspaces/moav/.agents/reviews/T-29-findings.md exists (absolute path, outside this worktree), fix every listed blocker in it first.
+Write tests first where the docs require it. Use only invented synthetic data.
+Before finishing run: dotnet build and dotnet test for your projects (-c Release, warnings are errors), dotnet format <csproj> --verify-no-changes, and for npm work: npm run lint, npm run format:check, npm test. Fix failures. Do NOT commit; leave changes in the working tree. End with a short summary of files changed and test results.
+
+ADDITIONAL INSTRUCTIONS (this round):
+Notes for T-29 (M2 exit evidence):
+- M2 tasks T-23 to T-28 and the milestone-gate fix tasks T-30 to T-32 are merged on main. The gate review is .agents/reviews/M2-gate-review.md: 6 high, 7 medium and 2 low findings, all fixed in T-30 to T-32.
+- Record the evidence factually from the actual test projects and counts you run: dotnet test per project, and npm test. Include the new projects tests/Moav.Provider.Conformance.Tests and providers/Moav.Provider.Demo. Also update the status line at the top of docs/implementation/roadmap.md: M0 to M2 are implemented and verified in CI (GitHub Actions, .github/workflows/ci.yml); do not say "locally".
+- State what M2 deliberately leaves to later milestones: production providers B and station, scenarios and combined startup are M7; persistence and durable restoration are M3.
+
+codex
+I’ll check the binding decisions and review findings first, then run the gate against this worktree and use the results to update the three documents.
+exec
+"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command '$a='"'C:/Workspaces/moav/.agents'; if(Test-Path \""'$a/reviews/T-29-findings.md"){Get-Content "$a/reviews/T-29-findings.md"}; Get-Content "$a/GOAL.md"; Get-Content "$a/context/architecture.md"; git status -sb; git rev-parse HEAD; Get-Content .github/workflows/ci.yml' in C:\Workspaces\wt-T-29
+ succeeded in 469ms:
+# Goal Â· Implement roadmap M0 (Foundation) and M1 (First working vertical slice)
+
+Source of truth: `docs/implementation/roadmap.md` (M0, M1), `docs/architecture/overview.md`,
+`docs/specification/*.md`, `docs/decisions/README.md` (ADR-001â€¦ADR-015), `GLOSSARY.md`.
+Where this file and the docs disagree, the docs win.
+
+## Done means
+
+**M0 exit** Â· A clean checkout can restore, build deterministically, lint/format-check, start the
+Gateway natively and through the Aspire AppHost, inspect `/health/live` and `/health/ready`,
+observe a traced HTTP request, and shut down cleanly. Fast tests pass with no distributed
+infrastructure and no OTLP exporter configured.
+
+**M1 exit** Â· One generated observation from synthetic provider A reaches the C# SDK, the
+TypeScript SDK and the Vue visualization with matching providerId, entityId, timestamp and value.
+One provider only (`demo.uav-a`). The three-source demo is M7â€“M8 and out of scope here.
+
+## Scope
+
+M0
+1. `global.json` pinning the .NET 10 SDK, `Moav.slnx`, `Directory.Build.props` (nullable,
+   deterministic, analyzers, warnings as errors), `Directory.Packages.props` (central versions),
+   `.editorconfig`, root `package.json` npm workspace with one lockfile, strict TypeScript,
+   ESLint, Prettier.
+2. `src/Moav.ServiceDefaults`, `src/Moav.Gateway`, `src/Moav.AppHost`: liveness, readiness,
+   structured logging, metrics, tracing, safe HTTP defaults. Before a provider exists the gateway
+   exposes only host probes and clearly reports data services as unavailable.
+3. Fast repository verification script (`scripts/verify.*`), project dependency-direction checks,
+   documented prerequisites and exact commands. No empty future projects.
+
+M1
+1. Shared JSON fixture (`synthetic/` or `contracts/fixtures/`) for `a.overview`: two fictional A
+   entities, two numeric measurements, one boolean, one enum. Failing schema, stream-identity,
+   snapshot and cancellation tests first. Test doubles use manually controlled time (TimeProvider).
+2. Minimal immutable contracts (`Moav.Contracts`), provider ports (`Moav.Provider.Abstractions`),
+   deterministic source A (`providers/Moav.Provider.SyntheticUavA`). Validate the catalog and
+   prepare JSON Pointer extraction paths. Atomic rejection of an invalid report; independent
+   current state per entity.
+3. Bounded channel, single ordered processor, snapshot store (`Moav.Domain`/`Moav.Application`).
+   REST: `/api/v1/system/info`, `/api/v1/catalog`, `/api/v1/signals`, `/api/v1/current/signals/query`.
+   Thin SignalR hub `/hubs/v1/communication` (SubscribeSignals, Unsubscribe, Snapshot,
+   SnapshotComplete, SignalBatch). Test: an observation arriving during snapshot initialization is
+   neither lost nor applied twice.
+4. Minimal C# (`Moav.Client`) and TypeScript (`packages/client`, `@moav/client`) SDKs: discovery,
+   connect, subscribe, unsubscribe, dispose. Both run against a real local gateway with the same
+   fixtures. Zero leaked subscriptions.
+5. Vue 3 + Vite + TS app (`apps/demo`) consuming `@moav/client` through the workspace only.
+   Discover a numeric stream, show live values. Browser automation (Playwright) verifies a changed
+   descriptor is discoverable and disconnect is visible.
+6. Startup instructions, trace evidence, end-to-end smoke test. No history, operations, scenarios
+   or station controls.
+
+## Constraints
+
+- All data invented. No restricted ICDs, real logs, production addresses or network bridges (spec README "Scope and trust").
+- Gateway core, SDKs and consumers never branch on fixture names (`demo.uav-a`, `unit-a`, â€¦).
+- Dependency direction per `docs/architecture/overview.md` "Proposed repository" table.
+- Keep every increment runnable. Update `docs/implementation/requirements.md` / roadmap exit notes with actual evidence and known limits.
+
+## Retry-cap policy (user decision, 2026-12-21)
+When a task reaches its 3-fix-round cap with blockers left, it gets ONE extra fix round. After that round, run Codex once more, then merge unless the review finds a crash or a data-correctness bug. Any other remaining findings go into the final report as follow-ups. This applies to T-05 (approved rounds 4â€“6), T-09 (round 4) and any later task that hits the cap (T-06, T-07, T-08, T-10, T-11).
+
+## Advisory Gemini review (user decision, 2026-12-21)
+Every Codex review also runs Gemini (`gemini-3.5-flash-lite`, because the default model returns 503 for high demand) in parallel. Its output goes to `.agents/reviews/<id>-gemini-advisory.md`. The orchestrator triages Gemini's findings, but only Codex's verdict decides a merge. Set `ADVISORY_GEMINI=0` to skip it.
+
+## Token budget (user decision, 2026-12-21)
+To save Claude tokens, Gemini (`gemini-3.5-flash-lite`, via `.agents/bin/gemini-impl.sh`) implements T-11 and handles the remaining mechanical fix work. Codex reviews all of it. Claude only orchestrates: it dispatches work, triages findings, merges, and makes short verification runs. Claude subagents already in flight (T-06/T-07, T-08, T-09) finish their current round; any further rounds on those tasks go to Gemini, falling back to Codex when Gemini can't converge.
+
+Update: Gemini free tier (250k input tokens/min) cannot sustain implementation sessions (T-06 r4 attempt hit 429 and made no changes). Implementation rounds therefore go to Codex (`codex-impl.sh <id> <instructions>`). The Codex reviewer then confirms its own findings are resolved, and Gemini gives the independent advisory review. Gemini remains the advisory reviewer.
+# Architecture context for M0 + M1
+
+## Target layout
+Projects and packages required for M0 and M1 milestones, enforcing strict dependency direction (`docs/architecture/overview.md`).
+
+- **src/Moav.Contracts**: Immutable public envelopes, IDs, and error models. References: None.
+- **src/Moav.ServiceDefaults**: Shared Aspire/OpenTelemetry hosting configuration. References: None.
+- **src/Moav.Domain**: M1 ordering, quality invariants, and snapshot models. References: `Moav.Contracts`.
+- **src/Moav.Provider.Abstractions**: M1 provider ports (`IMetadataProvider`, `IReportSource`, `IProviderLifecycle`). References: `Moav.Contracts`.
+- **src/Moav.Application**: M1 bounded channel, ordered processor, and in-memory snapshot store. References: `Moav.Domain`, `Moav.Contracts`, `Moav.Provider.Abstractions`.
+- **src/Moav.Gateway**: REST/SignalR entry point and composition root. References: `Moav.Contracts`, `Moav.ServiceDefaults`, `Moav.Domain`, `Moav.Application`, `Moav.Provider.Abstractions`.
+- **src/Moav.AppHost**: .NET Aspire orchestration. References: `Moav.Gateway`.
+- **providers/Moav.Provider.SyntheticUavA**: M1 deterministic source A implementation. References: `Moav.Provider.Abstractions`, `Moav.Contracts`.
+- **src/Moav.Client**: C# NuGet SDK. References: `Moav.Contracts`.
+- **packages/client**: TypeScript npm package (`@moav/client`). References: None.
+- **apps/demo**: Vue 3 reference application. References: `@moav/client` (via workspace).
+- **contracts/fixtures/ (or synthetic/)**: Shared JSON fixtures for `a.overview`.
+
+## ADR map
+Constraints for M0/M1 derived from `docs/decisions/README.md`.
+
+- **ADR-001**: Constrains M1. Single gateway process per deployment (`docs/architecture/overview.md`).
+- **ADR-002**: Constrains M1. Signal has one owning report and explicit `valuePath` (`docs/specification/contracts.md`).
+- **ADR-003**: Constrains M1. Use JSON Schema Draft 2020-12 for report validation (`docs/specification/contracts.md`).
+- **ADR-004**: Constrains M1. Uses exactly one provider (`demo.uav-a`) for the first slice.
+- **ADR-005**: Constrains M1. Bounded channels for backpressure/loss disclosure (`docs/specification/contracts.md`).
+- **ADR-006**: Constrains M1. Live publication may precede persistence (M1 is in-memory only).
+- **ADR-007**: Deferred to M3. M1 uses in-memory snapshot store.
+- **ADR-008**: Constrains M1. REST for queries/actions; SignalR for live events (`docs/specification/api.md`).
+- **ADR-009**: Deferred to M5. M1 excludes durable asynchronous requests.
+- **ADR-010**: Constrains M1. SDK behavioral parity between C# and TS (`docs/specification/sdk.md`).
+- **ADR-011**: Deferred to M6. M1 uses direct SDK-to-Gateway connection.
+- **ADR-012**: Constrains M0. Aspire/OpenTelemetry for service orchestration (`docs/specification/operations.md`).
+- **ADR-013**: Constrains M0/M1. Synthetic-only data, no authentication (`docs/specification/README.md`).
+- **ADR-014**: Deferred to M4. M1 focuses on simple delivery without complex recovery.
+- **ADR-015**: Constrains M1. Generic JSON data only; no provider-supplied UI (`docs/specification/operations.md`).
+
+## Contracts in scope
+Exact M1 types and methods required for the first vertical slice (`docs/specification/contracts.md`, `docs/specification/api.md`).
+
+- **IncomingReport**: `providerId`, `entityId?`, `schemaVersion`, `sourceSessionId?`, `observationId`, `sourceTimestamp`, `receivedTimestamp`, `data` (JSON object).
+- **Descriptors**: `providerId`, `id`, `reportId`, `valuePath` (JSON Pointer), `valueType`, `unit`, `categoryPath[]`.
+- **Signal Observation**: `parentRef`, `signalId`, `value`, `sourceTimestamp`, `receivedTimestamp`, `flags`.
+- **Stream Key**: `(providerId, entityId?, signalId|reportId)`.
+- **Quality/Freshness**: `validity` (valid, invalid), `availability` (present, null, absent), `freshness` (fresh, stale).
+- **REST Routes**: `GET /system/info`, `GET /catalog`, `POST /current/signals/query`.
+- **SignalR Methods**: `SubscribeSignals`, `Unsubscribe`.
+- **SignalR Events**: `Snapshot`, `SnapshotComplete`, `SignalBatch`.
+
+## Toolchain and commands
+Standard repo environment and verification for M0/M1 (`docs/architecture/overview.md`, `docs/implementation/roadmap.md`).
+
+- **Runtime**: .NET 10 SDK (pinned in `global.json`), Node LTS (Node 20 compatibility floor).
+- **Orchestration**: .NET Aspire AppHost.
+- **Workspaces**: npm workspaces with a single `package-lock.json`.
+- **Formatting/Lint**: `.editorconfig`, `Directory.Build.props` (Analyzers, WarningsAsErrors), ESLint, Prettier.
+- **Verification**: `dotnet build`, `dotnet test`, `npm test`, `scripts/verify.*` (fast verification script).
+
+## Test obligations
+M0/M1 verification requirements (`docs/implementation/roadmap.md`, `docs/specification/verification.md`).
+
+- **TDD-First**: Failing schema, stream-identity, and cancellation tests must precede implementation.
+- **Controlled Time**: All time-dependent logic (stale-after, source vs receipt) must use `TimeProvider` fakes.
+- **Snapshot Race**: Explicit test for observations arriving during snapshot initialization.
+- **SDK Parity**: Verify C# and TS SDKs against the same gateway fixture and check for zero leaked subscriptions.
+- **Playwright**: Browser automation must verify descriptor discovery and live value updates in the Vue app.
+- **E2E Smoke**: Full path (Source A -> Gateway -> SDK -> Vue) with matching values and timestamps.
+
+## Conflicts, ambiguities and risks
+- **Persistence Gap**: `docs/specification/contracts.md` requires "restored provenance," but SQLite is M3. **Resolution**: M1 uses a mock/null persistence layer; state is volatile.
+- **API Availability**: `api.md` lists `/system/info`, but M0 roadmap says "expose only host probes" before a provider exists. **Resolution**: M0 implements `/health/live` and `/health/ready`; M1 adds catalog/info once Provider A is wired.
+- **Schema Dialect**: `contracts.md` proposes JSON Schema Draft 2020-12. **Risk**: Cross-language validator parity (C# vs TS). **Resolution**: M1 uses a strictly tested subset of Draft 2020-12 as specified in `VAL-01`.
+- **Versioning**: Roadmap mentions "catalog revisions" and "API versions." **Ambiguity**: Is the catalog revision a hash or a GUID? **Resolution**: M1 uses the fixture ID `demo-r1` as the revision string.
+
+## Orchestrator decisions (Claude, binding for all tasks)
+
+- **Corrections to the map above.** `IncomingReport` carries no gateway fields: the gateway stamps `receivedTimestamp`, `observationRef`, `ingestionSequence` and `gatewaySessionId` on admission and never trusts provider values (contracts.md "Processing order" 1). Provider supplies `providerId`, optional `entityId`, `reportId`, `schemaVersion`, optional `sourceSessionId`, optional `observationId`, optional `sourceTimestamp`, `data`. Signal observations carry `observationRef` (parent), `signalId`, stream key, logical `value`, `availability`, `validity`, `flags`, `sourceTimestamp?`, `receivedTimestamp`, `effectiveTimestamp`, `ingestionSequence` (decimal string). `/system/info` is added in M1 (T-07), not M0.
+- **Shared-file ownership (agent workflow only).** `Moav.slnx` and `Directory.Packages.props` are created by T-01 and afterwards edited ONLY by the orchestrator at merge time. A task adding a project builds/tests it by path; the orchestrator adds it to `Moav.slnx` in the merge commit. If a task needs a NuGet package not in `Directory.Packages.props`, it uses `VersionOverride` on its `PackageReference`; the orchestrator centralizes it on merge. `package.json` (root) workspaces are `packages/*` and `apps/*`, so npm tasks never edit the root file. This is a rule for concurrent agent tasks, not a repository convention: `docs/development.md` documents the permanent human workflow (add projects to `Moav.slnx`, versions to `Directory.Packages.props`) and must NOT mention agent ownership.
+- **Toolchain.** .NET SDK 10.0.405 is installed and pinned (`rollForward: latestFeature`). TFM `net10.0`. Node 24 LTS for development. The Node 20 compatibility floor applies to published/consumed packages (`@moav/client` declares `engines.node >= 20` and must avoid APIs newer than Node 20.0); the private root dev workspace may require newer Node for its tooling (`>= 20.19`, required by ESLint 9 dependencies). Testing on Node 20 is a separate matrix job scheduled for M9 (roadmap verification cadence) and is recorded as a known limit until then. Test framework: xUnit v3 + `Microsoft.Extensions.TimeProvider.Testing` (FakeTimeProvider). Packages shipped with the .NET 10 runtime/ASP.NET Core (Microsoft.AspNetCore.*, Microsoft.Extensions.* from dotnet/runtime) stay on 10.0.x. Packages from dotnet/extensions (Http.Resilience, ServiceDiscovery, TimeProvider.Testing, Diagnostics.Testing) use their own 10.N line, which targets net10.0. JSON Schema validation uses Corvus.Json.Validator (Apache-2.0, Draft 2020-12); JsonSchema.Net is excluded because of its OSMF EULA licence.
+- **Verification commands** (all tasks must leave these green): `dotnet build Moav.slnx -c Release`, `dotnet test Moav.slnx -c Release`, `dotnet format Moav.slnx --verify-no-changes`, `npm run lint`, `npm run format:check`, `npm test` â€” wrapped by `scripts/verify.sh` / `scripts/verify.ps1`.
+- **Fixture revision.** The a.overview fixture catalog revision is `demo-a-r1` (single-provider M1 fixture). `demo-r1` in the contracts.md example belongs to the future combined catalog; do not align them.
+- **Fixture names.** Only provider, fixture and test code may mention `demo.uav-a`, `unit-a`, `a.overview`. Gateway core, SDKs and the Vue app must discover them.
+- **Hosting decisions from T-02.** `/health/ready` returns 503 (provider entry Unhealthy, "no provider configured") until a provider is composed; T-07 turns it healthy once the catalog validates and the provider starts. Default dev URL is `http://127.0.0.1:5080` (launch profile only; Aspire/Compose set `ASPNETCORE_URLS`). `AllowedHosts` is limited to loopback names; Compose must override it. Known limit: Aspire 17 marks `Aspire.AppHost.Sdk` and `AddProject<T>` obsolete; the AppHost suppresses ASPIRE012/CS0618 locally. Migrating to `Aspire.Hosting.Dotnet`/`AddDotnetProject` is a follow-up, not M0/M1 scope.
+- **Test runner.** `dotnet test` runs in Microsoft.Testing.Platform mode (`global.json`). Use `dotnet test --project <csproj>` for one project and `dotnet test --solution Moav.slnx` for all. Test projects (name ends in `.Tests`) get xunit.v3 automatically; use `TestContext.Current.CancellationToken` and `FakeTimeProvider`.
+- **JSON Schema runtime compilation.** Corvus.Json.Validator compiles validators with Roslyn at runtime. Every entry project that loads catalogs through `Moav.Application` (Gateway, its test projects, any host) MUST set `<PreserveCompilationContext>true</PreserveCompilationContext>`; otherwise schema preparation fails with "type or namespace 'System' could not be found". Schema preparation is serialized and happens once per schema at catalog load (~0.5 s each).
+
+### Decisions after the T-05/T-06/T-07 Codex reviews (2026-12-20, binding)
+- **StreamKey wire name.** The third component of a signal stream key is `signalId` on the wire (api.md), C# property `Id`. Fixture `expected/extractions.json` uses `signalId`.
+- **Subscription acknowledgement ordering.** After an accepted `SubscribeSignals`, the gateway first sends the `SubscriptionAck` event (HubNames.SubscriptionAck, same payload as the invocation result) to the caller, then `Snapshot`* and `SnapshotComplete` (when requested), then live `SignalBatch`es. The event stream therefore follows api.md exactly; the invocation result repeats the ack. SDKs drive state from the events and treat the invocation result as confirmation/rejection.
+- **Loss is never silent.** When a subscription's bounded queue loses observations (overflow, including during snapshot initialization), the gateway sends `DeliveryGap` (lost count, last delivered batchSequence, reason `queueOverflow`, closed=true) and closes the subscription; the client must resubscribe with a snapshot. Full in-place reinitialization is a later milestone.
+- **No provider configured = host probes only** (as in M0): REST /api/v1 and the hub are not mapped; /health/live 200, /health/ready 503.
+- **Receipt time is stamped at admission** (when the pump takes a report from the provider), carried with the report through the bounded channel; the single processor assigns ingestion sequence and observationRef in channel order (= admission order with one pump per provider).
+- **Report value validation.** A report whose declared signal values contradict the descriptor's logical type (integer ranges, finite numbers, enum membership, boolean/string kinds) or whose declared per-signal timestamp is present but not a valid UTC timestamp is rejected atomically, before the duplicate window is touched.
+- **Freshness** uses the receipt time of the last eligible measurement (availability present or null); absences do not refresh it.
+- **Delivery modes.** `Latest` routes only observations that changed current state; `OnChange` delivers when value, availability, validity or quality flags (excluding duplicate) change per stream; `EveryObservation` delivers every eligible occurrence.
+- **Report state** (latest eligible occurrence per origin/entity/report) is maintained alongside signal state; REST exposure is a later milestone.
+- **--validate-config** is part of T-07: validates options and prepares the configured catalog, exits 0/1, never starts ingestion.
+- **Batching:** split by 500 items and 256 KiB serialized size; the 50 ms delay counts from the oldest pending eligible observation.
+- **Synthetic provider sessions** are unique per start (start time + random suffix) and excluded from determinism comparisons.
+
+### Decision after the T-09 round-3 review: OpenAPI-generated TS REST types are deferred
+- `sdk.md` asks for TypeScript REST types generated from OpenAPI, but M1 has no OpenAPI document: the gateway does not publish one, and no M0/M1 task owns one. For M1, `@moav/client` keeps hand-written REST wire types, backed by the runtime validation in `validate.ts`.
+- Follow-up after M1: the gateway publishes an OpenAPI document (Microsoft.AspNetCore.OpenApi, with a checked-in `contracts/openapi/v1.json` and a drift test), and the TS SDK generates its REST wire types from it, with a drift-check script. Reviewers must not block M1 tasks on this.
+
+## Update (2026-12-23): OpenAPI deferral reversed
+
+T-22 implemented the deferred follow-up. The gateway now publishes `/openapi/v1.json`, generated at build time with Microsoft.AspNetCore.OpenApi. `packages/client/src/generated/rest.ts` is generated from it with openapi-typescript and replaces the hand-written REST types; runtime validation stays. `npm test` (`node scripts/openapi.mjs --check`) fails when the gateway document and the checked-in types diverge.
+## agent/T-29-m2-exit-evidence
+370d1fc5ff27f4082a7945afb2fdbd52fcf1cef2
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+        node: [20, 24]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-dotnet@v5
+        with:
+          global-json-file: global.json
+      - uses: actions/setup-node@v6
+        with:
+          node-version: ${{ matrix.node }}
+          cache: npm
+      # Both verify scripts run npm ci before checking the workspace.
+      - if: runner.os == 'Linux'
+        run: |
+          set -o pipefail
+          bash scripts/verify.sh 2>&1 | tee verify.log
+      - if: failure() && runner.os == 'Linux'
+        run: bash .github/scripts/annotate-failure.sh verify.log
+      - if: runner.os == 'Windows'
+        run: ./scripts/verify.ps1
+        shell: pwsh
+
+  smoke:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-dotnet@v5
+        with:
+          global-json-file: global.json
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: bash scripts/smoke.sh
+
+exec
+"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command "Get-Content scripts/verify.ps1; git ls-files '*.csproj'; dotnet --version; node -v; npm -v; [environment]::OSVersion; git log -5 --oneline; Get-Command pwsh" in C:\Workspaces\wt-T-29
+ exited 1 in 1142ms:
+# Fast repository verification (PowerShell). Same steps as scripts/verify.sh.
+# Usage: ./scripts/verify.ps1 [-SkipNpm] [-SkipDotnet]
+param([switch]$SkipNpm, [switch]$SkipDotnet)
+$ErrorActionPreference = 'Stop'
+Set-Location (Join-Path $PSScriptRoot '..')
+function Invoke-Step([string]$Name, [scriptblock]$Command) {
+  Write-Host "`n== $Name"
+  & $Command
+  if ($LASTEXITCODE -ne 0) { throw "Step '$Name' failed with exit code $LASTEXITCODE" }
+}
+if (-not $SkipDotnet) {
+  Invoke-Step 'restore' { dotnet restore Moav.slnx }
+  Invoke-Step 'build'   { dotnet build Moav.slnx -c Release --no-restore }
+  Invoke-Step 'format'  { dotnet format Moav.slnx --verify-no-changes --no-restore }
+  Invoke-Step 'test'    { dotnet test --solution Moav.slnx -c Release --no-build }
+}
+if (-not $SkipNpm) {
+  Invoke-Step 'npm ci'  { npm ci --no-audit --no-fund }
+  Invoke-Step 'lint'    { npm run lint }
+  Invoke-Step 'format'  { npm run format:check }
+  Invoke-Step 'build'   { npm run build }
+  Invoke-Step 'test'    { npm test }
+}
+Write-Host "`n== verify passed"
+providers/Moav.Provider.Demo/Moav.Provider.Demo.csproj
+providers/Moav.Provider.SyntheticUavA/Moav.Provider.SyntheticUavA.csproj
+src/Moav.AppHost/Moav.AppHost.csproj
+src/Moav.Application/Moav.Application.csproj
+src/Moav.Client/Moav.Client.csproj
+src/Moav.Contracts/Moav.Contracts.csproj
+src/Moav.Domain/Moav.Domain.csproj
+src/Moav.Gateway/Moav.Gateway.csproj
+src/Moav.Provider.Abstractions/Moav.Provider.Abstractions.csproj
+src/Moav.ServiceDefaults/Moav.ServiceDefaults.csproj
+tests/Moav.Application.Tests/Moav.Application.Tests.csproj
+tests/Moav.Architecture.Tests/Moav.Architecture.Tests.csproj
+tests/Moav.Client.Tests/Moav.Client.Tests.csproj
+tests/Moav.Contracts.Tests/Moav.Contracts.Tests.csproj
+tests/Moav.Domain.Tests/Moav.Domain.Tests.csproj
+tests/Moav.Gateway.Tests/Moav.Gateway.Tests.csproj
+tests/Moav.Provider.Conformance.Tests/Moav.Provider.Conformance.Tests.csproj
+tests/Moav.Provider.SyntheticUavA.Tests/Moav.Provider.SyntheticUavA.Tests.csproj
+10.0.405
+v24.21.0
+11.19.0
+
+370d1fc Orchestrator: wave T-30 T-31 T-32 results
+66d80d8 Merge T-32: M2 gate fixes: session admission, ingestion robustness, integration evidence
+140b5bd T-32: M2 gate fixes: session admission, ingestion robustness, integration evidence (Codex-implemented)
+83c42b1 Merge T-31: M2 gate fixes: catalog compatibility, schema path checks, JSON pointers
+4fe8677 T-31: M2 gate fixes: catalog compatibility, schema path checks, JSON pointers (Codex-implemented)
+Platform ServicePack Version      VersionString                    
+-------- ----------- -------      -------------                    
+ Win32NT             10.0.26300.0 Microsoft Windows NT 10.0.26300.0
+Get-Command : The term 'pwsh' is not recognized as the name of a cmdlet, function, script file, or operable program. 
+Check the spelling of the name, or if a path was included, verify that the path is correct and try again.
+At line:2 char:141
++ ...  -v; [environment]::OSVersion; git log -5 --oneline; Get-Command pwsh
++                                                          ~~~~~~~~~~~~~~~~
+    + CategoryInfo          : ObjectNotFound: (pwsh:String) [Get-Command], CommandNotFoundException
+    + FullyQualifiedErrorId : CommandNotFoundException,Microsoft.PowerShell.Commands.GetCommandCommand
+ 
+
+
+
+exec
+"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command '$projects=git ls-files '"'*.csproj'; foreach("'$p in $projects){$out=dotnet build $p -c Release -warnaserror 2>&1; "$p build $LASTEXITCODE"; if($LASTEXITCODE){$out;break}}; if(!$LASTEXITCODE){foreach($p in $projects -like '"'tests/*'){dotnet test --project "'$p -c Release --no-build; "exit $LASTEXITCODE"}}' in C:\Workspaces\wt-T-29
+ succeeded in 3021ms:
+providers/Moav.Provider.Demo/Moav.Provider.Demo.csproj build 1
+  Determining projects to restore...
+
+Build FAILED.
+    0 Warning(s)
+    0 Error(s)
+
+Time Elapsed 00:00:02.38
+
+exec
+"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command '$projects=git ls-files '"'*.csproj'; foreach("'$p in $projects){$out=dotnet build $p -c Release -warnaserror; "$p build $LASTEXITCODE"; if($LASTEXITCODE){$out;break}}; if(!$LASTEXITCODE){foreach($p in $projects -like '"'tests/*'){dotnet test --project "'$p -c Release --no-build; "exit $LASTEXITCODE"}}' in C:\Workspaces\wt-T-29
+exec
+"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command 'npm ci --no-audit --no-fund' in C:\Workspaces\wt-T-29
+ succeeded in 11966ms:
+
+added 243 packages in 11s
+
+exec
+"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command "Get-Content docs/decisions/README.md; git diff --no-index .agents/context/architecture.md C:/Workspaces/moav/.agents/context/architecture.md; Select-String -Path .agents/context/roadmap-map.md -Pattern 'Milestone M2' -Context 0,15; Get-Content docs/implementation/roadmap.md -TotalCount 78; Select-String 'CAT-01|OBS-0|VAL-01|PRV-01|ING-01|SIM-0|DEMO-01|TST-01|DOC-01|OpenAPI' docs/implementation/requirements.md; Get-Content C:/Workspaces/moav/.agents/reviews/M2-gate-review.md | Select-String '"'^#'"'" in C:\Workspaces\wt-T-29
+ succeeded in 445ms:
+# Architecture decision records
+
+Accepted V1 design decisions. The composition strategy in ADR-004 implements the final demonstration requirement and should be checked during the first integration test. These records describe design consequences, not completed code.
+
+| ID | Decision and reason | Consequence |
+| --- | --- | --- |
+| ADR-001 | Modular monolith with ports and adapters keeps deployment local | Single gateway writer and process per deployment |
+| ADR-002 | Reports preserve observation context. Stable signals support independent consumers | Each signal has one owning report and an explicit path |
+| ADR-003 | JSON Schema supports unknown payloads without consumer rebuilds | Validate dynamic boundaries and preserve old schemas |
+| ADR-004 | Fixed synthetic composition brings two UAVs and a station into one catalog | Keep one configured adapter and SDK connection. Preserve origin, fairness, independent failures and standalone startup. General multi-provider routing stays deferred |
+| ADR-005 | Bounded channels contain resource use | Backpressure controllable inputs and disclose uncontrollable loss |
+| ADR-006 | Independent live publication limits database-induced delay | Recent data may be uncommitted or lost |
+| ADR-007 | SQLite minimizes deployment requirements | Individual rows and indexes require an early measured feasibility gate |
+| ADR-008 | REST handles queries and actions, SignalR handles live events | Reconcile notifications from authoritative state |
+| ADR-009 | Durable asynchronous acceptance resolves ambiguous submission retries | Persist before 202 and avoid automatic reexecution |
+| ADR-010 | Framework-independent SDKs allow diverse consumers | Share wire fixtures and enforce behavioral parity |
+| ADR-011 | Support direct applications and application-owned BFFs | Domain logic, downstream sessions and long-term records belong to consumers |
+| ADR-012 | Aspire and OpenTelemetry standardize service development | Native and Compose paths remain independent of AppHost |
+| ADR-013 | Synthetic-only, trusted development deployments | No production inputs or network bridge. Shared clients have equal access |
+| ADR-014 | Recoverable delivery with explicit gaps keeps resources bounded | Durable positions, coverage and idempotent backfill, without lossless guarantees |
+| ADR-015 | Separate data validation from presentation | Generic JSON operation inputs and outputs. No provider UI or JSONForms |
+warning: in the working copy of 'C:/Workspaces/moav/.agents/context/architecture.md', LF will be replaced by CRLF the next time Git touches it
+
+> .agents\context\roadmap-map.md:7:## Milestone M2 · Domain Rules, Quality Fixtures & Conformance
+  .agents\context\roadmap-map.md:8:
+  .agents\context\roadmap-map.md:9:### 1. Requirements & Roadmap Exit Evidence
+  .agents\context\roadmap-map.md:10:- **Requirements Satisfied:** CAT-01 (Q11–15), OBS-02 (Q27–34).
+  .agents\context\roadmap-map.md:11:- **Roadmap Exit Evidence:** Complete domain rules, provider conformance, 
+controlled time and quality fixtures. Exercise three fake sources for collision, fairness and identity tests before 
+storage design freezes.
+  .agents\context\roadmap-map.md:12:
+  .agents\context\roadmap-map.md:13:### 2. Specification Sections
+  .agents\context\roadmap-map.md:14:- `docs/specification/contracts.md#catalog`
+  .agents\context\roadmap-map.md:15:- `docs/specification/contracts.md#value-semantics`
+  .agents\context\roadmap-map.md:16:- `docs/specification/contracts.md#quality-and-restoration`
+  .agents\context\roadmap-map.md:17:- `docs/specification/simulation.md#synthetic-demonstration`
+  .agents\context\roadmap-map.md:18:- `docs/specification/simulation.md#composition-rules`
+  .agents\context\roadmap-map.md:19:- `docs/specification/simulation.md#anomaly-tests`
+  .agents\context\roadmap-map.md:20:
+  .agents\context\roadmap-map.md:21:### 3. Components Touched
+  .agents\context\roadmap-map.md:22:- `Moav.Domain`
+# Implementation roadmap
+
+**Status** Â· M0 and the single-provider M1 slice are implemented locally. See the [evidence matrix](requirements.md#m0-and-m1-verification) for test counts and outstanding V1 requirements.
+
+## M0 Â· Foundation
+
+1. Pin .NET 10 and compatible Aspire tooling, declare Moav.slnx, central dependencies, analyzer settings and npm workspace. Verify clean restore, deterministic build, lint and formatting.
+2. Create working Gateway, ServiceDefaults and AppHost. Wire liveness, readiness, structured logging, metrics, tracing and safe HTTP defaults. Start natively and through Aspire. Show telemetry and repeat without an exporter. Before a provider exists, expose only host probes and clearly indicate unavailable data services.
+3. Establish fast repository verification and project dependency checks. Document exact tested prerequisites and commands. Do not create empty future projects.
+
+**Exit** Â· Clean checkout can start the host, inspect probes, observe a traced HTTP request and shut down cleanly. Fast tests pass without distributed infrastructure.
+
+**Exit notes** Â· On Windows, [verify.ps1](../../scripts/verify.ps1) restored the solution, built Release with zero warnings, checked formatting and dependency direction, installed the locked npm workspace, linted, built and passed both test suites. The [startup guide](../development.md#run-the-demo) covers native and Aspire startup. The AppHost run reached healthy readiness and returned system info through Vite. The native smoke captured a server trace without a collector and logged ingestion shutdown. AppHost still uses the Aspire 17 compatibility SDK and AddProject. Migration and distributed automation remain open.
+
+## M1 Â· First working vertical slice
+
+1. Define a shared JSON fixture for a.overview, two fictional A entities, two numeric measurements, one boolean and one enum. Write failing schema, stream identity, snapshot and cancellation tests first. Test doubles use manually controlled time.
+2. Implement minimal immutable contracts, provider ports and A's deterministic source. Validate a catalog and prepare paths. Verify atomic rejection of an invalid report and independent current state for the two entities.
+3. Add a bounded channel, ordered processor and snapshot store. Expose metadata, system information, current queries and a thin hub. Test that an observation arriving during snapshot initialization is neither silently lost nor applied twice.
+4. Implement minimal public C# and TypeScript SDK methods for discovery, connection, subscription, unsubscribe and disposal. Run both against a real local gateway with the same fixtures. Verify zero leaked subscriptions.
+5. Connect Vue through the npm workspace package only. Discover a numeric stream and show live values. Verify through browser automation that a changed descriptor is discoverable and disconnect is visible.
+6. Add startup instructions for the working paths, trace evidence and an end-to-end smoke test. No history, operation, scenario or station controls until their actual implementations exist.
+
+**Exit** Â· A generated observation reaches both SDKs and the visualization with matching source, entity, timestamp and value. This slice uses one provider. The complete three-source demonstration is required at M7â€“M8.
+
+**Exit notes** Â· The [shared fixture](../../contracts/fixtures/a-overview/) drives catalog revision `demo-a-r1`. [LiveSubscriptionTests](../../tests/Moav.Application.Tests/LiveSubscriptionTests.cs) checks exactly-once delivery across snapshot initialization. The [browser smoke](../development.md#smoke-test-and-trace-evidence) matched one live observation across C#, Node and Vue. Two [Playwright tests](../../apps/demo/e2e/live-signal.spec.ts) passed in Edge, including descriptor changes and visible disconnect.
+
+State is volatile. Overflow closes the subscription with a gap and requires a new snapshot. Automatic restoration, history and operations remain open. TypeScript uses hand-written REST types and runtime validation until the gateway publishes OpenAPI and generation and drift checks are available. Node 20 compatibility still needs the M9 matrix.
+
+## Remaining milestones
+
+| Stage | Deliverable and exit evidence |
+| --- | --- |
+| M2 | Complete domain rules, provider conformance, controlled time and quality fixtures. Exercise three fake sources for collision, fairness and identity tests before storage design freezes |
+| M3 | SQLite, raw queries, retention, coverage, restoration and durable positions. Use a small load fixture before full Benchmark provider exists. Measure storage and query feasibility before expanding history. Revise adapter if required |
+| M4 | Aggregation, export, pagination, filtering, mode-specific delivery, gaps and recovery verified in both SDKs |
+| M5 | Durable request lifecycle, schema validation, progress, deduplication, deadline and crash tests |
+| M6 | Installable packages, isolated examples, reference BFF and shared subscription verification |
+| M7 | Real synthetic A, B and station standalone and combined. Finish deterministic scenarios, Benchmark provider and source-isolation walkthrough |
+| M8 | Complete direct demonstration, cross-source investigation and seven end-to-end workflows with capability-based behavior |
+| M9 | Compose, CI, benchmarks, endurance, failure recovery, conformance and documentation. Verify clean installations before V1 release |
+| M10 | Optional isolated fictional transport milestone after V1. Core tests remain independent |
+
+## Verification cadence
+
+Keep repository commands independent of CI provider. Fast checks cover formatting, analyzers, build and unit tests. Pull requests add contracts, integration, architecture and package creation. Full verification adds distributed and browser tests, container builds and clean installation. Schedule performance and endurance separately. Link measured evidence from the [matrix](requirements.md). No automatic publication.
+docs\implementation\requirements.md:28:| CAT-01 | Q11–15 | Stable namespaced identities, independent entities, 
+explicit fields and fixed array indices verified by fixtures | M2 | Partial · [A 
+fixture](../../contracts/fixtures/a-overview/) and Contracts tests cover two entities. Wider conformance pending |
+docs\implementation\requirements.md:29:| VAL-01 | Q16–19 | Both SDKs preserve logical values, schema constraints and 
+exact numeric strings | M2–M6 | Partial · SDK smoke compares int32. Full logical type parity and generated REST types 
+pending |
+docs\implementation\requirements.md:30:| OBS-01 | Q20–26 | Source and receipt time, atomic rejection, catalog 
+snapshots and history revisions verified across restart | M3 | Partial · Application tests cover admission and atomic 
+rejection. Restart history pending |
+docs\implementation\requirements.md:31:| OBS-02 | Q27–34 | Absence, null, repeated, late, stale and duplicate fixtures 
+preserve distinct outcomes and semantic identity | M2 | Partial · Domain and Application tests cover current state. 
+Complete quality fixtures due M2 |
+docs\implementation\requirements.md:32:| PRV-01 | Q35–40 | Read-only and operation-capable adapters pass applicable 
+conformance tests after restart selection | M7 | Partial · SyntheticUavA tests cover one read-only provider. 
+Operations and replacement pending |
+docs\implementation\requirements.md:33:| ING-01 | Q41–45 | Saturated bounded queues, ordered updates and snapshot 
+lookups verified under load | M3 | Partial · Application tests cover bounded ingestion and ordered state. Load 
+measurements pending |
+docs\implementation\requirements.md:39:| API-01 | Q75–81 | REST works offline from hub, ETags, structured errors, 
+versioned OpenAPI and single JSON hub verified | M4 | Partial · Gateway tests cover discovery, current queries and 
+SignalR. OpenAPI and drift checks pending |
+docs\implementation\requirements.md:51:| SIM-01 | Q170–178 | Recoverable delivery, seeded generators and controlled 
+reset yield repeatable logical sequences | M7 | Partial · SyntheticUavA tests cover deterministic generation. 
+Scenarios and reset pending |
+docs\implementation\requirements.md:52:| SIM-02 | Q179–187 | Compare attempted and emitted counts to observed 
+anomalies. Prove independent implementations | M7 | Planned |
+docs\implementation\requirements.md:57:| TST-01 | Q211–219 | .NET 10, conformance, fixture parity and Aspire 
+distributed tests run in clean environment | M9 | M1 · [Local verification](#m0-and-m1-verification) passed. Aspire 
+distributed suite and clean installation matrix pending |
+docs\implementation\requirements.md:61:| DOC-01 | Q242–250 | Maintain glossary, decision records, staged acceptance 
+criteria and evidence at every exit | M0–M9 | [M0 and M1 exits](roadmap.md) recorded. Update at each remaining gate |
+docs\implementation\requirements.md:64:| DEMO-01 | Q259–260 and final scope | Two independent synthetic UAV providers 
+and exactly one station operate together. Interrupt B without stopping A or station. Repeat standalone | M7–M8 | M1 
+only · One A provider and two entities. B, station and independent interruption pending |
+## Critical
+## High
+### H1. Synthetic session resets are only wired into the tests
+### H2. Cancelled shutdown leaves a permanently inert adapter
+### H3. Concurrent lifecycle calls can orphan merge workers
+### H4. Shutdown can exceed its deadline indefinitely
+### H5. Combined catalog revisions can collide
+### H6. Compatibility permits mutation of immutable schema references
+## Medium
+### M1. An unannounced session can poison its subsequent confirmed start
+### M2. Impossible fixed indices still pass catalog compilation
+### M3. A failed source stream cannot recover independently
+### M4. Source attribution depends on mutable health metadata
+### M5. Invalid payload property names can terminate ordered ingestion
+### M6. The saturation test does not exercise a concurrent snapshot commit
+### M7. Standalone provider conformance misses stop-before-start
+## Low
+### L1. Wildcard rejection also rejects valid local schema references
+### L2. Combined catalog immutability evidence is weaker than standalone evidence
+
+
+
+exec
+"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command "git ls-files tests contracts/fixtures packages/client | Select-String 'Tests.cs"'$|json$|test.ts$'"' ; Get-Content docs/implementation/requirements.md -Encoding utf8 -TotalCount 22; Get-Content package.json" in C:\Workspaces\wt-T-29
+ succeeded in 434ms:
+
+contracts/fixtures/a-overview/catalog.json
+contracts/fixtures/a-overview/expected/extractions.json
+contracts/fixtures/a-overview/reports/invalid-missing-required.json
+contracts/fixtures/a-overview/reports/invalid-unknown-enum.json
+contracts/fixtures/a-overview/reports/invalid-wrong-type.json
+contracts/fixtures/a-overview/reports/valid-unit-a-1.json
+contracts/fixtures/a-overview/reports/valid-unit-a-no-source-time.json
+contracts/fixtures/a-overview/reports/valid-unit-a-null-reading.json
+contracts/fixtures/a-overview/reports/valid-unit-a2-1.json
+contracts/fixtures/catalog-conformance/combined.json
+contracts/fixtures/catalog-conformance/invalid.json
+contracts/fixtures/quality/timeline.json
+contracts/fixtures/value-semantics/catalog.json
+contracts/fixtures/value-semantics/current.json
+contracts/fixtures/value-semantics/quality.json
+contracts/fixtures/value-semantics/structured.json
+contracts/fixtures/value-semantics/values.json
+packages/client/package.json
+packages/client/test/fixtures.test.ts
+packages/client/test/fixtures/decimal.json
+packages/client/test/hardening.test.ts
+packages/client/test/integration.test.ts
+packages/client/test/protocol.test.ts
+packages/client/test/quality-fixtures.test.ts
+packages/client/test/rest.test.ts
+packages/client/test/review.test.ts
+packages/client/test/robustness.test.ts
+packages/client/test/round2.test.ts
+packages/client/test/round3.test.ts
+packages/client/test/round4.test.ts
+packages/client/test/round5.test.ts
+packages/client/test/round6.test.ts
+packages/client/test/round7.test.ts
+packages/client/test/subscription.test.ts
+packages/client/test/value-semantics.test.ts
+packages/client/tsconfig.build.json
+packages/client/tsconfig.json
+tests/Moav.Application.Tests/CatalogCompatibilityTests.cs
+tests/Moav.Application.Tests/CatalogCompilerTests.cs
+tests/Moav.Application.Tests/CatalogConformanceTests.cs
+tests/Moav.Application.Tests/CatalogSchemaPathTests.cs
+tests/Moav.Application.Tests/IngestionProcessorTests.cs
+tests/Moav.Application.Tests/LiveSubscriptionTests.cs
+tests/Moav.Application.Tests/MetricsTests.cs
+tests/Moav.Application.Tests/PipelineTests.cs
+tests/Moav.Application.Tests/QualityTests.cs
+tests/Moav.Application.Tests/ReportValidationTests.cs
+tests/Moav.Application.Tests/StateAndAdmissionTests.cs
+tests/Moav.Architecture.Tests/DependencyTests.cs
+tests/Moav.Client.Tests/DeliveryGapTests.cs
+tests/Moav.Client.Tests/DiscoveryTests.cs
+tests/Moav.Client.Tests/HubFaultTests.cs
+tests/Moav.Client.Tests/LifecycleTests.cs
+tests/Moav.Client.Tests/QualityFixtureTests.cs
+tests/Moav.Client.Tests/SubscriptionHandleTests.cs
+tests/Moav.Client.Tests/SubscriptionTests.cs
+tests/Moav.Client.Tests/TransportTests.cs
+tests/Moav.Client.Tests/ValueSemanticsTests.cs
+tests/Moav.Contracts.Tests/FixtureTests.cs
+tests/Moav.Contracts.Tests/OwnershipTests.cs
+tests/Moav.Contracts.Tests/ProviderAbstractionsTests.cs
+tests/Moav.Contracts.Tests/ResourceIdTests.cs
+tests/Moav.Contracts.Tests/SerializationTests.cs
+tests/Moav.Contracts.Tests/StreamKeyTests.cs
+tests/Moav.Domain.Tests/FreshnessAndDuplicateTests.cs
+tests/Moav.Domain.Tests/JsonPointerTests.cs
+tests/Moav.Domain.Tests/SignalStateCellTests.cs
+tests/Moav.Gateway.Tests/BatchingTests.cs
+tests/Moav.Gateway.Tests/ConfigValidationTests.cs
+tests/Moav.Gateway.Tests/DispatcherRaceTests.cs
+tests/Moav.Gateway.Tests/ExceptionHandlingTests.cs
+tests/Moav.Gateway.Tests/HealthProbeTests.cs
+tests/Moav.Gateway.Tests/HttpDefaultsTests.cs
+tests/Moav.Gateway.Tests/HubTests.cs
+tests/Moav.Gateway.Tests/LifecycleTests.cs
+tests/Moav.Gateway.Tests/NoProviderApiTests.cs
+tests/Moav.Gateway.Tests/RestApiTests.cs
+tests/Moav.Gateway.Tests/ScriptedProviderTests.cs
+tests/Moav.Gateway.Tests/ShutdownTests.cs
+tests/Moav.Gateway.Tests/TelemetryTests.cs
+tests/Moav.Provider.Conformance.Tests/Composition/CatalogTests.cs
+tests/Moav.Provider.Conformance.Tests/Composition/CompositionTests.cs
+tests/Moav.Provider.Conformance.Tests/Composition/ContractTests.cs
+tests/Moav.Provider.Conformance.Tests/Composition/FailureTests.cs
+tests/Moav.Provider.Conformance.Tests/Composition/MergeTests.cs
+tests/Moav.Provider.Conformance.Tests/Integration/IngestionTests.cs
+tests/Moav.Provider.Conformance.Tests/Standalone/ProviderTests.cs
+tests/Moav.Provider.Conformance.Tests/Standalone/ScriptTests.cs
+tests/Moav.Provider.SyntheticUavA.Tests/CatalogTests.cs
+tests/Moav.Provider.SyntheticUavA.Tests/EarlyTimerTests.cs
+tests/Moav.Provider.SyntheticUavA.Tests/GenerationTests.cs
+tests/Moav.Provider.SyntheticUavA.Tests/HealthIsolationTests.cs
+tests/Moav.Provider.SyntheticUavA.Tests/LifecycleTests.cs
+tests/Moav.Provider.SyntheticUavA.Tests/SessionIdentityTests.cs
+tests/Moav.Provider.SyntheticUavA.Tests/TimerPrecisionTests.cs
+# V1 requirements and evidence matrix
+
+Each row groups related decisions into a testable requirement. Question ranges trace the original decisions, including later amendments. Partial evidence applies only to the behavior listed. See [verification](../specification/verification.md) for workloads and [roadmap](roadmap.md) for gates.
+
+## M0 and M1 verification
+
+Local Windows run on 2026-12-23 with .NET SDK 10.0.405 and Node 24.21.0. [Fast verification](../../scripts/verify.ps1) passed with 754 .NET tests, zero skipped, and 499 Vitest tests. Counts below cover whole suites, not individual requirements.
+
+| Suite | Passed |
+| --- | ---: |
+| [Moav.Architecture.Tests](../../tests/Moav.Architecture.Tests/) | 47 |
+| [Moav.Contracts.Tests](../../tests/Moav.Contracts.Tests/) | 86 |
+| [Moav.Domain.Tests](../../tests/Moav.Domain.Tests/) | 33 |
+| [Moav.Provider.SyntheticUavA.Tests](../../tests/Moav.Provider.SyntheticUavA.Tests/) | 56 |
+| [Moav.Application.Tests](../../tests/Moav.Application.Tests/) | 228 |
+| [Moav.Gateway.Tests](../../tests/Moav.Gateway.Tests/) | 126 |
+| [Moav.Client.Tests](../../tests/Moav.Client.Tests/) | 178 |
+| [@moav/client](../../packages/client/test/) | 440 |
+| [@moav/demo](../../apps/demo/) | 59 |
+
+Separately, both [Edge tests](../../apps/demo/e2e/live-signal.spec.ts) passed. The [smoke runs](../development.md#smoke-test-and-trace-evidence) covered PowerShell with both SDKs and Git Bash with Vue included. GitHub Actions CI ([ci.yml](../../.github/workflows/ci.yml)) runs verify on Ubuntu and Windows with Node 20 and 24, plus the smoke test on Ubuntu. Its first run passed every job except verify on Ubuntu with Node 24, which is being investigated.
+
+{
+  "name": "moav",
+  "private": true,
+  "description": "Moav npm workspace: TypeScript SDK and Vue reference application",
+  "license": "UNLICENSED",
+  "type": "module",
+  "engines": {
+    "node": ">=20.19"
+  },
+  "workspaces": [
+    "packages/*",
+    "apps/*"
+  ],
+  "scripts": {
+    "build": "node scripts/workspaces.mjs build",
+    "test": "node scripts/workspaces.mjs test",
+    "lint": "eslint . --no-error-on-unmatched-pattern",
+    "format": "prettier --write . --ignore-unknown",
+    "format:check": "prettier --check . --ignore-unknown"
+  },
+  "devDependencies": {
+    "@eslint/js": "^10.0.1",
+    "eslint": "^10.7.0",
+    "eslint-config-prettier": "^10.2.0",
+    "eslint-plugin-vue": "^10.14.0",
+    "prettier": "^3.10.3",
+    "typescript": "^5.9.3",
+    "typescript-eslint": "^8.76.0",
+    "vue-eslint-parser": "^10.5.1"
+  }
+}
+
+
+
+exec
+"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command 'npm run lint; npm run format:check; npm run build; npm test' in C:\Workspaces\wt-T-29
+exec
+"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command "Get-Content contracts/fixtures/quality/timeline.json; Get-Content tests/Moav.Provider.Conformance.Tests/Composition/MergeTests.cs; rg -n 'DuplicateWindow|DuplicateCapacity|Duplicate.*Limit' src; Get-Content docs/implementation/requirements.md -Encoding utf8 | Select-Object -Skip 22 -First 3" in C:\Workspaces\wt-T-29
+ succeeded in 663ms:
+{
+  "providerId": "demo.uav-a",
+  "entityId": "unit-a",
+  "reportId": "a.overview",
+  "signalId": "a.v-f64",
+  "valuePath": "/f64",
+  "timestampPath": "/t",
+  "staleAfterMs": 5000,
+  "steps": [
+    {
+      "at": "2026-01-01T10:00:00Z",
+      "expected": {
+        "report": null,
+        "signal": null,
+        "lastValid": null,
+        "lastArrival": null,
+        "measurementReceipt": null,
+        "availability": null,
+        "freshness": "NeverReceived"
+      }
+    },
+    {
+      "at": "2026-01-01T10:00:01Z",
+      "admit": {
+        "id": "one",
+        "source": "2026-01-01T10:00:02Z",
+        "data": {
+          "f64": 1,
+          "t": "2026-01-01T10:00:03Z"
+        }
+      },
+      "effective": "2026-01-01T10:00:03Z",
+      "reportFlags": "None",
+      "signalFlags": "None",
+      "expected": {
+        "report": 1,
+        "signal": 1,
+        "lastValid": 1,
+        "lastArrival": 1,
+        "measurementReceipt": "2026-01-01T10:00:01Z",
+        "availability": "Present",
+        "freshness": "Fresh"
+      }
+    },
+    {
+      "at": "2026-01-01T10:00:02Z",
+      "admit": {
+        "id": "two",
+        "source": "2026-01-01T10:00:02Z",
+        "data": {
+          "f64": 2
+        }
+      },
+      "effective": "2026-01-01T10:00:02Z",
+      "reportFlags": "None",
+      "signalFlags": "OutOfOrder",
+      "expected": {
+        "report": 2,
+        "signal": 1,
+        "lastValid": 1,
+        "lastArrival": 2,
+        "measurementReceipt": "2026-01-01T10:00:01Z",
+        "availability": "Present",
+        "freshness": "Fresh"
+      }
+    },
+    {
+      "at": "2026-01-01T10:00:03Z",
+      "admit": {
+        "id": "three",
+        "source": "2026-01-01T10:00:01Z",
+        "data": {
+          "f64": 3,
+          "t": "2026-01-01T10:00:03Z"
+        }
+      },
+      "effective": "2026-01-01T10:00:03Z",
+      "reportFlags": "OutOfOrder",
+      "signalFlags": "None",
+      "expected": {
+        "report": 2,
+        "signal": 3,
+        "lastValid": 3,
+        "lastArrival": 3,
+        "measurementReceipt": "2026-01-01T10:00:03Z",
+        "availability": "Present",
+        "freshness": "Fresh"
+      }
+    },
+    {
+      "at": "2026-01-01T10:00:04Z",
+      "admit": {
+        "id": "four",
+        "source": "2026-01-01T10:00:04Z",
+        "data": {
+          "f64": null
+        }
+      },
+      "effective": "2026-01-01T10:00:04Z",
+      "reportFlags": "None",
+      "signalFlags": "None",
+      "expected": {
+        "report": 4,
+        "signal": 4,
+        "lastValid": 3,
+        "lastArrival": 4,
+        "measurementReceipt": "2026-01-01T10:00:04Z",
+        "availability": "Null",
+        "freshness": "Fresh"
+      }
+    },
+    {
+      "at": "2026-01-01T10:00:05Z",
+      "admit": {
+        "id": "five",
+        "source": "2026-01-01T10:00:05Z",
+        "data": {}
+      },
+      "effective": "2026-01-01T10:00:05Z",
+      "reportFlags": "None",
+      "signalFlags": "None",
+      "expected": {
+        "report": 5,
+        "signal": 5,
+        "lastValid": 3,
+        "lastArrival": 5,
+        "measurementReceipt": "2026-01-01T10:00:04Z",
+        "availability": "Absent",
+        "freshness": "Fresh"
+      }
+    },
+    {
+      "at": "2026-01-01T10:00:06Z",
+      "admit": {
+        "id": "one",
+        "source": "2026-01-01T10:00:02Z",
+        "data": {
+          "f64": 1,
+          "t": "2026-01-01T10:00:03Z"
+        }
+      },
+      "effective": "2026-01-01T10:00:03Z",
+      "reportFlags": "Duplicate, OutOfOrder",
+      "signalFlags": "Duplicate, OutOfOrder",
+      "expected": {
+        "report": 5,
+        "signal": 5,
+        "lastValid": 3,
+        "lastArrival": 6,
+        "measurementReceipt": "2026-01-01T10:00:04Z",
+        "availability": "Absent",
+        "freshness": "Fresh"
+      }
+    },
+    {
+      "at": "2026-01-01T10:00:09Z",
+      "expected": {
+        "report": 5,
+        "signal": 5,
+        "lastValid": 3,
+        "lastArrival": 6,
+        "measurementReceipt": "2026-01-01T10:00:04Z",
+        "availability": "Absent",
+        "freshness": "Fresh"
+      }
+    },
+    {
+      "at": "2026-01-01T10:00:09.0000001Z",
+      "expected": {
+        "report": 5,
+        "signal": 5,
+        "lastValid": 3,
+        "lastArrival": 6,
+        "measurementReceipt": "2026-01-01T10:00:04Z",
+        "availability": "Absent",
+        "freshness": "Stale"
+      }
+    },
+    {
+      "at": "2026-01-01T10:00:10Z",
+      "admit": {
+        "id": null,
+        "source": null,
+        "data": {
+          "f64": 7
+        }
+      },
+      "effective": "2026-01-01T10:00:10Z",
+      "reportFlags": "SourceTimeUnavailable",
+      "signalFlags": "SourceTimeUnavailable",
+      "expected": {
+        "report": 7,
+        "signal": 7,
+        "lastValid": 7,
+        "lastArrival": 7,
+        "measurementReceipt": "2026-01-01T10:00:10Z",
+        "availability": "Present",
+        "freshness": "Fresh"
+      }
+    },
+    {
+      "at": "2026-01-01T10:00:11Z",
+      "admit": {
+        "id": "eight",
+        "source": null,
+        "data": {
+          "f64": 8,
+          "t": "2026-01-01T10:00:09Z"
+        }
+      },
+      "effective": "2026-01-01T10:00:09Z",
+      "reportFlags": "SourceTimeUnavailable",
+      "signalFlags": "OutOfOrder",
+      "expected": {
+        "report": 8,
+        "signal": 7,
+        "lastValid": 7,
+        "lastArrival": 8,
+        "measurementReceipt": "2026-01-01T10:00:10Z",
+        "availability": "Present",
+        "freshness": "Fresh"
+      }
+    }
+  ]
+}
+using System.Threading.Channels;
+using Moav.Provider.Abstractions;
+using Moav.Provider.Conformance.Tests.Fakes;
+using Moav.Provider.Conformance.Tests.Harness;
+using Moav.Provider.Demo;
+
+namespace Moav.Provider.Conformance.Tests.Composition;
+
+public sealed partial class CompositionTests
+{
+    private static readonly TimeSpan Limit = TimeSpan.FromSeconds(5);
+
+    private sealed class Trio : IAsyncDisposable
+    {
+        public ControlledSource A { get; } = Sources.Fake("A");
+        public ControlledSource B { get; } = Sources.Fake("B");
+        public ControlledSource Station { get; } = Sources.Fake("Station");
+        public DemoProvider Demo { get; }
+
+        public Trio()
+        {
+            Demo = new([Bind(DemoRole.Station, Station), Bind(DemoRole.UavB, B), Bind(DemoRole.UavA, A)], 2);
+        }
+
+        public ValueTask DisposeAsync() => Demo.DisposeAsync();
+    }
+
+    private static async Task<IncomingReport> Next(IAsyncEnumerator<IncomingReport> reader)
+    {
+        Assert.True(await reader.MoveNextAsync().AsTask().WaitAsync(Limit, Token));
+        return reader.Current;
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Ready_sources_rotate_in_role_order_and_keep_fifo(bool includeB)
+    {
+        await using var trio = new Trio();
+        await trio.Demo.InitializeAsync(Token);
+        // Gate all pumps at Start. Each scripted output holds exactly two slots.
+        ControlledSource[] ready = includeB ? [trio.A, trio.B, trio.Station] : [trio.A, trio.Station];
+        foreach (var source in ready)
+        {
+            await source.StartAsync(Token);
+            await source.BurstAsync(2, Token);
+        }
+
+        await trio.Demo.StartAsync(Token);
+        await using var reader = trio.Demo.ReadAsync(Token).GetAsyncEnumerator(Token);
+        foreach (var slot in new[] { "slot-1", "slot-2" })
+        {
+            foreach (var source in ready)
+            {
+                var report = await Next(reader);
+                Assert.Equal(source.Current.Sources[0].ProviderId, report.ProviderId);
+                Assert.Equal(slot, report.ObservationId);
+            }
+        }
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Full_queue_backpressures_only_its_writer_and_shutdown_joins_pumps(bool cancel)
+    {
+        await using var trio = new Trio();
+        await trio.Demo.InitializeAsync(Token);
+        await trio.Demo.StartAsync(Token);
+        await using var reader = trio.Demo.ReadAsync(Token).GetAsyncEnumerator(Token);
+        await trio.A.StepAsync(Token);
+        await Next(reader);
+        // Two adapter slots plus two scripted slots. The next write must wait.
+        await trio.A.BurstAsync(4, Token).WaitAsync(Limit, Token);
+        using var writer = CancellationTokenSource.CreateLinkedTokenSource(Token);
+        var blocked = trio.A.StepAsync(writer.Token);
+        Assert.False(blocked.IsCompleted);
+        await trio.B.StepAsync(Token);
+        await trio.Station.StepAsync(Token);
+        await trio.B.BurstAsync(3, Token).WaitAsync(Limit, Token);
+        await trio.Station.BurstAsync(3, Token).WaitAsync(Limit, Token);
+        Assert.Equal("demo.uav-b", (await Next(reader)).ProviderId);
+        Assert.Equal("demo.station", (await Next(reader)).ProviderId);
+        Assert.False(blocked.IsCompleted);
+        if (cancel)
+        {
+            await writer.CancelAsync();
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => blocked.WaitAsync(Limit, Token));
+            Assert.Equal(5, trio.A.Counts.Emitted);
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+                trio.Demo.ReleaseAsync(new CancellationToken(true)).WaitAsync(Limit, Token));
+        }
+        else
+        {
+            await trio.DisposeAsync().AsTask().WaitAsync(Limit, Token);
+            await Assert.ThrowsAsync<ChannelClosedException>(() => blocked.WaitAsync(Limit, Token));
+        }
+
+        // An expired deadline returns before asynchronous enumerator cleanup finishes.
+        if (cancel)
+        {
+            Assert.True(SpinWait.SpinUntil(() => trio.Demo.ActiveWorkers == 0, Limit));
+        }
+
+        Assert.Equal(0, trio.Demo.ActiveWorkers);
+    }
+}
+src\Moav.Application\IngestionOptions.cs:13:    public int DuplicateWindow { get; set; } = 10_000;
+src\Moav.Application\IngestionOptions.cs:42:        Positive(DuplicateWindow, nameof(DuplicateWindow));
+src\Moav.Application\Ingestion\IngestionDiagnostics.cs:20:    long DuplicateWindowEvictions);
+src\Moav.Application\Ingestion\IngestionProcessor.cs:40:    private readonly DuplicateWindow duplicates;
+src\Moav.Application\Ingestion\IngestionProcessor.cs:66:        duplicates = new DuplicateWindow(options.DuplicateWindow);
+src\Moav.Domain\Identity\DuplicateWindow.cs:24:public sealed class DuplicateWindow
+src\Moav.Domain\Identity\DuplicateWindow.cs:31:    public DuplicateWindow(int capacity)
+## Requirements
+
+| ID | Interview | Required behavior and acceptance evidence | Gate | Status |
+
+ exited 1 in 21736ms:
+
+> lint
+> eslint . --no-error-on-unmatched-pattern
+
+
+> format:check
+> prettier --check . --ignore-unknown
+
+Checking formatting...
+All matched files use Prettier code style!
+
+> build
+> node scripts/workspaces.mjs build
+
+[workspaces] build in packages\client
+
+> @moav/client@0.1.0 build
+> tsc -p tsconfig.build.json
+
+[workspaces] build in apps\demo
+
+> @moav/demo@0.1.0 build
+> vue-tsc -p tsconfig.json --noEmit && vue-tsc -p tsconfig.node.json --noEmit && vite build
+
+vite v8.4.4 building client environment for production...
+transforming...
+✓ 315 modules transformed.
+rendering chunks...
+computing gzip size...
+dist/index.html                   0.40 kB │ gzip:   0.27 kB
+dist/assets/index-B-yxBDpN.css  358.93 kB │ gzip:  44.37 kB
+dist/assets/index-Db2AeR2I.js   435.66 kB │ gzip: 140.48 kB
+
+✓ built in 201ms
+(node:109528) [DEP0190] DeprecationWarning: Passing args to a child process with shell option true can lead to security vulnerabilities, as the arguments are not escaped, only concatenated.
+(Use `node --trace-deprecation ...` to show where the warning was created)
+
+> test
+> node scripts/workspaces.mjs test
+
+[workspaces] test in packages\client
+
+> @moav/client@0.1.0 test
+> node scripts/openapi.mjs --check && tsc -p tsconfig.json --noEmit && vitest run
+
+  Determining projects to restore...
+
+Build FAILED.
+    0 Warning(s)
+    0 Error(s)
+
+Time Elapsed 00:00:05.09
+node:internal/errors:986
+  const err = new Error(message);
+              ^
+
+Error: Command failed: dotnet build -c Release -p:OpenApiGenerateDocuments=true
+    at genericNodeError (node:internal/errors:986:15)
+    at wrappedFn (node:internal/errors:540:14)
+    at checkExecSyncError (node:child_process:942:11)
+    at execFileSync (node:child_process:978:15)
+    at file:///C:/Workspaces/wt-T-29/packages/client/scripts/openapi.mjs:14:1
+    at ModuleJob.run (node:internal/modules/esm/module_job:561:25)
+    at async node:internal/modules/esm/loader:647:26
+    at async asyncRunEntryPointWithESMLoader (node:internal/modules/run_main:101:5) {
+  status: 1,
+  signal: null,
+  output: [ null, null, null ],
+  pid: 136148,
+  stdout: null,
+  stderr: null
+}
+
+Node.js v24.21.0
+npm error Lifecycle script `test` failed with error:
+npm error code 1
+npm error path C:\Workspaces\wt-T-29\packages\client
+npm error workspace @moav/client@0.1.0
+npm error location C:\Workspaces\wt-T-29\packages\client
+npm error command failed
+npm error command C:\WINDOWS\system32\cmd.exe /d /s /c node scripts/openapi.mjs --check && tsc -p tsconfig.json --noEmit && vitest run
+node:internal/errors:986
+  const err = new Error(message);
+              ^
+
+Error: Command failed: npm.cmd run test --workspace packages\client
+    at genericNodeError (node:internal/errors:986:15)
+    at wrappedFn (node:internal/errors:540:14)
+    at checkExecSyncError (node:child_process:942:11)
+    at execFileSync (node:child_process:978:15)
+    at file:///C:/Workspaces/wt-T-29/scripts/workspaces.mjs:27:3
+    at ModuleJob.run (node:internal/modules/esm/module_job:561:25)
+    at async node:internal/modules/esm/loader:647:26
+    at async asyncRunEntryPointWithESMLoader (node:internal/modules/run_main:101:5) {
+  status: 1,
+  signal: null,
+  output: [ null, null, null ],
+  pid: 156856,
+  stdout: null,
+  stderr: null
+}
+
+Node.js v24.21.0
+
+codex
+The worktree includes the T-30 through T-32 fixes. The first restore failed in the sandbox, then succeeded with access to the NuGet cache. I’m checking the test assertions so the evidence gives the exact fairness and freshness boundaries.
+exec
+"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command "Get-Content tests/Moav.Provider.Conformance.Tests/Integration/IngestionTests.cs | Select-String 'Assert|public async|Counts' ; rg 'public (async Task|void)|Revision' tests/Moav.Application.Tests/{QualityTests,CatalogSchemaPathTests}.cs; Get-Content src/Moav.Domain/Identity/DuplicateWindow.cs -TotalCount 70; git status --short" in C:\Workspaces\wt-T-29
+ exited 1 in 271ms:
+At line:2 char:209
++ ... k|void)|Revision' tests/Moav.Application.Tests/{QualityTests,CatalogS ...
++                                                                 ~
+Missing argument in parameter list.
+    + CategoryInfo          : ParserError: (:) [], ParentContainsErrorRecordException
+    + FullyQualifiedErrorId : MissingArgument
+ 
+
+exec
+"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command 'npm test' in C:\Workspaces\wt-T-29
+exec
+"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command 'foreach($p in (git ls-files '"'*.csproj')){dotnet format "'$p --verify-no-changes --no-restore; "$p format $LASTEXITCODE"}' in C:\Workspaces\wt-T-29
+exec
+"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command "Get-Content tests/Moav.Provider.Conformance.Tests/Integration/IngestionTests.cs | Select-String 'Assert|public async|Counts' ; rg 'public (async Task|void)|Revision' tests/Moav.Application.Tests/QualityTests.cs tests/Moav.Application.Tests/CatalogSchemaPathTests.cs; Get-Content src/Moav.Domain/Identity/DuplicateWindow.cs -TotalCount 70; rg 'Counts|Anomal' tests/Moav.Provider.Conformance.Tests; git status --short" in C:\Workspaces\wt-T-29
+ succeeded in 755ms:
+
+    public async Task Concurrent_bursts_preserve_origin_fifo_and_gateway_admission_order(string mode)
+            Assert.True(result.Accepted);
+            Assert.Equal(ObservationFlags.None, result.Report!.Flags);
+            Assert.Equal(Enumerable.Range(1, 8).Select(i => $"slot-{i}"), reports.Select(r => r.ObservationId));
+            Assert.All(reports, r => Assert.Equal("shared", r.SourceSessionId));
+            Assert.Equal(source.Start.AddSeconds(8), reports[^1].SourceTimestamp);
+            Assert.Equal(reports[^1], run.Current(source));
+            Assert.Equal(Freshness.Fresh, state.Freshness);
+            Assert.Equal(source.Seed + 8, state.Latest!.Value!.Value.GetInt32());
+            Assert.Equal(reports[^1].ObservationRef, state.Latest.ObservationRef);
+            Assert.Equal((state.Latest, reports[^1].ReceivedTimestamp), run.Live.QueryDiagnostics(source.Count));
+        Assert.Equal(new IngestionCounters(arrivals.Count, 0, 0, 0, 0, arrivals.Count - 4), run.Processor.Counters);
+    public async Task Script_is_classified_independently_before_storage(string mode)
+                    Assert.Equal(input.Profile.Origin, result.Report!.ProviderId);
+            Assert.Equal(ObservationFlags.None, original.Report!.Flags);
+            Assert.Equal(ObservationFlags.Duplicate, duplicate.Report!.Flags);
+            Assert.All(duplicate.Signals, s => Assert.Equal(ObservationFlags.Duplicate, s.Flags));
+            Assert.Equal(original.Report, run.Current(input));
+            Assert.Equal(original.Report.ReceivedTimestamp, 
+run.Live.QueryDiagnostics(input.Count).LastMeasurementReceived);
+            Assert.Equal("slot-4", newer.Report!.ObservationId);
+            Assert.Equal("slot-3", late.Report!.ObservationId);
+            Assert.Equal(ObservationFlags.OutOfOrder, late.Report.Flags);
+            Assert.All(late.Signals, s => Assert.Equal(ObservationFlags.OutOfOrder, s.Flags));
+            Assert.Equal(newer.Report, run.Current(input));
+            Assert.Equal(newer.Report.ObservationRef, run.State(input).Latest!.ObservationRef);
+            Assert.False(invalid.Accepted);
+            Assert.Null(invalid.Report);
+            Assert.Empty(invalid.Signals);
+            Assert.Equal(IngestionCodes.SchemaViolation, invalid.RejectionCode);
+            Assert.Equal(boundary, run.Live.CommittedSequence);
+            Assert.Equal(newer.Report, run.Current(input));
+            Assert.Equal(late.Report, run.Live.QueryReportArrival(input.Profile.Origin, "local", 
+input.Profile.Report));
+            Assert.Equal(before, run.Live.Query(keys).Select(s => s with { EvaluatedAt = before[0].EvaluatedAt }));
+            Assert.Equal(diagnostics, keys.Select(run.Live.QueryDiagnostics));
+            Assert.Equal(Availability.Null, Assert.Single(permitted.Signals, s => s.SignalId == 
+input.Count.Id).Availability);
+            Assert.Equal(Availability.Null, state.Latest!.Availability);
+            Assert.Equal(newer.Report.ObservationRef, state.LastValid!.ObservationRef);
+            Assert.Equal(permitted.Report!.ReceivedTimestamp, 
+run.Live.QueryDiagnostics(input.Count).LastMeasurementReceived);
+            Assert.Null(fallback.Report!.SourceTimestamp);
+            Assert.Equal(ObservationFlags.SourceTimeUnavailable, fallback.Report.Flags);
+            Assert.All(fallback.Signals, s => Assert.Equal(ObservationFlags.SourceTimeUnavailable, s.Flags));
+            Assert.Equal(fallback.Report, run.Current(input));
+            Assert.Equal("slot-5", corrected.Report!.ObservationId);
+            Assert.Equal(ObservationFlags.None, corrected.Report.Flags);
+            Assert.Equal(corrected.Report, run.Current(input));
+            Assert.Equal(ObservationFlags.Duplicate, conflict.Report!.Flags);
+            Assert.Equal(corrected.Report, run.Current(input));
+            Assert.Equal(Availability.Absent, Assert.Single(absent.Signals, s => s.SignalId == 
+available.Id).Availability);
+            Assert.Equal(Availability.Absent, Assert.Single(run.Live.Query([available])).Latest!.Availability);
+            Assert.Equal(corrected.Report.ReceivedTimestamp, 
+run.Live.QueryDiagnostics(available).LastMeasurementReceived);
+            var measurement = Assert.Single(outside.Signals, s => s.SignalId == input.Count.Id);
+            Assert.Equal(ObservationFlags.OutsideExpectedRange, measurement.Flags);
+            Assert.Equal(Validity.Valid, measurement.Validity);
+            Assert.Equal(measurement, run.State(input).Latest);
+            Assert.Equal(new ScriptCounts(14, 4, 11, 1, 1, 1), fake.Counts);
+            Assert.Equal(fake.Counts.Emitted, outcomes.Count);
+            Assert.Equal(10, outcomes.Count(o => o.Accepted));
+            Assert.Equal(2, outcomes.Count(o => o.Report?.Flags.HasFlag(ObservationFlags.Duplicate) == true));
+            Assert.Single(outcomes, o => o.Report?.Flags.HasFlag(ObservationFlags.OutOfOrder) == true);
+            Assert.Single(signals, s => s.Availability == Availability.Null);
+            Assert.Single(signals, s => s.Availability == Availability.Absent);
+            Assert.Single(signals, s => s.Flags.HasFlag(ObservationFlags.OutsideExpectedRange));
+            Assert.Equal(4, signals.Count(s => s.Flags.HasFlag(ObservationFlags.SourceTimeUnavailable)));
+            Assert.Equal([IngestionCodes.SchemaViolation, IngestionCodes.IdentityConflict], errors.Select(d => 
+d.Code));
+            Assert.All(errors, d => Assert.Equal("slot-5", d.ObservationId));
+        Assert.Equal(new IngestionCounters(10 * n, n, 2 * n, n, 4 * n, 8 * n - 4), run.Processor.Counters);
+    public async Task Only_interrupted_B_ages_and_a_delayed_old_session_cannot_undo_its_reset()
+        Assert.True(run.Demo!.IsDegraded);
+        Assert.Equal(b.Profile.Origin, Assert.Single(run.Demo.Current.Sources,
+            Assert.Equal(Freshness.Fresh, run.State(input).Freshness);
+            Assert.Equal("slot-2", run.Current(input)!.ObservationId);
+        Assert.Equal(initial, run.Current(b));
+        Assert.Equal(Freshness.Stale, run.State(b).Freshness);
+        Assert.False(run.Demo.IsDegraded);
+        Assert.True(reset.SourceTimestamp < initial.SourceTimestamp);
+        Assert.Equal("restart", reset.SourceSessionId);
+        Assert.Equal(initial.ObservationId, reset.ObservationId);
+        Assert.Equal(ObservationFlags.None, reset.Flags);
+        Assert.Equal(reset, run.Current(b));
+        Assert.Equal(Freshness.Fresh, run.State(b).Freshness);
+        Assert.Equal("shared", delayed.Report!.SourceSessionId);
+        Assert.True(delayed.Report.SourceTimestamp > reset.SourceTimestamp);
+        Assert.Equal(ObservationFlags.OutOfOrder, delayed.Report.Flags);
+        Assert.All(delayed.Signals, s => Assert.Equal(ObservationFlags.OutOfOrder, s.Flags));
+        Assert.Equal(reset, run.Current(b));
+        Assert.Equal(reset.ObservationRef, run.State(b).Latest!.ObservationRef);
+        Assert.Equal(reset.ReceivedTimestamp, diagnostics.LastMeasurementReceived);
+        Assert.Equal(delayed.Report.ObservationRef, diagnostics.LastArrival!.ObservationRef);
+        Assert.Equal(unaffected, others.Select(run.Current));
+        Assert.Equal(measurements, others.Select(s => run.State(s).Latest));
+        Assert.Equal(new IngestionCounters(7, 0, 0, 0, 4, 3), run.Processor.Counters);
+    public async Task Saturation_during_snapshot_preserves_admission_time_and_exposes_only_slow_reader_loss(string 
+mode)
+        Assert.True(fast.Accepted);
+            Assert.Equal(1, run.Queue.Depth);
+            Assert.False(burst.IsCompleted);
+            Assert.False(atBoundary.IsCompleted);
+        Assert.True(slow.Accepted);
+        Assert.Equal(first.IngestionSequence, slow.BoundarySequence);
+        Assert.Equal(first.ObservationRef, Assert.Single(slow.Snapshot).Latest!.ObservationRef);
+            Assert.Equal($"slot-{slot}", next.ObservationId);
+                Assert.Equal(0, boundaryBatch.Lost);
+                Assert.Equal(next.ObservationRef, Assert.Single(boundaryBatch.Observations).ObservationRef);
+                Assert.Equal(0, stalled.PendingCount);
+                Assert.True(next.ReceivedTimestamp < run.Clock.GetUtcNow().AddSeconds(-59));
+            Assert.Equal(0, batch.Lost);
+            var delivered = Assert.Single(batch.Observations);
+            Assert.Equal(next.ObservationRef, delivered.ObservationRef);
+            Assert.Equal(slow.BoundarySequence + slot - 1, delivered.IngestionSequence);
+            Assert.Equal(Math.Min(slot - 2, 2), stalled.PendingCount);
+        Assert.Equal(0, run.Queue.Depth);
+        Assert.Equal(13, run.Processor.Counters.Accepted);
+        Assert.Equal(9, gap.Lost);
+        Assert.Equal(12, Assert.Single(gap.Observations).IngestionSequence);
+        Assert.Equal(1, seal.Pending);
+        Assert.Equal(11, gap.Lost + gap.Observations.Count + seal.Total);
+        Assert.True(run.Live.Unsubscribe(stalled));
+        Assert.True(stalled.IsClosed);
+        Assert.True(reader.IsClosed);
+        Assert.Equal(0, run.Live.SubscriptionCount);
+        Assert.Equal(0, run.Live.InterestedStreamCount);
+tests/Moav.Application.Tests/QualityTests.cs:    public void Only_an_explicit_new_session_can_rewind_its_origin()
+tests/Moav.Application.Tests/QualityTests.cs:    public void Invalid_start_cannot_switch_sessions_or_consume_an_identity()
+tests/Moav.Application.Tests/QualityTests.cs:    public void Replay_quality_timeline_at_exact_receipt_times()
+tests/Moav.Application.Tests/QualityTests.cs:    public void Identity_conflicts_ignore_object_layout_but_preserve_array_order()
+tests/Moav.Application.Tests/CatalogSchemaPathTests.cs:    public void Unsupported_or_impossible_schemas_fail_before_publication(string schema, string reason)
+tests/Moav.Application.Tests/CatalogSchemaPathTests.cs:    public void Local_reference_can_address_a_literal_asterisk()
+tests/Moav.Application.Tests/CatalogSchemaPathTests.cs:    public void Timestamp_must_allow_a_utc_value()
+tests/Moav.Application.Tests/CatalogSchemaPathTests.cs:    public void Compatible_paths_compile(string scenario, string path, LogicalValueType type, string? timestampPath)
+tests/Moav.Application.Tests/CatalogSchemaPathTests.cs:    public void Incompatible_paths_are_rejected_before_readiness(string scenario, string path, LogicalValueType type, string? timestampPath, string expected)
+tests/Moav.Application.Tests/CatalogSchemaPathTests.cs:    public void Expected_range_bounds_must_be_finite(double? minimum, double? maximum)
+tests/Moav.Application.Tests/CatalogSchemaPathTests.cs:    public void Fixture_signals_are_checked_against_the_fixture_schema()
+tests/Moav.Application.Tests/CatalogSchemaPathTests.cs:    public void Recursive_fan_out_is_rejected_as_too_complex(string schema, string path)
+tests/Moav.Application.Tests/CatalogSchemaPathTests.cs:    public void Plain_structural_recursion_is_accepted(string schema, string path)
+tests/Moav.Application.Tests/CatalogSchemaPathTests.cs:    public void Unsupported_patterns_are_rejected(string pattern)
+tests/Moav.Application.Tests/CatalogSchemaPathTests.cs:    public void Named_references_cannot_hide_incompatible_types_or_cycles(string schema)
+tests/Moav.Application.Tests/CatalogSchemaPathTests.cs:    public void Self_referential_ref_is_rejected_as_too_complex()
+tests/Moav.Application.Tests/CatalogSchemaPathTests.cs:    public void Finite_constraints_rule_out_impossible_integer_paths(string constraint, string path)
+tests/Moav.Application.Tests/CatalogSchemaPathTests.cs:    public void Enum_members_can_span_anyOf_branches(string first)
+tests/Moav.Application.Tests/CatalogSchemaPathTests.cs:    public void Acyclic_fan_out_across_child_properties_exceeds_the_schema_budget()
+tests/Moav.Application.Tests/CatalogSchemaPathTests.cs:    public void Ref_fan_out_bomb_is_rejected_as_too_complex()
+tests/Moav.Application.Tests/CatalogSchemaPathTests.cs:    public void Path_resolution_has_its_own_budget_and_cycle_detection()
+tests/Moav.Application.Tests/CatalogSchemaPathTests.cs:    public void Recursive_pointer_depth_is_bounded(int length, int limit, bool timestamp, string reason)
+tests/Moav.Application.Tests/CatalogSchemaPathTests.cs:    public void Recursive_schema_that_consumes_the_path_is_accepted()
+namespace Moav.Domain.Identity;
+
+/// <summary>Source identity of an observation used for duplicate detection (contracts.md "Processing order" step 4).</summary>
+public readonly record struct ObservationIdentity(string ProviderId, string? SourceSessionId, string? EntityId, string ReportId, string ObservationId);
+
+/// <summary>Outcome of checking an observation identity.</summary>
+public enum DuplicateCheck
+{
+    /// <summary>First occurrence within the window.</summary>
+    New,
+
+    /// <summary>Same identity and same content as an earlier occurrence.</summary>
+    Duplicate,
+
+    /// <summary>Same identity with different content. Treated as a duplicate and raises a diagnostic.</summary>
+    Conflict,
+}
+
+/// <summary>
+/// Bounded FIFO window of recently admitted observation identities. Identical values alone never imply duplication:
+/// only a repeated non-empty provider observation ID within the same origin, session, entity and report does.
+/// Not thread-safe: owned by the single ordered processor.
+/// </summary>
+public sealed class DuplicateWindow
+{
+    private readonly int capacity;
+    private readonly Dictionary<ObservationIdentity, string> fingerprints = [];
+    private readonly Queue<ObservationIdentity> order = new();
+
+    /// <summary>Creates a window holding at most <paramref name="capacity"/> identities.</summary>
+    public DuplicateWindow(int capacity)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(capacity);
+        this.capacity = capacity;
+    }
+
+    /// <summary>Identities evicted so far. Duplicates of evicted identities can no longer be detected.</summary>
+    public long Evicted { get; private set; }
+
+    /// <summary>Current number of remembered identities.</summary>
+    public int Count => fingerprints.Count;
+
+    /// <summary>Checks and records <paramref name="identity"/> with a content <paramref name="fingerprint"/>.</summary>
+    public DuplicateCheck Check(ObservationIdentity identity, string fingerprint)
+    {
+        if (fingerprints.TryGetValue(identity, out var existing))
+        {
+            return string.Equals(existing, fingerprint, StringComparison.Ordinal) ? DuplicateCheck.Duplicate : DuplicateCheck.Conflict;
+        }
+
+        if (fingerprints.Count >= capacity)
+        {
+            fingerprints.Remove(order.Dequeue());
+            Evicted++;
+        }
+
+        fingerprints.Add(identity, fingerprint);
+        order.Enqueue(identity);
+        return DuplicateCheck.New;
+    }
+}
+tests/Moav.Provider.Conformance.Tests\Standalone\ScriptTests.cs:        Assert.Equal(new ScriptCounts(14, 4, 11, 1, 1, 1), source.Counts);
+tests/Moav.Provider.Conformance.Tests\Standalone\ScriptTests.cs:        Assert.Equal(0, b.Counts.Emitted);
+tests/Moav.Provider.Conformance.Tests\Standalone\ScriptTests.cs:        Assert.Equal(2, a.Counts.Emitted);
+tests/Moav.Provider.Conformance.Tests\Integration\IngestionTests.cs:            Assert.Equal(new ScriptCounts(14, 4, 11, 1, 1, 1), fake.Counts);
+tests/Moav.Provider.Conformance.Tests\Integration\IngestionTests.cs:            Assert.Equal(fake.Counts.Emitted, outcomes.Count);
+tests/Moav.Provider.Conformance.Tests\Fakes\ControlledSource.cs:internal readonly record struct ScriptCounts(int Attempted, int Suppressed, int Emitted, int Duplicate, int Delayed, int Malformed);
+tests/Moav.Provider.Conformance.Tests\Fakes\ControlledSource.cs:    public ScriptCounts Counts { get; private set; }
+tests/Moav.Provider.Conformance.Tests\Fakes\ControlledSource.cs:            Counts = default;
+tests/Moav.Provider.Conformance.Tests\Fakes\ControlledSource.cs:        var sequence = Counts.Attempted + 1;
+tests/Moav.Provider.Conformance.Tests\Fakes\ControlledSource.cs:        Counts = Counts with { Attempted = sequence };
+tests/Moav.Provider.Conformance.Tests\Fakes\ControlledSource.cs:            Counts = Counts with { Suppressed = Counts.Suppressed + 1 };
+tests/Moav.Provider.Conformance.Tests\Fakes\ControlledSource.cs:            Counts = Counts with { Delayed = Counts.Delayed + 1 };
+tests/Moav.Provider.Conformance.Tests\Fakes\ControlledSource.cs:            Counts = Counts with { Malformed = Counts.Malformed + 1 };
+tests/Moav.Provider.Conformance.Tests\Fakes\ControlledSource.cs:            Counts = Counts with { Duplicate = Counts.Duplicate + 1 };
+tests/Moav.Provider.Conformance.Tests\Fakes\ControlledSource.cs:            Counts = Counts with { Emitted = Counts.Emitted + 1 };
+tests/Moav.Provider.Conformance.Tests\Composition\MergeTests.cs:            Assert.Equal(5, trio.A.Counts.Emitted);
+
+
+
+exec
+"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command "rg --no-filename 'public (async Task|void)|InlineData|Counters|Revision' tests/Moav.Application.Tests/QualityTests.cs tests/Moav.Application.Tests/CatalogSchemaPathTests.cs tests/Moav.Provider.Conformance.Tests/Integration/IngestionTests.cs; rg -n 'SourceRevision|SourceCatalogRevision|Get.*Revision' src providers; rg -n '"'^##|''^###'"' docs/specification/simulation.md docs/specification/contracts.md; Get-Content .prettierignore; Get-Content src/Moav.Application/Ingestion/IngestionDiagnostics.cs -TotalCount 22" in C:\Workspaces\wt-T-29
+ succeeded in 426ms:
+    public void Only_an_explicit_new_session_can_rewind_its_origin()
+        Assert.Equal(1, f.Processor.Counters.DuplicateWindowEvictions);
+    public void Invalid_start_cannot_switch_sessions_or_consume_an_identity()
+        Assert.Equal(0, f.Processor.Counters.DuplicateWindowEvictions);
+    public void Replay_quality_timeline_at_exact_receipt_times()
+    public void Identity_conflicts_ignore_object_layout_but_preserve_array_order()
+    [InlineData("Combined")]
+    [InlineData("A")]
+    [InlineData("B")]
+    [InlineData("Station")]
+    public async Task Concurrent_bursts_preserve_origin_fifo_and_gateway_admission_order(string mode)
+        Assert.Equal(new IngestionCounters(arrivals.Count, 0, 0, 0, 0, arrivals.Count - 4), run.Processor.Counters);
+    [InlineData("Combined")]
+    [InlineData("A")]
+    [InlineData("B")]
+    [InlineData("Station")]
+    public async Task Script_is_classified_independently_before_storage(string mode)
+        Assert.Equal(new IngestionCounters(10 * n, n, 2 * n, n, 4 * n, 8 * n - 4), run.Processor.Counters);
+    public async Task Only_interrupted_B_ages_and_a_delayed_old_session_cannot_undo_its_reset()
+        Assert.Equal(new IngestionCounters(7, 0, 0, 0, 4, 3), run.Processor.Counters);
+    [InlineData("Combined")]
+    [InlineData("A")]
+    [InlineData("B")]
+    [InlineData("Station")]
+    public async Task Saturation_during_snapshot_preserves_admission_time_and_exposes_only_slow_reader_loss(string mode)
+        Assert.Equal(13, run.Processor.Counters.Accepted);
+    [InlineData("""{"properties":{"v":{"type":"array","prefixItems":[{"$ref":"#/$defs/open","allOf":[false]}]}},"$defs":{"open":true}}""", "unreachable")]
+    [InlineData("""{"properties":{"v":{"$ref":"#/$defs/missing"}}}""", "unresolved")]
+    [InlineData("""{"$defs":{"unused":{"$ref":"file:///invented.json"}}}""", "non-local")]
+    [InlineData("""{"properties":{"v":{"unevaluatedItems":false}}}""", "unsupported keyword")]
+    [InlineData("""{"properties":{"v":{"maxLengthHint":4}}}""", "unsupported keyword")]
+    [InlineData("""{"additionalItems":false}""", "unsupported keyword")]
+    [InlineData("""{"$schema":"https://example.invalid/dialect"}""", "unsupported dialect")]
+    [InlineData("""{"properties":{"v":{"type":"array","maxItems":2.0}}}""", "exceeds maxItems")]
+    [InlineData("""{"properties":{"v":{"type":"array","prefixItems":[{"$ref":"#/$defs/end"}]}},"$defs":{"end":false}}""", "unreachable")]
+    [InlineData("""{"properties":{"v":{"$ref":"https://example.invalid/schema","$ref":"#/$defs/v"}},"$defs":{"v":true}}""", "duplicate")]
+    public void Unsupported_or_impossible_schemas_fail_before_publication(string schema, string reason)
+    public void Local_reference_can_address_a_literal_asterisk()
+    public void Timestamp_must_allow_a_utc_value()
+    public void Compatible_paths_compile(string scenario, string path, LogicalValueType type, string? timestampPath)
+    public void Incompatible_paths_are_rejected_before_readiness(string scenario, string path, LogicalValueType type, string? timestampPath, string expected)
+    [InlineData(double.NaN, null)]
+    [InlineData(double.PositiveInfinity, null)]
+    [InlineData(double.NegativeInfinity, null)]
+    [InlineData(null, double.NaN)]
+    [InlineData(null, double.PositiveInfinity)]
+    [InlineData(null, double.NegativeInfinity)]
+    public void Expected_range_bounds_must_be_finite(double? minimum, double? maximum)
+    public void Fixture_signals_are_checked_against_the_fixture_schema()
+    [InlineData("""{"type":"object","properties":{"child":{"allOf":[{"$ref":"#"},{"$ref":"#"}]},"v":{"type":"integer"}}}""", "/v")]
+    [InlineData("""{"type":"object","properties":{"v":{"type":"integer"},"child":{"$ref":"#/$defs/node"}},"$defs":{"node":{"anyOf":[{"$ref":"#"},{"$ref":"#/$defs/alias"}]},"alias":{"$ref":"#"}}}""", "/v")]
+    [InlineData("""{"type":"object","properties":{"v":{"type":"integer"},"child":{"$ref":"#"}},"allOf":[{"$ref":"#/$defs/again"}],"$defs":{"again":{"properties":{"child":{"$ref":"#"}}}}}""", "/v")]
+    [InlineData("""{"type":"array","prefixItems":[{"type":"integer"}],"items":{"$ref":"#"},"contains":{"$ref":"#"}}""", "/0")]
+    [InlineData("""{"allOf":[{"properties":{"child":{"$ref":"#"}}},{"additionalProperties":{"$ref":"#"}}]}""", "/v")]
+    [InlineData("""{"anyOf":[{"patternProperties":{"^child":{"$ref":"#"}}},{"additionalProperties":{"$ref":"#"}}]}""", "/v")]
+    [InlineData("""{"oneOf":[{"properties":{"child":{"$ref":"#"}}},{"patternProperties":{"^child":{"$ref":"#"}}}]}""", "/v")]
+    [InlineData("""{"allOf":[{"prefixItems":[{"$ref":"#"}]},{"items":{"$ref":"#"}}]}""", "/0")]
+    public void Recursive_fan_out_is_rejected_as_too_complex(string schema, string path)
+    [InlineData("""{"type":"object","properties":{"v":{"type":"integer"},"left":{"$ref":"#"},"right":{"$ref":"#"}}}""", "/left/right/v")]
+    [InlineData("""{"type":"object","properties":{"v":{"type":"integer"},"kids":{"type":"array","items":{"$ref":"#"}}},"allOf":[{"required":["v"]}]}""", "/kids/3/v")]
+    [InlineData("""{"type":"object","properties":{"v":{"type":"integer"},"child":{"allOf":[{"$ref":"#"},{"required":["v"]}]}}}""", "/child/child/v")]
+    public void Plain_structural_recursion_is_accepted(string schema, string path)
+    [InlineData("(unbalanced")]
+    [InlineData("[z-a]")]
+    public void Unsupported_patterns_are_rejected(string pattern)
+    [InlineData("""{"properties":{"v":{"$ref":"#inner"}},"$defs":{"target":{"$anchor":"inner","type":"string"}}}""")]
+    [InlineData("""{"$anchor":"loop","$ref":"#loop"}""")]
+    public void Named_references_cannot_hide_incompatible_types_or_cycles(string schema)
+    public void Self_referential_ref_is_rejected_as_too_complex()
+    [InlineData("""{"const":"cold"}""", "/v")]
+    [InlineData("""{"enum":[false,"cold"]}""", "/v")]
+    [InlineData("""{"enum":[1,2]}""", "/v/child")]
+    [InlineData("""{"const":{"child":false}}""", "/v/child")]
+    public void Finite_constraints_rule_out_impossible_integer_paths(string constraint, string path)
+    [InlineData("""{"enum":["cold"]}""")]
+    [InlineData("""{"const":"cold"}""")]
+    public void Enum_members_can_span_anyOf_branches(string first)
+    public void Acyclic_fan_out_across_child_properties_exceeds_the_schema_budget()
+    public void Ref_fan_out_bomb_is_rejected_as_too_complex()
+    public void Path_resolution_has_its_own_budget_and_cycle_detection()
+    [InlineData(6, 5, false, "maximum payload depth")]
+    [InlineData(4000, 32, true, "maximum payload depth")]
+    [InlineData(4000, 5000, false, "traversal depth")]
+    public void Recursive_pointer_depth_is_bounded(int length, int limit, bool timestamp, string reason)
+    public void Recursive_schema_that_consumes_the_path_is_accepted()
+providers\Moav.Provider.Demo\CombinedCatalog.cs:84:            SourceRevision = part.Sources[0].Revision,
+src\Moav.Application\Catalog\CompiledCatalog.cs:12:public sealed record ReportPlan(ReportDescriptor Descriptor, ReportSchema Schema, IReadOnlyList<SignalPlan> Signals, string SourceRevision);
+docs/specification/contracts.md:3:## Catalog
+docs/specification/contracts.md:46:## Value semantics
+docs/specification/contracts.md:62:## Processing order
+docs/specification/contracts.md:71:## Quality and restoration
+docs/specification/simulation.md:3:## Three independently discoverable sources
+docs/specification/simulation.md:15:## Composition rules
+docs/specification/simulation.md:24:## Repeatability
+docs/specification/simulation.md:32:## Anomaly tests
+docs/specification/simulation.md:50:## Three-source acceptance walkthrough
+# Prettier formats the npm workspace and its configuration only.
+*.md
+docs/
+.agents/
+.claude/
+graphify-out/
+skills-lock.json
+**/bin/
+**/obj/
+**/dist/
+**/coverage/
+**/playwright-report/
+**/test-results/
+package-lock.json
+*.cs
+*.csproj
+*.props
+*.slnx
+*.ps1
+*.sh
+contracts/
+synthetic/
+namespace Moav.Application.Ingestion;
+
+/// <summary>Bounded diagnostic of a rejected or conflicting report. Never contains payload data.</summary>
+public sealed record IngestionDiagnostic(
+    DateTimeOffset At,
+    string Code,
+    string ProviderId,
+    string ReportId,
+    string? EntityId,
+    string? ObservationId,
+    string Detail);
+
+/// <summary>Counters of the ingestion path.</summary>
+public sealed record IngestionCounters(
+    long Accepted,
+    long Rejected,
+    long Duplicates,
+    long IdentityConflicts,
+    long OutOfOrder,
+    long DuplicateWindowEvictions);
+
+/// <summary>Diagnostic codes for rejected reports.</summary>
+
+exec
+"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command "Get-Content src/Moav.Application/Catalog/CompiledCatalog.cs -TotalCount 52; Get-Content docs/specification/simulation.md | Select-Object -Skip 14 -First 35; Get-Content docs/specification/contracts.md | Select-Object -Skip 70; rg --no-filename 'public (async Task|void)|SourceRevision' tests/Moav.Application.Tests/CatalogConformanceTests.cs tests/Moav.Application.Tests/CatalogCompatibilityTests.cs tests/Moav.Provider.Conformance.Tests/Composition/CatalogTests.cs; rg 'OutOfOrder|Flags|fake.Counts' tests/Moav.Provider.Conformance.Tests/Integration/IngestionTests.cs; git ls-files src/Moav.Application/Catalog" in C:\Workspaces\wt-T-29
+ succeeded in 530ms:
+using System.Collections.Frozen;
+using Moav.Contracts.Catalog;
+using Moav.Contracts.Identity;
+using Moav.Domain.Extraction;
+
+namespace Moav.Application.Catalog;
+
+/// <summary>Extraction plan for one signal: its descriptor and prepared JSON Pointers.</summary>
+public sealed record SignalPlan(SignalDescriptor Descriptor, JsonPointer ValuePointer, JsonPointer? TimestampPointer);
+
+/// <summary>Prepared validation and extraction plan for one report definition.</summary>
+public sealed record ReportPlan(ReportDescriptor Descriptor, ReportSchema Schema, IReadOnlyList<SignalPlan> Signals, string SourceRevision);
+
+/// <summary>
+/// An immutable, validated catalog with prepared schemas and extraction plans. Lookups are ordinal and scoped by origin.
+/// </summary>
+public sealed class CompiledCatalog
+{
+    private readonly FrozenDictionary<(string ProviderId, string ReportId), ReportPlan> reports;
+    private readonly FrozenDictionary<(string ProviderId, string SignalId), SignalPlan> signals;
+    private readonly FrozenSet<(string ProviderId, string EntityId)> entities;
+    private readonly FrozenSet<string> sources;
+
+    internal CompiledCatalog(
+        CatalogManifest manifest,
+        IEnumerable<ReportPlan> reports,
+        IEnumerable<(string ProviderId, string EntityId)> entities,
+        IEnumerable<string> sources)
+    {
+        Manifest = manifest;
+        var reportList = reports.ToList();
+        this.reports = reportList.ToFrozenDictionary(r => (r.Descriptor.ProviderId, r.Descriptor.Id));
+        signals = reportList.SelectMany(r => r.Signals).ToFrozenDictionary(s => (s.Descriptor.ProviderId, s.Descriptor.Id));
+        this.entities = entities.ToFrozenSet();
+        this.sources = sources.ToFrozenSet(StringComparer.Ordinal);
+    }
+
+    /// <summary>The published manifest, including schemas.</summary>
+    public CatalogManifest Manifest { get; }
+
+    /// <summary>Catalog revision.</summary>
+    public string Revision => Manifest.Revision;
+
+    /// <summary>Finds the plan for a report of an origin.</summary>
+    public bool TryGetReport(string providerId, string reportId, out ReportPlan plan) =>
+        reports.TryGetValue((providerId, reportId), out plan!);
+
+    /// <summary>Finds a signal of an origin.</summary>
+    public bool TryGetSignal(string providerId, string signalId, out SignalPlan plan) =>
+        signals.TryGetValue((providerId, signalId), out plan!);
+
+    /// <summary>True when <paramref name="providerId"/> is a source declared by the catalog.</summary>
+## Composition rules
+
+1. The composition root selects Demo, SyntheticUavA, SyntheticUavB, GroundStation or Benchmark at startup. Combined mode is a fixed synthetic adapter. No runtime plug-in discovery or arbitrary aggregation.
+2. Publish one validated immutable catalog. Preserve source providerId and source revision for every descriptor and occurrence. Use globally unique namespaced descriptor IDs in the combined catalog. Reject collisions, dangling references, ambiguous targets and missing mandatory source catalogs before readiness. Never silently rename or overwrite definitions.
+3. Distinguish configured adapter instance ID from originating providerId. Retain origin when a source runs alone. Partition state, duplicate detection, storage, request routing, filtering and diagnostics by origin. Each source has independent time, seed, session, queue and health. Scope local entity names to origin.
+4. Merge bounded source queues fairly, preserving per-source arrival order. Assign the gateway sequence on admission. Backpressure the corresponding synthetic producer. One blocked or paused source must not stall the other two. Report per-source status and aggregate degradation. Recover only the interrupted source when possible.
+5. Route each operation to its registered owner. Validate target membership before admission. A scenario changes the selected source for all its consumers. Never silently broadcast to other sources. A test timeline may coordinate independent source changes explicitly. A disconnected source cannot receive work. Local simulator recovery controls may remain available when declared independently of data production.
+6. Run the same applicable provider contract tests standalone and combined. Reconfigure by restart with unchanged SDKs, gateway logic and applications. Scope preferences by deployment, adapter and source. Preserve old historical provenance.
+
+## Repeatability
+
+Use schema-validated JSON definitions under synthetic/ for datasets, entities, generator settings, scenario profiles and benchmark definitions where applicable. Allow only registered generator types. Support constant, uniform, bounded walk, periodic, ramp, counter, toggle, weighted enum, fixed sequence, timestamp, array, object and permitted nulls. Keep correlated synthetic state in explicit provider code. No executable expressions.
+
+Record dataset revision, engine version, per-source seed, start time, ordered inputs and scenario revision. Derive independent random streams using stable generator IDs. Use injected TimeProvider and controllable scheduling for real, accelerated and manual time. Equal inputs reproduce logical events and source times. Wall-clock receipt and network timing may differ. A reset or restart creates a new simulation session, resets generation and preserves history. Separate session identity from deterministic fixture content. A reset must allow new current values even if synthetic time rewinds. Fence previous-session late arrivals from replacing current state.
+
+Expose supported pause, resume, reset, step, speed, scenario choice, sample generation and statistics through registered harmless operations. Discover scenario choices from operation schemas and semantic capabilities. Changes are observable in request history and activity events. Keep control execution available while production is paused. No arbitrary scripts or runtime scenario authoring.
+
+## Anomaly tests
+
+Apply bounded, composable behaviors before emission. Configure source, entity, report and generator selection. Validate behavior order, probability, duration, limits and finite or repeating timelines. Support immediate activation, explicit stop and return to normal. Use fixed ordering and fixtures to assert exact counts.
+
+| Injection | Required observable outcome |
+| --- | --- |
+| Suppress optional field, report or all production | Absence and freshness changes, independently of connection status |
+| Repeat origin session and observation ID | Two occurrences, one duplicate flag, unchanged current freshness |
+| Delay an older observation | Preserved late occurrence, no current rollback |
+| Invalid type or required field missing | Atomic rejection and bounded diagnostic |
+| Schema-permitted null or unexpected range | Unavailable measurement or flagged valid measurement |
+| Omit source time | Explicit fallback flag |
+| Interrupt one source | Only its health and consumers degrade |
+| Burst and slow consumer | Bounded queues, coalescing or visible gap |
+| Pause vs silence | Intentional activity state distinct from unexpected silence |
+
+Expose attempted, suppressed, emitted, duplicate, delayed and malformed counts through synthetic diagnostics. The gateway classifies observations independently. Gateway process interruption belongs in test infrastructure.
+
+## Quality and restoration
+
+Separate validity (valid, invalid, unknown), flags (duplicate, out of order, outside expected range, source time unavailable), availability (present, null, absent) and freshness (fresh, stale, never received, unknown). Compute freshness from elapsed receipt time of the last eligible measurement and descriptor threshold, including across pauses. Without a threshold report unknown once observed. Expose restored provenance separately. Preserve the most recent arrival for diagnostics.
+
+Restore compatible persisted state per source and entity on startup, preserving original timestamps. Start a new gateway session. On a new synthetic session the prior session is historical context until replaced. Bound state by admitted streams and catalog entities. Account for evicted identity windows and unknown loss honestly.
+    public void Changing_an_optional_field_to_required_needs_a_new_schema_version()
+    public void First_publication_and_display_or_path_changes_preserve_identity()
+    public void Reused_signal_ids_cannot_change_meaning_or_owner()
+    public void Compiler_blocks_incompatible_publication_when_history_is_available()
+    public async Task Revision_distinguishes_component_boundaries_and_identity(string left, string right, string origin, string revision)
+    public async Task Validates_before_publishing(string change)
+    public void Reports_retain_origin_and_revision_independently_of_adapter()
+        Assert.Equal("west-r2", west.SourceRevision);
+        Assert.Equal("east-r2", east.SourceRevision);
+    public void Accepts_256_character_namespaced_signal()
+    public void Invalid_fixture_overrides_block_publication()
+    public void Only_declared_arrays_and_indices_are_extracted(string samples, Availability availability)
+    public void Required_fields_and_item_types_are_enforced_through_local_refs(string payload)
+            Assert.Equal(ObservationFlags.None, result.Report!.Flags);
+            Assert.Equal(ObservationFlags.None, original.Report!.Flags);
+            Assert.Equal(ObservationFlags.Duplicate, duplicate.Report!.Flags);
+            Assert.All(duplicate.Signals, s => Assert.Equal(ObservationFlags.Duplicate, s.Flags));
+            Assert.Equal(ObservationFlags.OutOfOrder, late.Report.Flags);
+            Assert.All(late.Signals, s => Assert.Equal(ObservationFlags.OutOfOrder, s.Flags));
+            Assert.Equal(ObservationFlags.SourceTimeUnavailable, fallback.Report.Flags);
+            Assert.All(fallback.Signals, s => Assert.Equal(ObservationFlags.SourceTimeUnavailable, s.Flags));
+            Assert.Equal(ObservationFlags.None, corrected.Report.Flags);
+            Assert.Equal(ObservationFlags.Duplicate, conflict.Report!.Flags);
+            Assert.Equal(ObservationFlags.OutsideExpectedRange, measurement.Flags);
+            Assert.Equal(new ScriptCounts(14, 4, 11, 1, 1, 1), fake.Counts);
+            Assert.Equal(fake.Counts.Emitted, outcomes.Count);
+            Assert.Equal(2, outcomes.Count(o => o.Report?.Flags.HasFlag(ObservationFlags.Duplicate) == true));
+            Assert.Single(outcomes, o => o.Report?.Flags.HasFlag(ObservationFlags.OutOfOrder) == true);
+            Assert.Single(signals, s => s.Flags.HasFlag(ObservationFlags.OutsideExpectedRange));
+            Assert.Equal(4, signals.Count(s => s.Flags.HasFlag(ObservationFlags.SourceTimeUnavailable)));
+        Assert.Equal(ObservationFlags.None, reset.Flags);
+        Assert.Equal(ObservationFlags.OutOfOrder, delayed.Report.Flags);
+        Assert.All(delayed.Signals, s => Assert.Equal(ObservationFlags.OutOfOrder, s.Flags));
+src/Moav.Application/Catalog/CatalogCompiler.cs
+src/Moav.Application/Catalog/CompiledCatalog.cs
+src/Moav.Application/Catalog/ReportSchema.cs
+src/Moav.Application/Catalog/SchemaComplexity.cs
+src/Moav.Application/Catalog/SchemaPathChecker.cs
+src/Moav.Application/Catalog/SchemaPatterns.cs
+
+ succeeded in 28986ms:
+
+> test
+> node scripts/workspaces.mjs test
+
+[workspaces] test in packages\client
+
+> @moav/client@0.1.0 test
+> node scripts/openapi.mjs --check && tsc -p tsconfig.json --noEmit && vitest run
+
+  Determining projects to restore...
+  All projects are up-to-date for restore.
+  Moav.Contracts -> C:\Workspaces\wt-T-29\src\Moav.Contracts\bin\Release\net10.0\Moav.Contracts.dll
+  Moav.ServiceDefaults -> C:\Workspaces\wt-T-29\src\Moav.ServiceDefaults\bin\Release\net10.0\Moav.ServiceDefaults.dll
+  Moav.Domain -> C:\Workspaces\wt-T-29\src\Moav.Domain\bin\Release\net10.0\Moav.Domain.dll
+  Moav.Provider.Abstractions -> C:\Workspaces\wt-T-29\src\Moav.Provider.Abstractions\bin\Release\net10.0\Moav.Provider.Abstractions.dll
+  Moav.Provider.SyntheticUavA -> C:\Workspaces\wt-T-29\providers\Moav.Provider.SyntheticUavA\bin\Release\net10.0\Moav.Provider.SyntheticUavA.dll
+  Moav.Application -> C:\Workspaces\wt-T-29\src\Moav.Application\bin\Release\net10.0\Moav.Application.dll
+  Moav.Gateway -> C:\Workspaces\wt-T-29\src\Moav.Gateway\bin\Release\net10.0\Moav.Gateway.dll
+  
+  GenerateOpenApiDocuments:
+    dotnet "C:\Users\Research\.nuget\packages\microsoft.extensions.apidescription.server\10.0.16\build\../tools/dotnet-getdocument.dll" --assembly "C:\Workspaces\wt-T-29\src\Moav.Gateway\bin\Release\net10.0\Moav.Gateway.dll" --file-list "obj\Moav.Gateway.OpenApiFiles.cache" --framework ".NETCoreApp,Version=v10.0" --output "C:\Workspaces\wt-T-29\src\Moav.Gateway\obj" --project "Moav.Gateway" --assets-file "C:\Workspaces\wt-T-29\src\Moav.Gateway\obj\project.assets.json" --platform "AnyCPU" 
+  Generating document named 'v1'.
+  Using discovered `GenerateAsync` overload with version parameter.
+  Writing document named 'v1' to 'C:\Workspaces\wt-T-29\src\Moav.Gateway\obj\Moav.Gateway.json'.
+
+Build succeeded.
+    0 Warning(s)
+    0 Error(s)
+
+Time Elapsed 00:00:04.33
+
+ RUN  v4.1.12 C:/Workspaces/wt-T-29/packages/client
+
+
+ Test Files  16 passed (16)
+      Tests  525 passed (525)
+   Start at  21:52:32
+   Duration  17.60s (transform 307ms, setup 0ms, import 921ms, tests 13.92s, environment 1ms)
+
+[workspaces] test in apps\demo
+
+> @moav/demo@0.1.0 test
+> npm run build --workspace @moav/client && vitest run
+
+
+> @moav/client@0.1.0 build
+> tsc -p tsconfig.build.json
+
+
+ RUN  v4.1.12 C:/Workspaces/wt-T-29/apps/demo
+
+
+ Test Files  4 passed (4)
+      Tests  59 passed (59)
+   Start at  21:52:52
+   Duration  527ms (transform 492ms, setup 0ms, import 766ms, tests 74ms, environment 0ms)
+
+(node:95448) [DEP0190] DeprecationWarning: Passing args to a child process with shell option true can lead to security vulnerabilities, as the arguments are not escaped, only concatenated.
+(Use `node --trace-deprecation ...` to show where the warning was created)
+
+exec
+"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command "rg -A16 'fake.Counts.Emitted' tests/Moav.Provider.Conformance.Tests/Integration/IngestionTests.cs; rg --no-filename 'public (async Task|void)' tests/Moav.Domain.Tests tests/Moav.Gateway.Tests/ScriptedProviderTests.cs tests/Moav.Provider.Conformance.Tests/Standalone/ProviderTests.cs; Get-Content docs/specification/simulation.md | Select-Object -Skip 31 -First 17; Get-Content contracts/fixtures/catalog-conformance/combined.json -TotalCount 30; rg 'OutOfOrder' src/Moav.Application/Ingestion; rg -i 'pending|generation' docs/implementation/requirements.md | Select-String 'type|openapi|generat'" in C:\Workspaces\wt-T-29
+ succeeded in 446ms:
+            Assert.Equal(fake.Counts.Emitted, outcomes.Count);
+            Assert.Equal(10, outcomes.Count(o => o.Accepted));
+            Assert.Equal(2, outcomes.Count(o => o.Report?.Flags.HasFlag(ObservationFlags.Duplicate) == true));
+            Assert.Single(outcomes, o => o.Report?.Flags.HasFlag(ObservationFlags.OutOfOrder) == true);
+            var signals = outcomes.SelectMany(o => o.Signals).ToArray();
+            Assert.Single(signals, s => s.Availability == Availability.Null);
+            Assert.Single(signals, s => s.Availability == Availability.Absent);
+            Assert.Single(signals, s => s.Flags.HasFlag(ObservationFlags.OutsideExpectedRange));
+            Assert.Equal(4, signals.Count(s => s.Flags.HasFlag(ObservationFlags.SourceTimeUnavailable)));
+            var errors = run.Diagnostics.Recent().Where(d => d.ProviderId == input.Profile.Origin).ToArray();
+            Assert.Equal([IngestionCodes.SchemaViolation, IngestionCodes.IdentityConflict], errors.Select(d => d.Code));
+            Assert.All(errors, d => Assert.Equal("slot-5", d.ObservationId));
+        }
+
+        var n = run.Inputs.Length;
+        Assert.Equal(new IngestionCounters(10 * n, n, 2 * n, n, 4 * n, 8 * n - 4), run.Processor.Counters);
+    }
+    public async Task Hub_observations_equal_the_fixture_extractions_of_the_provider_report()
+    public async Task Invalid_catalog_keeps_the_host_running_but_not_ready()
+    public async Task Overflow_before_the_first_batch_sends_a_gap_and_closes_the_subscription()
+    public async Task Overflow_after_a_batch_reports_the_last_delivered_batch()
+    public async Task Immediate_start_then_stop_completes_far_below_the_shutdown_deadline()
+    public async Task Stop_right_after_readiness_completes_far_below_the_shutdown_deadline()
+    public async Task Stop_before_start_releases_attached_reader(string kind)
+    public async Task Cancellation_wakes_pending_reader(string kind)
+    public async Task Reader_attaches_before_start_and_disposal_wakes_it(string kind)
+    public async Task Payload_survives_later_emissions_stop_and_disposal(string kind)
+    public async Task Catalog_is_immutable_and_covers_each_emission(string kind)
+    public async Task Lifecycle_publishes_health_and_ends_pending_reads(string kind)
+    public async Task Replay_preserves_content_and_time_but_restart_changes_session(string kind)
+    public void Newer_observation_becomes_latest_and_last_valid()
+    public void Late_observation_never_rolls_back_current_state()
+    public void Equal_effective_time_is_ordered_by_ingestion_sequence()
+    public void Explicit_null_marks_unavailable_but_retains_last_valid_value()
+    public void Absence_is_recorded_in_latest_and_keeps_last_valid()
+    public void Duplicates_never_refresh_current_state()
+    public void Only_present_or_null_measurements_refresh_the_measurement_receipt()
+    public void Resolves_present_values_including_escapes(string path, string expected)
+    public void Explicit_null_is_distinct_from_absence()
+    public void Array_indices_must_be_explicit_canonical_and_in_range(string path) =>
+    public void Malformed_pointers_are_rejected(string? path) => Assert.False(JsonPointer.TryParse(path, out _));
+    public void Empty_pointer_is_the_whole_document()
+    public void Never_received_without_observation() => Assert.Equal(Freshness.NeverReceived, FreshnessPolicy.Evaluate(null, 5000, T0));
+    public void Unknown_without_threshold_once_observed() => Assert.Equal(Freshness.Unknown, FreshnessPolicy.Evaluate(T0, null, T0.AddHours(1)));
+    public void Stale_strictly_after_threshold(int elapsedMs, Freshness expected) =>
+    public void Repeated_identity_with_same_content_is_duplicate()
+    public void Repeated_identity_with_changed_content_is_a_conflict()
+    public void Identical_content_under_different_identities_is_not_a_duplicate()
+    public void Window_is_bounded_and_counts_evictions()
+## Anomaly tests
+
+Apply bounded, composable behaviors before emission. Configure source, entity, report and generator selection. Validate behavior order, probability, duration, limits and finite or repeating timelines. Support immediate activation, explicit stop and return to normal. Use fixed ordering and fixtures to assert exact counts.
+
+| Injection | Required observable outcome |
+| --- | --- |
+| Suppress optional field, report or all production | Absence and freshness changes, independently of connection status |
+| Repeat origin session and observation ID | Two occurrences, one duplicate flag, unchanged current freshness |
+| Delay an older observation | Preserved late occurrence, no current rollback |
+| Invalid type or required field missing | Atomic rejection and bounded diagnostic |
+| Schema-permitted null or unexpected range | Unavailable measurement or flagged valid measurement |
+| Omit source time | Explicit fallback flag |
+| Interrupt one source | Only its health and consumers degrade |
+| Burst and slow consumer | Bounded queues, coalescing or visible gap |
+| Pause vs silence | Intentional activity state distinct from unexpected silence |
+
+Expose attempted, suppressed, emitted, duplicate, delayed and malformed counts through synthetic diagnostics. The gateway classifies observations independently. Gateway process interruption belongs in test infrastructure.
+{
+  "revision": "combined-r4",
+  "sources": [
+    {
+      "providerId": "lab.east",
+      "displayName": "east",
+      "revision": "east-r2",
+      "capabilities": [
+        "entities"
+      ]
+    },
+    {
+      "providerId": "lab.west",
+      "displayName": "west",
+      "revision": "west-r2",
+      "capabilities": [
+        "entities"
+      ]
+    }
+  ],
+  "entities": [
+    {
+      "providerId": "lab.east",
+      "id": "pod",
+      "displayName": "Pod"
+    },
+    {
+      "providerId": "lab.west",
+      "id": "pod",
+      "displayName": "Pod"
+src/Moav.Application/Ingestion\IngestionMetrics.cs:    internal void OutOfOrder(string providerId, int count) => outOfOrder.Add(count, new KeyValuePair<string, object?>("moav.provider", providerId));
+src/Moav.Application/Ingestion\IngestionDiagnostics.cs:    long OutOfOrder,
+src/Moav.Application/Ingestion\IngestionProcessor.cs:        var late = committed.Signals.Count(o => o.Flags.HasFlag(ObservationFlags.OutOfOrder));
+src/Moav.Application/Ingestion\IngestionProcessor.cs:            metrics?.OutOfOrder(label, late);
+
+| VAL-01 | Q16–19 | Both SDKs preserve logical values, schema constraints and exact numeric strings | M2–M6 | Partial 
+· SDK smoke compares int32. Full logical type parity and generated REST types pending |
+| API-01 | Q75–81 | REST works offline from hub, ETags, structured errors, versioned OpenAPI and single JSON hub 
+verified | M4 | Partial · Gateway tests cover discovery, current queries and SignalR. OpenAPI and drift checks pending 
+|
+| SDK-02 | Q131–139 | Validate typed reads, bounded caches, retries, independent cancellation and disposal | M6 | 
+Partial · Handle and client disposal tested in both SDKs. C# checks gateway registrations. Broader recovery pending |
+| SIM-01 | Q170–178 | Recoverable delivery, seeded generators and controlled reset yield repeatable logical sequences 
+| M7 | Partial · SyntheticUavA tests cover deterministic generation. Scenarios and reset pending |
+| DEP-01 | Q188–194 | Native, Aspire and Compose validate equivalent typed settings and reject bad catalogs | M9 | 
+Partial · [Native and Aspire](../development.md#run-the-demo) exercised locally. Compose pending |
+
+
+
+exec
+"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command "rg 'valuePath|timestampPath' contracts/fixtures/catalog-conformance/combined.json; rg 'public void|public async' tests/Moav.Application.Tests/StateAndAdmissionTests.cs tests/Moav.Domain.Tests/FreshnessAndDuplicateTests.cs; Get-Content docs/specification/simulation.md | Select-Object -Skip 32 -First 14; rg 'public|Assert' tests/Moav.Application.Tests/QualityTests.cs | Select-Object -First 25; Get-Content packages/client/scripts/openapi.mjs -TotalCount 37" in C:\Workspaces\wt-T-29
+ succeeded in 429ms:
+      "valuePath": "/box~1a/~0samples",
+      "valuePath": "/box~1a/~0samples/1",
+tests/Moav.Application.Tests/StateAndAdmissionTests.cs:    public async Task Malformed_json_string_is_rejected_without_stopping_ordered_ingestion(string malformed)
+tests/Moav.Application.Tests/StateAndAdmissionTests.cs:    public void Confirming_a_fenced_duplicate_advances_the_session_without_applying_the_duplicate()
+tests/Moav.Application.Tests/StateAndAdmissionTests.cs:    public async Task Receipt_time_is_stamped_at_admission_not_at_dequeue()
+tests/Moav.Application.Tests/StateAndAdmissionTests.cs:    public void Measurement_goes_stale_while_reports_keep_omitting_it()
+tests/Moav.Application.Tests/StateAndAdmissionTests.cs:    public void Absent_only_stream_has_never_received_a_measurement()
+tests/Moav.Application.Tests/StateAndAdmissionTests.cs:    public void Report_state_keeps_the_latest_eligible_occurrence()
+tests/Moav.Application.Tests/StateAndAdmissionTests.cs:    public void Report_declaring_no_signals_maintains_report_state()
+tests/Moav.Application.Tests/StateAndAdmissionTests.cs:    public void Diagnostics_bound_identifiers_and_evict_oldest()
+tests/Moav.Application.Tests/StateAndAdmissionTests.cs:    public void Oversized_incoming_identifiers_are_truncated_in_diagnostics()
+tests/Moav.Application.Tests/StateAndAdmissionTests.cs:    public void Undeclared_providers_share_one_metric_label()
+tests/Moav.Application.Tests/StateAndAdmissionTests.cs:        public async IAsyncEnumerable<IncomingReport> ReadAsync([EnumeratorCancellation] CancellationToken cancellationToken)
+tests/Moav.Domain.Tests/FreshnessAndDuplicateTests.cs:    public void Never_received_without_observation() => Assert.Equal(Freshness.NeverReceived, FreshnessPolicy.Evaluate(null, 5000, T0));
+tests/Moav.Domain.Tests/FreshnessAndDuplicateTests.cs:    public void Unknown_without_threshold_once_observed() => Assert.Equal(Freshness.Unknown, FreshnessPolicy.Evaluate(T0, null, T0.AddHours(1)));
+tests/Moav.Domain.Tests/FreshnessAndDuplicateTests.cs:    public void Stale_strictly_after_threshold(int elapsedMs, Freshness expected) =>
+tests/Moav.Domain.Tests/FreshnessAndDuplicateTests.cs:    public void Repeated_identity_with_same_content_is_duplicate()
+tests/Moav.Domain.Tests/FreshnessAndDuplicateTests.cs:    public void Repeated_identity_with_changed_content_is_a_conflict()
+tests/Moav.Domain.Tests/FreshnessAndDuplicateTests.cs:    public void Identical_content_under_different_identities_is_not_a_duplicate()
+tests/Moav.Domain.Tests/FreshnessAndDuplicateTests.cs:    public void Window_is_bounded_and_counts_evictions()
+
+Apply bounded, composable behaviors before emission. Configure source, entity, report and generator selection. Validate behavior order, probability, duration, limits and finite or repeating timelines. Support immediate activation, explicit stop and return to normal. Use fixed ordering and fixtures to assert exact counts.
+
+| Injection | Required observable outcome |
+| --- | --- |
+| Suppress optional field, report or all production | Absence and freshness changes, independently of connection status |
+| Repeat origin session and observation ID | Two occurrences, one duplicate flag, unchanged current freshness |
+| Delay an older observation | Preserved late occurrence, no current rollback |
+| Invalid type or required field missing | Atomic rejection and bounded diagnostic |
+| Schema-permitted null or unexpected range | Unavailable measurement or flagged valid measurement |
+| Omit source time | Explicit fallback flag |
+| Interrupt one source | Only its health and consumers degrade |
+| Burst and slow consumer | Bounded queues, coalescing or visible gap |
+| Pause vs silence | Intentional activity state distinct from unexpected silence |
+public class QualityTests
+    public void Only_an_explicit_new_session_can_rewind_its_origin()
+        Assert.Equal(1, f.Processor.Counters.DuplicateWindowEvictions);
+        Assert.Equal(ObservationFlags.OutOfOrder, Send("old", 1, "b").Report!.Flags);
+        Assert.Equal(ObservationFlags.OutOfOrder, Send("old", 2, null).Report!.Flags);
+        Assert.Equal(ObservationFlags.OutOfOrder, Send("unannounced", 200, null).Report!.Flags);
+        Assert.Equal(1, f.Live.Query([key]).Single().Latest!.IngestionSequence);
+        Assert.Equal(ObservationFlags.None, restart.Report!.Flags);
+        Assert.All(restart.Signals, s => Assert.Equal(ObservationFlags.None, s.Flags));
+        Assert.Equal(ObservationFlags.OutOfOrder, Send("old", 300, "c", 1).Report!.Flags);
+        Assert.All(late.Signals, s => Assert.Equal(ObservationFlags.OutOfOrder, s.Flags));
+        Assert.Equal(late.Report!.IngestionSequence, f.Live.QueryDiagnostics(key).LastArrival!.IngestionSequence);
+        Assert.Equal(restart.Report, f.Live.QueryReport(key.ProviderId, key.EntityId, "a.overview"));
+        Assert.Equal(restart.Report.IngestionSequence, f.Live.Query([key]).Single().Latest!.IngestionSequence);
+        Assert.Equal(ObservationFlags.None, Send("new", 1, "d", entity: "unit-a2").Report!.Flags);
+        Assert.Equal(ObservationFlags.OutOfOrder, Send("old", 1, "d", origin: second).Report!.Flags);
+        Assert.Equal(ObservationFlags.None, Send("old", 101, "e", origin: second).Report!.Flags);
+    public void Invalid_start_cannot_switch_sessions_or_consume_an_identity()
+            Assert.False(f.Processor.Process(new AdmittedReport(bad, TestFixture.Start) { SyntheticSessionGeneration = 2 }).Accepted);
+        Assert.Equal(1, f.Diagnostics.Evicted);
+        Assert.Equal(1, f.Live.CommittedSequence);
+        Assert.Equal(0, f.Processor.Counters.DuplicateWindowEvictions);
+        Assert.Equal(ObservationFlags.Duplicate, f.Processor.Process(first).Report!.Flags);
+        Assert.Equal(ObservationFlags.None, result.Report!.Flags);
+        Assert.Equal(Validity.Valid, level.Validity);
+import { execFileSync } from 'node:child_process';
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { fileURLToPath, URL } from 'node:url';
+import ts from 'typescript';
+import openapiTS, { astToString } from 'openapi-typescript';
+import { format, resolveConfig } from 'prettier';
+
+const gateway = new URL('../../../src/Moav.Gateway/', import.meta.url);
+const output = new URL('../src/generated/rest.ts', import.meta.url);
+// The MSBuild target tracks only the gateway DLL, not changes in referenced contracts.
+rmSync(new URL('obj/Moav.Gateway.OpenApiFiles.cache', gateway), { force: true });
+const env = { ...process.env, Provider__Type: 'SyntheticUavA' };
+delete env.Provider__CatalogPath;
+execFileSync('dotnet', ['build', '-c', 'Release', '-p:OpenApiGenerateDocuments=true'], {
+  cwd: gateway,
+  env,
+  stdio: 'inherit',
+});
+
+const ast = await openapiTS(new URL('obj/Moav.Gateway.json', gateway), {
+  immutable: true,
+  inject: "import type { LosslessNumber } from '../json.js';",
+  // The SDK preserves tokens that cannot round-trip through a JS number.
+  transform(schema) {
+    if (schema.type === 'number' && schema.format === 'double') {
+      return ts.factory.createUnionTypeNode([
+        ts.factory.createKeywordTypeNode(ts.SyntaxKind.NumberKeyword),
+        ts.factory.createTypeReferenceNode('LosslessNumber'),
+      ]);
+    }
+  },
+});
+const filepath = fileURLToPath(output);
+const generated = await format(
+  '// Generated by npm run generate:openapi -w @moav/client. Do not edit.\n' + astToString(ast),
+  {
+    ...(await resolveConfig(filepath)),
+
+ succeeded in 123237ms:
+providers/Moav.Provider.Demo/Moav.Provider.Demo.csproj build 0
+providers/Moav.Provider.SyntheticUavA/Moav.Provider.SyntheticUavA.csproj build 0
+src/Moav.AppHost/Moav.AppHost.csproj build 0
+src/Moav.Application/Moav.Application.csproj build 0
+src/Moav.Client/Moav.Client.csproj build 0
+src/Moav.Contracts/Moav.Contracts.csproj build 0
+src/Moav.Domain/Moav.Domain.csproj build 0
+src/Moav.Gateway/Moav.Gateway.csproj build 0
+src/Moav.Provider.Abstractions/Moav.Provider.Abstractions.csproj build 0
+src/Moav.ServiceDefaults/Moav.ServiceDefaults.csproj build 0
+tests/Moav.Application.Tests/Moav.Application.Tests.csproj build 0
+tests/Moav.Architecture.Tests/Moav.Architecture.Tests.csproj build 0
+tests/Moav.Client.Tests/Moav.Client.Tests.csproj build 0
+tests/Moav.Contracts.Tests/Moav.Contracts.Tests.csproj build 0
+tests/Moav.Domain.Tests/Moav.Domain.Tests.csproj build 0
+tests/Moav.Gateway.Tests/Moav.Gateway.Tests.csproj build 0
+tests/Moav.Provider.Conformance.Tests/Moav.Provider.Conformance.Tests.csproj build 0
+tests/Moav.Provider.SyntheticUavA.Tests/Moav.Provider.SyntheticUavA.Tests.csproj build 0
+Running tests from C:\Workspaces\wt-T-29\tests\Moav.Application.Tests\bin\Release\net10.0\Moav.Application.Tests.dll (net10.0|x64)
+C:\Workspaces\wt-T-29\tests\Moav.Application.Tests\bin\Release\net10.0\Moav.Application.Tests.dll (net10.0|x64) passed (21s 809ms)
+
+Test run summary: Passed!
+  total: 261
+  failed: 0
+  succeeded: 261
+  skipped: 0
+  duration: 22s 084ms
+exit 0
+Running tests from C:\Workspaces\wt-T-29\tests\Moav.Architecture.Tests\bin\Release\net10.0\Moav.Architecture.Tests.dll (net10.0|x64)
+C:\Workspaces\wt-T-29\tests\Moav.Architecture.Tests\bin\Release\net10.0\Moav.Architecture.Tests.dll (net10.0|x64) passed (878ms)
+
+Test run summary: Passed!
+  total: 47
+  failed: 0
+  succeeded: 47
+  skipped: 0
+  duration: 1s 201ms
+exit 0
+Running tests from C:\Workspaces\wt-T-29\tests\Moav.Client.Tests\bin\Release\net10.0\Moav.Client.Tests.dll (net10.0|x64)
+C:\Workspaces\wt-T-29\tests\Moav.Client.Tests\bin\Release\net10.0\Moav.Client.Tests.dll (net10.0|x64) passed (11s 187ms)
+
+Test run summary: Passed!
+  total: 263
+  failed: 0
+  succeeded: 263
+  skipped: 0
+  duration: 11s 509ms
+exit 0
+Running tests from C:\Workspaces\wt-T-29\tests\Moav.Contracts.Tests\bin\Release\net10.0\Moav.Contracts.Tests.dll (net10.0|x64)
+C:\Workspaces\wt-T-29\tests\Moav.Contracts.Tests\bin\Release\net10.0\Moav.Contracts.Tests.dll (net10.0|x64) passed (3s 144ms)
+
+Test run summary: Passed!
+  total: 86
+  failed: 0
+  succeeded: 86
+  skipped: 0
+  duration: 3s 421ms
+exit 0
+Running tests from C:\Workspaces\wt-T-29\tests\Moav.Domain.Tests\bin\Release\net10.0\Moav.Domain.Tests.dll (net10.0|x64)
+C:\Workspaces\wt-T-29\tests\Moav.Domain.Tests\bin\Release\net10.0\Moav.Domain.Tests.dll (net10.0|x64) passed (733ms)
+
+Test run summary: Passed!
+  total: 34
+  failed: 0
+  succeeded: 34
+  skipped: 0
+  duration: 1s 001ms
+exit 0
+Running tests from C:\Workspaces\wt-T-29\tests\Moav.Gateway.Tests\bin\Release\net10.0\Moav.Gateway.Tests.dll (net10.0|x64)
+C:\Workspaces\wt-T-29\tests\Moav.Gateway.Tests\bin\Release\net10.0\Moav.Gateway.Tests.dll (net10.0|x64) passed (8s 624ms)
+
+Test run summary: Passed!
+  total: 126
+  failed: 0
+  succeeded: 126
+  skipped: 0
+  duration: 8s 895ms
+exit 0
+Running tests from C:\Workspaces\wt-T-29\tests\Moav.Provider.Conformance.Tests\bin\Release\net10.0\Moav.Provider.Conformance.Tests.dll (net10.0|x64)
+C:\Workspaces\wt-T-29\tests\Moav.Provider.Conformance.Tests\bin\Release\net10.0\Moav.Provider.Conformance.Tests.dll (net10.0|x64) passed (6s 935ms)
+
+Test run summary: Passed!
+  total: 78
+  failed: 0
+  succeeded: 78
+  skipped: 0
+  duration: 7s 220ms
+exit 0
+Running tests from C:\Workspaces\wt-T-29\tests\Moav.Provider.SyntheticUavA.Tests\bin\Release\net10.0\Moav.Provider.SyntheticUavA.Tests.dll (net10.0|x64)
+C:\Workspaces\wt-T-29\tests\Moav.Provider.SyntheticUavA.Tests\bin\Release\net10.0\Moav.Provider.SyntheticUavA.Tests.dll (net10.0|x64) passed (3s 136ms)
+
+Test run summary: Passed!
+  total: 56
+  failed: 0
+  succeeded: 56
+  skipped: 0
+  duration: 3s 416ms
+exit 0
+
+exec
+"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command "rg 'public void|public async' tests/Moav.Domain.Tests/SignalStateCellTests.cs; rg -n 'Source|Count|Suppress' tests/Moav.Provider.Conformance.Tests/Standalone/ScriptTests.cs; git status --short; Get-Date -Format yyyy-MM-dd; dotnet --list-runtimes | Select-String '10.0'" in C:\Workspaces\wt-T-29
+ succeeded in 584ms:
+    public void Newer_observation_becomes_latest_and_last_valid()
+    public void Late_observation_never_rolls_back_current_state()
+    public void Equal_effective_time_is_ordered_by_ingestion_sequence()
+    public void Explicit_null_marks_unavailable_but_retains_last_valid_value()
+    public void Absence_is_recorded_in_latest_and_keeps_last_valid()
+    public void Duplicates_never_refresh_current_state()
+    public void Only_present_or_null_measurements_refresh_the_measurement_receipt()
+19:        await using var source = Sources.Fake(kind);
+34:        await source.StepAsync(Token, Injection.Suppress);
+41:        Assert.Equal(original.SourceTimestamp, duplicate.SourceTimestamp);
+42:        Assert.Equal(original.SourceSessionId, duplicate.SourceSessionId);
+48:        Assert.Equal(Sources.Epoch.AddSeconds(4), (await Next()).SourceTimestamp);
+49:        Assert.Equal(Sources.Epoch.AddSeconds(3), (await Next()).SourceTimestamp);
+59:        Assert.Null((await Next()).SourceTimestamp);
+63:        Assert.Equal(SourceActivity.Paused, source.Current.Sources[0].Activity);
+66:        Assert.Equal(SourceActivity.Silent, source.Current.Sources[0].Activity);
+67:        Assert.Equal(SourceConnectivity.Connected, source.Current.Sources[0].Connectivity);
+70:        Assert.Equal(SourceConnectivity.Reconnecting, source.Current.Sources[0].Connectivity);
+80:        Assert.Equal(new ScriptCounts(14, 4, 11, 1, 1, 1), source.Counts);
+88:        await using var a = Sources.Fake("A");
+89:        await using var b = Sources.Fake("B");
+90:        await using var station = Sources.Fake("Station");
+100:        Assert.Distinct(catalogs.Select(c => Assert.Single(c.Sources).ProviderId));
+102:        using var cancel = CancellationTokenSource.CreateLinkedTokenSource(Token);
+108:        Assert.Equal(SourceActivity.Active, a.Current.Sources[0].Activity);
+109:        Assert.Equal(SourceActivity.Active, station.Current.Sources[0].Activity);
+110:        Assert.Equal(0, b.Counts.Emitted);
+113:        Assert.Equal(Sources.Epoch.AddSeconds(1), reader.Current.SourceTimestamp);
+116:        Assert.Equal(2, a.Counts.Emitted);
+2026-12-23
+
+Microsoft.AspNetCore.App 10.0.14 [C:\Program Files\dotnet\shared\Microsoft.AspNetCore.App]
+Microsoft.AspNetCore.App 10.0.16 [C:\Program Files\dotnet\shared\Microsoft.AspNetCore.App]
+Microsoft.NETCore.App 10.0.14 [C:\Program Files\dotnet\shared\Microsoft.NETCore.App]
+Microsoft.NETCore.App 10.0.16 [C:\Program Files\dotnet\shared\Microsoft.NETCore.App]
+Microsoft.WindowsDesktop.App 10.0.14 [C:\Program Files\dotnet\shared\Microsoft.WindowsDesktop.App]
+Microsoft.WindowsDesktop.App 10.0.16 [C:\Program Files\dotnet\shared\Microsoft.WindowsDesktop.App]
+
+
+
+codex
+All eight .NET suites passed with 951 tests, including 78 provider conformance tests. Vitest passed 584 tests, and the OpenAPI drift check passed after the restore retry. I’ll record the source and gateway counts separately because the gateway also flags the identity conflict as a duplicate.

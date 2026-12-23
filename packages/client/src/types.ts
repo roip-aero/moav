@@ -1,3 +1,5 @@
+import type { LosslessNumber } from './json.js';
+
 // Hand-written wire types mirroring Moav.Contracts (camelCase JSON). Properties that the gateway omits when null are
 // optional. 64-bit integers and timestamps stay strings so their exact representation is preserved.
 
@@ -77,8 +79,8 @@ export interface ReportDescriptor {
 }
 
 export interface ExpectedRange {
-  readonly minimum?: number;
-  readonly maximum?: number;
+  readonly minimum?: number | LosslessNumber;
+  readonly maximum?: number | LosslessNumber;
 }
 
 export interface SignalDescriptor {

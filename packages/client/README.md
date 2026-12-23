@@ -68,6 +68,7 @@ try {
   A `LosslessNumber` holds the exact source text in `.value` and offers `isInteger`, `toBigInt()` (exact, also for
   exponent forms) and `toNumber()`. Check for it with `isLosslessNumber(x)`.
   `numberValue()` returns `undefined` for a `LosslessNumber`. `JSON.stringify` writes a `LosslessNumber` as a string.
+
 - **Validation.** Every M1 REST body and hub envelope is validated before you receive it: required fields and types,
   known enum strings, and agreement between `availability` and `value`. int64 fields must be canonical decimal strings
   (no leading zeros, no `-0`) within the signed range `-9223372036854775808`..`9223372036854775807`; the range is checked
@@ -88,8 +89,8 @@ try {
   - `float32`, `float64`: a finite JSON number (in the float32 range for `float32`); a `LosslessNumber` is allowed, since
     integral doubles such as `1E+300` arrive that way.
   - `int64`: a canonical signed decimal string in range. `uint64`: a canonical decimal string up to
-    `18446744073709551615`. `decimal`: `-?(0|[1-9]\d*)(\.\d+)?` with no exponent, not `-0`, at most 28 fractional
-    digits and an unscaled value below 2^96 (.NET `System.Decimal`). All checked on the text (`isUint64String`,
+    `18446744073709551615`. `decimal`: `-?(0|[1-9]\d*)(\.\d+)?` with no exponent or scale limit. The SDK preserves the
+    original string, including negative zero and trailing zeros. All checked on the text (`isUint64String`,
     `isDecimalString`).
   - `timestamp`: a wire timestamp string. `array`: a JSON array. `object`: a JSON object.
 
@@ -97,6 +98,7 @@ try {
   in `.value`. When no descriptor is available (catalog unavailable, another revision, or an unknown signal), the value
   is validated structurally only and counted in `client.unverifiedObservations` and the handle's
   `unverifiedObservations`. Only an incompatible catalog (`MoavCompatibilityError`) fails the call that needed it.
+
 - **Nested identity.** Every observation delivered by a subscription must carry the acknowledged `gatewaySessionId` and
   belong to a requested stream (absent and null `entityId` are the same stream); every snapshot state must be a
   requested stream, and its `latest` and `lastValid` must carry the acknowledged session and the state's own stream. A
@@ -180,8 +182,9 @@ try {
   out of order. Each async iterator is tracked on its own: after `return()` (or completion) it stays inert, so its
   `next()` returns `done` without consuming the buffer and a repeated `return()` never settles another iterator's
   pending read. An abnormal end (`faulted`, `interrupted`) is thrown once to every iterator that reads after it.
-- **Subscription identity.** The `SubscribeSignals` result must carry the requested `subscriptionId` and the connected
-  gateway session, and must agree with an accepted `SubscriptionAck` event if one arrived first; otherwise the call
+- **Subscription identity.** Each attempt uses a fresh wire UUID. The SDK maps it back to the caller's
+  `subscriptionId` in acknowledgements, batches and gaps. The gateway sends an accepted `SubscriptionAck` event
+  before completing the invocation. The result must confirm its identity and effective policy, otherwise the call
   rejects with `MoavProtocolError` and any acceptance it implies is released. Once acknowledged, every `Snapshot`,
   `SnapshotComplete`, `SignalBatch` and `DeliveryGap` must carry the acknowledged `gatewaySessionId`, `generation` and
   `revision`. Envelopes that do not match (stale or foreign) are dropped and counted in the handle's `staleEnvelopes`;

@@ -107,3 +107,14 @@ Verification on `main`: `scripts/verify.ps1` exit 0. Results: 754 .NET tests, 0 
 The first hosted CI run passed 4 of 5 jobs. Verify on Ubuntu with Node 24 failed with exit code 2, most likely one .NET test; diagnosing it needs the job log, which requires an authenticated `gh`.
 
 Not done by design: the stale `agent/T-01..T-03` branches (the user's call), and the locked `C:\Workspaces\wt-T-*` folders (manual deletion).
+
+## M2 complete (2026-12-23)
+
+M2 covered domain rules, provider conformance, controlled time and quality fixtures, and three fake sources:
+
+- **Implementation:** T-23 to T-28 (Codex), reviewed by Gemini.
+- **Milestone gate:** Codex returned NOT READY, with 6 high, 7 medium and 2 low findings (`.agents/reviews/M2-gate-review.md`). All were fixed in T-30 to T-32.
+- **Exit evidence:** T-29 recorded it in `docs/implementation/roadmap.md` and `requirements.md`.
+- **Gate on main:** 951 .NET tests with 0 warnings, 525 `@moav/client` and 59 `@moav/demo` tests, Playwright 2/2, smoke test matched.
+
+New projects: `tests/Moav.Provider.Conformance.Tests` and `providers/Moav.Provider.Demo`.

@@ -20,6 +20,7 @@ namespace Moav.Provider.SyntheticUavA;
 internal sealed class ProductionSession : IDisposable
 {
     private readonly TimeProvider time;
+    private readonly TimeProvider retryClock;
     private readonly bool systemClock;
     private readonly DateTimeOffset start;
     private readonly TimeSpan period;
@@ -30,8 +31,7 @@ internal sealed class ProductionSession : IDisposable
     private readonly Channel<IncomingReport> reports;
     private static readonly TimeSpan Millisecond = TimeSpan.FromMilliseconds(1);
 
-    // Real-time pause before re-checking a clock that moved while a timer was being registered (see WaitUntilAsync).
-    private static readonly TimeSpan RecheckPause = TimeSpan.FromMilliseconds(1);
+    private static readonly TimeSpan MaxRecheckPause = TimeSpan.FromSeconds(1);
 
     private readonly CancellationTokenSource stopping = new();
     private int stopped;
@@ -40,6 +40,7 @@ internal sealed class ProductionSession : IDisposable
     public ProductionSession(
         string id,
         TimeProvider time,
+        TimeProvider retryClock,
         TimeSpan period,
         int capacity,
         IEnumerable<EntityGenerator> generators,
@@ -51,6 +52,7 @@ internal sealed class ProductionSession : IDisposable
         this.onFault = onFault;
         Id = id;
         this.time = time;
+        this.retryClock = retryClock;
         systemClock = ReferenceEquals(time, TimeProvider.System);
         this.period = period;
         this.generators = [.. generators];
@@ -75,7 +77,14 @@ internal sealed class ProductionSession : IDisposable
     /// <summary>
     /// Starts the production loop. It runs synchronously up to its first wait, so the timer for slot 1 exists when this returns.
     /// </summary>
-    public void Start() => _ = RunAsync(stopping.Token);
+    public Task Start()
+    {
+        var loop = RunAsync(stopping.Token);
+        // Later faults belong to the reader and health stream. Only surface a failure already observed during startup.
+        return loop.IsCompletedSuccessfully && loop.Result is { } failure
+            ? Task.FromException(failure)
+            : Task.CompletedTask;
+    }
 
     /// <summary>Stops production. Reports already buffered stay readable; the reader completes after draining them.</summary>
     public void Stop()
@@ -103,7 +112,7 @@ internal sealed class ProductionSession : IDisposable
         stopping.Dispose();
     }
 
-    private async Task RunAsync(CancellationToken stop)
+    private async Task<Exception?> RunAsync(CancellationToken stop)
     {
         try
         {
@@ -150,7 +159,10 @@ internal sealed class ProductionSession : IDisposable
 
             // Health subscribers are notified off the production thread, outside the provider's lock.
             ThreadPool.QueueUserWorkItem(static s => s.NotifyFault(), this, preferLocal: false);
+            return exception;
         }
+
+        return null;
     }
 
     // Runs on the production thread before the fault is exposed. Must not throw: the notification path retries the commit.
@@ -194,7 +206,9 @@ internal sealed class ProductionSession : IDisposable
     /// registration: a passed deadline completes the wait at once; an unchanged clock means the timer is due exactly at the
     /// deadline, and the wait awaits it; a clock that moved (even by a single tick) is re-checked and the timer re-armed from
     /// a fresh reading. That re-check is asynchronous and cancellation-aware: it happens when the possibly late timer fires
-    /// or after a short real-time pause, whichever is first, never in an inline loop. A manually advanced clock therefore
+    /// or after a real-time pause, whichever is first. Consecutive moving registrations back off exponentially to avoid
+    /// polling a running clock every millisecond. The cap bounds recovery time if a manual clock stops at the deadline.
+    /// A manually advanced clock therefore
     /// converges on an exact timer as soon as one registration happens with the clock unchanged (scheduling never depends on
     /// real execution speed), and a clock that advances continuously cannot make the wait spin or hold up its caller.</para>
     /// <para>The only tolerance is for <see cref="TimeProvider.System"/> (checked by reference), which always moves a little:
@@ -214,6 +228,7 @@ internal sealed class ProductionSession : IDisposable
         try
         {
             var roundUp = false;
+            var pause = Millisecond;
             while (true)
             {
                 stop.ThrowIfCancellationRequested();
@@ -251,11 +266,24 @@ internal sealed class ProductionSession : IDisposable
 
                     // Only observed if the loop runs again, i.e. the timer fired before the deadline.
                     roundUp = due < Millisecond;
+                    pause = Millisecond;
                 }
                 else
                 {
-                    // The clock moved during registration, so the timer may be late: re-check asynchronously.
-                    await Task.WhenAny(fired, Task.Delay(RecheckPause, stop)).ConfigureAwait(false);
+                    // Keep the injected timer live during backoff so it can wake us at the deadline.
+                    using var retry = CancellationTokenSource.CreateLinkedTokenSource(stop);
+                    var remaining = CeilingToMillisecond(deadline - armedAt);
+                    var delay = Task.Delay(pause < remaining ? pause : remaining, retryClock, retry.Token);
+                    if (await Task.WhenAny(fired, delay).ConfigureAwait(false) == fired)
+                    {
+                        retry.Cancel();
+                        roundUp = due < Millisecond;
+                        pause = Millisecond;
+                    }
+                    else
+                    {
+                        pause = TimeSpan.FromTicks(Math.Min(pause.Ticks * 4, MaxRecheckPause.Ticks));
+                    }
                 }
             }
         }

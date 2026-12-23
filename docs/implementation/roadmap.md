@@ -1,6 +1,6 @@
 # Implementation roadmap
 
-**Status** · M0 and the single-provider M1 slice are implemented locally. See the [evidence matrix](requirements.md#m0-and-m1-verification) for test counts and outstanding V1 requirements.
+**Status** · M0 through M2 are implemented and verified in CI through [GitHub Actions](../../.github/workflows/ci.yml). See the [evidence matrix](requirements.md) for test counts and outstanding V1 requirements.
 
 ## M0 · Foundation
 
@@ -25,13 +25,20 @@
 
 **Exit notes** · The [shared fixture](../../contracts/fixtures/a-overview/) drives catalog revision `demo-a-r1`. [LiveSubscriptionTests](../../tests/Moav.Application.Tests/LiveSubscriptionTests.cs) checks exactly-once delivery across snapshot initialization. The [browser smoke](../development.md#smoke-test-and-trace-evidence) matched one live observation across C#, Node and Vue. Two [Playwright tests](../../apps/demo/e2e/live-signal.spec.ts) passed in Edge, including descriptor changes and visible disconnect.
 
-State is volatile. Overflow closes the subscription with a gap and requires a new snapshot. Automatic restoration, history and operations remain open. TypeScript uses hand-written REST types and runtime validation until the gateway publishes OpenAPI and generation and drift checks are available. Node 20 compatibility still needs the M9 matrix.
+State is volatile. Overflow closes the subscription with a gap and requires a new snapshot. Automatic restoration, history and operations remain open. Since M1, [generated REST types and drift checks](m2-evidence.md#sdk-fixtures-and-openapi) have landed. CI includes Node 20 and 24.
+
+## M2 · Domain rules and quality
+
+**Exit notes** · CAT-01 and OBS-02 passed. The [gate record](m2-evidence.md) gives the commands, suite counts and expected and observed anomalies. The [requirements matrix](requirements.md#requirements) distinguishes completed checks from later gates.
+
+The [catalog tests](m2-evidence.md#catalog-and-composition) cover a Draft 2020-12 subset including properties, required fields, fixed array indices, local references and type and value constraints. With two slots ready per fake source, the merge emits A, B, station twice in FIFO order, or A, station twice when B is idle. M7 still needs the B and station implementations, scenarios and combined startup with the actual synthetic providers. Shared SDK fixtures establish parity for those cases only.
+
+[Session handling](m2-evidence.md#quality-and-sessions) is volatile. The default FIFO remembers 10,000 identities and cannot detect repeats after eviction or restart. Look up the source revision via `TryGetReport(providerId, reportId, out plan)` and `plan.SourceRevision`. M3 must persist revision history, verify durable restoration and measure SQLite storage and query feasibility.
 
 ## Remaining milestones
 
 | Stage | Deliverable and exit evidence |
 | --- | --- |
-| M2 | Complete domain rules, provider conformance, controlled time and quality fixtures. Exercise three fake sources for collision, fairness and identity tests before storage design freezes |
 | M3 | SQLite, raw queries, retention, coverage, restoration and durable positions. Use a small load fixture before full Benchmark provider exists. Measure storage and query feasibility before expanding history. Revise adapter if required |
 | M4 | Aggregation, export, pagination, filtering, mode-specific delivery, gaps and recovery verified in both SDKs |
 | M5 | Durable request lifecycle, schema validation, progress, deduplication, deadline and crash tests |

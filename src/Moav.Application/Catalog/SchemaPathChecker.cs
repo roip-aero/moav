@@ -1,4 +1,5 @@
 using System.Text.Json;
+using Moav.Application.Ingestion;
 using Moav.Contracts.Catalog;
 using Moav.Contracts.Serialization;
 using Moav.Domain.Extraction;
@@ -31,15 +32,14 @@ internal static class SchemaPathChecker
     {
         ArgumentNullException.ThrowIfNull(pointer);
         ArgumentNullException.ThrowIfNull(descriptor);
-        return new Walker(root, pointer.Tokens, node => CheckLogicalType(node, descriptor)).Run(maxDepth);
+        return new Walker(root, pointer.Tokens, descriptor).Run(maxDepth);
     }
 
     /// <summary>Checks that a timestamp path resolves to a string. Returns null when compatible, otherwise the reason.</summary>
     public static string? CheckTimestamp(JsonElement root, JsonPointer pointer, int maxDepth = 32)
     {
         ArgumentNullException.ThrowIfNull(pointer);
-        return new Walker(root, pointer.Tokens, node =>
-            Types(node) is { } types && !types.Contains("string") ? $"resolves to {Describe(types)}, not a timestamp string" : null).Run(maxDepth);
+        return new Walker(root, pointer.Tokens, null).Run(maxDepth);
     }
 
     /// <summary>Resolves a catalog-local reference (<c>#</c> or <c>#/...</c>) against <paramref name="root"/>.</summary>
@@ -79,17 +79,6 @@ internal static class SchemaPathChecker
         if (types is not null && compatible.Length > 0 && !compatible.Any(types.Contains))
         {
             return $"the schema type {Describe(types)} is incompatible with logical type {JsonSerializer.Serialize(descriptor.ValueType, MoavJson.Options)}";
-        }
-
-        if (descriptor.ValueType == LogicalValueType.Enum && descriptor.EnumValues is { } declared &&
-            node.TryGetProperty("enum", out var schemaEnum) && schemaEnum.ValueKind == JsonValueKind.Array)
-        {
-            var allowed = schemaEnum.EnumerateArray().Where(e => e.ValueKind == JsonValueKind.String).Select(e => e.GetString()).ToHashSet(StringComparer.Ordinal);
-            var missing = declared.Where(v => !allowed.Contains(v)).ToList();
-            if (missing.Count > 0)
-            {
-                return $"enumValues [{string.Join(", ", missing)}] are not allowed by the schema enum";
-            }
         }
 
         return null;
@@ -132,19 +121,36 @@ internal static class SchemaPathChecker
     private static string Describe(HashSet<string> types) => types.Count == 1 ? $"'{types.First()}'" : $"[{string.Join(", ", types.Order(StringComparer.Ordinal))}]";
 
     /// <summary>One bounded resolution of one path.</summary>
-    private sealed class Walker(JsonElement root, IReadOnlyList<string> tokens, Func<JsonElement, string?> terminal)
+    private sealed class Walker(JsonElement root, IReadOnlyList<string> tokens, SignalDescriptor? descriptor)
     {
         private readonly HashSet<(string Reference, int Index)> activeReferences = [];
         private int visits;
         private string? complexity;
 
         private int depth;
+        private string? enumMember;
 
         public string? Run(int maxDepth)
         {
             if (tokens.Count > maxDepth)
             {
                 return $"path exceeds the maximum payload depth of {maxDepth}";
+            }
+
+            // Each member must have a viable path, but different members may use
+            // different alternatives. Share the traversal budget across all members.
+            if (descriptor is { ValueType: LogicalValueType.Enum, EnumValues: { Count: > 0 } members })
+            {
+                foreach (var member in members)
+                {
+                    enumMember = member;
+                    if (Walk(root, 0) is { } error)
+                    {
+                        return complexity ?? $"enumValues [{member}] are not allowed by the schema enum: {error}";
+                    }
+                }
+
+                return null;
             }
 
             var result = Walk(root, 0);
@@ -244,7 +250,65 @@ internal static class SchemaPathChecker
                 }
             }
 
-            return index == tokens.Count ? terminal(node) : Step(node, index);
+            if (node.TryGetProperty("const", out var constant) && !Allows(constant, index))
+            {
+                return $"const at {Location(tokens, index)} is incompatible with the path or its type";
+            }
+
+            if (node.TryGetProperty("enum", out var values) && values.ValueKind == JsonValueKind.Array &&
+                !values.EnumerateArray().Any(value => Allows(value, index)))
+            {
+                return $"the path or its type is not allowed by the schema enum at {Location(tokens, index)}";
+            }
+
+            if (index < tokens.Count)
+            {
+                return Step(node, index);
+            }
+
+            if (descriptor is not null)
+            {
+                return CheckLogicalType(node, descriptor);
+            }
+
+            return Types(node) is { } types && !types.Contains("string") ? $"resolves to {Describe(types)}, not a timestamp string" : null;
+        }
+
+        private bool Allows(JsonElement value, int index)
+        {
+            for (; index < tokens.Count; index++)
+            {
+                var token = tokens[index];
+                if (value.ValueKind == JsonValueKind.Array && TryParseIndex(token, out var position) && position < value.GetArrayLength())
+                {
+                    value = value[position];
+                }
+                else if (value.ValueKind != JsonValueKind.Object || !value.TryGetProperty(token, out value))
+                {
+                    return false;
+                }
+            }
+
+            if (enumMember is not null)
+            {
+                return value.ValueKind == JsonValueKind.String && value.ValueEquals(enumMember);
+            }
+
+            if (descriptor is null)
+            {
+                return value.ValueKind == JsonValueKind.String;
+            }
+
+            // Schema numeric equality admits an integer wire representation even for 1.0 or 1e0.
+            if (descriptor.ValueType is LogicalValueType.Int32 or LogicalValueType.UInt32 &&
+                value.ValueKind == JsonValueKind.Number && value.TryGetDecimal(out var number))
+            {
+                return decimal.IsInteger(number) && (descriptor.ValueType == LogicalValueType.Int32
+                    ? number is >= int.MinValue and <= int.MaxValue
+                    : number is >= uint.MinValue and <= uint.MaxValue);
+            }
+
+            return SignalValueValidator.IsValid(descriptor, value);
         }
 
         private string? Step(JsonElement node, int index)

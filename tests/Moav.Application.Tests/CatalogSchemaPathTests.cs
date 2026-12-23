@@ -195,6 +195,40 @@ public class CatalogSchemaPathTests
         Assert.Contains(ex.Errors, e => e.Contains(SchemaPathChecker.TooComplex, StringComparison.Ordinal) && e.Contains("refers back to itself", StringComparison.Ordinal));
     }
 
+    [Theory]
+    [InlineData("""{"const":"cold"}""", "/v")]
+    [InlineData("""{"enum":[false,"cold"]}""", "/v")]
+    [InlineData("""{"enum":[1,2]}""", "/v/child")]
+    [InlineData("""{"const":{"child":false}}""", "/v/child")]
+    public void Finite_constraints_rule_out_impossible_integer_paths(string constraint, string path)
+    {
+        var schema = """{"type":"object","properties":{"v":""" + constraint + "}}";
+        var catalog = WithSignal(path, LogicalValueType.Int32, null, null, schema);
+        var error = Assert.Throws<CatalogValidationException>(() => CatalogCompiler.Compile(catalog, "example.adapter"));
+        Assert.Contains(error.Errors, e => e.Contains("a.probe", StringComparison.Ordinal));
+    }
+
+    [Theory]
+    [InlineData("""{"enum":["cold"]}""")]
+    [InlineData("""{"const":"cold"}""")]
+    public void Enum_members_can_span_anyOf_branches(string first)
+    {
+        var schema = """{"properties":{"v":{"anyOf":[""" + first + """,{"enum":["warm"]}]}}}""";
+        var catalog = WithSignal("/v", LogicalValueType.Enum, null, ["cold", "warm"], schema);
+        CatalogCompiler.Compile(catalog, "example.adapter");
+        var invalid = WithSignal("/v", LogicalValueType.Enum, null, ["cold", "hot"], schema);
+        Assert.Throws<CatalogValidationException>(() => CatalogCompiler.Compile(invalid, "example.adapter"));
+    }
+
+    [Fact]
+    public void Acyclic_fan_out_across_child_properties_exceeds_the_schema_budget()
+    {
+        var schema = Bomb(16).Replace("{\"allOf\":", "{\"properties\":{\"child\":{\"allOf\":", StringComparison.Ordinal)
+            .Replace("]}", "]}}}", StringComparison.Ordinal);
+        using var document = JsonDocument.Parse(schema);
+        Assert.StartsWith(SchemaPathChecker.TooComplex, SchemaComplexity.Check(document.RootElement), StringComparison.Ordinal);
+    }
+
     [Fact]
     public void Ref_fan_out_bomb_is_rejected_as_too_complex()
     {

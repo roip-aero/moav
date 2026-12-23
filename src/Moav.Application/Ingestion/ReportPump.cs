@@ -19,7 +19,13 @@ public static class ReportPump
         await foreach (var report in source.ReadAsync(cancellationToken).ConfigureAwait(false))
         {
             var admitted = new AdmittedReport(report, time.GetUtcNow());
-            await writer.WriteAsync(admitted, cancellationToken).ConfigureAwait(false);
+            var write = writer.WriteAsync(admitted, cancellationToken);
+            if (!write.IsCompleted)
+            {
+                QueueMetrics.ProducerWaits.Add(1);
+            }
+
+            await write.ConfigureAwait(false);
         }
     }
 }

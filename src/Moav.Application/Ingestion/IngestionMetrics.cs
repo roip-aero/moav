@@ -2,6 +2,16 @@ using System.Diagnostics.Metrics;
 
 namespace Moav.Application.Ingestion;
 
+// Pumps and subscriptions can run independently of a processor and its instance meter.
+internal static class QueueMetrics
+{
+    private static readonly Meter Meter = new(IngestionMetrics.MeterName);
+    internal static readonly Counter<long> ProducerWaits = Meter.CreateCounter<long>("moav.ingestion.queue.producer_waits", "{wait}", "Writes that waited for ingestion capacity.");
+    internal static readonly Counter<long> Overflow = Meter.CreateCounter<long>("moav.subscription.queue.overflow", "{observation}", "Observations evicted from full subscription queues.");
+    internal static readonly Counter<long> Shutdown = Meter.CreateCounter<long>("moav.subscription.queue.shutdown", "{queue}", "Subscription queues closed or sealed.");
+    internal static readonly Counter<long> Discarded = Meter.CreateCounter<long>("moav.subscription.queue.discarded", "{observation}", "Pending observations discarded at shutdown.");
+}
+
 /// <summary>
 /// Meter <c>Moav.Ingestion</c>. Labels are limited to a catalog-declared providerId (otherwise <see cref="UnknownProvider"/>),
 /// outcome and reason code to keep cardinality bounded;

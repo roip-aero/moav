@@ -76,6 +76,11 @@ const VALID: Case[] = [
   ['int64', '-5'],
   ['uint64', '18446744073709551615'],
   ['uint64', '0'],
+  ['decimal', '-0'],
+  ['decimal', '79228162514264337593543950336'],
+  ['decimal', '0.00000000000000000000000000001'],
+  ['decimal', '1.00000000000000000000000000000'],
+  ['float32', undefined, '3.4028235e38'],
   ['decimal', '-12.50'],
   ['decimal', '79228162514264337593543950335'],
   ['decimal', '0.0000000000000000000000000001'],
@@ -107,9 +112,6 @@ const INVALID: Case[] = [
   ['decimal', 1.5],
   ['decimal', '1e3'],
   ['decimal', '+1'],
-  ['decimal', '-0'],
-  ['decimal', '79228162514264337593543950336'],
-  ['decimal', '0.00000000000000000000000000001'],
   ['int32', '7'],
   ['int32', 2147483648],
   ['int32', 1.5],
@@ -137,6 +139,7 @@ describe('value representations by descriptor (round 4, blocker 2)', () => {
     const { client } = restClient(valueType, currentStateBody(value, raw), valueType === 'enum' ? ENUM : undefined);
     const result = await client.queryCurrentSignals([KEY]);
     expect(result.items).toHaveLength(1);
+    if (valueType === 'decimal') expect(result.items[0]?.latest?.value).toBe(value);
     expect(client.unverifiedObservations).toBe(0);
   });
 
@@ -506,4 +509,15 @@ describe('catalog API compatibility (round 4, blocker 5)', () => {
     clients.push(client);
     await expect(client.getCatalog()).resolves.toMatchObject({ apiVersion: '1.7' });
   });
+});
+
+it('preserves lossless finite catalog bounds', async () => {
+  const body = JSON.stringify(catalogOf([{ id: KEY.signalId, valueType: 'int32' }])).replace(
+    '"valueType"',
+    '"expectedRange":{"maximum":1e19},"valueType"',
+  );
+  const fake = new FakeFetch().respond(() => new Response(body));
+  const client = new CommunicationClient({ baseUrl: 'http://gateway.test', fetch: fake.fetch });
+  clients.push(client);
+  expect(String((await client.getCatalog()).signals[0]?.expectedRange?.maximum)).toBe('1e19');
 });

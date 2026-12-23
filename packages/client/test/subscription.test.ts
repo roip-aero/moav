@@ -135,19 +135,15 @@ describe('subscription routing and ordering', () => {
     expect(request?.streams).toEqual([KEY]);
   });
 
-  it('buffers batches that overtake the acknowledgement when no SubscriptionAck event is sent', async () => {
+  it('rejects and releases an accepted result without a SubscriptionAck event', async () => {
     const { client, hub } = await connected();
+    hub.autoAck = false;
     onSubscribe(hub, (id) => {
-      hub.emit('Snapshot', snapshotChunk(id, 1));
-      hub.emit('SnapshotComplete', snapshotComplete(id));
       hub.emit('SignalBatch', batch(id, 1, 11));
       return ack(id);
     });
-    const handle = await client.subscribeSignals({ streams: [KEY] });
-    hub.emit('SignalBatch', batch(handle.subscriptionId, 2, 12));
-    expect(await handle.snapshot).toHaveLength(1);
-    expect((await take(handle, 2)).map((b) => b.batchSequence)).toEqual(['1', '2']);
-    expect(handle.discontinuities).toBe(0);
+    await expect(client.subscribeSignals({ streams: [KEY] })).rejects.toMatchObject({ name: 'MoavProtocolError' });
+    expect(hub.invocations.filter((i) => i.method === 'Unsubscribe')).toHaveLength(1);
   });
 
   it('routes by subscription ID and ignores events of other subscriptions', async () => {
@@ -155,9 +151,9 @@ describe('subscription routing and ordering', () => {
     onSubscribe(hub, (id) => ack(id));
     const a = await client.subscribeSignals({ streams: [KEY], subscriptionId: 'sub-a', includeSnapshot: false });
     const b = await client.subscribeSignals({ streams: [KEY], subscriptionId: 'sub-b', includeSnapshot: false });
-    hub.emit('SignalBatch', batch('sub-b', 1, 1));
+    hub.emit('SignalBatch', batch(hub.wireId(1), 1, 1));
     hub.emit('SignalBatch', batch('unknown', 1, 2));
-    hub.emit('SignalBatch', batch('sub-a', 1, 3));
+    hub.emit('SignalBatch', batch(hub.wireId(0), 1, 3));
     expect((await take(a, 1))[0]?.observations[0]?.ingestionSequence).toBe('3');
     expect((await take(b, 1))[0]?.observations[0]?.ingestionSequence).toBe('1');
     expect(await a.snapshot).toEqual([]);
@@ -168,7 +164,7 @@ describe('subscription routing and ordering', () => {
     onSubscribe(hub, (id) => ack(id));
     const handle = await client.subscribeSignals({ streams: [KEY], includeSnapshot: false });
     expect(handle.subscriptionId).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
-    expect(hub.subscribeRequests()[0]?.subscriptionId).toBe(handle.subscriptionId);
+    expect(hub.wireId(0)).toBe(handle.subscriptionId);
   });
 
   it('passes delivery options through unchanged', async () => {

@@ -51,7 +51,11 @@ export function sameAcknowledgement(a: SubscriptionAck, b: SubscriptionAck): boo
     a.gatewaySessionId === b.gatewaySessionId &&
     a.generation === b.generation &&
     a.revision === b.revision &&
-    a.accepted === b.accepted
+    a.accepted === b.accepted &&
+    a.effective?.delivery === b.effective?.delivery &&
+    a.effective?.qualityPolicy === b.effective?.qualityPolicy &&
+    a.effective?.intervalMs === b.effective?.intervalMs &&
+    a.effective?.includeSnapshot === b.effective?.includeSnapshot
   );
 }
 
@@ -170,6 +174,7 @@ const DONE: IteratorResult<SignalBatch> = { done: true, value: undefined };
 
 /** Internal implementation of {@link SignalSubscription}, driven by the client's event router. */
 export class SubscriptionHandle implements SignalSubscription {
+  readonly wireId: string;
   readonly subscriptionId: string;
   readonly bufferCapacity: number;
   readonly overflowPolicy: OverflowPolicy;
@@ -201,6 +206,7 @@ export class SubscriptionHandle implements SignalSubscription {
   #snapshotDone = false;
   readonly #pendingLive: SignalBatch[] = [];
   #flushingSnapshot = false;
+  #pendingEnd: (() => void) | undefined;
   #resolveSnapshot!: (states: readonly CurrentSignalState[]) => void;
   #rejectSnapshot!: (error: unknown) => void;
   #resolveClosed!: (info: SubscriptionCloseInfo) => void;
@@ -230,6 +236,7 @@ export class SubscriptionHandle implements SignalSubscription {
   #closedByGateway = false;
 
   constructor(options: {
+    wireId: string;
     subscriptionId: string;
     includeSnapshot: boolean;
     bufferCapacity: number;
@@ -246,6 +253,7 @@ export class SubscriptionHandle implements SignalSubscription {
     if (!Number.isInteger(options.bufferCapacity) || options.bufferCapacity < 1) {
       throw new RangeError('bufferCapacity must be a positive integer.');
     }
+    this.wireId = options.wireId;
     this.subscriptionId = options.subscriptionId;
     this.bufferCapacity = options.bufferCapacity;
     this.overflowPolicy = options.overflowPolicy;
@@ -305,7 +313,7 @@ export class SubscriptionHandle implements SignalSubscription {
     return this.#unverified;
   }
 
-  /** True once accepted (by the `SubscriptionAck` event or the invocation result). */
+  /** True once the accepted `SubscriptionAck` event arrived. */
   get isAcknowledged(): boolean {
     return this.#ack !== undefined;
   }
@@ -396,10 +404,11 @@ export class SubscriptionHandle implements SignalSubscription {
       }
       return;
     }
-    this.activate(ack);
+    this.#activate(ack);
   }
 
   handleEvent(kind: EventKind | 'SubscriptionAck', payload: unknown): void {
+    if (this.#pendingEnd) return;
     if (this.isTerminal && kind !== 'SubscriptionAck') return;
     this.#guard(() => {
       const identity = eventIdentity(payload, kind);
@@ -432,19 +441,19 @@ export class SubscriptionHandle implements SignalSubscription {
   }
 
   /**
-   * Marks the subscription accepted (from the `SubscriptionAck` event or the invocation result, whichever is first).
+   * Marks the subscription accepted from the `SubscriptionAck` event.
    * Events staged before the acknowledgement are replayed in arrival order if they carry its generation and revision;
    * the rest are dropped and counted as stale and never count against the buffer. Matching batches enter the delivery
    * buffer only now, so the overflow policy applies to them alone. A replayed closing gap ends the handle.
    */
-  activate(ack: SubscriptionAck): void {
+  #activate(ack: SubscriptionAck): void {
     if (this.isTerminal || this.#ack) {
       return;
     }
     this.#ack = ack;
     this.#state = this.#includeSnapshot && !this.#snapshotDone ? 'initializing' : 'live';
     for (const event of this.#preAck.splice(0)) {
-      if (this.isTerminal) {
+      if (this.isTerminal || this.#pendingEnd) {
         break;
       }
       if (!this.#matchesAck(event.identity, ack)) {
@@ -606,6 +615,7 @@ export class SubscriptionHandle implements SignalSubscription {
           this.#deliverLive(batch);
         }
         this.#flushingSnapshot = false;
+        this.#finishPendingEnd();
       });
     }
   }
@@ -652,6 +662,11 @@ export class SubscriptionHandle implements SignalSubscription {
     if (this.isTerminal) {
       return;
     }
+    // Keep the snapshot handoff ordered even when a terminal event shares the receive turn.
+    if (state !== 'closed' && (this.#flushingSnapshot || this.#draining || this.#drainScheduled)) {
+      this.#pendingEnd ??= () => this.terminate(state, error);
+      return;
+    }
     this.#state = state;
     this.#closeError = error;
     this.#callbacks.clear();
@@ -681,11 +696,7 @@ export class SubscriptionHandle implements SignalSubscription {
     this.#resolveClosed(error ? { state, error } : { state });
     if (error && state !== 'closed') {
       for (const callback of errorCallbacks) {
-        try {
-          callback(error);
-        } catch (callbackError) {
-          this.#logger?.error?.(`moav: onError callback threw: ${String(callbackError)}`);
-        }
+        this.#invoke('onError', () => callback(error));
       }
     }
   }
@@ -749,6 +760,13 @@ export class SubscriptionHandle implements SignalSubscription {
     }
     const state: IteratorState = { done: false, errorReported: false };
     this.#iterator = state;
+    // Reserve older, undelivered entries before any new arrival can satisfy next().
+    for (const entry of this.#outbox) {
+      if (!entry.shared) {
+        entry.shared = true;
+        this.#offerToIterator(entry);
+      }
+    }
     return {
       next: () => {
         if (state.done) {
@@ -870,13 +888,21 @@ export class SubscriptionHandle implements SignalSubscription {
         for (const callback of [...this.#callbacks]) {
           if (this.#callbacks.has(callback)) {
             this.#callbackCursor = entry.index;
-            this.#invoke(callback, entry.batch);
+            this.#invoke('onBatch', () => callback(entry.batch));
           }
         }
       }
     } finally {
       this.#draining = false;
+      this.#finishPendingEnd();
     }
+  }
+
+  #finishPendingEnd(): void {
+    if (this.#flushingSnapshot || this.#draining || this.#drainScheduled) return;
+    const end = this.#pendingEnd;
+    this.#pendingEnd = undefined;
+    end?.();
   }
 
   #enqueue<T>(queue: T[], entry: T): void {
@@ -897,11 +923,16 @@ export class SubscriptionHandle implements SignalSubscription {
     queue.push(entry);
   }
 
-  #invoke(callback: BatchCallback, batch: SignalBatch): void {
+  #invoke(name: string, call: () => void): void {
+    const report = (reason: unknown) => {
+      const detail = reason instanceof Error ? reason.message : typeof reason === 'string' ? reason : 'unknown reason';
+      this.#logger?.error?.(`moav: ${name} callback failed: ${detail}`);
+    };
     try {
-      callback(batch);
+      const result: unknown = call();
+      if (result !== undefined) void Promise.resolve(result).catch(report);
     } catch (error) {
-      this.#logger?.error?.(`moav: onBatch callback threw: ${error instanceof Error ? error.message : String(error)}`);
+      report(error);
     }
   }
 

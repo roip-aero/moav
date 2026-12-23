@@ -221,7 +221,10 @@ describe('precision through the hub protocol', () => {
     });
     await c.connect();
     const handle = await c.subscribeSignals({ streams: [KEY], subscriptionId: 'sub-1', includeSnapshot: false });
-    (hubs[0] as FakeHub).emit('SignalBatch', payload);
+    (hubs[0] as FakeHub).emit('SignalBatch', {
+      ...payload,
+      subscriptionId: hubs[0]?.wireId(0),
+    });
     const received: SignalBatch[] = [];
     for await (const b of handle) {
       received.push(b);

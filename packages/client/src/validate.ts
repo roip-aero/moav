@@ -171,7 +171,7 @@ class Reader {
   }
 
   optionalNumber(o: Json, key: string, path: string): void {
-    if (key in o && (typeof o[key] !== 'number' || !Number.isFinite(o[key]))) {
+    if (key in o && finiteJsonNumber(o[key]) === undefined) {
       this.fail(`${path}.${key}`, 'must be a finite number');
     }
   }
@@ -508,35 +508,15 @@ const UINT64 = /^(?:0|[1-9]\d{0,19})$/;
 const UINT64_MAX = '18446744073709551615';
 /** Invariant decimal string: optional minus, integer part without leading zeros, optional fraction; no exponent. */
 const DECIMAL = /^(-?)(0|[1-9]\d*)(?:\.(\d+))?$/;
-/** System.Decimal: |mantissa| < 2^96 and at most 28 fractional digits. */
-const DECIMAL_MANTISSA_LIMIT = 1n << 96n;
-const DECIMAL_MAX_SCALE = 28;
-const FLOAT32_MAX = 3.4028234663852886e38;
 
 /** True for a canonical unsigned 64-bit decimal string (`0`..`18446744073709551615`), compared as text. */
 export function isUint64String(value: string): boolean {
   return UINT64.test(value) && (value.length < 20 || value <= UINT64_MAX);
 }
 
-/**
- * True for an exact decimal in the gateway's invariant form: `-?(0|[1-9]\d*)(\.\d+)?`, no exponent, no `+`, no
- * whitespace, not negative zero, and representable by .NET `System.Decimal` (at most 28 fractional digits and an
- * unscaled magnitude below 2^96, i.e. at most 79228162514264337593543950335 at scale 0). Checked on the text only.
- */
+/** The gateway validates invariant decimal syntax and preserves every digit, without a scale limit. */
 export function isDecimalString(value: string): boolean {
-  const match = DECIMAL.exec(value);
-  if (!match) {
-    return false;
-  }
-  const [, sign, whole = '', fraction = ''] = match;
-  if (fraction.length > DECIMAL_MAX_SCALE) {
-    return false;
-  }
-  const mantissa = BigInt(whole + fraction);
-  if (sign === '-' && mantissa === 0n) {
-    return false;
-  }
-  return mantissa < DECIMAL_MANTISSA_LIMIT;
+  return DECIMAL.test(value);
 }
 
 /** A JSON number as delivered by the lossless parser: a plain finite `number` or a `LosslessNumber`. */
@@ -577,7 +557,7 @@ export function representationProblem(value: unknown, descriptor: SignalDescript
     case 'float32': {
       // A LosslessNumber is still a JSON number (e.g. a float written with more digits than a double keeps).
       const number = finiteJsonNumber(value);
-      return number !== undefined && Math.abs(number) <= FLOAT32_MAX
+      return number !== undefined && Number.isFinite(Math.fround(number))
         ? undefined
         : 'must be a finite JSON number in the float32 range';
     }

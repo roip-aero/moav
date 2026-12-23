@@ -180,9 +180,16 @@ export class FakeHub implements HubConnectionLike {
     }
   }
 
+  /** Mirror the gateway's event before returning an accepted confirmation. */
+  autoAck = true;
   invoke<T = unknown>(method: string, ...args: unknown[]): Promise<T> {
     this.invocations.push({ method, args });
-    return this.onInvoke(this, method, args) as Promise<T>;
+    const result = this.onInvoke(this, method, args) as Promise<T>;
+    if (method !== 'SubscribeSignals' || !this.autoAck) return result;
+    return result.then((value) => {
+      if ((value as SubscriptionAck | undefined)?.accepted === true) this.emit('SubscriptionAck', value);
+      return value;
+    });
   }
 
   on(method: string, handler: Handler): void {
@@ -236,6 +243,12 @@ export class FakeHub implements HubConnectionLike {
     for (const cb of this.#close) {
       cb(error);
     }
+  }
+
+  wireId(index = 0): string {
+    const request = this.subscribeRequests()[index];
+    if (!request) throw new Error('Missing SubscribeSignals invocation');
+    return request.subscriptionId;
   }
 
   subscribeRequests(): { subscriptionId: string; streams: unknown[]; includeSnapshot: boolean }[] {

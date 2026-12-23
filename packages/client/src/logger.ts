@@ -5,3 +5,17 @@ export interface MoavLogger {
   warn?(message: string): void;
   error?(message: string): void;
 }
+
+/** Diagnostics must never interrupt protocol handling or transport cleanup. */
+export function safeLogger(logger?: MoavLogger): MoavLogger | undefined {
+  if (!logger) return undefined;
+  const method = (level: keyof MoavLogger) => (message: string) => {
+    try {
+      const result: unknown = logger[level]?.(message);
+      if (result !== undefined) void Promise.resolve(result).catch(() => undefined);
+    } catch {
+      // A failed logger cannot report its own failure.
+    }
+  };
+  return { debug: method('debug'), info: method('info'), warn: method('warn'), error: method('error') };
+}

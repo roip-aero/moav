@@ -12,7 +12,7 @@ import { createSignalRConnection, HUB_PATH, retryDelay } from './hub.js';
 import type { HubConnectionFactory, HubConnectionLike } from './hub.js';
 import { APPLICATION_ID_HEADER, RestTransport } from './http.js';
 import type { FetchLike, RestRequest, RestResponse, RetryOptions } from './http.js';
-import type { MoavLogger } from './logger.js';
+import { safeLogger, type MoavLogger } from './logger.js';
 import { isCompatibleApiVersion, streamKeyToString, SUPPORTED_API_MAJOR } from './presence.js';
 import { DEFAULT_BUFFER_CAPACITY, sameAcknowledgement, SubscriptionHandle } from './subscription.js';
 import type { OverflowPolicy, SignalSubscription } from './subscription.js';
@@ -151,6 +151,7 @@ export class CommunicationClient {
   /** Shared lazy catalog fetch for value validation. */
   #descriptorLoad: Promise<void> | undefined;
   #unverified = 0;
+  readonly #routes = new Map<string, SubscriptionHandle>();
   readonly #subscriptions = new Map<string, SubscriptionHandle>();
   /** Handles whose gateway release is in flight (routing is kept until it is confirmed). */
   readonly #releasing = new Set<SubscriptionHandle>();
@@ -189,7 +190,7 @@ export class CommunicationClient {
     }
     this.baseUrl = options.baseUrl.replace(/\/+$/, '');
     this.applicationId = options.applicationId;
-    this.#logger = options.logger;
+    this.#logger = safeLogger(options.logger);
     this.#factory = options.hubConnectionFactory ?? createSignalRConnection;
     this.#bufferCapacity = options.subscriptionBufferCapacity ?? DEFAULT_BUFFER_CAPACITY;
     this.#connectTimeoutMs = options.connectTimeoutMs === undefined ? undefined : Math.max(0, options.connectTimeoutMs);
@@ -200,7 +201,7 @@ export class CommunicationClient {
       applicationId: options.applicationId,
       retry: { ...DEFAULT_RETRY, ...definedOnly(options.retry) },
       random: Math.random,
-      logger: options.logger,
+      logger: this.#logger,
     });
   }
 
@@ -371,7 +372,8 @@ export class CommunicationClient {
     if (this.#connection !== connection || this.#state !== 'connected') {
       throw new MoavConnectionError('The real-time connection was lost before the subscription was sent.');
     }
-    const subscriptionId = options.subscriptionId ?? randomId();
+    const wireId = randomId();
+    const subscriptionId = options.subscriptionId ?? wireId;
     if (this.#subscriptions.has(subscriptionId)) {
       throw new MoavSubscriptionError(
         'DUPLICATE_SUBSCRIPTION',
@@ -382,6 +384,7 @@ export class CommunicationClient {
     const includeSnapshot = options.includeSnapshot ?? true;
     const session = this.#gatewaySessionId;
     const handle = new SubscriptionHandle({
+      wireId,
       subscriptionId,
       includeSnapshot,
       bufferCapacity: options.bufferCapacity ?? this.#bufferCapacity,
@@ -395,9 +398,10 @@ export class CommunicationClient {
     // Route events by the client-generated ID before invoking: the SubscriptionAck event, snapshot events and live
     // batches can all arrive before the invocation result.
     this.#subscriptions.set(subscriptionId, handle);
+    this.#routes.set(wireId, handle);
 
     const request: SubscribeSignalsRequest = {
-      subscriptionId,
+      subscriptionId: wireId,
       streams: options.streams.map(wireKey),
       includeSnapshot,
       ...(options.delivery !== undefined ? { delivery: options.delivery } : {}),
@@ -426,7 +430,7 @@ export class CommunicationClient {
     let ack: SubscriptionAck;
     try {
       ack = validateSubscriptionAck(result);
-      checkConfirmation(ack, subscriptionId, session, handle);
+      checkConfirmation(ack, wireId, session, handle);
     } catch (error) {
       this.#abandon(connection, handle, result, error as Error);
       throw error;
@@ -446,10 +450,9 @@ export class CommunicationClient {
       throw error;
     }
 
-    handle.activate(ack);
-    if (handle.isTerminal) {
-      // A closing DeliveryGap held before the acknowledgement matched it and was replayed.
-      const error = handle.closeError ?? new MoavConnectionError(`Subscription '${subscriptionId}' ended.`);
+    // The gateway sends the event before completing the invocation. Completion is the deadline.
+    if (!handle.isAcknowledged) {
+      const error = new MoavProtocolError('SubscribeSignals result', '$', 'accepted without a SubscriptionAck event');
       this.#abandon(connection, handle, ack, error);
       throw error;
     }
@@ -744,12 +747,15 @@ export class CommunicationClient {
       connection.on(kind, (payload: unknown) => {
         if (this.#connection !== connection) return;
         const id = envelopeSubscriptionId(payload);
-        const target = id === undefined ? undefined : this.#subscriptions.get(id);
+        const target = id === undefined ? undefined : this.#routes.get(id);
         if (!target) {
           this.#logger?.debug?.('moav: dropping an event for unknown subscription ' + String(id));
           return;
         }
-        target.handleEvent(kind, payload);
+        target.handleEvent(
+          kind,
+          id === target.subscriptionId ? payload : { ...(payload as object), subscriptionId: target.subscriptionId },
+        );
         if (target.closedByGateway) this.#forget(target);
       });
     }
@@ -784,7 +790,11 @@ export class CommunicationClient {
       this.#reconnectWait ??= deferred();
       const verification = new AbortController();
       this.#verification = verification;
-      void this.#verifyAfterReconnect(connection, verification.signal);
+      void this.#verifyAfterReconnect(connection, verification.signal).catch((cause: unknown) => {
+        if (this.#verification !== verification) return;
+        this.#dropConnection(connection, new MoavConnectionError('Reconnect verification failed.', { cause }));
+        return this.#stopTransport(connection).catch(() => undefined);
+      });
     });
     connection.onclose((error) => {
       this.#dropConnection(
@@ -949,6 +959,7 @@ export class CommunicationClient {
   #closeAll(state: 'closed' | 'interrupted', error: Error): void {
     const handles = [...this.#subscriptions.values()];
     this.#subscriptions.clear();
+    this.#routes.clear();
     for (const handle of handles) {
       handle.claimRelease();
       handle.terminate(state, state === 'closed' && handle.isAcknowledged ? undefined : error);
@@ -958,6 +969,7 @@ export class CommunicationClient {
   #forget(handle: SubscriptionHandle): void {
     if (this.#subscriptions.get(handle.subscriptionId) === handle) {
       this.#subscriptions.delete(handle.subscriptionId);
+      this.#routes.delete(handle.wireId);
     }
   }
 
@@ -1005,22 +1017,25 @@ export class CommunicationClient {
    * everything it holds for it, and the failure is reported as `MoavConnectionError`.
    */
   async #releaseOnServer(connection: HubConnectionLike, handle: SubscriptionHandle): Promise<void> {
+    // Reconnect reuses the hub object but invalidates every wire route.
+    const ownsRoute = () =>
+      this.#routes.get(handle.wireId) === handle && this.#connection === connection && connection.state === 'Connected';
     this.#releasing.add(handle);
     try {
-      if (this.#connection !== connection || connection.state !== 'Connected') {
+      if (!ownsRoute()) {
         return;
       }
       let confirmed: unknown;
       let failure: unknown;
       try {
-        confirmed = await connection.invoke<unknown>('Unsubscribe', handle.subscriptionId);
+        confirmed = await connection.invoke<unknown>('Unsubscribe', handle.wireId);
       } catch (error) {
         failure = error;
       }
       if (typeof confirmed === 'boolean') {
         return;
       }
-      if (this.#connection !== connection || connection.state !== 'Connected') {
+      if (!ownsRoute()) {
         return;
       }
       const cause = failure ?? new MoavProtocolError('Unsubscribe result', '$', 'must be a boolean');
@@ -1097,11 +1112,11 @@ function checkConfirmation(
       'must be the connected gateway session',
     );
   }
-  if (handle.isAcknowledged && !sameAcknowledgement(handle.ack, ack)) {
+  if (handle.isAcknowledged && !sameAcknowledgement(handle.ack, { ...ack, subscriptionId: handle.subscriptionId })) {
     throw new MoavProtocolError(
       'SubscribeSignals result',
       '$',
-      'must match the SubscriptionAck event (accepted, gatewaySessionId, generation, revision)',
+      'must match the SubscriptionAck event (accepted, gatewaySessionId, generation, revision, effective policy)',
     );
   }
 }

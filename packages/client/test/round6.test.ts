@@ -157,5 +157,5 @@ it('validates a matching staged payload on activation and releases exactly once'
   await expect(client.subscribeSignals({ streams: [KEY], subscriptionId: 'staged' })).rejects.toBeInstanceOf(
     MoavProtocolError,
   );
-  expect(unsubscribes(hub())).toEqual(['staged']);
+  expect(unsubscribes(hub())).toEqual([hub().wireId(0)]);
 });

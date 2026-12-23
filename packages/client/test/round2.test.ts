@@ -112,7 +112,7 @@ describe('an accepted SubscriptionAck event is evidence of acceptance (round 2, 
     });
     await expect(client.subscribeSignals({ streams: [KEY] })).rejects.toMatchObject({ code: 'SUBSCRIPTION_FAILED' });
     await tick();
-    expect(unsubscribes(hub)).toEqual([hub.subscribeRequests()[0]?.subscriptionId]);
+    expect(unsubscribes(hub)).toEqual([hub.wireId(0)]);
     expect(hub.state).toBe('Connected');
     expect(client.connectionState).toBe('connected');
     expect(client.activeSubscriptionCount).toBe(0);
@@ -130,7 +130,7 @@ describe('an accepted SubscriptionAck event is evidence of acceptance (round 2, 
     });
     await expect(client.subscribeSignals({ streams: [KEY] })).rejects.toBeInstanceOf(MoavProtocolError);
     await tick();
-    expect(unsubscribes(hub)).toEqual([hub.subscribeRequests()[0]?.subscriptionId]);
+    expect(unsubscribes(hub)).toEqual([hub.wireId(0)]);
     expect(hub.state).toBe('Connected');
     expect(client.activeSubscriptionCount).toBe(0);
   });
@@ -407,7 +407,7 @@ describe('subscription identity (round 2, blocker 5)', () => {
     expect(error).toBeInstanceOf(MoavProtocolError);
     expect((error as MoavProtocolError).path).toBe('$.subscriptionId');
     await tick();
-    expect(unsubscribes(hub)).toEqual(['mine']);
+    expect(unsubscribes(hub)).toEqual([hub.wireId(0)]);
     expect(client.activeSubscriptionCount).toBe(0);
   });
 
@@ -417,7 +417,7 @@ describe('subscription identity (round 2, blocker 5)', () => {
       MoavProtocolError,
     );
     await tick();
-    expect(unsubscribes(hub)).toEqual(['s']);
+    expect(unsubscribes(hub)).toEqual([hub.wireId(0)]);
   });
 
   it('rejects a confirmation that contradicts the accepted ack event (other revision)', async () => {

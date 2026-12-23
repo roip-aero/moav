@@ -36,6 +36,7 @@ internal sealed class SignalSubscription : ISignalSubscription
     private int violationReported;
     private SignalSnapshot? snapshot;
     private long? boundary;
+    private long discontinuities;
     private long lastBatchSequence;
     private int status = (int)SubscriptionStatus.Pending;
     private long dropped;
@@ -49,6 +50,7 @@ internal sealed class SignalSubscription : ISignalSubscription
     {
         this.owner = owner;
         Connection = connection;
+        TransportId = connection.ConnectionId;
         Epoch = epoch;
         Request = request;
         BufferCapacity = capacity;
@@ -74,6 +76,11 @@ internal sealed class SignalSubscription : ISignalSubscription
 
     /// <summary>The hub connection the subscription was made on.</summary>
     public HubConnection Connection { get; }
+
+    public string? TransportId { get; }
+
+    // Each attempt has its own identity, independent of the caller's reusable subscription ID.
+    public string WireId { get; } = Guid.NewGuid().ToString("N");
 
     /// <summary>Connection epoch (the client increments it on every connection loss) the subscription belongs to.</summary>
     public long Epoch { get; }
@@ -110,6 +117,8 @@ internal sealed class SignalSubscription : ISignalSubscription
     public int BufferCapacity { get; }
 
     public SubscriptionOverflowPolicy OverflowPolicy { get; }
+
+    public long Discontinuities => Interlocked.Read(ref discontinuities);
 
     public long DroppedBatches => Interlocked.Read(ref dropped);
 
@@ -149,7 +158,6 @@ internal sealed class SignalSubscription : ISignalSubscription
     public bool Accept(SubscriptionAck acknowledgement)
     {
         var changed = false;
-        DeliveryGap? closingGap = null;
         lock (sync)
         {
             if (!string.Equals(acknowledgement.SubscriptionId, SubscriptionId, StringComparison.Ordinal))
@@ -212,8 +220,12 @@ internal sealed class SignalSubscription : ISignalSubscription
                     case SignalBatch batch:
                         ApplyBatch(batch);
                         break;
-                    case DeliveryGap gap when ApplyGap(gap):
-                        closingGap ??= gap;
+                    case DeliveryGap gap:
+                        if (ApplyGap(gap))
+                        {
+                            return true;
+                        }
+
                         break;
                 }
             }
@@ -222,11 +234,6 @@ internal sealed class SignalSubscription : ISignalSubscription
         if (changed)
         {
             RaiseStatusChanged();
-        }
-
-        if (closingGap is not null)
-        {
-            owner.OnGatewayClosedSubscription(this, closingGap);
         }
 
         ReportViolation();
@@ -477,7 +484,14 @@ internal sealed class SignalSubscription : ISignalSubscription
                     }
                     catch (Exception error)
                     {
-                        owner.LogStatusHandlerFailure(SubscriptionId, error);
+                        try
+                        {
+                            owner.LogStatusHandlerFailure(SubscriptionId, error);
+                        }
+                        catch (Exception)
+                        {
+                            // A failed sink must not escape the thread pool or skip the remaining handlers.
+                        }
                     }
                 }
             });
@@ -530,7 +544,7 @@ internal sealed class SignalSubscription : ISignalSubscription
     private bool ValidSnapshotObservation(SignalObservation? observation, StreamKey stream, long limit) =>
         observation is null || (observation.GatewaySessionId == Ack.GatewaySessionId
             && new StreamKey(observation.ProviderId, observation.EntityId, observation.SignalId) == stream
-            && observation.IngestionSequence <= limit);
+            && observation.IngestionSequence <= limit && owner.Observations.IsValid(observation));
 
     private void ApplySnapshot(SnapshotChunk chunk)
     {
@@ -557,7 +571,7 @@ internal sealed class SignalSubscription : ISignalSubscription
             else if (!ValidSnapshotObservation(state.Latest, stream, chunk.BoundarySequence)
                 || !ValidSnapshotObservation(state.LastValid, stream, chunk.BoundarySequence))
             {
-                violation ??= $"a snapshot observation for {stream} has an invalid session, stream or ingestion sequence";
+                violation ??= $"a snapshot observation for {stream} has an invalid session, stream, value or ingestion sequence";
             }
             else if (!snapshotStreams.Add(stream))
             {
@@ -620,10 +634,15 @@ internal sealed class SignalSubscription : ISignalSubscription
 
         if (batch.Observations.Any(o => o is null || o.GatewaySessionId != Ack.GatewaySessionId
             || !selected.Contains(new StreamKey(o.ProviderId, o.EntityId, o.SignalId))
-            || o.IngestionSequence <= boundary))
+            || o.IngestionSequence <= boundary || !owner.Observations.IsValid(o)))
         {
-            violation ??= $"batch {batch.BatchSequence} contains an observation with an invalid session, stream or ingestion sequence";
+            violation ??= $"batch {batch.BatchSequence} contains an observation with an invalid session, stream, value or ingestion sequence";
             return;
+        }
+
+        if (lastBatchSequence != 0 && batch.BatchSequence - lastBatchSequence > 1)
+        {
+            Interlocked.Increment(ref discontinuities);
         }
 
         lastBatchSequence = batch.BatchSequence;
@@ -644,6 +663,12 @@ internal sealed class SignalSubscription : ISignalSubscription
 
         LastDeliveryGap = gap;
         Interlocked.Add(ref lostObservations, gap.Lost);
+        if (gap.Closed)
+        {
+            // Terminate under the same lock as recording the gap so Interrupt cannot win SnapshotReady.
+            owner.OnGatewayClosedSubscription(this, gap);
+        }
+
         return gap.Closed;
     }
 }

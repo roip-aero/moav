@@ -158,6 +158,13 @@ internal sealed class ConnectionTracker : IHubFilter
 internal sealed class HubSeams : IHubFilter
 {
     private int unsubscribeFailures;
+
+    public IClientProxy? Caller { get; private set; }
+
+    public SubscriptionAck? Accepted { get; private set; }
+
+    public bool HoldSnapshot { get; set; }
+
     private int unsubscribeInvocations;
 
     /// <summary>Rewrites the subscribe invocation result (after the event was sent from the original); null leaves it.</summary>
@@ -182,9 +189,20 @@ internal sealed class HubSeams : IHubFilter
             }
         }
 
+        if (HoldSnapshot && invocationContext.HubMethodName == HubNames.SubscribeSignals
+            && invocationContext.HubMethodArguments[0] is SubscribeSignalsRequest request)
+        {
+            var pending = new SubscriptionAck("synthetic", 1, request.SubscriptionId, 1, true,
+                new EffectiveDelivery(DeliveryMode.EveryObservation, null, QualityPolicy.AllObservations, true), []);
+            await invocationContext.Hub.Clients.Caller.SendAsync(HubNames.SubscriptionAck, pending, invocationContext.Context.ConnectionAborted);
+            return pending;
+        }
+
         var result = await next(invocationContext);
         if (invocationContext.HubMethodName == HubNames.SubscribeSignals && result is SubscriptionAck { Accepted: true } ack)
         {
+            Caller = invocationContext.Hub.Clients.Caller;
+            Accepted = ack;
             return RewriteSubscribeResult?.Invoke(ack) ?? ack;
         }
 

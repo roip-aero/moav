@@ -62,6 +62,7 @@ public sealed partial class CommunicationClient : ICommunicationClient, IDisposa
     private readonly SemaphoreSlim lifecycle = new(1, 1);
     private readonly Lock gate = new();
     private readonly ConcurrentDictionary<string, SignalSubscription> entries = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, SignalSubscription> wireRoutes = new(StringComparer.Ordinal);
     private readonly CachedCatalog?[] catalogCache = new CachedCatalog?[2];
     private readonly ConditionalWeakTable<HubConnection, OrderedEventsProtocol> orderings = new();
 
@@ -161,9 +162,17 @@ public sealed partial class CommunicationClient : ICommunicationClient, IDisposa
     /// <summary>Test seam: awaited after a reconnect verification read <c>/system/info</c>, before its outcome is applied.</summary>
     internal Func<Task>? VerificationReadHookForTests { get; set; }
 
+    internal ObservationValidator Observations { get; } = new();
+
     internal Action? BeforeInterruptForTests { get; set; }
 
-    internal Func<Task>? SnapshotWaitForTests { get; set; }
+    internal Func<SignalSubscription, Task>? SnapshotWaitForTests { get; set; }
+
+    internal Action? VerificationFailureProcessedForTests { get; set; }
+
+    internal Func<Task>? BeforeVerificationFailureForTests { get; set; }
+
+    internal Func<string, Task>? BeforeSendForTests { get; set; }
 
     internal Action? SubscribeResultForTests { get; set; }
 
@@ -195,7 +204,8 @@ public sealed partial class CommunicationClient : ICommunicationClient, IDisposa
                     Volatile.Write(ref catalogCache[slot], new CachedCatalog(etag, response.Value!));
                 }
 
-                return response.Value!;
+                Observations.Remember(response.Value!.Signals);
+                return response.Value;
             },
             cancellationToken);
 
@@ -211,7 +221,12 @@ public sealed partial class CommunicationClient : ICommunicationClient, IDisposa
     public Task<SignalDescriptor> GetSignalAsync(string signalId, string? providerId = null, CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrEmpty(signalId);
-        return RestAsync(token => rest.GetAsync<SignalDescriptor>(RestTransport.Query("signals/" + Uri.EscapeDataString(signalId), ("providerId", providerId)), token), cancellationToken);
+        return RestAsync(async token =>
+        {
+            var descriptor = await rest.GetAsync<SignalDescriptor>(RestTransport.Query("signals/" + Uri.EscapeDataString(signalId), ("providerId", providerId)), token).ConfigureAwait(false);
+            Observations.Remember([descriptor]);
+            return descriptor;
+        }, cancellationToken);
     }
 
     /// <inheritdoc />
@@ -246,7 +261,20 @@ public sealed partial class CommunicationClient : ICommunicationClient, IDisposa
     {
         ArgumentNullException.ThrowIfNull(streams);
         var query = new CurrentSignalsQuery(streams);
-        return RestAsync(token => rest.PostIdempotentAsync<CurrentSignalsQuery, CurrentSignalsResult>("current/signals/query", query, token), cancellationToken);
+        return RestAsync(async token =>
+        {
+            var result = await rest.PostIdempotentAsync<CurrentSignalsQuery, CurrentSignalsResult>("current/signals/query", query, token).ConfigureAwait(false);
+            foreach (var state in result.Items)
+            {
+                if ((state.Latest is { } latest && !Observations.IsValid(latest))
+                    || (state.LastValid is { } valid && !Observations.IsValid(valid)))
+                {
+                    throw new MoavConnectionException($"Invalid observation value for signal '{state.SignalId}'.");
+                }
+            }
+
+            return result;
+        }, cancellationToken);
     }
 
     /// <inheritdoc />
@@ -352,7 +380,7 @@ public sealed partial class CommunicationClient : ICommunicationClient, IDisposa
         Task stop;
         try
         {
-            stop = BeginTearDown(null, SubscriptionStatus.Closed, null);
+            stop = BeginTearDown(SubscriptionStatus.Closed, null);
         }
         finally
         {
@@ -433,7 +461,7 @@ public sealed partial class CommunicationClient : ICommunicationClient, IDisposa
         Task stop;
         try
         {
-            stop = BeginTearDown(null, SubscriptionStatus.Closed, null);
+            stop = BeginTearDown(SubscriptionStatus.Closed, null);
         }
         finally
         {
@@ -448,6 +476,7 @@ public sealed partial class CommunicationClient : ICommunicationClient, IDisposa
         }
 
         entries.Clear();
+        wireRoutes.Clear();
         if (ownsHttp)
         {
             http.Dispose();
@@ -520,11 +549,9 @@ public sealed partial class CommunicationClient : ICommunicationClient, IDisposa
             return;
         }
 
+        gap = gap with { SubscriptionId = subscription.SubscriptionId };
         LogGap(logger, gap.SubscriptionId, gap.Lost, gap.Reason, gap.Closed);
-        if (subscription.OnGap(gap))
-        {
-            OnGatewayClosedSubscription(subscription, gap);
-        }
+        subscription.OnGap(gap);
     }
 
     private static TaskCompletionSource Completed()
@@ -570,13 +597,13 @@ public sealed partial class CommunicationClient : ICommunicationClient, IDisposa
 
             // The reservation may have waited through a reconnect: invoke only on the same verified connection epoch, else
             // start over with the current one.
-            if (IsCurrent(connection, connectionEpoch))
+            if (wireRoutes.TryAdd(subscription.WireId, subscription) && IsCurrent(connection, connectionEpoch))
             {
                 break;
             }
 
             subscription.EndInvocation();
-            entries.TryRemove(new KeyValuePair<string, SignalSubscription>(subscription.SubscriptionId, subscription));
+            RemoveSubscription(subscription);
         }
 
         // Routed before invoking: the SubscriptionAck event drives the handle; the invocation result only confirms or rejects.
@@ -586,7 +613,7 @@ public sealed partial class CommunicationClient : ICommunicationClient, IDisposa
         {
             try
             {
-                result = await InvokeAsync<SubscriptionAck>(connection, HubNames.SubscribeSignals, request, cancellationToken).ConfigureAwait(false)
+                result = await InvokeAsync<SubscriptionAck>(subscription, HubNames.SubscribeSignals, request with { SubscriptionId = subscription.WireId }, cancellationToken).ConfigureAwait(false)
                     ?? throw new MoavConnectionException("The gateway returned no subscription result.");
             }
             catch
@@ -597,6 +624,13 @@ public sealed partial class CommunicationClient : ICommunicationClient, IDisposa
                 throw;
             }
 
+            if (result.SubscriptionId != subscription.WireId)
+            {
+                OnProtocolViolation(subscription, "the invocation returned a different subscription ID");
+                throw subscription.Failure!;
+            }
+
+            result = result with { SubscriptionId = subscription.SubscriptionId };
             SubscribeResultForTests?.Invoke();
             if (!result.Accepted)
             {
@@ -664,7 +698,7 @@ public sealed partial class CommunicationClient : ICommunicationClient, IDisposa
                 {
                     if (SnapshotWaitForTests is { } wait)
                     {
-                        await wait().ConfigureAwait(false);
+                        await wait(subscription).ConfigureAwait(false);
                     }
 
                     await subscription.SnapshotReady.WaitAsync(bounded.Token).ConfigureAwait(false);
@@ -678,8 +712,18 @@ public sealed partial class CommunicationClient : ICommunicationClient, IDisposa
                 }
             }
 
+            if (subscription.Failure is MoavSubscriptionException { Gap: not null } closing)
+            {
+                throw closing;
+            }
+
             LogSubscribed(logger, request.SubscriptionId, request.Streams.Count, result.Generation);
             return subscription;
+        }
+        catch (MoavException error) when (subscription.Failure is MoavSubscriptionException { Gap: not null } loss && !ReferenceEquals(error, loss))
+        {
+            // An invocation may fail independently after the gateway has already disclosed loss.
+            throw loss;
         }
         finally
         {
@@ -806,13 +850,19 @@ public sealed partial class CommunicationClient : ICommunicationClient, IDisposa
         }
     }
 
-    private async Task<T> InvokeAsync<T>(HubConnection connection, string method, object argument, CancellationToken cancellationToken)
+    private async Task<T> InvokeAsync<T>(SignalSubscription subscription, string method, object argument, CancellationToken cancellationToken)
     {
         using var deadline = options.RequestTimeout == Timeout.InfiniteTimeSpan ? new CancellationTokenSource() : new CancellationTokenSource(options.RequestTimeout, time);
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, lifetime.Token, deadline.Token);
         try
         {
-            return await connection.InvokeAsync<T>(method, argument, timeout.Token).ConfigureAwait(false);
+            if (BeforeSendForTests is { } pause)
+            {
+                await pause(method).ConfigureAwait(false);
+            }
+
+            var bound = new TransportArgument(subscription.Connection, subscription.TransportId, argument);
+            return await subscription.Connection.InvokeAsync<T>(method, bound, timeout.Token).ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -830,14 +880,13 @@ public sealed partial class CommunicationClient : ICommunicationClient, IDisposa
         {
             var (code, detail) = ParseHubError(ex.Message);
             if (code == ErrorCodes.InternalError &&
-                (connection.State != HubConnectionState.Connected || ex.Message.StartsWith("The server closed the connection", StringComparison.Ordinal)))
+                (subscription.Connection.State != HubConnectionState.Connected || ex.Message.StartsWith("The server closed the connection", StringComparison.Ordinal)))
             {
                 // Pending invocations fail with a code-less HubException when the server closes the connection.
                 throw new MoavConnectionException($"{method} failed because the connection closed: {ex.Message}", ex);
             }
 
-            var subscriptionId = argument as string ?? (argument as SubscribeSignalsRequest)?.SubscriptionId ?? string.Empty;
-            throw new MoavSubscriptionException(subscriptionId, code, detail, null, ex);
+            throw new MoavSubscriptionException(subscription.SubscriptionId, code, detail, null, ex);
         }
         catch (Exception ex) when (ex is not MoavException and not ObjectDisposedException)
         {
@@ -893,7 +942,7 @@ public sealed partial class CommunicationClient : ICommunicationClient, IDisposa
                 {
                     // True or false: either way the gateway no longer holds it. Events it sent before the result may still be
                     // queued for dispatch: free the ID only after them, so they never reach a later subscription with this ID.
-                    await InvokeAsync<bool>(connection, HubNames.Unsubscribe, subscription.SubscriptionId, CancellationToken.None).ConfigureAwait(false);
+                    await InvokeAsync<bool>(subscription, HubNames.Unsubscribe, subscription.WireId, CancellationToken.None).ConfigureAwait(false);
                     await DrainEventsAsync(connection, ended).ConfigureAwait(false);
                     return;
                 }
@@ -922,7 +971,7 @@ public sealed partial class CommunicationClient : ICommunicationClient, IDisposa
         }
         finally
         {
-            entries.TryRemove(new KeyValuePair<string, SignalSubscription>(subscription.SubscriptionId, subscription));
+            RemoveSubscription(subscription);
             completion.TrySetResult();
         }
     }
@@ -1136,6 +1185,15 @@ public sealed partial class CommunicationClient : ICommunicationClient, IDisposa
         builder.Services.AddSingleton<IHubProtocol>(ordering);
         var connection = builder.Build();
         orderings.AddOrUpdate(connection, ordering);
+        ordering.BindingFailed = (target, id) =>
+        {
+            if (Route(connection, id) is not { } handle)
+            {
+                throw new InvalidDataException($"Cannot route malformed {target} event.");
+            }
+
+            OnProtocolViolation(handle, $"could not bind {target}");
+        };
 
         // Handlers are synchronous and never block the receive loop. Each counts its dispatch (see OrderedEventsProtocol).
         connection.On<SubscriptionAck>(HubNames.SubscriptionAck, async ack =>
@@ -1145,11 +1203,35 @@ public sealed partial class CommunicationClient : ICommunicationClient, IDisposa
                 await hook().ConfigureAwait(false);
             }
 
-            Dispatch(ordering, () => Route(connection, ack.SubscriptionId)?.Accept(ack));
+            Dispatch(ordering, () =>
+            {
+                if (Route(connection, ack.SubscriptionId) is { } handle)
+                {
+                    handle.Accept(ack with { SubscriptionId = handle.SubscriptionId });
+                }
+            });
         });
-        connection.On<SnapshotChunk>(HubNames.Snapshot, chunk => Dispatch(ordering, () => Route(connection, chunk.SubscriptionId)?.OnSnapshot(chunk)));
-        connection.On<SnapshotComplete>(HubNames.SnapshotComplete, complete => Dispatch(ordering, () => Route(connection, complete.SubscriptionId)?.OnSnapshotComplete(complete)));
-        connection.On<SignalBatch>(HubNames.SignalBatch, batch => Dispatch(ordering, () => Route(connection, batch.SubscriptionId)?.OnBatch(batch)));
+        connection.On<SnapshotChunk>(HubNames.Snapshot, chunk => Dispatch(ordering, () =>
+            {
+                if (Route(connection, chunk.SubscriptionId) is { } handle)
+                {
+                    handle.OnSnapshot(chunk with { SubscriptionId = handle.SubscriptionId });
+                }
+            }));
+        connection.On<SnapshotComplete>(HubNames.SnapshotComplete, complete => Dispatch(ordering, () =>
+            {
+                if (Route(connection, complete.SubscriptionId) is { } handle)
+                {
+                    handle.OnSnapshotComplete(complete with { SubscriptionId = handle.SubscriptionId });
+                }
+            }));
+        connection.On<SignalBatch>(HubNames.SignalBatch, batch => Dispatch(ordering, () =>
+            {
+                if (Route(connection, batch.SubscriptionId) is { } handle)
+                {
+                    handle.OnBatch(batch with { SubscriptionId = handle.SubscriptionId });
+                }
+            }));
         connection.On<DeliveryGap>(HubNames.DeliveryGap, gap => Dispatch(ordering, () => OnDeliveryGap(connection, gap)));
         connection.Reconnecting += async error =>
         {
@@ -1210,9 +1292,16 @@ public sealed partial class CommunicationClient : ICommunicationClient, IDisposa
         }
     }
 
-    private SignalSubscription? Route(HubConnection connection, string? subscriptionId)
+    private void RemoveSubscription(SignalSubscription subscription)
     {
-        if (subscriptionId is not null && entries.TryGetValue(subscriptionId, out var subscription) && ReferenceEquals(subscription.Connection, connection))
+        wireRoutes.TryRemove(new KeyValuePair<string, SignalSubscription>(subscription.WireId, subscription));
+        entries.TryRemove(new KeyValuePair<string, SignalSubscription>(subscription.SubscriptionId, subscription));
+    }
+
+    private SignalSubscription? Route(HubConnection connection, string? wireId)
+    {
+        if (wireId is not null && wireRoutes.TryGetValue(wireId, out var subscription)
+            && ReferenceEquals(subscription.Connection, connection))
         {
             return subscription;
         }
@@ -1351,7 +1440,7 @@ public sealed partial class CommunicationClient : ICommunicationClient, IDisposa
                     if (!ApiVersions.IsCompatible(info.ApiVersion))
                     {
                         LogIncompatible(logger, info.ApiVersion);
-                        await FailVerificationAsync(connection, pending, loop, new MoavCompatibilityException(info.ApiVersion, ApiVersions.Current)).ConfigureAwait(false);
+                        await FailVerificationAsync(connection, transport, pending, loop, new MoavCompatibilityException(info.ApiVersion, ApiVersions.Current)).ConfigureAwait(false);
                         return;
                     }
 
@@ -1363,8 +1452,7 @@ public sealed partial class CommunicationClient : ICommunicationClient, IDisposa
                     // Ownership check and completion are atomic: a verification superseded by another loss never authorizes.
                     lock (gate)
                     {
-                        if (!ReferenceEquals(verifyLoop, loop) || !ReferenceEquals(hub, connection) || !ReferenceEquals(verification, pending)
-                            || transportLost || transportId != transport || Observe(connection) != (HubConnectionState.Connected, transport))
+                        if (!OwnsVerification(connection, transport, pending, loop))
                         {
                             return;
                         }
@@ -1379,7 +1467,7 @@ public sealed partial class CommunicationClient : ICommunicationClient, IDisposa
                                 subscription.Failure));
                             if (subscription.InvocationSettled.IsCompleted)
                             {
-                                entries.TryRemove(new KeyValuePair<string, SignalSubscription>(subscription.SubscriptionId, subscription));
+                                RemoveSubscription(subscription);
                             }
                             else
                             {
@@ -1413,6 +1501,7 @@ public sealed partial class CommunicationClient : ICommunicationClient, IDisposa
             // Permanent: the gateway cannot be verified (for example it no longer serves the API).
             await FailVerificationAsync(
                 connection,
+                transport,
                 pending,
                 loop,
                 new MoavConnectionException($"The reconnected gateway could not be verified: {ex.Message}", ex)).ConfigureAwait(false);
@@ -1452,7 +1541,7 @@ public sealed partial class CommunicationClient : ICommunicationClient, IDisposa
     }
 
     /// <summary>Stops <paramref name="connection"/> (no more reconnects), faults its handles and the pending verification.</summary>
-    private async Task FailVerificationAsync(HubConnection connection, TaskCompletionSource pending, CancellationTokenSource loop, Exception error)
+    private async Task FailVerificationAsync(HubConnection connection, string transport, TaskCompletionSource pending, CancellationTokenSource loop, Exception error)
     {
         try
         {
@@ -1465,23 +1554,24 @@ public sealed partial class CommunicationClient : ICommunicationClient, IDisposa
 
         try
         {
-            lock (gate)
+            if (BeforeVerificationFailureForTests is { } pause)
             {
-                if (!ReferenceEquals(verifyLoop, loop))
-                {
-                    return;
-                }
+                await pause().ConfigureAwait(false);
             }
 
-            _ = BeginTearDown(connection, SubscriptionStatus.Faulted, error);
+            _ = BeginTearDown(SubscriptionStatus.Faulted, error, () => OwnsVerification(connection, transport, pending, loop));
+            VerificationFailureProcessedForTests?.Invoke();
         }
         finally
         {
             lifecycle.Release();
         }
-
-        Fail(pending, error);
     }
+
+    // Called under gate, immediately before publishing success or detaching the failed connection.
+    private bool OwnsVerification(HubConnection connection, string transport, TaskCompletionSource pending, CancellationTokenSource loop) =>
+        ReferenceEquals(verifyLoop, loop) && ReferenceEquals(hub, connection) && ReferenceEquals(verification, pending)
+        && !transportLost && transportId == transport && Observe(connection) == (HubConnectionState.Connected, transport);
 
     /// <summary>Completes <paramref name="superseded"/> with the outcome of <paramref name="current"/>.</summary>
     private static void Forward(Task current, TaskCompletionSource superseded) =>
@@ -1547,23 +1637,23 @@ public sealed partial class CommunicationClient : ICommunicationClient, IDisposa
             if (!subscription.IsTerminal)
             {
                 Close(subscription, SubscriptionStatus.Faulted, new MoavConnectionException($"The real-time connection closed; subscription '{subscription.SubscriptionId}' ended.", cause));
-                entries.TryRemove(new KeyValuePair<string, SignalSubscription>(subscription.SubscriptionId, subscription));
+                RemoveSubscription(subscription);
             }
         }
     }
 
     /// <summary>
-    /// Detaches the current connection (or <paramref name="expected"/> only), ends its subscriptions and starts stopping it.
+    /// Checks <paramref name="stillCurrent"/> under the gate, detaches the current connection, ends its subscriptions and starts stopping it.
     /// Callers hold <see cref="lifecycle"/>. Returns the pending stop, which never faults.
     /// </summary>
-    private Task BeginTearDown(HubConnection? expected, SubscriptionStatus status, Exception? error)
+    private Task BeginTearDown(SubscriptionStatus status, Exception? error, Func<bool>? stillCurrent = null)
     {
         HubConnection? connection;
         CancellationTokenSource? superseded;
         lock (gate)
         {
             connection = hub;
-            if (connection is null || (expected is not null && !ReferenceEquals(connection, expected)))
+            if (connection is null || stillCurrent?.Invoke() == false)
             {
                 return stopping;
             }
@@ -1588,7 +1678,7 @@ public sealed partial class CommunicationClient : ICommunicationClient, IDisposa
         {
             subscription.TakeRegistration();
             Close(subscription, status, error);
-            entries.TryRemove(new KeyValuePair<string, SignalSubscription>(subscription.SubscriptionId, subscription));
+            RemoveSubscription(subscription);
         }
 
         lock (gate)
@@ -1625,13 +1715,17 @@ public sealed partial class CommunicationClient : ICommunicationClient, IDisposa
     {
         subscription.TakeRegistration();
         Close(subscription, SubscriptionStatus.Closed, null);
-        entries.TryRemove(new KeyValuePair<string, SignalSubscription>(subscription.SubscriptionId, subscription));
+        RemoveSubscription(subscription);
     }
 
     /// <summary>The outcome on the gateway is unknown: close, release in the background and keep the ID reserved until then.</summary>
     private void Abandon(SignalSubscription subscription)
     {
-        MarkIfPossiblyRegistered(subscription);
+        if (subscription.Failure is not MoavSubscriptionException { Gap: not null })
+        {
+            MarkIfPossiblyRegistered(subscription);
+        }
+
         Close(subscription, SubscriptionStatus.Closed, null);
         _ = StartRelease(subscription);
     }
@@ -1674,9 +1768,18 @@ public sealed partial class CommunicationClient : ICommunicationClient, IDisposa
 
     private Task<Page<T>> GetPageAsync<T>(string path, string? providerId, int? limit, string? cursor, CancellationToken cancellationToken) =>
         RestAsync(
-            token => rest.GetAsync<Page<T>>(
-                RestTransport.Query(path, ("providerId", providerId), ("limit", limit?.ToString(CultureInfo.InvariantCulture)), ("cursor", cursor)),
-                token),
+            async token =>
+            {
+                var page = await rest.GetAsync<Page<T>>(
+                    RestTransport.Query(path, ("providerId", providerId), ("limit", limit?.ToString(CultureInfo.InvariantCulture)), ("cursor", cursor)),
+                    token).ConfigureAwait(false);
+                if (page.Items is IEnumerable<SignalDescriptor> signals)
+                {
+                    Observations.Remember(signals);
+                }
+
+                return page;
+            },
             cancellationToken);
 
     private async IAsyncEnumerable<T> EnumerateAsync<T>(string path, string? providerId, int? pageSize, [EnumeratorCancellation] CancellationToken cancellationToken)

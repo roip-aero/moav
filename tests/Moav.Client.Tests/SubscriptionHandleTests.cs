@@ -34,6 +34,9 @@ public sealed class SubscriptionHandleTests : IAsyncLifetime
     }
 
     [Theory]
+    [InlineData("latest", "value")]
+    [InlineData("lastValid", "value")]
+    [InlineData("batch", "value")]
     [InlineData("latest", "session")]
     [InlineData("latest", "sequence")]
     [InlineData("latest", "stream")]
@@ -51,6 +54,7 @@ public sealed class SubscriptionHandleTests : IAsyncLifetime
         var sequence = live ? 11 : 10;
         var observation = Observation(field == "stream" ? Other : Level) with
         {
+            Value = field == "value" ? null : JsonSerializer.SerializeToElement(1),
             GatewaySessionId = field == "session" ? "gw-other" : Session,
             IngestionSequence = field == "sequence" ? (live ? 10 : 11) : sequence,
         };
@@ -269,6 +273,8 @@ public sealed class SubscriptionHandleTests : IAsyncLifetime
         Assert.False(handle.Accept(Ack(generation: 9)));                        // contradicting acknowledgement
 
         Assert.Equal(11, handle.DiscardedEvents);
+        Assert.Equal(1, handle.Discontinuities);
+        Assert.Equal(0, handle.DroppedBatches);
         Assert.Equal(SubscriptionStatus.Live, handle.Status);
         Assert.Single(handle.Snapshot!.States);
         Assert.Equal(0, handle.LostObservations);
@@ -350,6 +356,49 @@ public sealed class SubscriptionHandleTests : IAsyncLifetime
         Assert.Equal([1L], await DrainAsync(handle));
         Assert.Equal(1, handle.DiscardedEvents);
         await Eventually.TrueAsync(() => Volatile.Read(ref changes) == 2, "two status notifications");
+    }
+
+    [Theory]
+    [InlineData("int32", "present", null)]
+    [InlineData("int32", "present", "null")]
+    [InlineData("int32", "absent", "null")]
+    [InlineData("int32", "absent", "1")]
+    [InlineData("int32", "null", null)]
+    [InlineData("int32", "present", "\"1\"")]
+    [InlineData("int32", "present", "2147483648")]
+    [InlineData("uint32", "present", "-1")]
+    [InlineData("int64", "present", "1")]
+    [InlineData("int64", "present", "\"9223372036854775808\"")]
+    [InlineData("uint64", "present", "1")]
+    [InlineData("uint64", "present", "\"-1\"")]
+    [InlineData("decimal", "present", "1.2")]
+    [InlineData("decimal", "present", "\"1e2\"")]
+    [InlineData("enum", "present", "\"other\"")]
+    [InlineData("float32", "present", "1e50")]
+    [InlineData("timestamp", "present", "\"yesterday\"")]
+    [InlineData("int32", "null", "null", true)]
+    [InlineData("int32", "absent", null, true)]
+    [InlineData("uint64", "present", "\"18446744073709551615\"", true)]
+    [InlineData("decimal", "present", "\"0.123456789012345678901234567890\"", true)]
+    public async Task Current_values_match_availability_and_discovered_type(string kind, string availability, string? value, bool valid = false)
+    {
+        var descriptor = $$"""{"providerId":"p","id":"v","valueType":"{{kind}}","enumValues":["ok"],"categoryPath":[],"tags":[]}""";
+        var property = value is null ? "" : ",\"value\":" + value;
+        var observation = $$"""{"providerId":"p","signalId":"v","availability":"{{availability}}","ingestionSequence":"1"{{property}}}""";
+        var body = $$"""{"items":[{"providerId":"p","signalId":"v","latest":{{observation}}}]}""";
+        using var http = new HttpClient(new FakeHandler((_, attempt) => FakeHandler.Json(System.Net.HttpStatusCode.OK, attempt == 1 ? descriptor : body)));
+        await using var sdk = new CommunicationClient(new CommunicationClientOptions { BaseAddress = new Uri("http://gateway.test/") }, http);
+        await sdk.GetSignalAsync("v", "p", Ct);
+        var query = sdk.QueryCurrentSignalsAsync([new StreamKey("p", null, "v")], Ct);
+        if (valid)
+        {
+            Assert.Equal(value, (await query).Items.Single().Latest!.Value?.GetRawText());
+        }
+        else
+        {
+            var error = await Assert.ThrowsAsync<MoavConnectionException>(() => query);
+            Assert.Contains("observation", error.Message, StringComparison.Ordinal);
+        }
     }
 
     private SignalSubscription Create(bool includeSnapshot, params StreamKey[] streams) =>

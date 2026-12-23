@@ -110,6 +110,9 @@ public interface ISignalSubscription : IAsyncDisposable
     /// <summary>Batches discarded under <see cref="SubscriptionOverflowPolicy.DropOldest"/> because the consumer fell behind.</summary>
     long DroppedBatches { get; }
 
+    /// <summary>Forward gaps between accepted batch sequences, independent of local drops and gateway loss counts.</summary>
+    long Discontinuities { get; }
+
     /// <summary>Observations the gateway reported lost in <c>DeliveryGap</c> events (gateway-side loss).</summary>
     long LostObservations { get; }
 

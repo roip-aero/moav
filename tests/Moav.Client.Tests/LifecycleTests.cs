@@ -402,6 +402,43 @@ public sealed class LifecycleTests : IAsyncLifetime
         await Eventually.TrueAsync(() => Probe.ConnectionCount == 0, $"the connection to be stopped ({Probe})");
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_stale_verification_failure_cannot_stop_a_verified_transport(bool missingEndpoint)
+    {
+        using var handler = new InterceptingHandler();
+        using var http = new HttpClient(handler);
+        await using var client = new CommunicationClient(gateway.Options(), http);
+        await client.ConnectAsync(Ct);
+        await Eventually.TrueAsync(() => gateway.OpenHubConnections == 1, "initial connection");
+        var paused = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var resume = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var processed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        client.VerificationFailureProcessedForTests = () => processed.TrySetResult();
+        client.BeforeVerificationFailureForTests = () =>
+        {
+            paused.TrySetResult();
+            return resume.Task.WaitAsync(KestrelGateway.HangGuard, Ct);
+        };
+        handler.MissingEndpoint = missingEndpoint;
+        handler.AdvertiseApiVersion("99.0");
+        gateway.AbortHubConnections();
+        await paused.Task.WaitAsync(KestrelGateway.HangGuard, Ct);
+        await Eventually.TrueAsync(() => gateway.HubConnectionsAccepted >= 2, "first reconnect");
+        handler.MissingEndpoint = false;
+        handler.AdvertiseApiVersion(null);
+        gateway.AbortHubConnections();
+        await Eventually.TrueAsync(() => gateway.HubConnectionsAccepted >= 3 && client.Status == ConnectionStatus.Connected, "second verification");
+        resume.SetResult();
+        await processed.Task.WaitAsync(KestrelGateway.HangGuard, Ct);
+        Assert.Equal(ConnectionStatus.Connected, client.Status);
+        await client.ConnectAsync(Ct).WaitAsync(KestrelGateway.HangGuard, Ct);
+        Assert.Equal(3, handler.SystemInfoRequests);
+        await using var subscription = await client.SubscribeSignalsAsync([LevelA], null, Ct);
+        Assert.Equal(SubscriptionStatus.Live, subscription.Status);
+    }
+
     [Fact]
     public async Task A_verification_superseded_by_another_loss_never_authorizes_the_next_connection()
     {

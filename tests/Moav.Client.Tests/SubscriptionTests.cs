@@ -16,6 +16,24 @@ public sealed class SubscriptionTests(KestrelGateway gateway) : IClassFixture<Ke
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
 
     [Fact]
+    public async Task A_256_character_subscription_id_is_preserved_through_live_delivery()
+    {
+        await using var client = gateway.CreateSdkClient();
+        await client.ConnectAsync(Ct).WaitAsync(KestrelGateway.HangGuard, Ct);
+        var id = new string('s', 256);
+        await using var subscription = await client.SubscribeSignalsAsync(
+            [LevelA], new SignalSubscriptionOptions { SubscriptionId = id, Delivery = DeliveryMode.EveryObservation },
+            Ct).WaitAsync(KestrelGateway.HangGuard, Ct);
+
+        Assert.Equal(id, subscription.SubscriptionId);
+        Assert.Equal(id, subscription.Ack.SubscriptionId);
+        await using var batches = subscription.ReadAllAsync(Ct).GetAsyncEnumerator(Ct);
+        var batch = await NextAsync(batches);
+        Assert.Equal(id, batch.SubscriptionId);
+        Assert.NotEmpty(batch.Observations);
+    }
+
+    [Fact]
     public async Task Snapshot_then_live_batches_and_an_observation_matches_the_rest_current_state()
     {
         await using var client = gateway.CreateSdkClient();

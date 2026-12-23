@@ -27,7 +27,11 @@ jobs:
           cache: npm
       # Both verify scripts run npm ci before checking the workspace.
       - if: runner.os == 'Linux'
-        run: bash scripts/verify.sh
+        run: |
+          set -o pipefail
+          bash scripts/verify.sh 2>&1 | tee verify.log
+      - if: failure() && runner.os == 'Linux'
+        run: bash .github/scripts/annotate-failure.sh verify.log
       - if: runner.os == 'Windows'
         run: ./scripts/verify.ps1
         shell: pwsh

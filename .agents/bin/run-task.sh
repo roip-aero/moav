@@ -10,7 +10,7 @@ cd "$ROOT"; [ -d "$WT_REL" ] || git worktree add -q -b "$BR" "$WT_REL" main 2>/d
 WT="$(cd "$WT_REL" && pwd -W)"
 grep -qE '"(npm|node)' <<<"$($T get "$ID" verify)" && (cd "$WT" && npm ci >/dev/null 2>&1)
 bash "$ROOT/.agents/bin/codex-impl.sh" "$ID" $EXTRA
-LIM="$(grep -ioE "usage limit.*try again at [0-9: ]+(AM|PM)?" "$ROOT/.agents/reviews/$ID-impl.log" | tail -1)"
+LIM="$(grep -ioE "usage limit.*try again at [^.]*(AM|PM)" "$ROOT/.agents/reviews/$ID-impl.log" | tail -1)"
 if [ -n "$LIM" ] && ! git -C "$WT" status --short | grep -q .; then echo "LIMIT $ID: $LIM"; exit 3; fi
 [ -n "$LIM" ] && echo "WARN $ID: Codex hit the usage limit after making changes: $LIM"
 cd "$WT"; rc=0

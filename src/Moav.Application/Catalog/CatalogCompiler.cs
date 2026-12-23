@@ -166,14 +166,14 @@ public static class CatalogCompiler
                 continue;
             }
 
-            if (!JsonPointer.TryParse(signal.ValuePath, out var valuePointer) || valuePointer!.Tokens.Length == 0)
+            if (ParseSignalPath(signal.ValuePath) is not { } valuePointer)
             {
                 errors.Add($"Signal '{signal.Id}' has an invalid valuePath '{signal.ValuePath}'.");
                 continue;
             }
 
-            JsonPointer? timestampPointer = null;
-            if (signal.TimestampPath is not null && (!JsonPointer.TryParse(signal.TimestampPath, out timestampPointer) || timestampPointer!.Tokens.Length == 0))
+            var timestampPointer = ParseSignalPath(signal.TimestampPath);
+            if (signal.TimestampPath is not null && timestampPointer is null)
             {
                 errors.Add($"Signal '{signal.Id}' has an invalid timestampPath '{signal.TimestampPath}'.");
                 continue;
@@ -237,4 +237,9 @@ public static class CatalogCompiler
             r.Descriptor, r.Schema!, r.Signals.AsReadOnly(), revisions[r.Descriptor.ProviderId]));
         return new CompiledCatalog(manifest, plans, entities, sources);
     }
+
+    private static JsonPointer? ParseSignalPath(string? path) =>
+        JsonPointer.TryParse(path, out var pointer) && pointer!.Tokens.Length > 0 && !pointer.Tokens.Contains("*")
+            ? pointer
+            : null;
 }

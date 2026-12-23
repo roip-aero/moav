@@ -1,3 +1,4 @@
+using System.Text.Json;
 using Moav.Application.Catalog;
 using Moav.Contracts.Catalog;
 using Moav.Domain.Catalog;
@@ -6,6 +7,34 @@ namespace Moav.Application.Tests;
 
 public class CatalogCompatibilityTests
 {
+    [Fact]
+    public void Changing_an_optional_field_to_required_needs_a_new_schema_version()
+    {
+        var catalog = TestFixture.LoadCatalog();
+        var schema = catalog.Schemas[0] with
+        {
+            Schema = JsonElement.Parse("""{"type":"object","properties":{"extra":{"type":"string"}}}"""),
+        };
+        catalog = catalog with { Schemas = [schema], Signals = [] };
+        var previous = CatalogCompiler.Compile(catalog, "lab.adapter").Manifest;
+        var reordered = schema with
+        {
+            Schema = JsonElement.Parse("""{ "properties":{"extra":{"type":"string"}}, "type":"object" }"""),
+        };
+        Assert.Empty(CatalogCompatibility.Check(previous, previous with { Schemas = [reordered] }));
+
+        var changed = schema with
+        {
+            Schema = JsonElement.Parse("""{"type":"object","properties":{"extra":{"type":"string"}},"required":["extra"]}"""),
+        };
+        var candidate = catalog with { Schemas = [changed] };
+        CatalogCompiler.Compile(candidate, "lab.adapter");
+        var error = Assert.Throws<CatalogValidationException>(() =>
+            CatalogCompiler.Compile(candidate, "lab.adapter", previous: previous));
+        Assert.Contains(schema.SchemaId, error.Message, StringComparison.Ordinal);
+        Assert.Empty(CatalogCompatibility.Check(previous, previous with { Schemas = [changed with { Version = changed.Version + 1 }] }));
+    }
+
     [Fact]
     public void First_publication_and_display_or_path_changes_preserve_identity()
     {

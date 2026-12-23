@@ -1,3 +1,4 @@
+using System.Text.Json;
 using Moav.Contracts.Catalog;
 
 namespace Moav.Domain.Catalog;
@@ -15,6 +16,19 @@ public static class CatalogCompatibility
         }
 
         var errors = new List<string>();
+        if (previous.Schemas is not null && candidate.Schemas is not null)
+        {
+            var schemas = previous.Schemas.ToDictionary(s => (s.SchemaId, s.Version));
+            foreach (var schema in candidate.Schemas)
+            {
+                if (schemas.TryGetValue((schema.SchemaId, schema.Version), out var original) &&
+                    !JsonElement.DeepEquals(original.Schema, schema.Schema))
+                {
+                    errors.Add($"Schema '{schema.SchemaId}' v{schema.Version} changed definition and requires a new version.");
+                }
+            }
+        }
+
         var reports = previous.Reports.ToDictionary(r => r.Id, StringComparer.Ordinal);
         var signals = previous.Signals.ToDictionary(s => s.Id, StringComparer.Ordinal);
         foreach (var report in candidate.Reports)

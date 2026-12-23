@@ -4,6 +4,8 @@ using System.Text;
 using System.Text.Json;
 using System.Threading.Channels;
 using Moav.Application.Catalog;
+using Moav.Application.History.Models;
+using Moav.Application.History.Recording;
 using Moav.Application.Live;
 using Moav.Contracts.Catalog;
 using Moav.Contracts.Observations;
@@ -37,6 +39,7 @@ public sealed class IngestionProcessor
     private readonly IngestionOptions options;
     private readonly IngestionDiagnostics diagnostics;
     private readonly IngestionMetrics? metrics;
+    private readonly HistoryRecorder? recorder;
     private readonly DuplicateWindow duplicates;
     private long sequence;
     private long accepted;
@@ -53,7 +56,8 @@ public sealed class IngestionProcessor
         IngestionOptions options,
         IngestionDiagnostics diagnostics,
         string gatewaySessionId,
-        IngestionMetrics? metrics = null)
+        IngestionMetrics? metrics = null,
+        HistoryRecorder? recorder = null)
     {
         this.catalog = catalog ?? throw new ArgumentNullException(nameof(catalog));
         this.live = live ?? throw new ArgumentNullException(nameof(live));
@@ -63,6 +67,7 @@ public sealed class IngestionProcessor
         ArgumentException.ThrowIfNullOrEmpty(gatewaySessionId);
         GatewaySessionId = gatewaySessionId;
         this.metrics = metrics;
+        this.recorder = recorder;
         duplicates = new DuplicateWindow(options.DuplicateWindow);
     }
 
@@ -218,6 +223,7 @@ public sealed class IngestionProcessor
 
         // Step 5: commit report and signal state together at the ingestion boundary, and route live.
         var committed = live.Commit(occurrence, extracted, admitted.SyntheticSessionGeneration);
+        recorder?.Offer(new AcceptedOccurrence(committed.Report, committed.Signals, admitted.SyntheticSessionGeneration));
         var late = committed.Signals.Count(o => o.Flags.HasFlag(ObservationFlags.OutOfOrder));
         if (late > 0)
         {

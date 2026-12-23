@@ -1,24 +1,38 @@
 using System.Threading.Channels;
+using Moav.Application.History.Recording;
+
 namespace Moav.Application.Ingestion;
 
 /// <summary>
 /// Bounded provider-to-processor channel with one reader. A full channel makes cooperative producers wait (backpressure);
-/// nothing is discarded here. Items carry their admission receipt time.
+/// uncontrollable inputs instead evict the oldest item. Items carry their admission receipt time.
 /// </summary>
 public sealed class IngestionChannel
 {
     private readonly Channel<AdmittedReport> channel;
 
+    private long lost;
+    public long Lost => Interlocked.Read(ref lost);
+
+    public static IngestionChannel Uncontrollable(IngestionOptions options, HistoryRecorder? recorder = null) =>
+        new(options, true, recorder);
+
     /// <summary>Creates a channel with the configured capacity.</summary>
-    public IngestionChannel(IngestionOptions options)
+    public IngestionChannel(IngestionOptions options) : this(options, false, null) { }
+
+    private IngestionChannel(IngestionOptions options, bool drop, HistoryRecorder? recorder)
     {
         ArgumentNullException.ThrowIfNull(options);
         Capacity = options.ChannelCapacity;
         channel = Channel.CreateBounded<AdmittedReport>(new BoundedChannelOptions(Capacity)
         {
-            FullMode = BoundedChannelFullMode.Wait,
+            FullMode = drop ? BoundedChannelFullMode.DropOldest : BoundedChannelFullMode.Wait,
             SingleReader = true,
             SingleWriter = false,
+        }, item =>
+        {
+            Interlocked.Increment(ref lost);
+            recorder?.RecordIngestionLoss(item.ReceivedAt);
         });
     }
 

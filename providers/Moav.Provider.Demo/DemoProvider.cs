@@ -13,10 +13,26 @@ public sealed class DemoProvider : IMetadataProvider, IProviderLifecycle, IRepor
     private readonly TimeProvider clock;
     private readonly SourceHealth?[] faults = new SourceHealth?[3];
     private readonly int capacity;
-    private ProviderCatalog? catalog;
-    private FairMerge merge;
-    private enum State { ReadyToStart, Started, Stopped, Released }
+    private volatile ProviderCatalog? catalog;
+    private volatile FairMerge merge;
+    private readonly Lock startGate = new();
+    private Task starting = Task.CompletedTask;
+    private enum State { ReadyToStart, Started, Stopping, Stopped, Released }
     private State state;
+    private readonly SemaphoreSlim lifecycle = new(1, 1);
+
+    private async Task SerializeAsync(Func<CancellationToken, Task> action, CancellationToken token)
+    {
+        await lifecycle.WaitAsync(token).ConfigureAwait(false);
+        try
+        {
+            await action(token).ConfigureAwait(false);
+        }
+        finally
+        {
+            lifecycle.Release();
+        }
+    }
 
     public DemoProvider(IEnumerable<DemoSource> inputs, int capacity = 16, TimeProvider? clock = null)
     {
@@ -40,7 +56,19 @@ public sealed class DemoProvider : IMetadataProvider, IProviderLifecycle, IRepor
     public event EventHandler<ProviderHealthSnapshot>? HealthChanged;
 
     public ProviderHealthSnapshot Current => new([.. sources.Select((s, i) =>
-        Volatile.Read(ref faults[i]) ?? s.Health.Current.Sources.Single())]);
+        Volatile.Read(ref faults[i]) ?? ReadHealth(s, i))]);
+
+    private SourceHealth ReadHealth(DemoSource source, int index)
+    {
+        var origin = catalog?.Sources[index].ProviderId;
+        if (source.Health.Current?.Sources is [{ } health] && (origin is null || health.ProviderId == origin))
+        {
+            return health;
+        }
+
+        return new(origin ?? source.Role.ToString(), SourceConnectivity.Faulted,
+            SourceActivity.Unavailable, "invalidHealth", clock.GetUtcNow());
+    }
 
     public bool IsDegraded => Current.Sources.Any(s => s.Connectivity != SourceConnectivity.Connected ||
         s.Activity is not (SourceActivity.Active or SourceActivity.Paused));
@@ -48,10 +76,10 @@ public sealed class DemoProvider : IMetadataProvider, IProviderLifecycle, IRepor
     private void OnHealthChanged(object? sender, ProviderHealthSnapshot snapshot) =>
         HealthChanged?.Invoke(this, Current);
 
-    private void OnStreamFault(int index, string reason)
+    private void OnStreamFault(int index, string? reason)
     {
-        var origin = sources[index].Health.Current.Sources.Single().ProviderId;
-        Volatile.Write(ref faults[index], new SourceHealth(origin, SourceConnectivity.Faulted,
+        var origin = catalog!.Sources[index].ProviderId;
+        Volatile.Write(ref faults[index], reason is null ? null : new SourceHealth(origin, SourceConnectivity.Faulted,
             SourceActivity.Unavailable, reason, clock.GetUtcNow()));
         HealthChanged?.Invoke(this, Current);
     }
@@ -59,7 +87,13 @@ public sealed class DemoProvider : IMetadataProvider, IProviderLifecycle, IRepor
     public async ValueTask<ProviderCatalog> LoadCatalogAsync(CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        return catalog ??= await CombinedCatalog.LoadAsync(sources, cancellationToken).ConfigureAwait(false);
+        if (catalog is { } published)
+        {
+            return published;
+        }
+
+        var loaded = await CombinedCatalog.LoadAsync(sources, cancellationToken).ConfigureAwait(false);
+        return Interlocked.CompareExchange(ref catalog, loaded, null) ?? loaded;
     }
 
     public int ActiveWorkers => merge.ActiveWorkers;
@@ -67,7 +101,10 @@ public sealed class DemoProvider : IMetadataProvider, IProviderLifecycle, IRepor
     public IAsyncEnumerable<IncomingReport> ReadAsync(CancellationToken cancellationToken) =>
         merge.ReadAsync(cancellationToken);
 
-    public async Task InitializeAsync(CancellationToken cancellationToken)
+    public Task InitializeAsync(CancellationToken cancellationToken) =>
+        SerializeAsync(InitializeCoreAsync, cancellationToken);
+
+    private async Task InitializeCoreAsync(CancellationToken cancellationToken)
     {
         ObjectDisposedException.ThrowIf(state == State.Released, this);
         await LoadCatalogAsync(cancellationToken).ConfigureAwait(false);
@@ -77,42 +114,66 @@ public sealed class DemoProvider : IMetadataProvider, IProviderLifecycle, IRepor
         }
     }
 
-    public async Task StartAsync(CancellationToken cancellationToken)
+    public Task StartAsync(CancellationToken cancellationToken)
+    {
+        lock (startGate)
+        {
+            if (!starting.IsCompleted)
+            {
+                return starting.WaitAsync(cancellationToken);
+            }
+
+            starting = SerializeAsync(StartCoreAsync, cancellationToken);
+            return starting;
+        }
+    }
+
+    private async Task StartCoreAsync(CancellationToken cancellationToken)
     {
         ObjectDisposedException.ThrowIf(state == State.Released, this);
         cancellationToken.ThrowIfCancellationRequested();
+        if (state == State.Stopping)
+        {
+            throw new InvalidOperationException("Complete shutdown before restarting.");
+        }
+
         if (state == State.Started)
         {
             return;
         }
 
-        await LoadCatalogAsync(cancellationToken).ConfigureAwait(false);
+        var metadata = await LoadCatalogAsync(cancellationToken).ConfigureAwait(false);
         state = State.ReadyToStart;
         foreach (var source in sources)
         {
             await source.Lifecycle.StartAsync(cancellationToken).ConfigureAwait(false);
         }
 
-        merge.Start(sources, OnStreamFault);
+        merge.Start(sources, metadata, OnStreamFault);
         state = State.Started;
     }
 
-    public async Task StopAsync(CancellationToken cancellationToken)
+    public Task StopAsync(CancellationToken cancellationToken) =>
+        SerializeAsync(StopCoreAsync, cancellationToken);
+
+    private async Task StopCoreAsync(CancellationToken cancellationToken)
     {
         if (state is State.Released or State.Stopped)
         {
             return;
         }
 
-        await merge.DisposeAsync().ConfigureAwait(false);
-        Array.Clear(faults);
+        cancellationToken.ThrowIfCancellationRequested();
+        state = State.Stopping;
+        await ShutdownAsync(false, cancellationToken).ConfigureAwait(false);
         merge = new(capacity);
-        await Task.WhenAll(sources.Select(async s =>
-            await s.Lifecycle.StopAsync(cancellationToken).ConfigureAwait(false))).ConfigureAwait(false);
         state = State.Stopped;
     }
 
-    public async Task ReleaseAsync(CancellationToken cancellationToken)
+    public Task ReleaseAsync(CancellationToken cancellationToken) =>
+        SerializeAsync(_ => ReleaseCoreAsync(cancellationToken), CancellationToken.None).WaitAsync(cancellationToken);
+
+    private async Task ReleaseCoreAsync(CancellationToken cancellationToken)
     {
         if (state == State.Released)
         {
@@ -120,28 +181,42 @@ public sealed class DemoProvider : IMetadataProvider, IProviderLifecycle, IRepor
         }
 
         state = State.Released;
+        await ShutdownAsync(true, cancellationToken).ConfigureAwait(false);
+    }
+
+    private async Task ShutdownAsync(bool release, CancellationToken token)
+    {
+        // An enumerator may need its owner to release resources before it can exit.
+        var join = merge.DisposeAsync().AsTask();
+        Array.Clear(faults);
+        var children = sources.Select(async source =>
+        {
+            if (release)
+            {
+                source.Health.HealthChanged -= OnHealthChanged;
+                await source.Lifecycle.ReleaseAsync(token).ConfigureAwait(false);
+            }
+            else
+            {
+                await source.Lifecycle.StopAsync(token).ConfigureAwait(false);
+            }
+        });
+        var cleanup = Task.WhenAll(children.Append(join));
         try
         {
-            await merge.DisposeAsync().ConfigureAwait(false);
+            await cleanup.WaitAsync(token).ConfigureAwait(false);
+            token.ThrowIfCancellationRequested();
         }
-        finally
+        catch (OperationCanceledException)
         {
-            Array.Clear(faults);
-            await Task.WhenAll(sources.Select(async s =>
-            {
-                try
-                {
-                    await s.Lifecycle.ReleaseAsync(cancellationToken).ConfigureAwait(false);
-                }
-                finally
-                {
-                    s.Health.HealthChanged -= OnHealthChanged;
-                }
-            })).ConfigureAwait(false);
+            // Observe any late failure even when the caller has exhausted its budget.
+            _ = ObserveAsync(cleanup);
+            throw;
         }
-
-        cancellationToken.ThrowIfCancellationRequested();
     }
+
+    private static async Task ObserveAsync(Task task) =>
+        await task.ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
 
     public ValueTask DisposeAsync() => new(ReleaseAsync(CancellationToken.None));
 }

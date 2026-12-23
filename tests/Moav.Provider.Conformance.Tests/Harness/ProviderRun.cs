@@ -10,6 +10,20 @@ internal sealed record ProviderRun(
     Func<CancellationToken, Task> Advance,
     int ReportsPerTick) : IAsyncDisposable
 {
+    public async Task VerifyStopBeforeStartAsync(CancellationToken token)
+    {
+        await Lifecycle.InitializeAsync(token);
+        await using var reader = Stream.ReadAsync(token).GetAsyncEnumerator(token);
+        var pending = reader.MoveNextAsync().AsTask();
+        Assert.False(pending.IsCompleted);
+        await Lifecycle.StopAsync(token);
+        Assert.False(await pending.WaitAsync(TimeSpan.FromSeconds(5), token));
+        Assert.All(Health.Current.Sources, s => Assert.Equal(SourceConnectivity.Stopped, s.Connectivity));
+        await Lifecycle.StartAsync(token);
+        await using var restarted = Stream.ReadAsync(token).GetAsyncEnumerator(token);
+        await TickAsync(restarted, token);
+    }
+
     public async Task StartAsync(CancellationToken token)
     {
         await Lifecycle.InitializeAsync(token);

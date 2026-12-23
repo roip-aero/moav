@@ -202,12 +202,13 @@ public sealed class SyntheticUavAProvider : IMetadataProvider, IReportSource, IP
         cancellationToken.ThrowIfCancellationRequested();
         lock (gate)
         {
-            if (state != State.Running)
+            if (state is not (State.Initialized or State.Running))
             {
                 return Task.CompletedTask;
             }
 
             // Detached before stopping, so nothing the stop runs inline can be mistaken for the current session.
+            nextSession.TrySetResult(null);
             var stopping = session;
             session = null;
             nextSession = NewSessionSignal();

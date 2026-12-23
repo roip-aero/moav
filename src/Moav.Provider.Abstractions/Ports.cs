@@ -31,7 +31,7 @@ public interface IProviderLifecycle : IAsyncDisposable
     /// <summary>Starts production. Idempotent.</summary>
     Task StartAsync(CancellationToken cancellationToken);
 
-    /// <summary>Stops production. Idempotent. Reports already yielded remain valid.</summary>
+    /// <summary>Stops production and completes pending reads, including after initialization before the first start. Idempotent. Reports already yielded remain valid.</summary>
     Task StopAsync(CancellationToken cancellationToken);
 
     /// <summary>

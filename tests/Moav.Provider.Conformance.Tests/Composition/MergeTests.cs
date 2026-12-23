@@ -96,6 +96,12 @@ public sealed partial class CompositionTests
             await Assert.ThrowsAsync<ChannelClosedException>(() => blocked.WaitAsync(Limit, Token));
         }
 
+        // An expired deadline returns before asynchronous enumerator cleanup finishes.
+        if (cancel)
+        {
+            Assert.True(SpinWait.SpinUntil(() => trio.Demo.ActiveWorkers == 0, Limit));
+        }
+
         Assert.Equal(0, trio.Demo.ActiveWorkers);
     }
 }

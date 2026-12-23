@@ -486,7 +486,7 @@ internal sealed class SignalSubscription : ISignalSubscription
                     {
                         try
                         {
-                            owner.LogStatusHandlerFailure(SubscriptionId, error);
+                            owner.LogStatusHandlerFailure(SubscriptionId, WireId, error);
                         }
                         catch (Exception)
                         {

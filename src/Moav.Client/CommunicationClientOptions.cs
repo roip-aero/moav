@@ -31,9 +31,11 @@ public sealed class CommunicationClientOptions
     public string? ApplicationId { get; set; }
 
     /// <summary>Upper bound for one REST call including retries and backoff, and for one hub invocation.</summary>
+    /// <remarks>Use a positive duration up to and including 4,294,967,294 milliseconds, or <see cref="Timeout.InfiniteTimeSpan"/>.</remarks>
     public TimeSpan RequestTimeout { get; set; } = DefaultRequestTimeout;
 
     /// <summary>Upper bound for one connection attempt (compatibility check plus hub handshake).</summary>
+    /// <remarks>Use a positive duration up to and including 4,294,967,294 milliseconds, or <see cref="Timeout.InfiniteTimeSpan"/>.</remarks>
     public TimeSpan ConnectTimeout { get; set; } = DefaultConnectTimeout;
 
     /// <summary>

@@ -8,6 +8,32 @@ namespace Moav.Application.Tests;
 /// <summary>Signal paths are resolved against the owning report schema at catalog load.</summary>
 public class CatalogSchemaPathTests
 {
+    [Theory]
+    [InlineData("""{"properties":{"v":{"$ref":"#/$defs/missing"}}}""", "unresolved")]
+    [InlineData("""{"$defs":{"unused":{"$ref":"file:///invented.json"}}}""", "non-local")]
+    [InlineData("""{"properties":{"v":{"unevaluatedItems":false}}}""", "unsupported keyword")]
+    [InlineData("""{"properties":{"v":{"maxLengthHint":4}}}""", "unsupported keyword")]
+    [InlineData("""{"additionalItems":false}""", "unsupported keyword")]
+    [InlineData("""{"$schema":"https://example.invalid/dialect"}""", "unsupported dialect")]
+    [InlineData("""{"properties":{"v":{"type":"array","maxItems":2.0}}}""", "exceeds maxItems")]
+    [InlineData("""{"properties":{"v":{"type":"array","prefixItems":[{"$ref":"#/$defs/end"}]}},"$defs":{"end":false}}""", "unreachable")]
+    [InlineData("""{"properties":{"v":{"$ref":"https://example.invalid/schema","$ref":"#/$defs/v"}},"$defs":{"v":true}}""", "duplicate")]
+    public void Unsupported_or_impossible_schemas_fail_before_publication(string schema, string reason)
+    {
+        var candidate = WithSignal("/v/2", LogicalValueType.Int32, null, null, schema);
+        var error = Assert.Throws<CatalogValidationException>(() => CatalogCompiler.Compile(candidate, "lab.adapter"));
+        Assert.Contains(reason, error.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Timestamp_must_allow_a_utc_value()
+    {
+        const string schema = """{"properties":{"time":{"const":"never"}}}""";
+        var candidate = WithSignal("/v", LogicalValueType.Int32, "/time", null, schema);
+        var error = Assert.Throws<CatalogValidationException>(() => CatalogCompiler.Compile(candidate, "lab.adapter"));
+        Assert.Contains("timestampPath", error.Message, StringComparison.Ordinal);
+    }
+
     private const string Schema = """
         {
           "type": "object",

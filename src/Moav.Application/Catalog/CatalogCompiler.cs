@@ -1,6 +1,7 @@
 using Moav.Contracts.Catalog;
 using Moav.Contracts.Identity;
 using Moav.Contracts.System;
+using Moav.Domain.Catalog;
 using Moav.Domain.Extraction;
 using Moav.Provider.Abstractions;
 
@@ -41,7 +42,7 @@ public sealed class CatalogValidationException : Exception
 public static class CatalogCompiler
 {
     /// <summary>Compiles <paramref name="catalog"/> or throws <see cref="CatalogValidationException"/> listing every problem.</summary>
-    public static CompiledCatalog Compile(ProviderCatalog catalog, string adapterInstanceId, int maxSchemaDepth = 32)
+    public static CompiledCatalog Compile(ProviderCatalog catalog, string adapterInstanceId, int maxSchemaDepth = 32, CatalogManifest? previous = null)
     {
         ArgumentNullException.ThrowIfNull(catalog);
         var errors = new List<string>();
@@ -59,6 +60,11 @@ public static class CatalogCompiler
         var sources = new HashSet<string>(StringComparer.Ordinal);
         foreach (var source in catalog.Sources)
         {
+            if (string.IsNullOrWhiteSpace(source.Revision))
+            {
+                errors.Add($"Source '{source.ProviderId}' requires a revision.");
+            }
+
             if (!ResourceId.IsValidNamespaced(source.ProviderId))
             {
                 errors.Add($"Source providerId '{source.ProviderId}' is malformed.");
@@ -220,7 +226,15 @@ public static class CatalogCompiler
             catalog.Reports,
             catalog.Signals,
             catalog.Schemas);
-        var plans = reports.Values.Select(r => new ReportPlan(r.Descriptor, r.Schema!, r.Signals));
+        var conflicts = CatalogCompatibility.Check(previous, manifest);
+        if (conflicts.Count > 0)
+        {
+            throw new CatalogValidationException(conflicts);
+        }
+
+        var revisions = catalog.Sources.ToDictionary(s => s.ProviderId, s => s.Revision, StringComparer.Ordinal);
+        var plans = reports.Values.Select(r => new ReportPlan(
+            r.Descriptor, r.Schema!, r.Signals.AsReadOnly(), revisions[r.Descriptor.ProviderId]));
         return new CompiledCatalog(manifest, plans, entities, sources);
     }
 }

@@ -29,6 +29,16 @@ internal static class SchemaComplexity
     /// <summary>Maximum depth of nested in-place applications.</summary>
     public const int MaxChainLength = 128;
 
+    private static readonly HashSet<string> SupportedKeywords = new(StringComparer.Ordinal)
+    {
+        "$schema", "$id", "$defs", "$ref", "$comment", "title", "description", "default", "examples",
+        "deprecated", "readOnly", "writeOnly", "type", "enum", "const", "multipleOf", "maximum", "exclusiveMaximum",
+        "minimum", "exclusiveMinimum", "maxLength", "minLength", "pattern", "format", "maxItems", "minItems",
+        "uniqueItems", "maxContains", "minContains", "maxProperties", "minProperties", "required", "dependentRequired",
+        "allOf", "anyOf", "oneOf", "not", "if", "then", "else", "prefixItems", "items", "contains", "properties",
+        "patternProperties", "additionalProperties", "propertyNames",
+    };
+
     private static readonly string[] InPlaceSingle = ["not", "if", "then", "else"];
     private static readonly string[] InPlaceArrays = ["allOf", "anyOf", "oneOf"];
 
@@ -357,13 +367,45 @@ internal static class SchemaComplexity
             var list = new List<Edge>();
             edges.Add(path, list);
 
-            if (node.TryGetProperty("$ref", out var reference) && reference.ValueKind == JsonValueKind.String &&
-                reference.GetString() is { } text && (text == "#" || text.StartsWith("#/", StringComparison.Ordinal)) &&
-                SchemaPathChecker.TryResolveLocal(root, text, out var target))
+            // Only graph nodes are schemas. Property names and enum/const data are not keywords.
+            if (node.TryGetProperty("$ref", out var reference))
             {
+                var text = reference.ValueKind == JsonValueKind.String ? reference.GetString() : null;
+                if (text is null || !text.StartsWith('#'))
+                {
+                    Unsupported = $"non-local $ref at '#{path}'";
+                    return;
+                }
+
+                if (text != "#" && !text.StartsWith("#/", StringComparison.Ordinal))
+                {
+                    Unsupported = $"unsupported $ref at '#{path}'; only '#' and '#/...' are allowed";
+                    return;
+                }
+
+                if (!SchemaPathChecker.TryResolveLocal(root, text, out var target) ||
+                    target.ValueKind is not (JsonValueKind.Object or JsonValueKind.True or JsonValueKind.False))
+                {
+                    Unsupported = $"unresolved $ref '{text}' at '#{path}'";
+                    return;
+                }
+
                 var targetPath = Uri.UnescapeDataString(text[1..]);
                 list.Add(new Edge(targetPath, null));
                 pending.Push((targetPath, target));
+            }
+
+            foreach (var property in node.EnumerateObject())
+            {
+                if (!SupportedKeywords.Contains(property.Name) || (property.Name == "$id" && path.Length != 0))
+                {
+                    Unsupported ??= $"unsupported keyword '{property.Name}' at '#{path}'";
+                }
+                else if (property.Name == "$schema" && (property.Value.ValueKind != JsonValueKind.String ||
+                    !property.Value.ValueEquals("https://json-schema.org/draft/2020-12/schema")))
+                {
+                    Unsupported ??= $"unsupported dialect at '#{path}'";
+                }
             }
 
             foreach (var keyword in InPlaceSingle)

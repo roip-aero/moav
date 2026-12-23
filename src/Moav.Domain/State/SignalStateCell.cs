@@ -25,6 +25,9 @@ public enum StateUpdate
 /// </remarks>
 public sealed class SignalStateCell
 {
+    /// <summary>Most recent accepted arrival, including duplicates and late measurements.</summary>
+    public SignalObservation? LastArrival { get; private set; }
+
     /// <summary>Latest eligible observation (present, explicit null or absent), or null if never received.</summary>
     public SignalObservation? Latest { get; private set; }
 
@@ -41,18 +44,21 @@ public sealed class SignalStateCell
     /// Returns true when <paramref name="candidate"/> would be ordered before the current latest observation,
     /// i.e. it must be flagged <see cref="ObservationFlags.OutOfOrder"/>.
     /// </summary>
-    public bool IsOutOfOrder(SignalObservation candidate) => Latest is { } latest && Compare(candidate, latest) < 0;
+    public bool IsOutOfOrder(SignalObservation candidate, long firstSessionSequence = 0) =>
+        Latest is { } latest && latest.IngestionSequence >= firstSessionSequence && Compare(candidate, latest) < 0;
 
     /// <summary>Applies <paramref name="observation"/> if it is eligible to become current state.</summary>
-    public StateUpdate Offer(SignalObservation observation)
+    public StateUpdate Offer(SignalObservation observation, long firstSessionSequence = 0)
     {
         ArgumentNullException.ThrowIfNull(observation);
+        LastArrival = observation;
         if (observation.Flags.HasFlag(ObservationFlags.Duplicate))
         {
             return StateUpdate.IgnoredDuplicate;
         }
 
-        if (observation.Validity != Validity.Valid || IsOutOfOrder(observation))
+        if (observation.Validity != Validity.Valid || observation.Flags.HasFlag(ObservationFlags.OutOfOrder) ||
+            IsOutOfOrder(observation, firstSessionSequence))
         {
             return StateUpdate.IgnoredLate;
         }

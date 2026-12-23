@@ -49,6 +49,9 @@ public class DuplicateWindowTests
         window.Check(Id("o1"), "same");
         Assert.Equal(DuplicateCheck.New, window.Check(Id("o2"), "same"));
         Assert.Equal(DuplicateCheck.New, window.Check(Id("o1", "run-2"), "same"));
+        Assert.Equal(DuplicateCheck.New, window.Check(Id("o1") with { ProviderId = "other" }, "same"));
+        Assert.Equal(DuplicateCheck.New, window.Check(Id("o1") with { EntityId = null }, "same"));
+        Assert.Equal(DuplicateCheck.New, window.Check(Id("o1") with { ReportId = "other" }, "same"));
     }
 
     [Fact]
@@ -57,6 +60,7 @@ public class DuplicateWindowTests
         var window = new DuplicateWindow(2);
         window.Check(Id("o1"), "h");
         window.Check(Id("o2"), "h");
+        Assert.Equal(DuplicateCheck.Duplicate, window.Check(Id("o1"), "h"));
         window.Check(Id("o3"), "h");
         Assert.Equal(2, window.Count);
         Assert.Equal(1, window.Evicted);

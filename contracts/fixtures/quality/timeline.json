@@ -1,0 +1,225 @@
+{
+  "providerId": "demo.uav-a",
+  "entityId": "unit-a",
+  "reportId": "a.overview",
+  "signalId": "a.v-f64",
+  "valuePath": "/f64",
+  "timestampPath": "/t",
+  "staleAfterMs": 5000,
+  "steps": [
+    {
+      "at": "2026-01-01T10:00:00Z",
+      "expected": {
+        "report": null,
+        "signal": null,
+        "lastValid": null,
+        "lastArrival": null,
+        "measurementReceipt": null,
+        "availability": null,
+        "freshness": "NeverReceived"
+      }
+    },
+    {
+      "at": "2026-01-01T10:00:01Z",
+      "admit": {
+        "id": "one",
+        "source": "2026-01-01T10:00:02Z",
+        "data": {
+          "f64": 1,
+          "t": "2026-01-01T10:00:03Z"
+        }
+      },
+      "effective": "2026-01-01T10:00:03Z",
+      "reportFlags": "None",
+      "signalFlags": "None",
+      "expected": {
+        "report": 1,
+        "signal": 1,
+        "lastValid": 1,
+        "lastArrival": 1,
+        "measurementReceipt": "2026-01-01T10:00:01Z",
+        "availability": "Present",
+        "freshness": "Fresh"
+      }
+    },
+    {
+      "at": "2026-01-01T10:00:02Z",
+      "admit": {
+        "id": "two",
+        "source": "2026-01-01T10:00:02Z",
+        "data": {
+          "f64": 2
+        }
+      },
+      "effective": "2026-01-01T10:00:02Z",
+      "reportFlags": "None",
+      "signalFlags": "OutOfOrder",
+      "expected": {
+        "report": 2,
+        "signal": 1,
+        "lastValid": 1,
+        "lastArrival": 2,
+        "measurementReceipt": "2026-01-01T10:00:01Z",
+        "availability": "Present",
+        "freshness": "Fresh"
+      }
+    },
+    {
+      "at": "2026-01-01T10:00:03Z",
+      "admit": {
+        "id": "three",
+        "source": "2026-01-01T10:00:01Z",
+        "data": {
+          "f64": 3,
+          "t": "2026-01-01T10:00:03Z"
+        }
+      },
+      "effective": "2026-01-01T10:00:03Z",
+      "reportFlags": "OutOfOrder",
+      "signalFlags": "None",
+      "expected": {
+        "report": 2,
+        "signal": 3,
+        "lastValid": 3,
+        "lastArrival": 3,
+        "measurementReceipt": "2026-01-01T10:00:03Z",
+        "availability": "Present",
+        "freshness": "Fresh"
+      }
+    },
+    {
+      "at": "2026-01-01T10:00:04Z",
+      "admit": {
+        "id": "four",
+        "source": "2026-01-01T10:00:04Z",
+        "data": {
+          "f64": null
+        }
+      },
+      "effective": "2026-01-01T10:00:04Z",
+      "reportFlags": "None",
+      "signalFlags": "None",
+      "expected": {
+        "report": 4,
+        "signal": 4,
+        "lastValid": 3,
+        "lastArrival": 4,
+        "measurementReceipt": "2026-01-01T10:00:04Z",
+        "availability": "Null",
+        "freshness": "Fresh"
+      }
+    },
+    {
+      "at": "2026-01-01T10:00:05Z",
+      "admit": {
+        "id": "five",
+        "source": "2026-01-01T10:00:05Z",
+        "data": {}
+      },
+      "effective": "2026-01-01T10:00:05Z",
+      "reportFlags": "None",
+      "signalFlags": "None",
+      "expected": {
+        "report": 5,
+        "signal": 5,
+        "lastValid": 3,
+        "lastArrival": 5,
+        "measurementReceipt": "2026-01-01T10:00:04Z",
+        "availability": "Absent",
+        "freshness": "Fresh"
+      }
+    },
+    {
+      "at": "2026-01-01T10:00:06Z",
+      "admit": {
+        "id": "one",
+        "source": "2026-01-01T10:00:02Z",
+        "data": {
+          "f64": 1,
+          "t": "2026-01-01T10:00:03Z"
+        }
+      },
+      "effective": "2026-01-01T10:00:03Z",
+      "reportFlags": "Duplicate, OutOfOrder",
+      "signalFlags": "Duplicate, OutOfOrder",
+      "expected": {
+        "report": 5,
+        "signal": 5,
+        "lastValid": 3,
+        "lastArrival": 6,
+        "measurementReceipt": "2026-01-01T10:00:04Z",
+        "availability": "Absent",
+        "freshness": "Fresh"
+      }
+    },
+    {
+      "at": "2026-01-01T10:00:09Z",
+      "expected": {
+        "report": 5,
+        "signal": 5,
+        "lastValid": 3,
+        "lastArrival": 6,
+        "measurementReceipt": "2026-01-01T10:00:04Z",
+        "availability": "Absent",
+        "freshness": "Fresh"
+      }
+    },
+    {
+      "at": "2026-01-01T10:00:09.0000001Z",
+      "expected": {
+        "report": 5,
+        "signal": 5,
+        "lastValid": 3,
+        "lastArrival": 6,
+        "measurementReceipt": "2026-01-01T10:00:04Z",
+        "availability": "Absent",
+        "freshness": "Stale"
+      }
+    },
+    {
+      "at": "2026-01-01T10:00:10Z",
+      "admit": {
+        "id": null,
+        "source": null,
+        "data": {
+          "f64": 7
+        }
+      },
+      "effective": "2026-01-01T10:00:10Z",
+      "reportFlags": "SourceTimeUnavailable",
+      "signalFlags": "SourceTimeUnavailable",
+      "expected": {
+        "report": 7,
+        "signal": 7,
+        "lastValid": 7,
+        "lastArrival": 7,
+        "measurementReceipt": "2026-01-01T10:00:10Z",
+        "availability": "Present",
+        "freshness": "Fresh"
+      }
+    },
+    {
+      "at": "2026-01-01T10:00:11Z",
+      "admit": {
+        "id": "eight",
+        "source": null,
+        "data": {
+          "f64": 8,
+          "t": "2026-01-01T10:00:09Z"
+        }
+      },
+      "effective": "2026-01-01T10:00:09Z",
+      "reportFlags": "SourceTimeUnavailable",
+      "signalFlags": "OutOfOrder",
+      "expected": {
+        "report": 8,
+        "signal": 7,
+        "lastValid": 7,
+        "lastArrival": 8,
+        "measurementReceipt": "2026-01-01T10:00:10Z",
+        "availability": "Present",
+        "freshness": "Fresh"
+      }
+    }
+  ]
+}

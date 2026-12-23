@@ -205,7 +205,7 @@ public class ReportValidationTests
         Assert.Equal(accepted, f.Processor.Process(Report(text, "o1")).Accepted);
     }
 
-    private static ProviderCatalog PermissiveCatalog()
+    internal static ProviderCatalog PermissiveCatalog()
     {
         var c = TestFixture.LoadCatalog();
         var template = c.Signals[0] with { ExpectedRange = null, EnumValues = null, TimestampPath = null };

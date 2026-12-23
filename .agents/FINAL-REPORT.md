@@ -76,3 +76,9 @@ Recorded per task in `.agents/TASKS.json` (`follow_ups`).
   - `Moav.slnx` is owned by no task; the orchestrator added the Client projects.
   - The stale branches `agent/T-01-foundation`, `agent/T-02-hosting` and `agent/T-03-contracts` are not ancestors of `main`.
   - The folder `C:\Workspaces\wt-T-11` (ignored build output only, no longer a worktree) was locked and needs manual deletion.
+
+## Addendum (2026-12-23): SDK hardening
+
+Full-source Codex reviews of both SDKs (`.agents/reviews/SDK-*-full-review.md`) found 33 findings. Per the user's decision, the Critical and High ones (C#: 1 + 7, TypeScript: 2 + 5) were fixed in T-12 and T-13. Codex implemented both; Claude (Sonnet) subagents reviewed them, and one C# blocker (wire ID length) was fixed and re-approved. Both SDKs now use a random nonce wire subscription ID per subscribe attempt, mapped to the user-facing ID, which removes the reconnect/ID-reuse race class.
+
+Verification on `main` after both merges: `scripts/verify.ps1` exit 0. Results: 708 .NET tests, 0 warnings; 397 `@moav/client` and 58 `@moav/demo` tests; Playwright 2/2; smoke test matched. The medium and low findings and the public API changes are recorded as follow-ups on T-12 and T-13.

@@ -4,7 +4,7 @@ Each row groups related decisions into a testable requirement. Question ranges t
 
 ## M0 and M1 verification
 
-Local Windows run on 2026-12-22 with .NET SDK 10.0.405 and Node 24.21.0. [Fast verification](../../scripts/verify.ps1) passed with 676 .NET tests, zero skipped, and 440 Vitest tests. Counts below cover whole suites, not individual requirements.
+Local Windows run on 2026-12-23 with .NET SDK 10.0.405 and Node 24.21.0. [Fast verification](../../scripts/verify.ps1) passed with 708 .NET tests, zero skipped, and 455 Vitest tests. Counts below cover whole suites, not individual requirements.
 
 | Suite | Passed |
 | --- | ---: |
@@ -14,8 +14,8 @@ Local Windows run on 2026-12-22 with .NET SDK 10.0.405 and Node 24.21.0. [Fast v
 | [Moav.Provider.SyntheticUavA.Tests](../../tests/Moav.Provider.SyntheticUavA.Tests/) | 53 |
 | [Moav.Application.Tests](../../tests/Moav.Application.Tests/) | 220 |
 | [Moav.Gateway.Tests](../../tests/Moav.Gateway.Tests/) | 114 |
-| [Moav.Client.Tests](../../tests/Moav.Client.Tests/) | 123 |
-| [@moav/client](../../packages/client/test/) | 382 |
+| [Moav.Client.Tests](../../tests/Moav.Client.Tests/) | 155 |
+| [@moav/client](../../packages/client/test/) | 397 |
 | [@moav/demo](../../apps/demo/) | 58 |
 
 Separately, both [Edge tests](../../apps/demo/e2e/live-signal.spec.ts) passed. The [smoke runs](../development.md#smoke-test-and-trace-evidence) covered PowerShell with both SDKs and Git Bash with Vue included. Node 20 and non-Windows runs remain unverified.

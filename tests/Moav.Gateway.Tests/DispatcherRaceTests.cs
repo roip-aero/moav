@@ -21,6 +21,70 @@ public sealed class DispatcherRaceTests
 
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
 
+    [Fact]
+    public async Task Faulted_provider_rejects_new_subscriptions_even_with_cached_data()
+    {
+        await using var factory = new ScriptedGatewayFactory(new ScriptedProvider(Fixtures.Catalog()));
+        await factory.WaitUntilReadyAsync();
+        await using var connection = factory.CreateHubConnection();
+        await connection.StartAsync(Ct);
+        await factory.Provider.StopAsync(Ct);
+        await Eventually.TrueAsync(() => factory.Runtime.Status.Status == Runtime.RuntimeStatus.Faulted, "pump fault");
+
+        var error = await Assert.ThrowsAsync<HubException>(() => SubscribeAsync(connection, new SubscribeSignalsRequest("fault", [LevelA])));
+        Assert.Contains(ErrorCodes.ProviderUnavailable + ":", error.Message, StringComparison.Ordinal);
+        Assert.Equal(0, factory.Runtime.Data!.Live.SubscriptionCount);
+    }
+
+    [Theory]
+    [InlineData(HubNames.SubscriptionAck)]
+    [InlineData(HubNames.Snapshot)]
+    [InlineData(HubNames.SnapshotComplete)]
+    public async Task Shutdown_cancels_and_awaits_initialization(string blockedEvent)
+    {
+        await using var factory = new ScriptedGatewayFactory(new ScriptedProvider(Fixtures.Catalog()));
+        await factory.WaitUntilReadyAsync();
+        var dispatcher = factory.Dispatcher;
+        dispatcher.Connect("pending", () => { });
+        var client = new BlockingClient(blockedEvent);
+        var subscribe = dispatcher.SubscribeAsync("pending", new SubscribeSignalsRequest("init", [LevelA]), client, Ct);
+        var token = await client.Entered.Task.WaitAsync(ProviderGatewayFactory.HangGuard, Ct);
+
+        dispatcher.BeginShutdown();
+        var close = dispatcher.CloseAllAsync(Ct);
+        try
+        {
+            Assert.True(token.IsCancellationRequested);
+            Assert.False(close.IsCompleted);
+        }
+        finally
+        {
+            client.Resume.SetResult();
+        }
+
+        await close.WaitAsync(ProviderGatewayFactory.HangGuard, Ct);
+        var error = await Assert.ThrowsAsync<HubException>(() => subscribe);
+        Assert.StartsWith(ErrorCodes.ProviderUnavailable + ":", error.Message, StringComparison.Ordinal);
+        Assert.Equal(0, dispatcher.ActiveDeliveryLoops);
+    }
+
+    private sealed class BlockingClient(string blockedEvent) : IClientProxy
+    {
+        public TaskCompletionSource<CancellationToken> Entered { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public TaskCompletionSource Resume { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public async Task SendCoreAsync(string method, object?[] args, CancellationToken cancellationToken)
+        {
+            if (method == blockedEvent)
+            {
+                Entered.SetResult(cancellationToken);
+                await Resume.Task;
+                cancellationToken.ThrowIfCancellationRequested();
+            }
+        }
+    }
+
     [Theory]
     [InlineData(HubNames.SignalBatch, "8")]
     [InlineData(HubNames.DeliveryGap, "2")]

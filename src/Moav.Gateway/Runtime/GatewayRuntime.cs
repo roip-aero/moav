@@ -94,7 +94,7 @@ internal sealed class GatewayRuntime
         {
             lock (gate)
             {
-                return data is not null && status is RuntimeStatus.Ready or RuntimeStatus.Faulted;
+                return data is not null && status is RuntimeStatus.Ready;
             }
         }
     }

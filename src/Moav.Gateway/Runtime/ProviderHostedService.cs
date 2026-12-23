@@ -6,6 +6,7 @@ using Moav.Application.Ingestion;
 using Moav.Application.Live;
 using Moav.Gateway.Composition;
 using Moav.Gateway.Hubs;
+using Moav.ServiceDefaults;
 
 namespace Moav.Gateway.Runtime;
 
@@ -114,8 +115,11 @@ internal sealed partial class ProviderHostedService(
         processorCts.Dispose();
     }
 
-    private async Task StopCoreAsync(CancellationToken cancellationToken)
+    private async Task StopCoreAsync(CancellationToken hostToken)
     {
+        using var deadline = new CancellationTokenSource(ServiceDefaultsExtensions.DefaultShutdownTimeout, time);
+        using var shutdown = CancellationTokenSource.CreateLinkedTokenSource(hostToken, deadline.Token);
+        var cancellationToken = shutdown.Token;
         if (!runtime.IsConfigured)
         {
             await dispatcher.CloseAllAsync(cancellationToken).ConfigureAwait(false);
@@ -130,7 +134,9 @@ internal sealed partial class ProviderHostedService(
         var released = false;
         if (provider is { } composed)
         {
-            await StopProviderAsync(composed, cancellationToken).ConfigureAwait(false);
+            // Isolate even the synchronous part of provider calls. A provider may ignore cancellation.
+            var stop = Task.Run(() => StopProviderAsync(composed, cancellationToken), CancellationToken.None);
+            await WaitBoundedAsync(stop, cancellationToken).ConfigureAwait(false);
 
             // The pump completes once the provider's stopped session has been drained. A provider that never started
             // never ends its stream, so cancel the pump instead of waiting for it; a pump that does not finish draining
@@ -148,7 +154,18 @@ internal sealed partial class ProviderHostedService(
                 await processorCts.CancelAsync().ConfigureAwait(false);
             }
 
-            released = await ReleaseProviderAsync(composed, cancellationToken).ConfigureAwait(false);
+            // Preserve stop-before-release even when the host has stopped waiting.
+            var release = Task.Run(async () =>
+            {
+                await stop.ConfigureAwait(false);
+                return await ReleaseProviderAsync(composed, cancellationToken).ConfigureAwait(false);
+            }, CancellationToken.None);
+            released = await WaitBoundedAsync(release, cancellationToken).ConfigureAwait(false)
+                && await release.ConfigureAwait(false);
+            if (!released && cancellationToken.IsCancellationRequested)
+            {
+                LogReleaseIncomplete(logger, channel?.Depth ?? 0);
+            }
         }
 
         await dispatcher.CloseAllAsync(cancellationToken).ConfigureAwait(false);
@@ -288,7 +305,15 @@ internal sealed partial class ProviderHostedService(
         catch (Exception ex) when (ex is not OutOfMemoryException)
         {
             LogProviderReleaseFailed(logger, ex);
-            await composed.Lifecycle.DisposeAsync().ConfigureAwait(false);
+            try
+            {
+                await composed.Lifecycle.DisposeAsync().ConfigureAwait(false);
+            }
+            catch (Exception failure) when (failure is not OutOfMemoryException)
+            {
+                LogProviderReleaseFailed(logger, failure);
+            }
+
             return false;
         }
     }
@@ -316,6 +341,9 @@ internal sealed partial class ProviderHostedService(
 
     [LoggerMessage(Level = LogLevel.Warning, Message = "Provider release failed")]
     private static partial void LogProviderReleaseFailed(ILogger logger, Exception exception);
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "Shutdown deadline reached before provider release with {Remaining} reports queued")]
+    private static partial void LogReleaseIncomplete(ILogger logger, int remaining);
 
     [LoggerMessage(Level = LogLevel.Warning, Message = "Shutdown deadline reached with {Remaining} reports still queued")]
     private static partial void LogDrainIncomplete(ILogger logger, int remaining);

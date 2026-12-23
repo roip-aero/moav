@@ -30,6 +30,8 @@ internal sealed class ScriptedProvider(ProviderCatalog catalog) : IMetadataProvi
 {
     private readonly Channel<IncomingReport> reports = Channel.CreateUnbounded<IncomingReport>(new UnboundedChannelOptions { SingleReader = true });
 
+    public Func<string, Task> OnShutdown { get; init; } = _ => Task.CompletedTask;
+
     public bool Initialized { get; private set; }
 
     public bool Started { get; private set; }
@@ -63,17 +65,22 @@ internal sealed class ScriptedProvider(ProviderCatalog catalog) : IMetadataProvi
     public Task StopAsync(CancellationToken cancellationToken)
     {
         reports.Writer.TryComplete();
-        return Task.CompletedTask;
+        return OnShutdown("stop");
     }
 
-    public Task ReleaseAsync(CancellationToken cancellationToken)
+    public async Task ReleaseAsync(CancellationToken cancellationToken)
     {
+        await OnShutdown("release");
         Released = true;
         reports.Writer.TryComplete();
-        return Task.CompletedTask;
     }
 
-    public ValueTask DisposeAsync() => new(ReleaseAsync(CancellationToken.None));
+    public async ValueTask DisposeAsync()
+    {
+        await OnShutdown("dispose");
+        Released = true;
+        reports.Writer.TryComplete();
+    }
 }
 
 /// <summary>Composes a fixed provider instance in place of the configured adapter.</summary>
@@ -86,11 +93,13 @@ internal sealed class ScriptedProviderFactory(ScriptedProvider provider) : IProv
 internal sealed class ScriptedGatewayFactory(ScriptedProvider provider, Dictionary<string, string?>? overrides = null)
     : ProviderGatewayFactory(overrides ?? [])
 {
+    public TimeProvider Clock { get; init; } = TimeProvider.System;
+
     public ScriptedProvider Provider { get; } = provider;
 
     protected override void ConfigureWebHost(IWebHostBuilder builder)
     {
         base.ConfigureWebHost(builder);
-        builder.ConfigureTestServices(services => services.AddSingleton<IProviderFactory>(new ScriptedProviderFactory(Provider)));
+        builder.ConfigureTestServices(services => services.AddSingleton(Clock).AddSingleton<IProviderFactory>(new ScriptedProviderFactory(Provider)));
     }
 }

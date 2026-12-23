@@ -20,6 +20,53 @@ public sealed class ShutdownTests
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
 
     [Theory]
+    [InlineData("stop")]
+    [InlineData("release")]
+    [InlineData("dispose")]
+    public async Task Shutdown_deadline_bounds_uncooperative_provider(string blockedPhase)
+    {
+        var clock = new Microsoft.Extensions.Time.Testing.FakeTimeProvider();
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var resume = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var provider = new ScriptedProvider(Fixtures.Catalog())
+        {
+            OnShutdown = phase =>
+            {
+                if (phase == "release" && blockedPhase == "dispose")
+                {
+                    throw new IOException("Synthetic release failure");
+                }
+
+                if (phase == blockedPhase)
+                {
+                    entered.SetResult();
+                    return resume.Task;
+                }
+
+                return Task.CompletedTask;
+            },
+        };
+        await using var factory = new ScriptedGatewayFactory(provider) { Clock = clock };
+        await factory.WaitUntilReadyAsync();
+        var hosted = factory.Services.GetServices<IHostedService>().OfType<ProviderHostedService>().Single();
+        var stop = hosted.StopAsync(Ct);
+        try
+        {
+            await entered.Task.WaitAsync(ProviderGatewayFactory.HangGuard, Ct);
+            clock.Advance(TimeSpan.FromSeconds(14));
+            Assert.False(stop.IsCompleted);
+            clock.Advance(TimeSpan.FromSeconds(1));
+            await stop.WaitAsync(TimeSpan.FromSeconds(2), Ct);
+            Assert.Equal(RuntimeStatus.Stopped, factory.Runtime.Status.Status);
+            Assert.False(factory.Runtime.ProviderReleased);
+        }
+        finally
+        {
+            resume.TrySetResult();
+        }
+    }
+
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public async Task Shutdown_with_an_open_subscribed_hub_client_finishes_promptly(bool automaticReconnect)
@@ -101,8 +148,26 @@ public sealed class ShutdownTests
         await hosted.StopAsync(Ct);
     }
 
+    [Fact]
+    public async Task Request_rejection_is_logged_below_error()
+    {
+        await using var factory = new ProviderGatewayFactory();
+        await factory.WaitUntilReadyAsync();
+        var capture = new CapturingLoggerProvider();
+        factory.Services.GetRequiredService<ILoggerFactory>().AddProvider(capture);
+        await using var connection = factory.CreateHubConnection();
+        await connection.StartAsync(Ct);
+        await Assert.ThrowsAsync<Microsoft.AspNetCore.SignalR.HubException>(() =>
+            connection.InvokeAsync<SubscriptionAck>(HubNames.SubscribeSignals, new SubscribeSignalsRequest("empty", []), Ct));
+
+        Assert.DoesNotContain(LogLevel.Error, capture.Rejections);
+        Assert.Contains(LogLevel.Information, capture.Rejections);
+    }
+
     private sealed class CapturingLoggerProvider : ILoggerProvider
     {
+        public ConcurrentQueue<LogLevel> Rejections { get; } = new();
+
         public ConcurrentQueue<string> Messages { get; } = new();
 
         public ILogger CreateLogger(string categoryName) => new Capturing(this, categoryName);
@@ -120,6 +185,11 @@ public sealed class ShutdownTests
 
             public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter)
             {
+                if (exception is Microsoft.AspNetCore.SignalR.HubException)
+                {
+                    owner.Rejections.Enqueue(logLevel);
+                }
+
                 if (category == typeof(ProviderHostedService).FullName)
                 {
                     owner.Messages.Enqueue(formatter(state, exception));

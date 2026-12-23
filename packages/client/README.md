@@ -120,15 +120,22 @@ try {
   `dispose()`. Aborts reject with the signal's reason. Cancellation is decided by `signal.aborted`, so custom reasons and
   `AbortSignal.timeout()` behave the same.
 - **AbortSignal.** Every async method accepts `{ signal }`. For `subscribeSignals`, aborting before the acknowledgement
-  cancels the call and releases a late acceptance. If removal remains unconfirmed after 30 seconds,
-  the client stops the owning connection, interrupting other subscriptions on it. Aborting after the acknowledgement unsubscribes the handle.
+  frees the caller's ID immediately. The SDK retains only a wire route for the cancelled attempt until the
+  gateway answers or the connection ends. A late acceptance triggers one unsubscribe for that wire ID.
+  Other subscriptions continue even if the answer never arrives. Aborting after acknowledgement unsubscribes the handle.
 - **Retries.** GET requests and the current-state query make up to 3 total attempts. They retry on network errors,
   timeouts, 408, 429 and 5xx (except 501). The delay is exponential backoff with jitter, or `Retry-After` up to
   `retry.maxDelayMs`. No other 4xx is retried. `requestTimeoutMs` (default 30 s) applies to each attempt.
 - **Catalog caching.** `getCatalog()` rejects with `MoavCompatibilityError`, and caches nothing, when the catalog's
   `apiVersion` major is not 1 (REST does not depend on `connect()`'s check). It revalidates with `If-None-Match`. A
   `304` returns the cached manifest. The
-  `manifest` and `full` views are cached separately.
+  `manifest` and `full` views are cached separately. Reconnect reuses completed signal descriptors only when
+  both the adapter instance and catalog revision match.
+- **Connection notifications.** Read `client.connectionState` for the initial value. Register a listener for
+  subsequent changes with `const off = client.onConnectionStateChange(state => console.log(state))`.
+  The callback receives a `ConnectionState` (`connecting`, `connected`, `reconnecting`, `disconnected` or `disposed`).
+  The SDK queues distinct transitions in order as microtasks and isolates listener errors. Call `off()` to stop
+  notifications, including queued ones. Disposal sends the final `disposed` event and clears listeners.
 - **Connection.** `connect()` calls `/system/info`, checks that the API major is 1, then opens the SignalR hub
   `/hubs/v1/communication`. Once the transport is up it reads `/system/info` again and only then reports `connected`,
   so the gateway session it checks envelopes against belongs to the gateway the transport actually reached. A transport
@@ -183,7 +190,8 @@ try {
   out of order. Each async iterator is tracked on its own: after `return()` (or completion) it stays inert, so its
   `next()` returns `done` without consuming the buffer and a repeated `return()` never settles another iterator's
   pending read. An abnormal end (`faulted`, `interrupted`) is thrown once to every iterator that reads after it.
-- **Subscription identity.** Each attempt uses a fresh wire UUID. The SDK maps it back to the caller's
+- **Subscription identity.** Each attempt uses a fresh wire UUID. Subscription logs include both
+  `subscriptionId` and `wireId`. The SDK maps it back to the caller's
   `subscriptionId` in acknowledgements, batches and gaps. The gateway sends an accepted `SubscriptionAck` event
   before completing the invocation. The result must confirm its identity and effective policy, otherwise the call
   rejects with `MoavProtocolError` and any acceptance it implies is released. Once acknowledged, every `Snapshot`,

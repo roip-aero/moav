@@ -58,8 +58,8 @@ describe('cancellation is decided by the signal (blocker 1)', () => {
     await tick();
     controller.abort(reason);
     await expect(subscribing).rejects.toBe(reason);
-    // Routing is kept until the outcome of the invocation is known.
-    expect(client.activeSubscriptionCount).toBe(1);
+    // Only the wire route survives cancellation. No pending handle remains.
+    expect(client.activeSubscriptionCount).toBe(0);
     pending.resolve(ack(pending.id));
     await tick();
     expect(unsubscribes(hub)).toEqual([pending.id]);

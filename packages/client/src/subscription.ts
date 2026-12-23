@@ -1,6 +1,6 @@
 import { raceAbort } from './abort.js';
 import { MoavDeliveryGapError, MoavProtocolError, MoavSubscriptionError } from './errors.js';
-import type { MoavLogger } from './logger.js';
+import { subscriptionContext, type MoavLogger } from './logger.js';
 import type {
   CurrentSignalState,
   DeliveryGap,
@@ -591,7 +591,7 @@ export class SubscriptionHandle implements SignalSubscription {
       check();
     } catch (error) {
       const violation = error instanceof Error ? error : new Error(String(error));
-      this.#logger?.error?.(`moav: ${violation.message}`);
+      this.#logger?.error?.(`moav: ${subscriptionContext(this)} ${violation.message}`);
       this.fault(violation);
     }
   }
@@ -623,7 +623,7 @@ export class SubscriptionHandle implements SignalSubscription {
 
   #applyGap(gap: DeliveryGap): void {
     this.#gaps.push(gap);
-    this.#logger?.warn?.(`moav: delivery gap on '${this.subscriptionId}': ${gap.lost} lost (${gap.reason})`);
+    this.#logger?.warn?.(`moav: ${subscriptionContext(this)} delivery gap: ${gap.lost} lost (${gap.reason})`);
     // The gateway closed the subscription itself: nothing to release.
     this.claimRelease();
     this.#closedByGateway = true;
@@ -653,7 +653,7 @@ export class SubscriptionHandle implements SignalSubscription {
 
   #dropStale(kind: string): void {
     this.#stale++;
-    this.#logger?.debug?.(`moav: dropped a stale ${kind} for '${this.subscriptionId}'`);
+    this.#logger?.debug?.(`moav: ${subscriptionContext(this)} dropped a stale ${kind}`);
   }
 
   /** Ends the handle locally: wakes iterators, rejects a pending snapshot and resolves `closed`. */
@@ -926,7 +926,7 @@ export class SubscriptionHandle implements SignalSubscription {
   #invoke(name: string, call: () => void): void {
     const report = (reason: unknown) => {
       const detail = reason instanceof Error ? reason.message : typeof reason === 'string' ? reason : 'unknown reason';
-      this.#logger?.error?.(`moav: ${name} callback failed: ${detail}`);
+      this.#logger?.error?.(`moav: ${subscriptionContext(this)} ${name} callback failed: ${detail}`);
     };
     try {
       const result: unknown = call();

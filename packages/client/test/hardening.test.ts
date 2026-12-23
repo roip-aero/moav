@@ -180,3 +180,10 @@ it('isolates successive subscriptions with the same public ID on one transport',
   hub.emit('DeliveryGap', gap(hub.wireId(1)));
   expect(handle.deliveryGaps[0]?.subscriptionId).toBe('local');
 });
+it('correlates subscription diagnostics with the public and wire IDs', async () => {
+  const { client, hub, logger } = await setup();
+  await client.subscribeSignals({ streams: [KEY], subscriptionId: 'panel-a', includeSnapshot: false });
+  hub.emit('DeliveryGap', gap(hub.wireId()));
+  expect(logger.warn).toHaveBeenCalledWith(expect.stringContaining('panel-a'));
+  expect(logger.warn).toHaveBeenCalledWith(expect.stringContaining(hub.wireId()));
+});

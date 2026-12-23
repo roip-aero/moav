@@ -1,5 +1,6 @@
 // Regression tests for the T-09 round-4 review blockers: value representations by descriptor, pre-acknowledgement
 // staging, nested observation identity, and catalog API compatibility. (Precision is covered in protocol.test.ts.)
+import { readFileSync } from 'node:fs';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
   CommunicationClient,
@@ -71,19 +72,18 @@ function restClient(valueType: string, body: string, enumValues?: string[], revi
 
 type Case = [valueType: string, value: unknown, raw?: string];
 
+// SignalValueValidator.IsValid checks the JSON kind and invariant syntax without converting to System.Decimal.
+const decimals = JSON.parse(readFileSync(new URL('./fixtures/decimal.json', import.meta.url), 'utf8')) as {
+  accepted: string[];
+  rejected: unknown[];
+};
 const VALID: Case[] = [
+  ...decimals.accepted.map((value): Case => ['decimal', value]),
   ['int64', '9223372036854775807'],
   ['int64', '-5'],
   ['uint64', '18446744073709551615'],
   ['uint64', '0'],
-  ['decimal', '-0'],
-  ['decimal', '79228162514264337593543950336'],
-  ['decimal', '0.00000000000000000000000000001'],
-  ['decimal', '1.00000000000000000000000000000'],
   ['float32', undefined, '3.4028235e38'],
-  ['decimal', '-12.50'],
-  ['decimal', '79228162514264337593543950335'],
-  ['decimal', '0.0000000000000000000000000001'],
   ['int32', 7],
   ['int32', -2147483648],
   ['uint32', 4294967295],
@@ -101,6 +101,7 @@ const VALID: Case[] = [
 ];
 
 const INVALID: Case[] = [
+  ...decimals.rejected.map((value): Case => ['decimal', value]),
   ['int64', 42],
   ['int64', undefined, '9007199254740993'],
   ['int64', '007'],
@@ -109,9 +110,6 @@ const INVALID: Case[] = [
   ['uint64', '-1'],
   ['uint64', '18446744073709551616'],
   ['uint64', 5],
-  ['decimal', 1.5],
-  ['decimal', '1e3'],
-  ['decimal', '+1'],
   ['int32', '7'],
   ['int32', 2147483648],
   ['int32', 1.5],

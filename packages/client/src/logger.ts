@@ -19,3 +19,7 @@ export function safeLogger(logger?: MoavLogger): MoavLogger | undefined {
   };
   return { debug: method('debug'), info: method('info'), warn: method('warn'), error: method('error') };
 }
+
+export function subscriptionContext(route: { subscriptionId: string; wireId: string }): string {
+  return `subscriptionId=${JSON.stringify(route.subscriptionId)} wireId=${route.wireId}`;
+}

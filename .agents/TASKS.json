@@ -555,6 +555,253 @@
         "Retire timer is not unref()d (can keep a Node process alive up to 30 s)",
         "One extra catalog fetch per reconnect"
       ]
+    },
+    {
+      "id": "T-16",
+      "title": "C# SDK follow-ups",
+      "owner": "codex",
+      "reviewer": "gemini",
+      "reviewer_fallback": "claude",
+      "depends_on": [
+        "T-14"
+      ],
+      "status": "pending",
+      "retries": 0,
+      "wave": 1,
+      "branch": "agent/T-16-c-sdk-follow-ups",
+      "worktree": "../wt-T-16",
+      "adr_refs": [
+        "docs/specification/sdk.md",
+        ".agents/context/architecture.md",
+        "docs/decisions/README.md"
+      ],
+      "files": [
+        "src/Moav.Client/**",
+        "tests/Moav.Client.Tests/**"
+      ],
+      "acceptance_criteria": [
+        "Document the new public ISignalSubscription.Discontinuities member and other T-12/T-14 caller-visible changes in src/Moav.Client/CHANGELOG.md (create it)",
+        "Include the user-facing subscription ID together with the wire ID in SDK log scopes/messages and Activity tags, so a caller ID can be correlated with gateway logs",
+        "SafeLogger.BeginScope must forward scopes to the inner logger (exception-safe)",
+        "CommunicationClientOptions XML docs state the new timeout upper bounds",
+        "Make the M4 regression test independent of GC timing (deterministic)",
+        "If an item is already fixed or not reachable, say why in the summary instead of changing code",
+        "Each behavioural fix has a deterministic regression test that fails before the fix; no regression: all existing tests pass 3 times in a row; build 0 warnings; lint/format clean"
+      ]
+    },
+    {
+      "id": "T-17",
+      "title": "TS SDK follow-ups",
+      "owner": "codex",
+      "reviewer": "gemini",
+      "reviewer_fallback": "claude",
+      "depends_on": [
+        "T-15"
+      ],
+      "status": "pending",
+      "retries": 0,
+      "wave": 1,
+      "branch": "agent/T-17-ts-sdk-follow-ups",
+      "worktree": "../wt-T-17",
+      "adr_refs": [
+        "docs/specification/sdk.md",
+        ".agents/context/architecture.md",
+        "docs/decisions/README.md"
+      ],
+      "files": [
+        "packages/client/**"
+      ],
+      "acceptance_criteria": [
+        "Add a public connection-state change event/callback to the client (typed, documented in packages/client/README.md, with tests); do not change apps/demo in this task",
+        "Document the ExpectedRange type change and other T-13/T-15 caller-visible changes in packages/client/CHANGELOG.md (create it)",
+        "Decimal validation: match the gateway rules in src/Moav.Application/Ingestion/SignalValueValidator.cs exactly (precision, scale, range), with shared boundary fixtures under packages/client/test/fixtures that cover what the gateway accepts and rejects",
+        "Include the user-facing subscription ID with the wire ID in SDK log context",
+        "Unconfirmed cancellation: replace retiring the whole connection after 30 s with the narrower fix (free the user-facing ID, keep only the wire route reserved until confirmed or the epoch ends), unless that reintroduces a finding from .agents/reviews/T-15-findings.md; explain the choice",
+        "Any SDK timers must not keep a Node process alive (unref where available)",
+        "Remove the extra catalog fetch per reconnect if it is redundant (keep correctness after a catalog revision change)",
+        "If an item is already fixed or not reachable, say why in the summary instead of changing code",
+        "Each behavioural fix has a deterministic regression test that fails before the fix; no regression: all existing tests pass 3 times in a row; build 0 warnings; lint/format clean"
+      ]
+    },
+    {
+      "id": "T-18",
+      "title": "Provider A follow-ups",
+      "owner": "codex",
+      "reviewer": "gemini",
+      "reviewer_fallback": "claude",
+      "depends_on": [
+        "T-05"
+      ],
+      "status": "pending",
+      "retries": 0,
+      "wave": 1,
+      "branch": "agent/T-18-provider-a-follow-ups",
+      "worktree": "../wt-T-18",
+      "adr_refs": [
+        "docs/specification/sdk.md",
+        ".agents/context/architecture.md",
+        "docs/decisions/README.md"
+      ],
+      "files": [
+        "providers/Moav.Provider.SyntheticUavA/**",
+        "tests/Moav.Provider.SyntheticUavA.Tests/**"
+      ],
+      "acceptance_criteria": [
+        "StartAsync must not report success if the first timer creation fails synchronously: propagate the startup failure",
+        "Fix the two TimerPrecisionTests synchronization races (await signal registration before advancing the fake clock; await the expected Emitted count)",
+        "Non-system clocks that advance continuously must not re-check about every 1 ms of real time; wait efficiently until each deadline",
+        "If an item is already fixed or not reachable, say why in the summary instead of changing code",
+        "Each behavioural fix has a deterministic regression test that fails before the fix; no regression: all existing tests pass 3 times in a row; build 0 warnings; lint/format clean"
+      ]
+    },
+    {
+      "id": "T-19",
+      "title": "Ingestion core follow-ups",
+      "owner": "codex",
+      "reviewer": "gemini",
+      "reviewer_fallback": "claude",
+      "depends_on": [
+        "T-06"
+      ],
+      "status": "pending",
+      "retries": 0,
+      "wave": 1,
+      "branch": "agent/T-19-ingestion-core-follow-ups",
+      "worktree": "../wt-T-19",
+      "adr_refs": [
+        "docs/specification/sdk.md",
+        ".agents/context/architecture.md",
+        "docs/decisions/README.md"
+      ],
+      "files": [
+        "src/Moav.Application/**",
+        "tests/Moav.Application.Tests/**"
+      ],
+      "acceptance_criteria": [
+        "SchemaComplexity: bound cumulative expansion across structural edges so acyclic definition chains (e.g. properties.child.allOf applying the next definition twice) cannot need exponential work",
+        "SchemaPathChecker: honour const and enum-as-type constraints so impossible paths fail readiness",
+        "SchemaPathChecker: check descriptor enums against the full anyOf disjunction, not per branch, so valid catalogs pass readiness",
+        "Queue instrumentation: add metrics for producer waits and subscription-queue overflow and shutdown (System.Diagnostics.Metrics, consistent with existing meters); if the queue lives outside src/Moav.Application, say so and skip",
+        "If an item is already fixed or not reachable, say why in the summary instead of changing code",
+        "Each behavioural fix has a deterministic regression test that fails before the fix; no regression: all existing tests pass 3 times in a row; build 0 warnings; lint/format clean"
+      ]
+    },
+    {
+      "id": "T-20",
+      "title": "Gateway follow-ups",
+      "owner": "codex",
+      "reviewer": "gemini",
+      "reviewer_fallback": "claude",
+      "depends_on": [
+        "T-07"
+      ],
+      "status": "pending",
+      "retries": 0,
+      "wave": 1,
+      "branch": "agent/T-20-gateway-follow-ups",
+      "worktree": "../wt-T-20",
+      "adr_refs": [
+        "docs/specification/sdk.md",
+        ".agents/context/architecture.md",
+        "docs/decisions/README.md"
+      ],
+      "files": [
+        "src/Moav.Gateway/**",
+        "tests/Moav.Gateway.Tests/**"
+      ],
+      "acceptance_criteria": [
+        "GatewayRuntime.AcceptsSubscriptions must require Ready (reject when Faulted) with the spec error code",
+        "Shutdown: link ack/snapshot initialization to the registration token and have CloseAllAsync await it",
+        "ProviderHostedService: bound provider stop/release/dispose by the 15 s shutdown deadline",
+        "ProviderHostedService.StopAsync must be idempotent (no ObjectDisposedException on a second call)",
+        "REST descriptor collections support the spec search parameter (see docs/specification)",
+        "SignalR: request-level HubExceptions must not be logged at Error level (use Debug/Information)",
+        "If an item is already fixed or not reachable, say why in the summary instead of changing code",
+        "Each behavioural fix has a deterministic regression test that fails before the fix; no regression: all existing tests pass 3 times in a row; build 0 warnings; lint/format clean"
+      ]
+    },
+    {
+      "id": "T-21",
+      "title": "Tooling, demo, CI and Aspire follow-ups",
+      "owner": "codex",
+      "reviewer": "gemini",
+      "reviewer_fallback": "claude",
+      "depends_on": [
+        "T-16",
+        "T-17",
+        "T-18",
+        "T-19",
+        "T-20"
+      ],
+      "status": "pending",
+      "retries": 0,
+      "wave": 2,
+      "branch": "agent/T-21-tooling-demo-ci-and-aspire-follow-ups",
+      "worktree": "../wt-T-21",
+      "adr_refs": [
+        "docs/specification/sdk.md",
+        ".agents/context/architecture.md",
+        "docs/decisions/README.md"
+      ],
+      "files": [
+        "package.json",
+        "package-lock.json",
+        "eslint.config.*",
+        "apps/demo/**",
+        "src/Moav.AppHost/**",
+        "Directory.Packages.props",
+        "providers/Moav.Provider.SyntheticUavA/**",
+        "tests/Moav.Provider.SyntheticUavA.Tests/**",
+        ".github/**",
+        "docs/development.md"
+      ],
+      "acceptance_criteria": [
+        "Root ESLint lints .vue files (eslint-plugin-vue + vue-eslint-parser), and fix the resulting lint errors in apps/demo",
+        "Upgrade eslint off the deprecated 9.39 line to a supported version, keeping lint clean",
+        "The demo uses the SDK connection-state event from T-17 instead of polling every 500 ms",
+        "Add a Provider:CatalogPath option to the SyntheticUavA provider (load the catalog from a file) and change the changed-descriptor Playwright e2e to use a real catalog file instead of page.route interception",
+        "Migrate the Aspire demo resource from AddExecutable to the official JavaScript/Vite hosting integration if one exists for this Aspire version; otherwise say so and keep AddExecutable",
+        "Add a GitHub Actions workflow (.github/workflows/ci.yml) running scripts/verify on ubuntu-latest and windows-latest with Node 20 and 24 and .NET 10, plus scripts/smoke on ubuntu; document it in docs/development.md",
+        "If an item is already fixed or not reachable, say why in the summary instead of changing code",
+        "Each behavioural fix has a deterministic regression test that fails before the fix; no regression: all existing tests pass 3 times in a row; build 0 warnings; lint/format clean"
+      ]
+    },
+    {
+      "id": "T-22",
+      "title": "OpenAPI REST contract and generated TS types",
+      "owner": "codex",
+      "reviewer": "gemini",
+      "reviewer_fallback": "claude",
+      "depends_on": [
+        "T-21"
+      ],
+      "status": "pending",
+      "retries": 0,
+      "wave": 3,
+      "branch": "agent/T-22-openapi-rest-contract-and-generated-ts-types",
+      "worktree": "../wt-T-22",
+      "adr_refs": [
+        "docs/specification/sdk.md",
+        ".agents/context/architecture.md",
+        "docs/decisions/README.md"
+      ],
+      "files": [
+        "src/Moav.Gateway/**",
+        "tests/Moav.Gateway.Tests/**",
+        "packages/client/**",
+        "package.json",
+        "package-lock.json",
+        "scripts/openapi.*",
+        "docs/development.md"
+      ],
+      "acceptance_criteria": [
+        "The gateway publishes an OpenAPI document for the REST API that matches the existing routes and the wire contract (camelCase; int64/uint64/decimal as strings)",
+        "Generate the TypeScript REST types for packages/client from that document (checked-in generated file plus an npm script), replacing the hand-written REST types while keeping runtime validation",
+        "Add a drift check (a test or verify step) that fails if the OpenAPI document and the checked-in generated types diverge",
+        "Update .agents/context/architecture.md is NOT in scope; mention the reversal of the deferral in the summary",
+        "If an item is already fixed or not reachable, say why in the summary instead of changing code",
+        "Each behavioural fix has a deterministic regression test that fails before the fix; no regression: all existing tests pass 3 times in a row; build 0 warnings; lint/format clean"
+      ]
     }
   ]
 }

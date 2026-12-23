@@ -149,7 +149,11 @@ describe('retry policy', () => {
   });
 
   it('retries the idempotent current-state query on 408 and 429', async () => {
-    const result = { gatewaySessionId: 's', catalogRevision: 'r', items: [] };
+    const result = {
+      gatewaySessionId: 's',
+      catalogRevision: 'r',
+      items: [{ providerId: 'p.x', signalId: 's.y', freshness: 'fresh', evaluatedAt: '2026-01-01T10:00:01Z' }],
+    };
     const fake = new FakeFetch().respond(problem(408, {}), problem(429, {}, { 'Retry-After': '0' }), json(result));
     await expect(client(fake).queryCurrentSignals([{ providerId: 'p.x', signalId: 's.y' }])).resolves.toEqual(result);
     // Three query attempts, then the lazy catalog read for value validation.

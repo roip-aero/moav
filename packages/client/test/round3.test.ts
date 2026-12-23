@@ -339,7 +339,7 @@ describe('pre-acknowledgement events are held until the acknowledgement (round 3
       [info('session-1')],
       preAck((hub, id) => {
         hub.emit('Snapshot', snapshotChunk(id, 7));
-        hub.emit('DeliveryGap', gap(id, 1, false));
+        hub.emit('SignalBatch', batch(id, 1, 11));
         hub.emit('SnapshotComplete', snapshotComplete(id));
         hub.emit('SubscriptionAck', ack(id));
       }),
@@ -347,7 +347,7 @@ describe('pre-acknowledgement events are held until the acknowledgement (round 3
     await client.connect();
     const handle = await client.subscribeSignals({ streams: [KEY] });
     expect(await handle.snapshot).toHaveLength(1);
-    expect(handle.deliveryGaps).toHaveLength(1);
+    expect(handle.bufferedBatches).toBe(1);
     expect(handle.state).toBe('live');
   });
 });
@@ -380,9 +380,9 @@ describe('transport shutdown is awaited and reported (round 3, blocker 4)', () =
     expect(disconnected).toMatchObject({ status: 'rejected', reason: expect.any(MoavConnectionError) });
     expect(disposed).toMatchObject({ status: 'rejected', reason: expect.any(MoavConnectionError) });
     expect(hub.stopCount).toBe(1);
-    // Repeated dispose returns the same settled outcome.
-    const again = await client.dispose().catch((e: unknown) => e);
-    expect(again).toBe((disposed as PromiseRejectedResult).reason);
+    hub.stopError = undefined;
+    await client.dispose();
+    expect(hub.stopCount).toBe(2);
   });
 
   it('retries an earlier failed stop on dispose and succeeds once the transport stops', async () => {

@@ -146,6 +146,9 @@ export class CommunicationClient {
   readonly #connectTimeoutMs: number | undefined;
   readonly #lifetime = new AbortController();
   readonly #catalogCache = new Map<string, { etag: string; manifest: CatalogManifest }>();
+  #catalogEpoch = 0;
+  #catalogRevision: string | undefined;
+  #adapterInstanceId: string | undefined;
   /** Signal descriptors of the most recently fetched catalog, keyed by provider and signal. */
   #descriptors: { readonly revision: string; readonly signals: ReadonlyMap<string, SignalDescriptor> } | undefined;
   /** Shared lazy catalog fetch for value validation. */
@@ -153,6 +156,7 @@ export class CommunicationClient {
   #unverified = 0;
   readonly #routes = new Map<string, SubscriptionHandle>();
   readonly #subscriptions = new Map<string, SubscriptionHandle>();
+  readonly #cancelTimers = new Map<SubscriptionHandle, ReturnType<typeof setTimeout>>();
   /** Handles whose gateway release is in flight (routing is kept until it is confirmed). */
   readonly #releasing = new Set<SubscriptionHandle>();
   #state: ConnectionState = 'disconnected';
@@ -237,6 +241,7 @@ export class CommunicationClient {
    * returned catalog are used to validate value representations.
    */
   async getCatalog(options: CatalogOptions = {}): Promise<CatalogManifest> {
+    const epoch = this.#catalogEpoch;
     const view = options.view ?? 'manifest';
     const cached = this.#catalogCache.get(view);
     const request: RestRequest = {
@@ -251,16 +256,17 @@ export class CommunicationClient {
       if (!cached) {
         throw new MoavApiError(304, undefined, 'The gateway answered 304 Not Modified without a cached catalog.');
       }
-      this.#useDescriptors(cached.manifest);
+      if (this.#isCurrentCatalog(epoch, cached.manifest)) this.#useDescriptors(cached.manifest);
       return cached.manifest;
     }
     const body = response.body;
     const version = body && typeof body === 'object' && 'apiVersion' in body ? body.apiVersion : undefined;
     if (typeof version === 'string' && !isCompatibleApiVersion(version)) {
-      this.#catalogCache.delete(view);
+      if (epoch === this.#catalogEpoch) this.#catalogCache.delete(view);
       throw new MoavCompatibilityError(version, SUPPORTED_API_MAJOR);
     }
     const manifest = validateCatalog(body, 'GET catalog');
+    if (!this.#isCurrentCatalog(epoch, manifest)) return manifest;
     this.#useDescriptors(manifest);
     const etag = response.headers.get('ETag');
     if (etag) {
@@ -306,14 +312,26 @@ export class CommunicationClient {
    * whole query with a `MoavApiError` whose `rejections` lists every invalid stream. Safe to retry.
    */
   async queryCurrentSignals(streams: readonly StreamKey[], options: CallOptions = {}): Promise<CurrentSignalsResult> {
+    const epoch = this.#catalogEpoch;
+    const keys = streams.map(wireKey);
     const body = await this.#send(
-      { method: 'POST', path: 'current/signals/query', body: { streams: streams.map(wireKey) }, idempotent: true },
+      { method: 'POST', path: 'current/signals/query', body: { streams: keys }, idempotent: true },
       options,
     );
     const result = validateCurrentSignals(body);
-    this.#noteCatalogRevision(result.catalogRevision);
+    if (
+      epoch === this.#catalogEpoch &&
+      (!this.#connection || result.gatewaySessionId === this.#gatewaySessionId) &&
+      result.catalogRevision !== this.#catalogRevision
+    ) {
+      if (this.#descriptors?.revision === result.catalogRevision) {
+        this.#catalogRevision = result.catalogRevision;
+      } else {
+        this.#resetCatalog(result.catalogRevision, this.#adapterInstanceId);
+      }
+    }
     await this.#ensureDescriptors(options.signal);
-    this.#checkCurrentSignals(result, streams);
+    this.#checkCurrentSignals(result, keys);
     return result;
   }
 
@@ -408,13 +426,14 @@ export class CommunicationClient {
       ...(options.intervalMs !== undefined ? { intervalMs: options.intervalMs } : {}),
       ...(options.qualityPolicy !== undefined ? { qualityPolicy: options.qualityPolicy } : {}),
     };
-    const invocation = connection.invoke<unknown>('SubscribeSignals', request);
+    let invocation: Promise<unknown> | undefined;
 
     let result: unknown;
     try {
+      invocation = connection.invoke<unknown>('SubscribeSignals', request);
       result = await raceAbort(invocation, signal);
     } catch (error) {
-      if (signal?.aborted) {
+      if (invocation && signal?.aborted) {
         // Cancellation is decided by the signal, whatever its reason (custom error, TimeoutError, ...).
         throw this.#cancelSubscribe(connection, handle, invocation, signal);
       }
@@ -481,16 +500,22 @@ export class CommunicationClient {
    * Disposes the client: aborts in-flight REST calls and connection attempts, stops the connection, closes every handle,
    * and resolves only after every transport stop (including ones started earlier by `disconnect()` or a failed
    * `Unsubscribe`) has settled. Rejects with `MoavConnectionError` if a transport could not be stopped and still reports
-   * itself connected. Idempotent: repeated calls share the same outcome; afterwards every method rejects with
+   * itself connected. Concurrent calls share cleanup. A later call retries failed stops. Other methods reject with
    * `MoavDisposedError`.
    */
   dispose(): Promise<void> {
     if (!this.#disposing) {
       this.#state = 'disposed';
       this.#lifetime.abort(new MoavDisposedError());
-      this.#disposing = this.#disconnect().then(() => {
-        this.#catalogCache.clear();
-      });
+      this.#disposing = this.#disconnect().then(
+        () => {
+          this.#catalogCache.clear();
+        },
+        (error: unknown) => {
+          if (this.#unstopped.size) this.#disposing = undefined;
+          throw error;
+        },
+      );
     }
     return this.#disposing;
   }
@@ -501,11 +526,22 @@ export class CommunicationClient {
     return this.#state === 'disposed';
   }
 
-  /** Drops cached descriptors of another catalog revision, so the next subscribe or query fetches the current one. */
-  #noteCatalogRevision(revision: string | undefined): void {
-    if (revision !== undefined && this.#descriptors && this.#descriptors.revision !== revision) {
-      this.#descriptors = undefined;
-    }
+  // Verification supersedes outstanding loads, even when the revision string is reused.
+  #resetCatalog(revision: string | undefined, adapter: string | undefined): void {
+    this.#catalogEpoch++;
+    this.#descriptorLoad = undefined;
+    this.#catalogRevision = revision;
+    this.#adapterInstanceId = adapter;
+    this.#catalogCache.clear();
+    this.#descriptors = undefined;
+  }
+
+  #isCurrentCatalog(epoch: number, manifest: CatalogManifest): boolean {
+    return (
+      epoch === this.#catalogEpoch &&
+      (this.#catalogRevision === undefined || manifest.revision === this.#catalogRevision) &&
+      (this.#adapterInstanceId === undefined || manifest.adapterInstanceId === this.#adapterInstanceId)
+    );
   }
 
   #useDescriptors(manifest: CatalogManifest): void {
@@ -533,9 +569,11 @@ export class CommunicationClient {
         this.#logger?.warn?.(`moav: catalog unavailable for value validation: ${describe(error)}`);
       },
     );
+    const epoch = this.#catalogEpoch;
     const load = this.#descriptorLoad;
     try {
       await raceAbort(load, signal);
+      if (epoch !== this.#catalogEpoch) return this.#ensureDescriptors(signal);
     } finally {
       if (this.#descriptorLoad === load) {
         // Settled loads are not reused: a later call retries when the catalog was unavailable.
@@ -574,13 +612,21 @@ export class CommunicationClient {
    */
   #checkCurrentSignals(result: CurrentSignalsResult, streams: readonly StreamKey[]): void {
     const context = 'POST current/signals/query';
-    const requested = new Set(streams.map(streamIdentity));
+    if (result.items.length !== streams.length)
+      throw new MoavProtocolError(context, '$.items', 'expected one state per requested stream');
+    const requested = new Map<string, number>();
+    for (const stream of streams) {
+      const key = streamIdentity(stream);
+      requested.set(key, (requested.get(key) ?? 0) + 1);
+    }
     result.items.forEach((state, i) => {
       const path = `$.items[${i}]`;
       const key = streamIdentity(state);
-      if (!requested.has(key)) {
+      const remaining = requested.get(key);
+      if (!remaining) {
         throw new MoavProtocolError(context, path, 'must be one of the requested streams');
       }
+      requested.set(key, remaining - 1);
       for (const field of ['latest', 'lastValid'] as const) {
         const observation = state[field];
         if (!observation) {
@@ -639,7 +685,11 @@ export class CommunicationClient {
         cursor,
         signal: options.signal,
       })) as Page<T>;
-      yield* page.items;
+      for (const item of page.items) {
+        this.#ensureNotDisposed();
+        throwIfAborted(options.signal);
+        yield item;
+      }
       cursor = page.hasMore ? page.nextCursor : undefined;
     } while (cursor !== undefined);
   }
@@ -728,7 +778,7 @@ export class CommunicationClient {
     }
     this.#connection = connection;
     this.#gatewaySessionId = info.gatewaySessionId;
-    this.#noteCatalogRevision(info.catalogRevision);
+    this.#resetCatalog(info.catalogRevision, info.adapterInstanceId);
     this.#state = 'connected';
   }
 
@@ -875,7 +925,7 @@ export class CommunicationClient {
       }
       this.#verification = undefined;
       this.#gatewaySessionId = info.gatewaySessionId;
-      this.#noteCatalogRevision(info.catalogRevision);
+      this.#resetCatalog(info.catalogRevision, info.adapterInstanceId);
       this.#state = 'connected';
       const wait = this.#reconnectWait;
       this.#reconnectWait = undefined;
@@ -958,6 +1008,8 @@ export class CommunicationClient {
    */
   #closeAll(state: 'closed' | 'interrupted', error: Error): void {
     const handles = [...this.#subscriptions.values()];
+    for (const timer of this.#cancelTimers.values()) clearTimeout(timer);
+    this.#cancelTimers.clear();
     this.#subscriptions.clear();
     this.#routes.clear();
     for (const handle of handles) {
@@ -968,6 +1020,8 @@ export class CommunicationClient {
 
   #forget(handle: SubscriptionHandle): void {
     if (this.#subscriptions.get(handle.subscriptionId) === handle) {
+      clearTimeout(this.#cancelTimers.get(handle));
+      this.#cancelTimers.delete(handle);
       this.#subscriptions.delete(handle.subscriptionId);
       this.#routes.delete(handle.wireId);
     }
@@ -988,6 +1042,20 @@ export class CommunicationClient {
       this.#abandon(connection, handle, undefined);
     } else {
       handle.terminate('closed');
+      if (this.#routes.get(handle.wireId) === handle) {
+        // Only the original route can own an unknown registration. Reconnect clears all timers.
+        this.#cancelTimers.set(
+          handle,
+          setTimeout(() => {
+            if (this.#routes.get(handle.wireId) !== handle || this.#connection !== connection) return;
+            this.#dropConnection(
+              connection,
+              new MoavConnectionError('Cancelled subscription removal was not confirmed.'),
+            );
+            void this.#stopTransport(connection).catch(() => undefined);
+          }, DEFAULT_TIMEOUT_MS),
+        );
+      }
       invocation.then(
         (result) => this.#abandon(connection, handle, result),
         () => this.#abandon(connection, handle, undefined),

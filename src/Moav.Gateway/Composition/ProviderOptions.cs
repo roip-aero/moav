@@ -31,6 +31,9 @@ public sealed class ProviderOptions
     /// <summary>Source seed (synthetic providers). Null uses the provider default.</summary>
     public int? Seed { get; set; }
 
+    /// <summary>Optional synthetic catalog file. Defaults to the embedded catalog.</summary>
+    public string? CatalogPath { get; set; }
+
     /// <summary>Production period in milliseconds (synthetic providers). Null uses the catalog's expected interval.</summary>
     public int? IntervalMs { get; set; }
 

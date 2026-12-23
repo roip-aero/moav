@@ -6,8 +6,8 @@ public sealed class SyntheticUavAOptions
     /// <summary>Suggested configuration section for binding.</summary>
     public const string SectionName = "Providers:SyntheticUavA";
 
-    /// <summary>Optional synthetic catalog file. The host can supply Provider__CatalogPath or set this directly.</summary>
-    public string? CatalogPath { get; set; } = Environment.GetEnvironmentVariable("Provider__CatalogPath");
+    /// <summary>Optional synthetic catalog file supplied by the host.</summary>
+    public string? CatalogPath { get; set; }
 
     /// <summary>Default <see cref="Seed"/>.</summary>
     public const int DefaultSeed = 1;

@@ -24,13 +24,15 @@
   "scripts": {
     "build": "tsc -p tsconfig.build.json",
     "typecheck": "tsc -p tsconfig.json --noEmit",
-    "test": "tsc -p tsconfig.json --noEmit && vitest run"
+    "generate:openapi": "node scripts/openapi.mjs",
+    "test": "node scripts/openapi.mjs --check && tsc -p tsconfig.json --noEmit && vitest run"
   },
   "dependencies": {
     "@microsoft/signalr": "~10.0.11"
   },
   "devDependencies": {
     "@types/node": "~20.19.43",
+    "openapi-typescript": "^7.13.0",
     "typescript": "^5.9.3",
     "vitest": "~4.1.12"
   }

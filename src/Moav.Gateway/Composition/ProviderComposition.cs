@@ -35,7 +35,7 @@ internal sealed class ProviderComposition : IProviderFactory
             case ProviderType.None:
                 return null;
             case ProviderType.SyntheticUavA:
-                var settings = new SyntheticUavAOptions { IntervalMs = options.IntervalMs };
+                var settings = new SyntheticUavAOptions { IntervalMs = options.IntervalMs, CatalogPath = options.CatalogPath };
                 if (options.Seed is { } seed)
                 {
                     settings.Seed = seed;
@@ -46,8 +46,16 @@ internal sealed class ProviderComposition : IProviderFactory
                     settings.BufferCapacity = capacity;
                 }
 
-                var provider = new SyntheticUavAProvider(settings, time);
-                return new ComposedProvider(provider, provider, provider);
+                try
+                {
+                    var provider = new SyntheticUavAProvider(settings, time);
+                    return new ComposedProvider(provider, provider, provider);
+                }
+                catch (Exception ex) when (settings.CatalogPath is not null &&
+                    ex is IOException or UnauthorizedAccessException or System.Text.Json.JsonException or InvalidOperationException or ArgumentException)
+                {
+                    throw new InvalidOperationException($"Provider:CatalogPath could not load the synthetic catalog: {ex.Message}", ex);
+                }
             default:
                 throw new InvalidOperationException($"{ProviderOptions.SectionName}:{nameof(ProviderOptions.Type)} '{options.Type}' is not supported.");
         }

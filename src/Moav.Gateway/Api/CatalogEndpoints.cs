@@ -1,8 +1,11 @@
 using System.Security.Cryptography;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using Microsoft.Net.Http.Headers;
+using Microsoft.OpenApi;
 using Moav.Contracts.Catalog;
 using Moav.Contracts.Errors;
+using Moav.Contracts.Observations;
 using Moav.Contracts.Serialization;
 using Moav.Gateway.Runtime;
 
@@ -16,21 +19,63 @@ internal static class CatalogEndpoints
 
     public static void Map(RouteGroupBuilder api)
     {
-        api.MapGet("/catalog", GetCatalog);
+        api.MapGet("/catalog", GetCatalog)
+            .AddOpenApiOperationTransformer((operation, _, _) =>
+            {
+                var view = operation.Parameters!.OfType<OpenApiParameter>().Single(p => p.Name == "view");
+                view.Schema = new OpenApiSchema
+                {
+                    Type = JsonSchemaType.String,
+                    Enum = [JsonValue.Create(ManifestView), JsonValue.Create(FullView)],
+                };
+                operation.Parameters!.Add(new OpenApiParameter
+                {
+                    Name = HeaderNames.IfNoneMatch,
+                    In = ParameterLocation.Header,
+                    Schema = new OpenApiSchema { Type = JsonSchemaType.String },
+                });
+                foreach (var (status, result) in operation.Responses!)
+                {
+                    if (status is not ("200" or "304") || result is not OpenApiResponse response)
+                    {
+                        continue;
+                    }
+
+                    response.Headers = new Dictionary<string, IOpenApiHeader>
+                    {
+                        [HeaderNames.ETag] = new OpenApiHeader { Schema = new OpenApiSchema { Type = JsonSchemaType.String } },
+                    };
+                }
+
+                return Task.CompletedTask;
+            })
+            .Produces<CatalogManifest>().ProducesProblem(400).ProducesProblem(503).Produces(304);
         api.MapGet("/reports", (HttpContext context, GatewayRuntime runtime, string? providerId, string? search, int? limit, string? cursor) =>
             List(context, runtime, catalog => catalog.Reports, d => d.ProviderId,
-                d => [d.Id, d.DisplayName, d.Description, .. d.CategoryPath, .. d.Tags], providerId, search, limit, cursor));
+                d => [d.Id, d.DisplayName, d.Description, .. d.CategoryPath, .. d.Tags], providerId, search, limit, cursor))
+            .Produces<Page<ReportDescriptor>>().ProducesProblem(400).ProducesProblem(503);
         api.MapGet("/signals", (HttpContext context, GatewayRuntime runtime, string? providerId, string? search, int? limit, string? cursor) =>
             List(context, runtime, catalog => catalog.Signals, d => d.ProviderId,
-                d => [d.Id, d.DisplayName, d.Description, .. d.CategoryPath, .. d.Tags], providerId, search, limit, cursor));
+                d => [d.Id, d.DisplayName, d.Description, .. d.CategoryPath, .. d.Tags], providerId, search, limit, cursor))
+            .Produces<Page<SignalDescriptor>>().ProducesProblem(400).ProducesProblem(503);
         api.MapGet("/entities", (HttpContext context, GatewayRuntime runtime, string? providerId, string? search, int? limit, string? cursor) =>
             List(context, runtime, catalog => catalog.Entities, d => d.ProviderId,
-                d => [d.Id, d.DisplayName, d.Description, d.EntityType], providerId, search, limit, cursor));
+                d => [d.Id, d.DisplayName, d.Description, d.EntityType], providerId, search, limit, cursor))
+            .Produces<Page<EntityDescriptor>>().ProducesProblem(400).ProducesProblem(503);
         api.MapGet("/reports/{id}", (HttpContext context, GatewayRuntime runtime, string id, string? providerId) =>
-            Get(context, runtime, "Report", catalog => catalog.Reports, report => report.ProviderId, report => report.Id, id, providerId));
+            Get(context, runtime, "Report", catalog => catalog.Reports, report => report.ProviderId, report => report.Id, id, providerId))
+            .Produces<ReportDescriptor>().ProducesProblem(400).ProducesProblem(503).ProducesProblem(404);
         api.MapGet("/signals/{id}", (HttpContext context, GatewayRuntime runtime, string id, string? providerId) =>
-            Get(context, runtime, "Signal", catalog => catalog.Signals, signal => signal.ProviderId, signal => signal.Id, id, providerId));
-        api.MapGet("/entities/{id}", GetEntity);
+            Get(context, runtime, "Signal", catalog => catalog.Signals, signal => signal.ProviderId, signal => signal.Id, id, providerId))
+            .Produces<SignalDescriptor>().ProducesProblem(400).ProducesProblem(503).ProducesProblem(404);
+        api.MapGet("/entities/{id}", GetEntity)
+            .AddOpenApiOperationTransformer((operation, _, _) =>
+            {
+                var provider = operation.Parameters!.OfType<OpenApiParameter>().Single(p => p.Name == "providerId");
+                provider.Required = true;
+                return Task.CompletedTask;
+            })
+            .Produces<EntityDescriptor>().ProducesProblem(400).ProducesProblem(503).ProducesProblem(404);
     }
 
     private static IResult GetCatalog(HttpContext context, GatewayRuntime runtime, string? view)

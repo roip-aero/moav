@@ -12,6 +12,39 @@ public sealed class ConfigValidationTests
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
 
     [Fact]
+    public async Task Missing_catalog_file_reports_the_option_path_and_exits_one()
+    {
+        using var root = new ContentRoot("""{"Provider":{"Type":"SyntheticUavA"}}""");
+        var result = await RunAsync("--contentRoot", root.Path, "--Provider:CatalogPath", Path.Combine(root.Path, "missing.json"));
+
+        Assert.Equal(1, result.Code);
+        Assert.Contains("Provider:CatalogPath", result.Output, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Catalog_path_from_appsettings_can_be_overridden_on_the_command_line()
+    {
+        using var root = new ContentRoot("""{"Provider":{"Type":"SyntheticUavA"}}""");
+        string WriteCatalog(string revision)
+        {
+            var path = Path.Combine(root.Path, revision + ".json");
+            File.WriteAllText(path, System.Text.Json.JsonSerializer.Serialize(
+                Fixtures.Catalog() with { Revision = revision }, Moav.Contracts.Serialization.MoavJson.Options));
+            return path;
+        }
+
+        File.WriteAllText(Path.Combine(root.Path, "appsettings.json"), System.Text.Json.JsonSerializer.Serialize(
+            new { Provider = new { Type = "SyntheticUavA", CatalogPath = WriteCatalog("settings-r1") } }));
+        var settings = await RunAsync("--contentRoot", root.Path);
+        Assert.Equal(0, settings.Code);
+        Assert.Contains("settings-r1", settings.Output, StringComparison.Ordinal);
+
+        var command = await RunAsync("--contentRoot", root.Path, "--Provider:CatalogPath", WriteCatalog("command-r2"));
+        Assert.Equal(0, command.Code);
+        Assert.Contains("command-r2", command.Output, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public async Task Explicit_json_null_fails_config_validation_with_the_option_path()
     {
         using var root = new ContentRoot("""{"Provider":{"Type":"SyntheticUavA","IntervalMs":null}}""");

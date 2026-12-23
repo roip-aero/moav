@@ -39,6 +39,10 @@ No database server, message broker, container runtime or telemetry collector is 
 
 Pass `--skip-npm` / `--skip-dotnet` (bash) or `-SkipNpm` / `-SkipDotnet` (PowerShell) to run one half. Running the PowerShell script may need `powershell -ExecutionPolicy Bypass -File scripts/verify.ps1` where script execution is restricted.
 
+## REST contract
+
+With a provider configured, the gateway publishes the REST contract at `/openapi/v1.json`. After changing routes or wire models, run `npm run generate:openapi -w @moav/client` from the repository root and include the updated `packages/client/src/generated/rest.ts` in the change. The script builds the gateway with synthetic configuration and generates the document under `src/Moav.Gateway/obj` without a listening server. Root `npm test` repeats generation in memory and fails on stale types. The SDK still validates incoming JSON at runtime.
+
 ## Continuous integration
 
 [CI](../.github/workflows/ci.yml) runs on pull requests and pushes to `main`. Each combination of Ubuntu and Windows with Node 20 and 24 uses the .NET 10 SDK from `global.json`. The jobs run `bash scripts/verify.sh` or `./scripts/verify.ps1`, including `npm ci`, Vue and TypeScript linting, formatting, builds and tests. A separate Ubuntu job runs `npm ci` and `bash scripts/smoke.sh` with Node 24. Browser smoke is off by default, so CI skips browser installation.
@@ -56,7 +60,7 @@ Run commands from the repository root. For either UI path, install the locked de
 
 To check host-only behavior, run the gateway command with `--Provider:Type=None`. Liveness stays healthy, readiness stays at 503 and the API and hub are unmapped.
 
-To try a different synthetic descriptor, copy `contracts/fixtures/a-overview/catalog.json`, change a signal display name or unit and bump the revision. Set `Provider__CatalogPath` to the absolute file path before starting the gateway. SyntheticUavA reads this environment variable when constructing its options. Leave it unset for the embedded catalog. The gateway does not yet forward `Provider:CatalogPath` from appsettings or command-line configuration.
+To try a different synthetic descriptor, copy `contracts/fixtures/a-overview/catalog.json`, change a signal display name or unit and bump the revision. Set `Provider:CatalogPath` in appsettings.json, set `Provider__CatalogPath` in the environment, or pass `--Provider:CatalogPath <absolute-path>` to the gateway. The command line takes precedence. Leave it unset for the embedded catalog.
 
 ### Aspire
 

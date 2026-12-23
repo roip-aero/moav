@@ -120,6 +120,8 @@ public interface ISignalSubscription : IAsyncDisposable
     /// The last <c>DeliveryGap</c> the gateway reported, or null. When its <see cref="DeliveryGap.Closed"/> is true the gateway
     /// closed the subscription: the handle is <see cref="SubscriptionStatus.Faulted"/> with a <see cref="MoavSubscriptionException"/>
     /// of code <see cref="MoavSubscriptionException.DeliveryGapCode"/>, and the caller must subscribe again (with a snapshot).
+    /// A non-closing gap faults the handle with <see cref="MoavSubscriptionException.ProtocolErrorCode"/> and the SDK
+    /// releases the registration. Subscribe again with a snapshot in either case.
     /// </summary>
     DeliveryGap? LastDeliveryGap { get; }
 

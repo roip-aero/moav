@@ -14,6 +14,8 @@ internal sealed partial class InterceptingHandler() : DelegatingHandler(new Sock
     private int failuresLeft;
     private string? apiVersionOverride;
 
+    public TimeSpan? RetryAfter { get; set; }
+
     public bool MissingEndpoint { get; set; }
 
     public int SystemInfoRequests => Volatile.Read(ref systemInfoRequests);
@@ -35,6 +37,13 @@ internal sealed partial class InterceptingHandler() : DelegatingHandler(new Sock
 
             if (Interlocked.Decrement(ref failuresLeft) >= 0)
             {
+                if (RetryAfter is { } delay)
+                {
+                    var unavailable = new HttpResponseMessage(HttpStatusCode.ServiceUnavailable);
+                    unavailable.Headers.RetryAfter = new(delay);
+                    return unavailable;
+                }
+
                 throw new HttpRequestException("Simulated transport failure.");
             }
         }

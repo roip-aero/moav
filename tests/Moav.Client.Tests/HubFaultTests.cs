@@ -88,13 +88,13 @@ public sealed class HubFaultTests : IAsyncLifetime
         Assert.Equal(ConnectionStatus.Connected, client.Status);
     }
 
-    private sealed class BrokenSink : ILogger<CommunicationClient>
+    internal sealed class BrokenSink : ILogger<CommunicationClient>
     {
         public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
         public bool IsEnabled(LogLevel logLevel) => true;
         public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter)
         {
-            if (exception?.Message == "Synthetic callback failure")
+            if (logLevel == LogLevel.Warning)
             {
                 throw new InvalidOperationException("Synthetic sink failure");
             }
@@ -227,6 +227,23 @@ public sealed class HubFaultTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task A_non_closing_gap_releases_the_registration_even_if_logging_fails()
+    {
+        await using var client = new CommunicationClient(gateway.Options(), logger: new BrokenSink());
+        await client.ConnectAsync(Ct);
+        await using var handle = await client.SubscribeSignalsAsync([LevelA], null, Ct);
+        var ack = faults.Accepted!;
+        var gap = new DeliveryGap(ack.GatewaySessionId, ack.Generation, ack.SubscriptionId, ack.Revision, 0, 1, "queueOverflow", Closed: false);
+        await faults.Caller!.SendAsync(HubNames.DeliveryGap, gap, Ct);
+
+        var failure = await Assert.ThrowsAsync<MoavSubscriptionException>(() => handle.Completion.WaitAsync(KestrelGateway.HangGuard, Ct));
+        Assert.Equal(MoavSubscriptionException.ProtocolErrorCode, failure.Code);
+        await Eventually.TrueAsync(() => client.ActiveSubscriptionCount == 0 && Probe.SubscriptionCount == 0
+            && Probe.InterestedStreamCount == 0 && Probe.ActiveDeliveryLoops == 0, "gap registration released");
+        Assert.Equal(1, faults.UnsubscribeInvocations);
+    }
+
+    [Fact]
     public async Task A_closing_gap_during_initialization_survives_interruption()
     {
         faults.HoldSnapshot = true;
@@ -300,7 +317,7 @@ public sealed class HubFaultTests : IAsyncLifetime
     [Fact]
     public async Task A_failed_unsubscribe_is_retried_until_the_gateway_releases_the_subscription()
     {
-        await using var client = gateway.CreateSdkClient();
+        await using var client = new CommunicationClient(gateway.Options(), logger: new BrokenSink());
         await client.ConnectAsync(Ct);
         var subscription = await client.SubscribeSignalsAsync([LevelA], new SignalSubscriptionOptions { SubscriptionId = "sticky" }, Ct);
         faults.FailNextUnsubscribe(1);

@@ -3,6 +3,9 @@ namespace Moav.Client;
 /// <summary>Configuration of one <see cref="CommunicationClient"/>. Each client owns its own copy; there is no global state.</summary>
 public sealed class CommunicationClientOptions
 {
+    // System timers reserve uint.MaxValue milliseconds for an infinite wait.
+    internal static readonly TimeSpan MaxTimerDelay = TimeSpan.FromMilliseconds(uint.MaxValue - 1);
+
     /// <summary>Default per-request timeout covering every retry attempt of one REST call.</summary>
     public static readonly TimeSpan DefaultRequestTimeout = TimeSpan.FromSeconds(30);
 
@@ -69,14 +72,14 @@ public sealed class CommunicationClientOptions
             throw new ArgumentException("ApplicationId must be null or a non-blank header-safe value.", nameof(ApplicationId));
         }
 
-        if (RequestTimeout <= TimeSpan.Zero && RequestTimeout != Timeout.InfiniteTimeSpan)
+        if (RequestTimeout != Timeout.InfiniteTimeSpan && (RequestTimeout <= TimeSpan.Zero || RequestTimeout > MaxTimerDelay))
         {
-            throw new ArgumentException("RequestTimeout must be positive or infinite.", nameof(RequestTimeout));
+            throw new ArgumentException($"RequestTimeout must be positive and at most {MaxTimerDelay}, or infinite.", nameof(RequestTimeout));
         }
 
-        if (ConnectTimeout <= TimeSpan.Zero && ConnectTimeout != Timeout.InfiniteTimeSpan)
+        if (ConnectTimeout != Timeout.InfiniteTimeSpan && (ConnectTimeout <= TimeSpan.Zero || ConnectTimeout > MaxTimerDelay))
         {
-            throw new ArgumentException("ConnectTimeout must be positive or infinite.", nameof(ConnectTimeout));
+            throw new ArgumentException($"ConnectTimeout must be positive and at most {MaxTimerDelay}, or infinite.", nameof(ConnectTimeout));
         }
 
         if (MaxRetryAttempts is < 1 or > MaxAllowedRetryAttempts)

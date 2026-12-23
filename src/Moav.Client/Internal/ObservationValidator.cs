@@ -3,6 +3,7 @@ using System.Globalization;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using Moav.Contracts.Catalog;
+using Moav.Contracts.Identity;
 using Moav.Contracts.Observations;
 using Moav.Contracts.Quality;
 using Moav.Contracts.Serialization;
@@ -21,6 +22,11 @@ internal sealed partial class ObservationValidator
             known[(descriptor.ProviderId, descriptor.Id)] = descriptor;
         }
     }
+
+    public bool IsValidStateObservation(SignalObservation? observation, StreamKey stream, string session, long limit = long.MaxValue) =>
+        observation is null || (observation.GatewaySessionId == session
+            && new StreamKey(observation.ProviderId, observation.EntityId, observation.SignalId) == stream
+            && observation.IngestionSequence <= limit && IsValid(observation));
 
     public bool IsValid(SignalObservation observation) => observation.Availability switch
     {

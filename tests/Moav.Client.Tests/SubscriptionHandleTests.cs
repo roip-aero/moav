@@ -190,6 +190,22 @@ public sealed class SubscriptionHandleTests : IAsyncLifetime
         await AssertProtocolErrorAsync(handle, "not selected");
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_null_snapshot_state_faults_even_after_all_states_arrive(bool completeSelection)
+    {
+        var handle = Create(includeSnapshot: true);
+        handle.Accept(Ack(7));
+        if (completeSelection)
+        {
+            handle.OnSnapshot(Chunk(7, 10));
+        }
+
+        handle.OnSnapshot(Chunk(7, 10) with { States = [null!] });
+        await AssertProtocolErrorAsync(handle, "null state");
+    }
+
     [Fact]
     public async Task A_duplicate_snapshot_state_faults_the_handle_with_a_protocol_error()
     {
@@ -306,15 +322,17 @@ public sealed class SubscriptionHandleTests : IAsyncLifetime
     }
 
     [Fact]
-    public void A_non_closing_gap_is_counted_and_the_handle_stays_live()
+    public async Task A_non_closing_gap_is_counted_and_faults_the_handle()
     {
         var handle = Create(includeSnapshot: false);
         handle.Accept(Ack(generation: 3));
 
-        Assert.False(handle.OnGap(new DeliveryGap(Session, 3, "s", 1, 4, 5, "queueOverflow", Closed: false)));
         Assert.False(handle.OnGap(new DeliveryGap(Session, 2, "s", 1, 4, 100, "queueOverflow", Closed: true)));
+        handle.OnGap(new DeliveryGap(Session, 3, "s", 1, 4, 5, "queueOverflow", Closed: false));
 
-        Assert.Equal(SubscriptionStatus.Live, handle.Status);
+        Assert.Equal(SubscriptionStatus.Faulted, handle.Status);
+        var error = await Assert.ThrowsAsync<MoavSubscriptionException>(() => handle.Completion);
+        Assert.Equal(MoavSubscriptionException.ProtocolErrorCode, error.Code);
         Assert.Equal(5, handle.LostObservations);
         Assert.Equal(4, handle.LastDeliveryGap!.AfterBatchSequence);
         Assert.Equal(1, handle.DiscardedEvents);
@@ -384,8 +402,8 @@ public sealed class SubscriptionHandleTests : IAsyncLifetime
     {
         var descriptor = $$"""{"providerId":"p","id":"v","valueType":"{{kind}}","enumValues":["ok"],"categoryPath":[],"tags":[]}""";
         var property = value is null ? "" : ",\"value\":" + value;
-        var observation = $$"""{"providerId":"p","signalId":"v","availability":"{{availability}}","ingestionSequence":"1"{{property}}}""";
-        var body = $$"""{"items":[{"providerId":"p","signalId":"v","latest":{{observation}}}]}""";
+        var observation = $$"""{"gatewaySessionId":"gw","providerId":"p","signalId":"v","availability":"{{availability}}","ingestionSequence":"1"{{property}}}""";
+        var body = $$"""{"gatewaySessionId":"gw","items":[{"providerId":"p","signalId":"v","latest":{{observation}}}]}""";
         using var http = new HttpClient(new FakeHandler((_, attempt) => FakeHandler.Json(System.Net.HttpStatusCode.OK, attempt == 1 ? descriptor : body)));
         await using var sdk = new CommunicationClient(new CommunicationClientOptions { BaseAddress = new Uri("http://gateway.test/") }, http);
         await sdk.GetSignalAsync("v", "p", Ct);

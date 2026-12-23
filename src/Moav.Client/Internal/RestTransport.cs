@@ -161,7 +161,7 @@ internal sealed partial class RestTransport
             LogRetry(logger, method.Method, uri.AbsolutePath, attempt, delay.TotalMilliseconds, failure.Message);
             try
             {
-                await Task.Delay(delay, time, budget.Token).ConfigureAwait(false);
+                await ReconnectPolicy.DelayAsync(delay, time, budget.Token).ConfigureAwait(false);
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
             {

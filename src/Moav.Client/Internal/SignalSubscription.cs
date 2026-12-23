@@ -367,7 +367,7 @@ internal sealed class SignalSubscription : ISignalSubscription
         ReportViolation();
     }
 
-    /// <summary>Records a delivery gap. Returns true when the gateway closed the subscription because of it.</summary>
+    /// <summary>Records a delivery gap. Returns true when the gap terminated the handle.</summary>
     public bool OnGap(DeliveryGap gap)
     {
         lock (sync)
@@ -542,9 +542,7 @@ internal sealed class SignalSubscription : ISignalSubscription
     }
 
     private bool ValidSnapshotObservation(SignalObservation? observation, StreamKey stream, long limit) =>
-        observation is null || (observation.GatewaySessionId == Ack.GatewaySessionId
-            && new StreamKey(observation.ProviderId, observation.EntityId, observation.SignalId) == stream
-            && observation.IngestionSequence <= limit && owner.Observations.IsValid(observation));
+        owner.Observations.IsValidStateObservation(observation, stream, Ack.GatewaySessionId, limit);
 
     private void ApplySnapshot(SnapshotChunk chunk)
     {
@@ -563,6 +561,12 @@ internal sealed class SignalSubscription : ISignalSubscription
         boundary = chunk.BoundarySequence;
         foreach (var state in chunk.States)
         {
+            if (state is null)
+            {
+                violation ??= "the snapshot contains a null state";
+                return;
+            }
+
             var stream = new StreamKey(state.ProviderId, state.EntityId, state.SignalId);
             if (!selected.Contains(stream))
             {
@@ -669,6 +673,11 @@ internal sealed class SignalSubscription : ISignalSubscription
             owner.OnGatewayClosedSubscription(this, gap);
         }
 
-        return gap.Closed;
+        else
+        {
+            owner.OnProtocolViolation(this, "a delivery gap must close the subscription");
+        }
+
+        return true;
     }
 }

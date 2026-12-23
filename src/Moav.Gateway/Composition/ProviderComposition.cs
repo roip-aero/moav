@@ -7,7 +7,10 @@ namespace Moav.Gateway.Composition;
 /// <param name="Metadata">Catalog source.</param>
 /// <param name="Reports">Report stream.</param>
 /// <param name="Lifecycle">Initialize, start, stop and release.</param>
-internal sealed record ComposedProvider(IMetadataProvider Metadata, IReportSource Reports, IProviderLifecycle Lifecycle);
+internal sealed record ComposedProvider(IMetadataProvider Metadata, IReportSource Reports, IProviderLifecycle Lifecycle)
+{
+    internal Func<string, string, long?>? ConfirmedGeneration { get; init; }
+}
 
 /// <summary>Creates the configured provider adapter. Replaceable in tests; production uses <see cref="ProviderComposition"/>.</summary>
 internal interface IProviderFactory
@@ -49,7 +52,11 @@ internal sealed class ProviderComposition : IProviderFactory
                 try
                 {
                     var provider = new SyntheticUavAProvider(settings, time);
-                    return new ComposedProvider(provider, provider, provider);
+                    return new ComposedProvider(provider, provider, provider)
+                    {
+                        // The host starts this adapter once per gateway runtime.
+                        ConfirmedGeneration = (_, id) => provider.CurrentSessionId == id ? 1 : null
+                    };
                 }
                 catch (Exception ex) when (settings.CatalogPath is not null &&
                     ex is IOException or UnauthorizedAccessException or System.Text.Json.JsonException or InvalidOperationException or ArgumentException)

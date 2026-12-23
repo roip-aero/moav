@@ -720,6 +720,11 @@ export interface components {
       /** @description Immutable snapshot. */
       readonly tags: readonly string[];
     };
+    /** @description Original admission coordinates of state restored at the new runtime's sequence-zero boundary. */
+    readonly RestoredFrom: {
+      readonly gatewaySessionId: string;
+      readonly ingestionSequence: string;
+    };
     /** @description An immutable JSON Schema (Draft 2020-12 subset) referenced by report descriptors. */
     readonly SchemaDescriptor: {
       readonly schemaId: string;
@@ -814,6 +819,8 @@ export interface components {
       readonly validity: components['schemas']['Validity'];
       /** @description Quality flags. */
       readonly flags: components['schemas']['ObservationFlags'];
+      /** @description Historical admission, omitted for live observations. */
+      readonly restoredFrom?: components['schemas']['RestoredFrom'];
       /** @description Dynamic JSON by descriptor. int64, uint64 and decimal use strings. Explicit null is preserved, absent values are omitted. */
       readonly value?: unknown;
     };

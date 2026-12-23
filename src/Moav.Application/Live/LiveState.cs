@@ -178,6 +178,27 @@ public sealed class LiveState
         }
     }
 
+    // Only called on the private, unpublished instance owned by the restoration reader.
+    internal void ResetSessionFences() => sessions.Clear();
+
+    internal void CompleteRestoration()
+    {
+        foreach (var cell in cells.Values)
+        {
+            cell.CompleteRestoration();
+        }
+        foreach (var key in reports.Keys)
+        {
+            reports[key] = reports[key] with { IngestionSequence = 0 };
+        }
+        foreach (var key in arrivals.Keys)
+        {
+            arrivals[key] = arrivals[key] with { IngestionSequence = 0 };
+        }
+        sessions.Clear();
+        committedSequence = 0;
+    }
+
     /// <summary>Latest eligible occurrence of a report of an origin and entity, or null if none was admitted.</summary>
     public ReportObservation? QueryReport(string providerId, string? entityId, string reportId)
     {
@@ -376,7 +397,7 @@ public sealed class LiveState
             return report with { Flags = report.Flags | ObservationFlags.OutOfOrder };
         }
 
-        if (!report.Flags.HasFlag(ObservationFlags.Duplicate))
+        if ((report.Flags & (ObservationFlags.Duplicate | ObservationFlags.OutOfOrder)) == 0)
         {
             reports[key] = report;
         }

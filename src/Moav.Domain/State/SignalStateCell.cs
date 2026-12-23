@@ -77,6 +77,17 @@ public sealed class SignalStateCell
         return StateUpdate.Applied;
     }
 
+    /// <summary>Seal an unpublished replay at the new runtime's initial snapshot boundary.</summary>
+    public void CompleteRestoration()
+    {
+        LastArrival = AtBoundary(LastArrival);
+        Latest = AtBoundary(Latest);
+        LastValid = AtBoundary(LastValid);
+
+        static SignalObservation? AtBoundary(SignalObservation? item) =>
+            item?.RestoredFrom is null ? item : item with { IngestionSequence = 0 };
+    }
+
     private static int Compare(SignalObservation a, SignalObservation b)
     {
         var byTime = a.EffectiveTimestamp.CompareTo(b.EffectiveTimestamp);

@@ -3,12 +3,17 @@ using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Diagnostics.HealthChecks;
 using Microsoft.Extensions.Options;
 using Moav.Application;
+using Moav.Application.History.Contracts;
+using Moav.Application.History.Maintenance;
+using Moav.Application.History.Models;
+using Moav.Application.History.Recording;
 using Moav.Contracts.Serialization;
 using Moav.Gateway.Api;
 using Moav.Gateway.Diagnostics;
 using Moav.Gateway.Health;
 using Moav.Gateway.Hubs;
 using Moav.Gateway.Runtime;
+using Moav.Infrastructure.Sqlite;
 using Moav.ServiceDefaults;
 
 namespace Moav.Gateway.Composition;
@@ -31,9 +36,23 @@ internal static class GatewayComposition
             new SuppliedValueValidator<ProviderOptions>(sp.GetRequiredService<IConfiguration>(), ProviderOptions.SectionName));
         services.AddSingleton<IValidateOptions<IngestionOptions>>(sp =>
             new SuppliedValueValidator<IngestionOptions>(sp.GetRequiredService<IConfiguration>(), IngestionOptions.SectionName));
+        services.AddOptions<HistoryOptions>().BindConfiguration("History").ValidateOnStart();
+        services.AddSingleton<IValidateOptions<HistoryOptions>, HistoryOptionsValidator>();
+        services.AddSingleton<IValidateOptions<HistoryOptions>>(sp =>
+            new SuppliedValueValidator<HistoryOptions>(sp.GetRequiredService<IConfiguration>(), "History"));
         services.TryAddSingleton(TimeProvider.System);
         services.TryAddSingleton<IProviderFactory, ProviderComposition>();
         return services;
+    }
+
+    // The application maintenance loop supplies a one-hour cutoff. Shift only normal cleanup.
+    private sealed class RetentionPolicy(IHistoryMaintenance inner, HistoryOptions options) : IHistoryMaintenance
+    {
+        public Task<RetentionResult> ApplyRetentionAsync(RetentionRequest request, CancellationToken cancellationToken) =>
+            inner.ApplyRetentionAsync(request.UnderPressure ? request : request with
+            {
+                ReceivedBefore = request.ReceivedBefore.AddMinutes(60 - options.RetentionMinutes)
+            }, cancellationToken);
     }
 
     public static IServiceCollection AddGatewayCore(this IServiceCollection services)
@@ -42,6 +61,33 @@ internal static class GatewayComposition
         services.AddSingleton<LoggerFactory>();
         services.Replace(ServiceDescriptor.Singleton<ILoggerFactory, GatewayLoggerFactory>());
         services.AddSingleton<GatewayRuntime>();
+        services.TryAddSingleton<IHistoryStore>(sp =>
+            new SqliteHistoryStore(sp.GetRequiredService<IOptions<HistoryOptions>>().Value.Path));
+        // Resolve only after catalog compilation. The runtime owns the recorder's bounded async drain.
+        services.AddSingleton<Func<HistoryRecorder>>(sp => () =>
+        {
+            var options = sp.GetRequiredService<IOptions<HistoryOptions>>().Value;
+            var store = sp.GetRequiredService<IHistoryStore>();
+            var time = sp.GetRequiredService<TimeProvider>();
+            return new HistoryRecorder(store, time, new(options.Capacity, options.BatchSize)
+            {
+                MaxAttempts = options.MaxAttempts,
+                RetryDelay = TimeSpan.FromMilliseconds(options.RetryDelayMs),
+                MaxRetryDelay = TimeSpan.FromMilliseconds(options.MaxRetryDelayMs),
+                FlushInterval = TimeSpan.FromMilliseconds(options.FlushIntervalMs),
+                ShutdownTimeout = TimeSpan.FromMilliseconds(options.ShutdownTimeoutMs)
+            });
+        });
+        services.AddSingleton(sp =>
+        {
+            var options = sp.GetRequiredService<IOptions<HistoryOptions>>().Value;
+            var store = sp.GetRequiredService<IHistoryStore>();
+            var time = sp.GetRequiredService<TimeProvider>();
+            return new HistoryMaintenance(new RetentionPolicy(store, options), time,
+                usage => usage.DatabaseBytes + usage.WalBytes - usage.ReusableBytes > options.BudgetBytes,
+                options.MaintenanceBatchSize);
+        });
+        services.AddSingleton<HistoryRuntime>();
         services.AddSingleton<GatewayMetrics>();
         services.AddSingleton<SubscriptionDispatcher>();
         services.AddHostedService<ProviderHostedService>();

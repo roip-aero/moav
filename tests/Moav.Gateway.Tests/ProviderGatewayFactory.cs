@@ -36,6 +36,7 @@ public class ProviderGatewayFactory : WebApplicationFactory<Program>
     {
         settings = new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase)
         {
+            ["History:Enabled"] = "false",
             ["Provider:Type"] = "SyntheticUavA",
             ["Provider:IntervalMs"] = IntervalMs.ToString(System.Globalization.CultureInfo.InvariantCulture),
             ["Provider:Seed"] = "7",

@@ -1,3 +1,4 @@
+using Microsoft.Extensions.Time.Testing;
 using Moav.Contracts.Identity;
 using Moav.Contracts.Subscriptions;
 
@@ -120,7 +121,7 @@ public sealed class LifecycleTests : IAsyncLifetime
     [Fact]
     public async Task A_full_buffer_under_the_fault_policy_faults_the_handle_and_releases_it_on_the_gateway()
     {
-        await using var client = gateway.CreateSdkClient();
+        await using var client = new CommunicationClient(gateway.Options(), logger: new HubFaultTests.BrokenSink());
         await client.ConnectAsync(Ct);
 
         var subscription = await client.SubscribeSignalsAsync(
@@ -365,6 +366,65 @@ public sealed class LifecycleTests : IAsyncLifetime
         Assert.Equal(2, handler.SystemInfoRequests);
         await using var subscription = await client.SubscribeSignalsAsync([LevelA], null, Ct);
         Assert.Equal(1, Probe.SubscriptionCount);
+    }
+
+    private sealed class RetryClock(bool fail) : FakeTimeProvider
+    {
+        public System.Collections.Concurrent.ConcurrentQueue<TimeSpan> Delays { get; } = new();
+
+        public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
+        {
+            if (fail && dueTime >= TimeSpan.FromDays(1))
+            {
+                throw new InvalidOperationException("Synthetic timer failure");
+            }
+
+            var timer = base.CreateTimer(callback, state, dueTime, period);
+            if (dueTime >= TimeSpan.FromDays(1))
+            {
+                Delays.Enqueue(dueTime);
+            }
+
+            return timer;
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Reconnect_verification_resolves_after_a_long_retry_or_timer_failure(bool fail)
+    {
+        var clock = new RetryClock(fail);
+        using var handler = new InterceptingHandler { RetryAfter = TimeSpan.FromDays(60) };
+        using var http = new HttpClient(handler);
+        await using var client = new CommunicationClient(gateway.Options(o => o.TimeProvider = clock), http);
+        await client.ConnectAsync(Ct);
+        await using var handle = await client.SubscribeSignalsAsync([LevelA], null, Ct);
+        handler.FailNextSystemInfo(1);
+        gateway.AbortHubConnections();
+        if (fail)
+        {
+            var error = await Assert.ThrowsAsync<MoavConnectionException>(() => handle.Completion.WaitAsync(KestrelGateway.HangGuard, Ct));
+            Assert.IsType<InvalidOperationException>(error.InnerException);
+            Assert.Equal(ConnectionStatus.Disconnected, client.Status);
+            return;
+        }
+
+        var remaining = TimeSpan.FromDays(60);
+        while (remaining > TimeSpan.Zero)
+        {
+            await Eventually.TrueAsync(() => !clock.Delays.IsEmpty, "retry timer scheduled");
+            Assert.True(clock.Delays.TryDequeue(out var delay));
+            Assert.InRange(delay, TimeSpan.FromDays(1), TimeSpan.FromMilliseconds(uint.MaxValue - 1));
+            Assert.Equal(2, handler.SystemInfoRequests);
+            Assert.Equal(ConnectionStatus.Reconnecting, client.Status);
+            clock.Advance(delay);
+            remaining -= delay;
+        }
+
+        Assert.Equal(TimeSpan.Zero, remaining);
+        await Eventually.TrueAsync(() => client.Status == ConnectionStatus.Connected, "verified after retry");
+        Assert.Equal(3, handler.SystemInfoRequests);
     }
 
     [Fact]

@@ -93,7 +93,7 @@ public sealed partial class CommunicationClient : ICommunicationClient, IDisposa
         options.Validate();
         this.options = options.Clone();
         time = this.options.TimeProvider;
-        this.logger = (ILogger?)logger ?? NullLogger.Instance;
+        this.logger = logger is null ? NullLogger.Instance : new SafeLogger(logger);
         if (httpClient is null)
         {
             // Timeouts are owned by the client (RequestTimeout across retries), not by HttpClient.
@@ -264,12 +264,31 @@ public sealed partial class CommunicationClient : ICommunicationClient, IDisposa
         return RestAsync(async token =>
         {
             var result = await rest.PostIdempotentAsync<CurrentSignalsQuery, CurrentSignalsResult>("current/signals/query", query, token).ConfigureAwait(false);
+            if (string.IsNullOrWhiteSpace(result.GatewaySessionId) || result.Items.Count != query.Streams.Count)
+            {
+                throw new MoavConnectionException("Invalid current state session or stream count.");
+            }
+
+            // The gateway returns one state per request entry, including repeated keys.
+            var remaining = query.Streams.CountBy(stream => stream).ToDictionary();
             foreach (var state in result.Items)
             {
-                if ((state.Latest is { } latest && !Observations.IsValid(latest))
-                    || (state.LastValid is { } valid && !Observations.IsValid(valid)))
+                if (state is null)
                 {
-                    throw new MoavConnectionException($"Invalid observation value for signal '{state.SignalId}'.");
+                    throw new MoavConnectionException("Null current state.");
+                }
+
+                var key = new StreamKey(state.ProviderId, state.EntityId, state.SignalId);
+                if (!remaining.TryGetValue(key, out var count) || count == 0)
+                {
+                    throw new MoavConnectionException($"Unexpected current state for {key}.");
+                }
+
+                remaining[key] = count - 1;
+                if (!Observations.IsValidStateObservation(state.Latest, key, result.GatewaySessionId)
+                    || !Observations.IsValidStateObservation(state.LastValid, key, result.GatewaySessionId))
+                {
+                    throw new MoavConnectionException($"Invalid observation for signal '{state.SignalId}'.");
                 }
             }
 
@@ -327,6 +346,9 @@ public sealed partial class CommunicationClient : ICommunicationClient, IDisposa
             incompatible = null;
             var created = new ConnectAttempt(CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token));
             created.Task = Task.Run(() => ConnectCoreAsync(created), CancellationToken.None);
+            // All callers may cancel their waits before this shared attempt fails.
+            _ = created.Task.ContinueWith(static task => _ = task.Exception, CancellationToken.None,
+                TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
             attempt = created;
         }
 
@@ -1028,7 +1050,7 @@ public sealed partial class CommunicationClient : ICommunicationClient, IDisposa
                     }
 
                     LogConnectRetry(logger, retry + 1, delay.TotalMilliseconds, last.Message);
-                    await Task.Delay(delay, time, token).ConfigureAwait(false);
+                    await ReconnectPolicy.DelayAsync(delay, time, token).ConfigureAwait(false);
                 }
             }
             finally
@@ -1482,23 +1504,24 @@ public sealed partial class CommunicationClient : ICommunicationClient, IDisposa
                     LogReconnected(logger);
                     return;
                 }
-                catch (Exception ex) when (!loop.IsCancellationRequested && IsTransientConnectFailure(ex))
+                catch (Exception ex) when (!loop.IsCancellationRequested
+                    && ex is MoavException or HttpRequestException && IsTransientConnectFailure(ex))
                 {
                     failure = ex;
                 }
 
                 var delay = RetryDelay(retry, failure);
                 LogVerifyRetry(logger, retry + 1, delay.TotalMilliseconds, failure);
-                await Task.Delay(delay, time, loop.Token).ConfigureAwait(false);
+                await ReconnectPolicy.DelayAsync(delay, time, loop.Token).ConfigureAwait(false);
             }
         }
-        catch (OperationCanceledException)
+        catch (OperationCanceledException) when (loop.IsCancellationRequested)
         {
             // Superseded by another loss, closed, disconnected or disposed; whoever cancelled decides the outcome.
         }
-        catch (MoavException ex)
+        catch (Exception ex)
         {
-            // Permanent: the gateway cannot be verified (for example it no longer serves the API).
+            // Permanent failures and unexpected errors must both resolve the pending verification.
             await FailVerificationAsync(
                 connection,
                 transport,
@@ -1773,6 +1796,11 @@ public sealed partial class CommunicationClient : ICommunicationClient, IDisposa
                 var page = await rest.GetAsync<Page<T>>(
                     RestTransport.Query(path, ("providerId", providerId), ("limit", limit?.ToString(CultureInfo.InvariantCulture)), ("cursor", cursor)),
                     token).ConfigureAwait(false);
+                if (page.HasMore ? string.IsNullOrWhiteSpace(page.NextCursor) || page.NextCursor == cursor : page.NextCursor is not null)
+                {
+                    throw new MoavConnectionException("Invalid discovery page cursor.");
+                }
+
                 if (page.Items is IEnumerable<SignalDescriptor> signals)
                 {
                     Observations.Remember(signals);
@@ -1785,18 +1813,24 @@ public sealed partial class CommunicationClient : ICommunicationClient, IDisposa
     private async IAsyncEnumerable<T> EnumerateAsync<T>(string path, string? providerId, int? pageSize, [EnumeratorCancellation] CancellationToken cancellationToken)
     {
         ThrowIfDisposed();
+        var seen = new HashSet<string>(StringComparer.Ordinal);
         string? cursor = null;
         do
         {
             var page = await GetPageAsync<T>(path, providerId, pageSize, cursor, cancellationToken).ConfigureAwait(false);
+            cursor = page.NextCursor;
+            if (cursor is not null && !seen.Add(cursor))
+            {
+                throw new MoavConnectionException("Repeated discovery page cursor.");
+            }
+
             foreach (var item in page.Items)
             {
                 // Checked per item, not only per page.
                 cancellationToken.ThrowIfCancellationRequested();
+                ThrowIfDisposed();
                 yield return item;
             }
-
-            cursor = page.HasMore ? page.NextCursor : null;
         }
         while (cursor is not null);
     }
@@ -1854,6 +1888,36 @@ public sealed partial class CommunicationClient : ICommunicationClient, IDisposa
     private static partial void LogStopFailed(ILogger logger, Exception exception);
 
     private sealed record CachedCatalog(EntityTagHeaderValue ETag, CatalogManifest Manifest);
+
+    // Diagnostics must never interrupt delivery, cleanup or reconnect verification.
+    private sealed class SafeLogger(ILogger sink) : ILogger
+    {
+        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+
+        public bool IsEnabled(LogLevel logLevel)
+        {
+            try
+            {
+                return sink.IsEnabled(logLevel);
+            }
+            catch (Exception)
+            {
+                return false;
+            }
+        }
+
+        public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter)
+        {
+            try
+            {
+                sink.Log(logLevel, eventId, state, exception, formatter);
+            }
+            catch (Exception)
+            {
+                // A failed sink cannot report its own failure.
+            }
+        }
+    }
 
     private sealed class ConnectAttempt(CancellationTokenSource abort)
     {

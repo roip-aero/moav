@@ -21,6 +21,19 @@ internal sealed class ReconnectPolicy : IRetryPolicy
 
     private static readonly TimeSpan Cap = TimeSpan.FromSeconds(30);
 
+    // Retry-After can exceed the largest delay accepted by Task.Delay.
+    public static async Task DelayAsync(TimeSpan delay, TimeProvider time, CancellationToken token)
+    {
+        var maximum = CommunicationClientOptions.MaxTimerDelay;
+        while (delay > maximum)
+        {
+            await Task.Delay(maximum, time, token).ConfigureAwait(false);
+            delay -= maximum;
+        }
+
+        await Task.Delay(delay, time, token).ConfigureAwait(false);
+    }
+
     /// <inheritdoc />
     public TimeSpan? NextRetryDelay(RetryContext retryContext)
     {

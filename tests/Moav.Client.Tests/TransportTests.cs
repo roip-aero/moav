@@ -28,10 +28,43 @@ public sealed class TransportTests
         return (new CommunicationClient(options, http), handler, http);
     }
 
+    [Theory]
+    [InlineData("missing")]
+    [InlineData("duplicate")]
+    [InlineData("null")]
+    [InlineData("provider")]
+    [InlineData("entity")]
+    [InlineData("latest")]
+    [InlineData("lastValid")]
+    [InlineData("session")]
+    public async Task Current_state_requires_the_requested_streams_and_consistent_observations(string fault)
+    {
+        var provider = fault == "provider" ? "other" : "p";
+        var entity = fault == "entity" ? "other" : "a";
+        var session = fault == "session" ? "other" : "gw";
+        var nested = fault is "latest" or "lastValid" ? "other" : "a";
+        var field = fault == "lastValid" ? "lastValid" : "latest";
+        var observation = $$"""{"gatewaySessionId":"{{session}}","providerId":"p","entityId":"{{nested}}","signalId":"x","availability":"present","value":1,"ingestionSequence":"1"}""";
+        var state = $$"""{"providerId":"{{provider}}","entityId":"{{entity}}","signalId":"x","{{field}}":{{observation}}}""";
+        var items = fault switch
+        {
+            "missing" => "",
+            "null" => "null",
+            "duplicate" => state + "," + state,
+            _ => state,
+        };
+        var body = $$"""{"gatewaySessionId":"gw","catalogRevision":"r","items":[{{items}}]}""";
+        var (client, _, http) = Create((_, _) => FakeHandler.Json(HttpStatusCode.OK, body));
+        await using var sdk = client;
+        using var transport = http;
+
+        await Assert.ThrowsAsync<MoavConnectionException>(() => sdk.QueryCurrentSignalsAsync([new StreamKey("p", "a", "x")], Ct));
+    }
+
     [Fact]
     public async Task Mutating_content_type_in_one_client_does_not_affect_another()
     {
-        const string response = """{"gatewaySessionId":"gw-000000000001","catalogRevision":"r","items":[]}""";
+        const string response = """{"gatewaySessionId":"gw-000000000001","catalogRevision":"r","items":[{"providerId":"demo.uav-a","entityId":"unit-a","signalId":"a.level"}]}""";
         var first = Create((request, _) =>
         {
             request.Content!.Headers.ContentType!.MediaType = "text/plain";
@@ -154,13 +187,13 @@ public sealed class TransportTests
     {
         var (client, handler, http) = Create((_, attempt) => attempt < 3
             ? new HttpResponseMessage(HttpStatusCode.BadGateway)
-            : FakeHandler.Json(HttpStatusCode.OK, """{"gatewaySessionId":"gw-000000000001","catalogRevision":"r","items":[]}"""));
+            : FakeHandler.Json(HttpStatusCode.OK, """{"gatewaySessionId":"gw-000000000001","catalogRevision":"r","items":[{"providerId":"demo.uav-a","entityId":"unit-a","signalId":"a.level"}]}"""));
         await using var _ = client;
         using var __ = http;
 
         var result = await client.QueryCurrentSignalsAsync([Level], Ct);
 
-        Assert.Empty(result.Items);
+        Assert.Single(result.Items);
         Assert.Equal(3, handler.Count);
         Assert.All(handler.Requests, r => Assert.Contains("\"signalId\":\"a.level\"", r.Body, StringComparison.Ordinal));
     }
@@ -216,6 +249,60 @@ public sealed class TransportTests
 
         Assert.Equal("1.0", (await call.WaitAsync(KestrelGateway.HangGuard, Ct)).ApiVersion);
         Assert.Equal(2, handler.Count);
+    }
+
+    [Fact]
+    public async Task Abandoned_connection_failure_is_observed_after_all_waiters_cancel()
+    {
+        const string version = "9876.54";
+        var leaked = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        void OnUnobserved(object? sender, UnobservedTaskExceptionEventArgs args)
+        {
+            if (args.Exception.InnerException is MoavCompatibilityException { ServerApiVersion: version })
+            {
+                args.SetObserved();
+                leaked.TrySetResult();
+            }
+        }
+
+        static async Task<WeakReference> AbandonAsync()
+        {
+            var clock = new FakeTimeProvider();
+            var (client, handler, http) = Create((_, attempt) => attempt <= 2
+                ? throw new HttpRequestException("offline")
+                : FakeHandler.Json(HttpStatusCode.OK, FakeHandler.SystemInfo(version)), o => o.TimeProvider = clock);
+            await using var sdk = client;
+            using var transport = http;
+            using var cancel = CancellationTokenSource.CreateLinkedTokenSource(Ct);
+            var waiter = sdk.ConnectAsync(cancel.Token);
+            await Eventually.TrueAsync(() => handler.Count == 2, "shared attempt in backoff");
+            await cancel.CancelAsync();
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => waiter);
+
+            await Eventually.TrueAsync(() =>
+            {
+                clock.Advance(TimeSpan.FromSeconds(2));
+                return sdk.Status == ConnectionStatus.Incompatible;
+            }, "abandoned attempt failed");
+            return new WeakReference(sdk);
+        }
+
+        TaskScheduler.UnobservedTaskException += OnUnobserved;
+        try
+        {
+            var abandoned = await Task.Run(AbandonAsync, Ct);
+            await Eventually.TrueAsync(() =>
+            {
+                GC.Collect();
+                GC.WaitForPendingFinalizers();
+                return !abandoned.IsAlive;
+            }, "abandoned client collected");
+            Assert.False(leaked.Task.IsCompleted);
+        }
+        finally
+        {
+            TaskScheduler.UnobservedTaskException -= OnUnobserved;
+        }
     }
 
     [Fact]
@@ -441,8 +528,42 @@ public sealed class TransportTests
         Assert.Equal(ConnectionStatus.Disconnected, client.Status);
     }
 
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    [InlineData("repeat")]
+    [InlineData("cycle")]
+    [InlineData("extra")]
+    public async Task Enumeration_rejects_invalid_cursors(string? fault)
+    {
+        var (client, handler, http) = Create((_, attempt) =>
+        {
+            var cursor = fault == "cycle" && attempt == 2 ? "second" : fault;
+            var page = new { items = Array.Empty<object>(), hasMore = fault != "extra" && attempt < 4, nextCursor = attempt < 4 ? cursor : null };
+            return FakeHandler.Json(HttpStatusCode.OK, System.Text.Json.JsonSerializer.Serialize(page));
+        });
+        await using var sdk = client;
+        using var transport = http;
+
+        await Assert.ThrowsAsync<MoavConnectionException>(async () => await sdk.EnumerateEntitiesAsync(cancellationToken: Ct).ToListAsync(Ct));
+        Assert.InRange(handler.Count, 1, 3);
+    }
+
     [Fact]
-    public async Task Enumeration_checks_cancellation_before_every_item()
+    public async Task Options_enforce_timer_limits()
+    {
+        var max = TimeSpan.FromMilliseconds(uint.MaxValue - 1);
+        await using var finite = new CommunicationClient(new CommunicationClientOptions { BaseAddress = Base, RequestTimeout = max, ConnectTimeout = max });
+        await using var infinite = new CommunicationClient(new CommunicationClientOptions { BaseAddress = Base, RequestTimeout = Timeout.InfiniteTimeSpan, ConnectTimeout = Timeout.InfiniteTimeSpan });
+        var over = max + TimeSpan.FromMilliseconds(1);
+        Assert.Throws<ArgumentException>(() => new CommunicationClient(new CommunicationClientOptions { BaseAddress = Base, RequestTimeout = over }));
+        Assert.Throws<ArgumentException>(() => new CommunicationClient(new CommunicationClientOptions { BaseAddress = Base, ConnectTimeout = over }));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Enumeration_checks_cancellation_or_disposal_before_every_item(bool dispose)
     {
         var (client, handler, http) = Create((_, _) => FakeHandler.Json(
             HttpStatusCode.OK,
@@ -454,9 +575,17 @@ public sealed class TransportTests
         await using var items = client.EnumerateEntitiesAsync(cancellationToken: cancel.Token).GetAsyncEnumerator(cancel.Token);
         Assert.True(await items.MoveNextAsync());
         Assert.Equal("e1", items.Current.Id);
-        await cancel.CancelAsync();
+        if (dispose)
+        {
+            await client.DisposeAsync();
+            await Assert.ThrowsAsync<ObjectDisposedException>(async () => await items.MoveNextAsync());
+        }
+        else
+        {
+            await cancel.CancelAsync();
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(async () => await items.MoveNextAsync());
+        }
 
-        await Assert.ThrowsAnyAsync<OperationCanceledException>(async () => await items.MoveNextAsync());
         Assert.Equal(1, handler.Count);
     }
 

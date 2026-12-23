@@ -40,12 +40,6 @@ export type LinkStatus = 'connecting' | 'connected' | 'interrupted' | 'disconnec
 export type StreamStatus =
   'idle' | 'waitingForConnection' | 'waitingForCatalog' | 'resubscribing' | 'failed' | SubscriptionState;
 
-/**
- * The SDK has no connection-state event, so the store reads `connectionState` on this interval. Handle events
- * (interruption, delivery gap) update the state immediately; polling covers the time without a subscription.
- */
-export const CONNECTION_POLL_MS = 500;
-
 /** How many times a delivery gap triggers a new subscription before the stream is reported as failed. */
 export const GAP_RESUBSCRIBE_LIMIT = 1;
 
@@ -79,7 +73,7 @@ interface ActiveSubscription {
 export const useMoavStore = defineStore('moav', () => {
   // Not reactive: the client and handles are owned here and never exposed to templates.
   let client: CommunicationClient | undefined;
-  let poll: ReturnType<typeof setInterval> | undefined;
+  let offConnection: (() => void) | undefined;
   let active: ActiveSubscription | undefined;
   let desired: StreamKey | undefined;
   let epoch = 0;
@@ -170,7 +164,7 @@ export const useMoavStore = defineStore('moav', () => {
       applicationId: options.applicationId ?? APPLICATION_ID,
     });
     started.value = true;
-    poll = setInterval(refreshConnectionState, CONNECTION_POLL_MS);
+    offConnection = client.onConnectionStateChange(applyConnectionState);
     const owner = client;
     await Promise.all([loadCatalog(), connect()]);
     if (client === owner && owner.connectionState !== 'connected' && catalog.value === null && !catalogError.value) {
@@ -219,10 +213,8 @@ export const useMoavStore = defineStore('moav', () => {
     client = undefined;
     started.value = false;
     invalidateCatalog();
-    if (poll !== undefined) {
-      clearInterval(poll);
-      poll = undefined;
-    }
+    offConnection?.();
+    offConnection = undefined;
     await release();
     if (current) {
       await current.dispose();
@@ -388,8 +380,11 @@ export const useMoavStore = defineStore('moav', () => {
     if (!client) {
       return;
     }
+    applyConnectionState(client.connectionState);
+  }
+
+  function applyConnectionState(state: ConnectionState): void {
     const previous = connectionState.value;
-    const state = client.connectionState;
     connectionState.value = state;
     if (state !== previous && (state === 'reconnecting' || state === 'disconnected' || state === 'disposed')) {
       // Connection lost or attempt failed: the gateway may come back as a new session with another catalog revision.

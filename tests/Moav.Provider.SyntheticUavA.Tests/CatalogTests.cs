@@ -9,6 +9,26 @@ public sealed class CatalogTests
     private static readonly string FixturePath = Path.Combine(AppContext.BaseDirectory, "fixtures", "a-overview", "catalog.json");
 
     [Fact]
+    public async Task Configured_catalog_is_loaded_per_provider_without_replacing_the_default()
+    {
+        var path = Path.GetTempFileName();
+        try
+        {
+            var fixture = await File.ReadAllTextAsync(FixturePath, Harness.Token);
+            await File.WriteAllTextAsync(path, fixture.Replace("demo-a-r1", "demo-a-r2", StringComparison.Ordinal), Harness.Token);
+            await using var custom = new SyntheticUavAProvider(new SyntheticUavAOptions { CatalogPath = path });
+            await using var standard = new SyntheticUavAProvider();
+
+            Assert.Equal("demo-a-r2", (await custom.LoadCatalogAsync(Harness.Token)).Revision);
+            Assert.Equal("demo-a-r1", (await standard.LoadCatalogAsync(Harness.Token)).Revision);
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
+
+    [Fact]
     public async Task Catalog_is_the_shared_a_overview_fixture()
     {
         await using var provider = new SyntheticUavAProvider();

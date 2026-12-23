@@ -6,7 +6,7 @@ using Moav.Provider.Abstractions;
 namespace Moav.Provider.SyntheticUavA;
 
 /// <summary>
-/// Deterministic synthetic source A. Publishes the embedded <c>a.overview</c> fixture catalog and, while started, produces one
+/// Deterministic synthetic source A. Publishes the configured <c>a.overview</c> fixture catalog and, while started, produces one
 /// schema-valid report per entity and period from seeded per-entity generators driven by the injected <see cref="TimeProvider"/>.
 /// Every slot is produced, in slot order and catalog entity order; a slow reader delays production (source time then lags the
 /// clock) but never causes a slot to be skipped, so the report sequence does not depend on reader timing.
@@ -74,7 +74,7 @@ public sealed class SyntheticUavAProvider : IMetadataProvider, IReportSource, IP
         ArgumentOutOfRangeException.ThrowIfGreaterThan(options.BufferCapacity, SyntheticUavAOptions.MaxBufferCapacity, nameof(options));
 
         time = timeProvider ?? TimeProvider.System;
-        catalog = EmbeddedCatalog.Instance;
+        catalog = EmbeddedCatalog.FromPath(options.CatalogPath);
         seed = options.Seed;
         bufferCapacity = options.BufferCapacity;
         period = TimeSpan.FromMilliseconds(options.IntervalMs ?? catalog.Report.ExpectedIntervalMs ?? 1000);

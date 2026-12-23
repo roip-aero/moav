@@ -40,8 +40,7 @@ but then the gateway must accept the page's origin.
   initialization, shows "Delivery gap …, resubscribing" and subscribes once more with a snapshot. A repeated gap, or any other
   subscription error, is shown with a Resubscribe button.
 - The connection chip shows `connecting`, `connected`, `interrupted` (the SDK is reconnecting; M1 subscriptions are not
-  recovered) or `disconnected`. Subscription errors update it at once. The SDK has no connection-state event, so the
-  store also reads `connectionState` every 500 ms. A catalog counts as current only when it was
+  recovered) or `disconnected`. The store listens to `onConnectionStateChange` even without a selected stream. A catalog counts as current only when it was
   requested and received while connected, on the current connection. A lost connection, a failed attempt or a new
   attempt makes it outdated. A catalog loaded while connecting, reconnecting or disconnected (the start-up load, or
   Retry) is shown but never current. After every successful connect the store revalidates the catalog and reconciles the
@@ -71,8 +70,8 @@ provider A, ephemeral loopback port) and `vite preview` proxying to it. Two test
 - The published descriptor: the `a.level` display name and unit from `GET /api/v1/catalog` appear in the signal select,
   and live values update. At least two distinct finite numeric values and two distinct deliveries appear, always with
   the matching provider, entity and signal IDs and the unit.
-- A changed descriptor: `page.route` fetches the real catalog response and changes the signal's display name and unit.
-  Everything else stays real. The select shows the changed label, and live values from the gateway's hub keep updating
+- A changed descriptor: Playwright writes a revised synthetic catalog and launches a fresh gateway with
+  `Provider__CatalogPath` pointing to it. The select shows the changed label, and live values from the gateway's hub keep updating
   with the changed unit. Then the test kills the gateway, and the connection chip must be visible with `interrupted` or
   `disconnected` within 15 s.
 

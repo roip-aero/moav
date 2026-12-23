@@ -7,7 +7,7 @@ How to build and verify Moav locally. Commands are independent of any CI provide
 | Tool | Tested version | Notes |
 | --- | --- | --- |
 | .NET SDK | 10.0.405 | Pinned in `global.json` with `rollForward: latestFeature` (10.0.405 or any later 10.0 patch or feature band) |
-| Node.js | 24.21.0 (LTS) | Development uses a supported Node LTS. The private root workspace declares `engines.node >= 20.19` because its ESLint 9 tooling needs it. Published packages such as `@moav/client` declare the Node 20 compatibility floor separately; that floor is tested in a separate job (roadmap M9) and is not yet exercised |
+| Node.js | 24.21.0 (LTS) | Development uses a supported Node LTS. The private root workspace declares `engines.node >= 20.19` for ESLint 10 and Vite. CI tests the latest Node 20 and 24 releases |
 | npm | 11.19.0 | One `package-lock.json` for all workspaces |
 | OS | Windows 11 (Git Bash and PowerShell 5.1) | The scripts are also POSIX `bash` compatible |
 
@@ -39,6 +39,10 @@ No database server, message broker, container runtime or telemetry collector is 
 
 Pass `--skip-npm` / `--skip-dotnet` (bash) or `-SkipNpm` / `-SkipDotnet` (PowerShell) to run one half. Running the PowerShell script may need `powershell -ExecutionPolicy Bypass -File scripts/verify.ps1` where script execution is restricted.
 
+## Continuous integration
+
+[CI](../.github/workflows/ci.yml) runs on pull requests and pushes to `main`. Each combination of Ubuntu and Windows with Node 20 and 24 uses the .NET 10 SDK from `global.json`. The jobs run `bash scripts/verify.sh` or `./scripts/verify.ps1`, including `npm ci`, Vue and TypeScript linting, formatting, builds and tests. A separate Ubuntu job runs `npm ci` and `bash scripts/smoke.sh` with Node 24. Browser smoke is off by default, so CI skips browser installation.
+
 ## Run the demo
 
 Run commands from the repository root. For either UI path, install the locked dependencies with `npm ci` and run `npm run build --workspace @moav/client` to populate the SDK's `dist` exports. Repeat the build after SDK changes. Choose one path at a time because both use the same ports.
@@ -52,9 +56,11 @@ Run commands from the repository root. For either UI path, install the locked de
 
 To check host-only behavior, run the gateway command with `--Provider:Type=None`. Liveness stays healthy, readiness stays at 503 and the API and hub are unmapped.
 
+To try a different synthetic descriptor, copy `contracts/fixtures/a-overview/catalog.json`, change a signal display name or unit and bump the revision. Set `Provider__CatalogPath` to the absolute file path before starting the gateway. SyntheticUavA reads this environment variable when constructing its options. Leave it unset for the embedded catalog. The gateway does not yet forward `Provider:CatalogPath` from appsettings or command-line configuration.
+
 ### Aspire
 
-After the npm setup above, run `dotnet run --project src/Moav.AppHost`. Open the dashboard link printed by Aspire. AppHost sets `Provider__Type=SyntheticUavA`, waits for gateway readiness and passes the HTTP endpoint to the demo as `MOAV_GATEWAY_URL`. Follow the demo link (port 5173) and select a stream as above. Use the dashboard's Traces view to inspect a catalog or system info request. Health probes are excluded from tracing. Ctrl+C in the AppHost terminal stops both resources.
+After the npm setup above, run `dotnet run --project src/Moav.AppHost`. Open the dashboard link printed by Aspire. AppHost sets `Provider__Type=SyntheticUavA`, waits for gateway readiness and passes the HTTP endpoint to the Aspire `AddViteApp` resource as `MOAV_GATEWAY_URL`. Follow the demo link (port 5173) and select a stream as above. Use the dashboard's Traces view to inspect a catalog or system info request. Health probes are excluded from tracing. Ctrl+C in the AppHost terminal stops both resources.
 
 ## Smoke test and trace evidence
 

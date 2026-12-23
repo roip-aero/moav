@@ -1,6 +1,8 @@
+import { readFile, writeFile } from 'node:fs/promises';
+import path from 'node:path';
 import { expect, test } from '@playwright/test';
 import type { Page } from '@playwright/test';
-import { startGateway, startAppServer } from './processes';
+import { repoRoot, startGateway, startAppServer } from './processes';
 import type { OwnedProcess } from './processes';
 
 // The tests may use fixture knowledge to decide what to look for; the application itself discovers everything.
@@ -31,9 +33,8 @@ let target: Target | undefined;
 
 test.describe.configure({ mode: 'serial' });
 
-test.beforeAll(async () => {
-  test.setTimeout(240_000);
-  gateway = await startGateway();
+async function launch(catalogPath?: string): Promise<void> {
+  gateway = await startGateway(catalogPath);
   app = await startAppServer(gateway.url);
 
   // The descriptor as the real gateway publishes it.
@@ -47,9 +48,9 @@ test.beforeAll(async () => {
     throw new Error('The catalog lacks the level signal with a unit, its entity or its source.');
   }
   target = { source: source.displayName, entity, signal };
-});
+}
 
-test.afterAll(async () => {
+test.afterEach(async () => {
   await app?.stop();
   await gateway?.stop();
 });
@@ -123,44 +124,32 @@ async function expectLiveValues(page: Page, t: Target, unit: string): Promise<vo
 }
 
 test('discovers the published descriptor and shows live values', async ({ page }) => {
+  await launch();
   const { app: server, target: t } = setup();
   await selectStream(page, server.url, t, labelOf(t.signal));
   await expectLiveValues(page, t, t.signal.unit ?? '');
 });
 
-test('discovers a changed descriptor, keeps the live stream and makes a gateway stop visible', async ({ page }) => {
+test('discovers a changed descriptor, keeps the live stream and makes a gateway stop visible', async ({
+  page,
+}, testInfo) => {
+  const fixture = await readFile(path.join(repoRoot, 'contracts/fixtures/a-overview/catalog.json'), 'utf8');
+  const catalog = JSON.parse(fixture) as Catalog;
+  const signals = catalog.signals.map((signal) =>
+    signal.id === LEVEL_SIGNAL_ID ? { ...signal, displayName: 'Revised level', unit: 'ticks' } : signal,
+  );
+  const catalogPath = testInfo.outputPath('catalog.json');
+  await writeFile(catalogPath, JSON.stringify({ ...catalog, revision: 'demo-a-r2', signals }));
+  await launch(catalogPath);
   const { app: server, gateway: gw, target: t } = setup();
-  const changed: CatalogSignal = {
-    ...t.signal,
-    displayName: `${t.signal.displayName} (revised)`,
-    unit: `e2e-${t.signal.unit ?? ''}`,
-  };
-
-  // Only the catalog response is changed: the real gateway answers it, and live data still comes from its hub.
-  let rewritten = 0;
-  await page.route(/\/api\/v1\/catalog(?:\?.*)?$/, async (route) => {
-    const response = await route.fetch();
-    if (response.status() !== 200) {
-      await route.fulfill({ response });
-      return;
-    }
-    const body = (await response.json()) as Catalog;
-    const signals = body.signals.map((s) =>
-      s.providerId === t.signal.providerId && s.id === t.signal.id
-        ? { ...s, displayName: changed.displayName, unit: changed.unit }
-        : s,
-    );
-    rewritten++;
-    await route.fulfill({ response, json: { ...body, signals } });
-  });
+  expect(t.signal).toMatchObject({ displayName: 'Revised level', unit: 'ticks' });
 
   await test.step('the picker shows the changed display name and unit', async () => {
-    await selectStream(page, server.url, t, labelOf(changed));
-    expect(rewritten).toBeGreaterThan(0);
+    await selectStream(page, server.url, t, labelOf(t.signal));
   });
 
   await test.step('live values from the real gateway keep updating with the changed unit', async () => {
-    await expectLiveValues(page, t, changed.unit ?? '');
+    await expectLiveValues(page, t, 'ticks');
   });
 
   await test.step('killing the gateway shows a visible interrupted or disconnected state within 15 s', async () => {

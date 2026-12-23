@@ -25,7 +25,7 @@ const GATEWAY_LISTENING = /Now listening on:\s*(http:\/\/127\.0\.0\.1:\d+)/;
  * Starts the real gateway with synthetic provider A on an ephemeral loopback port and waits for `/health/ready`
  * (same command as the SDK integration tests).
  */
-export async function startGateway(timeoutMs = 120_000): Promise<OwnedProcess> {
+export async function startGateway(catalogPath?: string, timeoutMs = 120_000): Promise<OwnedProcess> {
   const child = spawn(
     'dotnet',
     ['run', '--project', 'src/Moav.Gateway/Moav.Gateway.csproj', '-c', 'Release', '--no-launch-profile'],
@@ -36,6 +36,7 @@ export async function startGateway(timeoutMs = 120_000): Promise<OwnedProcess> {
         ASPNETCORE_URLS: 'http://127.0.0.1:0',
         ASPNETCORE_ENVIRONMENT: 'Production',
         Provider__Type: 'SyntheticUavA',
+        Provider__CatalogPath: catalogPath,
         Provider__IntervalMs: '200',
         DOTNET_CLI_TELEMETRY_OPTOUT: '1',
         DOTNET_NOLOGO: '1',

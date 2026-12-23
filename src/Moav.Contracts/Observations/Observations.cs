@@ -5,6 +5,10 @@ using Moav.Contracts.Serialization;
 
 namespace Moav.Contracts.Observations;
 
+/// <summary>Original admission coordinates of state restored at the new runtime's sequence-zero boundary.</summary>
+public sealed record RestoredFrom(string GatewaySessionId,
+    [property: JsonConverter(typeof(Int64StringJsonConverter))] long IngestionSequence);
+
 /// <summary>
 /// One admitted report occurrence as delivered by the gateway. Gateway-stamped fields (receipt time, occurrence reference,
 /// ingestion sequence, gateway session) are assigned on admission and never taken from providers.
@@ -26,6 +30,9 @@ public sealed record ReportObservation(
     Validity Validity,
     ObservationFlags Flags)
 {
+    /// <summary>Historical admission, omitted for live observations.</summary>
+    public RestoredFrom? RestoredFrom { get; init; }
+
     /// <summary>Immutable snapshot.</summary>
     public JsonElement Data { get; init => field = Snapshot.Json(value); } = Snapshot.Json(Data);
 }
@@ -68,6 +75,9 @@ public sealed record SignalObservation(
     Validity Validity,
     ObservationFlags Flags)
 {
+    /// <summary>Historical admission, omitted for live observations.</summary>
+    public RestoredFrom? RestoredFrom { get; init; }
+
     /// <summary>Immutable snapshot.</summary>
     [JsonConverter(typeof(NullPreservingJsonElementConverter))]
     public JsonElement? Value { get; init => field = Snapshot.OptionalJson(value); } = Snapshot.OptionalJson(Value);

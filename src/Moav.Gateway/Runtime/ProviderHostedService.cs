@@ -3,7 +3,6 @@ using Microsoft.Extensions.Options;
 using Moav.Application;
 using Moav.Application.Catalog;
 using Moav.Application.Ingestion;
-using Moav.Application.Live;
 using Moav.Gateway.Composition;
 using Moav.Gateway.Hubs;
 using Moav.ServiceDefaults;
@@ -23,6 +22,7 @@ namespace Moav.Gateway.Runtime;
 /// </remarks>
 internal sealed partial class ProviderHostedService(
     GatewayRuntime runtime,
+    HistoryRuntime history,
     SubscriptionDispatcher dispatcher,
     IOptions<ProviderOptions> providerOptions,
     IProviderFactory providerFactory,
@@ -154,6 +154,8 @@ internal sealed partial class ProviderHostedService(
                 await processorCts.CancelAsync().ConfigureAwait(false);
             }
 
+            await history.StopAsync(cancellationToken).ConfigureAwait(false);
+
             // Preserve stop-before-release even when the host has stopped waiting.
             var release = Task.Run(async () =>
             {
@@ -223,7 +225,8 @@ internal sealed partial class ProviderHostedService(
             }
 
             cancellationToken.ThrowIfCancellationRequested();
-            var live = new LiveState(catalog, time, ingestion);
+            var live = await history.StartAsync(catalog, ingestion, cancellationToken).ConfigureAwait(false);
+            cancellationToken.ThrowIfCancellationRequested();
             var ingestionChannel = new IngestionChannel(ingestion);
             channel = ingestionChannel;
             ingestionMetrics = new IngestionMetrics(meterFactory, () => ingestionChannel.Depth);
@@ -234,13 +237,13 @@ internal sealed partial class ProviderHostedService(
                 ingestion,
                 new IngestionDiagnostics(ingestion.DiagnosticCapacity),
                 runtime.GatewaySessionId,
-                ingestionMetrics);
+                ingestionMetrics, recorder: history.Recorder);
             runtime.Publish(new RuntimeData(catalog, live, ordered));
 
             // Both loops are invoked directly so their synchronous parts run now: the pump's reader is attached to the
             // provider's report source before the provider starts, so a stop can always end the pump's stream.
             processor = RunLoopAsync("processor", ordered.RunAsync(ingestionChannel.Reader, processorCts.Token));
-            pump = RunLoopAsync("pump", ReportPump.RunAsync(composed.Reports, ingestionChannel.Writer, time, pumpCts.Token));
+            pump = RunLoopAsync("pump", ReportPump.RunAsync(composed.Reports, ingestionChannel.Writer, time, pumpCts.Token, composed.ConfirmedGeneration));
 
             await composed.Lifecycle.StartAsync(cancellationToken).ConfigureAwait(false);
             providerStarted = true;

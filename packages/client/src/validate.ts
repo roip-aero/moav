@@ -238,6 +238,11 @@ class Reader {
 
   observation(value: unknown, path: string): void {
     const o = this.object(value, path);
+    if ('restoredFrom' in o) {
+      const origin = this.object(o['restoredFrom'], `${path}.restoredFrom`);
+      this.string(origin, 'gatewaySessionId', `${path}.restoredFrom`);
+      this.int64(origin, 'ingestionSequence', `${path}.restoredFrom`);
+    }
     for (const key of ['providerId', 'signalId', 'reportId', 'observationRef', 'catalogRevision', 'gatewaySessionId']) {
       this.string(o, key, path);
     }

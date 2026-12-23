@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# Serialize merges and gates across concurrently running waves.
+LOCKD="$(cd "$(dirname "$0")/../.." && pwd -W)/.agents/.main.lock"; until mkdir "$LOCKD" 2>/dev/null; do sleep 15; done; trap 'rmdir "$LOCKD" 2>/dev/null' EXIT
 # Usage: .agents/bin/gate.sh   - runs the main merge gate in a dedicated worktree (../wt-gate),
 # so a demo the user runs from the main checkout (which locks node_modules) is never disturbed.
 set -uo pipefail

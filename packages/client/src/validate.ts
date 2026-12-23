@@ -80,6 +80,11 @@ export function isWireTimestamp(value: string): boolean {
     if (offsetMinutes > 59 || offsetHours > 14 || (offsetHours === 14 && offsetMinutes !== 0)) {
       return false;
     }
+    // Only the first and last calendar days can cross the DateTimeOffset UTC limits.
+    const offset = (offsetHours * 60 + offsetMinutes) * (value.at(-6) === '+' ? 1 : -1);
+    const utcMinutes = Number(h) * 60 + Number(mi) - offset;
+    if (year === 1 && month === 1 && day === 1 && utcMinutes < 0) return false;
+    if (year === 9999 && month === 12 && day === 31 && utcMinutes >= 1440) return false;
   }
   return true;
 }
@@ -548,11 +553,19 @@ export function representationProblem(value: unknown, descriptor: SignalDescript
         : `must be one of the declared enum values (${descriptor.enumValues.join(', ')})`;
     case 'int32':
       // LosslessNumber never fits: any integer beyond 2^53 is out of range and fractions are not integers.
-      return typeof value === 'number' && Number.isInteger(value) && value >= -2147483648 && value <= 2147483647
+      return typeof value === 'number' &&
+        Number.isInteger(value) &&
+        !Object.is(value, -0) &&
+        value >= -2147483648 &&
+        value <= 2147483647
         ? undefined
         : 'must be a JSON integer in the int32 range';
     case 'uint32':
-      return typeof value === 'number' && Number.isInteger(value) && value >= 0 && value <= 4294967295
+      return typeof value === 'number' &&
+        Number.isInteger(value) &&
+        !Object.is(value, -0) &&
+        value >= 0 &&
+        value <= 4294967295
         ? undefined
         : 'must be a JSON integer in the uint32 range';
     case 'float32': {

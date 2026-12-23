@@ -14,6 +14,8 @@ internal sealed partial class InterceptingHandler() : DelegatingHandler(new Sock
     private int failuresLeft;
     private string? apiVersionOverride;
 
+    public bool MissingEndpoint { get; set; }
+
     public int SystemInfoRequests => Volatile.Read(ref systemInfoRequests);
 
     public void FailNextSystemInfo(int count) => Volatile.Write(ref failuresLeft, count);
@@ -26,6 +28,11 @@ internal sealed partial class InterceptingHandler() : DelegatingHandler(new Sock
         if (systemInfo)
         {
             Interlocked.Increment(ref systemInfoRequests);
+            if (MissingEndpoint)
+            {
+                return FakeHandler.Problem(HttpStatusCode.NotFound, "notFound");
+            }
+
             if (Interlocked.Decrement(ref failuresLeft) >= 0)
             {
                 throw new HttpRequestException("Simulated transport failure.");

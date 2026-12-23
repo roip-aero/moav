@@ -67,6 +67,18 @@ public sealed class IngestionDiagnostics
     /// <summary>Total diagnostics recorded, including those no longer retained.</summary>
     public long Total { get; private set; }
 
+    /// <summary>Number of diagnostics displaced by newer entries.</summary>
+    public long Evicted
+    {
+        get
+        {
+            lock (sync)
+            {
+                return Total - recent.Count;
+            }
+        }
+    }
+
     /// <summary>Records a diagnostic, evicting the oldest when full.</summary>
     public void Record(IngestionDiagnostic diagnostic)
     {

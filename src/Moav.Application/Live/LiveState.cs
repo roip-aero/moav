@@ -40,7 +40,10 @@ public sealed class LiveState
     private readonly TimeProvider time;
     private readonly IngestionOptions options;
     private readonly Dictionary<StreamKey, SignalStateCell> cells = [];
+    private readonly Dictionary<string, SyntheticSession> sessions = new(StringComparer.Ordinal);
+    private sealed record SyntheticSession(string Id, long Generation, long FirstSequence);
     private readonly Dictionary<(string ProviderId, string? EntityId, string ReportId), ReportObservation> reports = [];
+    private readonly Dictionary<(string ProviderId, string? EntityId, string ReportId), ReportObservation> arrivals = [];
     private readonly Dictionary<(string ConnectionId, string SubscriptionId), LiveSubscription> subscriptions = [];
     private readonly Dictionary<StreamKey, List<LiveSubscription>> interest = [];
     private long committedSequence;
@@ -105,7 +108,8 @@ public sealed class LiveState
     /// eligible occurrence (including duplicates and late arrivals) subject to the quality policy; <see cref="DeliveryMode.OnChange"/>
     /// then suppresses unchanged ones in the subscription queue.
     /// </remarks>
-    public CommittedReport Commit(ReportObservation report, IReadOnlyList<SignalObservation> observations)
+    public CommittedReport Commit(ReportObservation report, IReadOnlyList<SignalObservation> observations,
+        long? syntheticSessionGeneration = null)
     {
         ArgumentNullException.ThrowIfNull(report);
         ArgumentNullException.ThrowIfNull(observations);
@@ -119,7 +123,23 @@ public sealed class LiveState
                 throw new InvalidOperationException($"Ingestion sequence {ingestionSequence} is not after committed sequence {committedSequence}.");
             }
 
-            var finalReport = ApplyReport(report);
+            // One generation per origin fences even delayed start markers. Earlier state stays visible
+            // until each stream receives its first eligible replacement in the new generation.
+            var session = sessions.GetValueOrDefault(report.ProviderId);
+            if (syntheticSessionGeneration is { } generation &&
+                !string.IsNullOrEmpty(report.SourceSessionId) &&
+                !report.Flags.HasFlag(ObservationFlags.Duplicate) &&
+                (session is null || (generation > session.Generation && report.SourceSessionId != session.Id)))
+            {
+                session = new SyntheticSession(report.SourceSessionId, generation, ingestionSequence);
+                sessions[report.ProviderId] = session;
+            }
+
+            var fenced = session is not null && (session.Id != report.SourceSessionId ||
+                (syntheticSessionGeneration is { } start && start < session.Generation));
+            var firstSequence = session?.FirstSequence ?? 0;
+            var finalReport = ApplyReport(report, fenced, firstSequence);
+            arrivals[(report.ProviderId, report.EntityId, report.ReportId)] = finalReport;
             foreach (var observation in observations)
             {
                 var key = new StreamKey(observation.ProviderId, observation.EntityId, observation.SignalId);
@@ -131,12 +151,12 @@ public sealed class LiveState
 
                 // Ordering is judged independently of duplication: a late duplicate carries both flags.
                 var final = observation;
-                if (cell.IsOutOfOrder(observation))
+                if (fenced || cell.IsOutOfOrder(observation, firstSequence))
                 {
                     final = observation with { Flags = observation.Flags | ObservationFlags.OutOfOrder };
                 }
 
-                var applied = cell.Offer(final) == StateUpdate.Applied;
+                var applied = cell.Offer(final, firstSequence) == StateUpdate.Applied;
                 result.Add(final);
 
                 if (interest.TryGetValue(key, out var subscribers))
@@ -162,6 +182,25 @@ public sealed class LiveState
         lock (gate)
         {
             return reports.GetValueOrDefault((providerId, entityId, reportId));
+        }
+    }
+
+    /// <summary>Most recent accepted report, including late and duplicate arrivals.</summary>
+    public ReportObservation? QueryReportArrival(string providerId, string? entityId, string reportId)
+    {
+        lock (gate)
+        {
+            return arrivals.GetValueOrDefault((providerId, entityId, reportId));
+        }
+    }
+
+    /// <summary>Latest arrival and the independent receipt used to evaluate measurement freshness.</summary>
+    public (SignalObservation? LastArrival, DateTimeOffset? LastMeasurementReceived) QueryDiagnostics(StreamKey stream)
+    {
+        lock (gate)
+        {
+            var cell = cells.GetValueOrDefault(stream);
+            return (cell?.LastArrival, cell?.LastMeasurementReceived);
         }
     }
 
@@ -326,11 +365,11 @@ public sealed class LiveState
     /// Updates report state with the latest eligible occurrence. Duplicates never replace it; a late occurrence is
     /// flagged out of order and kept out of current state.
     /// </summary>
-    private ReportObservation ApplyReport(ReportObservation report)
+    private ReportObservation ApplyReport(ReportObservation report, bool fenced, long firstSequence)
     {
         // Ordering flags first, independently of duplication; only then are duplicates and late reports kept out of state.
         var key = (report.ProviderId, report.EntityId, report.ReportId);
-        if (reports.TryGetValue(key, out var current) && CompareOrder(report, current) < 0)
+        if (fenced || (reports.TryGetValue(key, out var current) && current.IngestionSequence >= firstSequence && CompareOrder(report, current) < 0))
         {
             return report with { Flags = report.Flags | ObservationFlags.OutOfOrder };
         }

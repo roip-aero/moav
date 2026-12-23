@@ -8,4 +8,11 @@ namespace Moav.Application.Ingestion;
 /// </summary>
 /// <param name="Report">The immutable incoming report.</param>
 /// <param name="ReceivedAt">Gateway receipt time, stamped when the pump took the report from its source.</param>
-public sealed record AdmittedReport(IncomingReport Report, DateTimeOffset ReceivedAt);
+public sealed record AdmittedReport(IncomingReport Report, DateTimeOffset ReceivedAt)
+{
+    /// <summary>
+    /// Explicit start marker from the trusted simulation controller. Increase per origin on each new
+    /// source session, retaining the original generation on delayed starts. Ordinary arrivals omit it.
+    /// </summary>
+    public long? SyntheticSessionGeneration { get; init; }
+}

@@ -1,0 +1,155 @@
+using System.Text.Json;
+using Moav.Application.Catalog;
+using Moav.Provider.Abstractions;
+using Moav.Provider.Conformance.Tests.Harness;
+
+namespace Moav.Provider.Conformance.Tests.Composition;
+
+public sealed partial class CompositionTests
+{
+    private static ProviderRun Combined(Trio trio) =>
+        new(trio.Demo, trio.Demo, trio.Demo, trio.Demo, async token =>
+        {
+            await trio.A.StepAsync(token);
+            await trio.B.StepAsync(token);
+            await trio.Station.StepAsync(token);
+        }, 3);
+
+    [Fact]
+    public async Task Interruption_and_activity_are_local_to_B()
+    {
+        await using var trio = new Trio();
+        await using var run = Combined(trio);
+        var changes = new List<ProviderHealthSnapshot>();
+        run.Health.HealthChanged += (_, change) => changes.Add(change);
+        await run.StartAsync(Token);
+        await using var reader = run.Stream.ReadAsync(Token).GetAsyncEnumerator(Token);
+        var before = (await run.TickAsync(reader, Token)).ToDictionary(r => r.ProviderId);
+        var healthy = run.Health.Current;
+        Assert.False(trio.Demo.IsDegraded);
+        trio.B.Interrupt();
+        Assert.True(trio.Demo.IsDegraded);
+        Assert.Equal(SourceConnectivity.Reconnecting, changes[^1].Sources[1].Connectivity);
+        Assert.Equal(healthy.Sources[0], changes[^1].Sources[0]);
+        Assert.Equal(healthy.Sources[2], changes[^1].Sources[2]);
+        await run.Advance(Token);
+        var during = new[] { await Next(reader), await Next(reader) };
+        Assert.Equal(["demo.station", "demo.uav-a"], during.Select(r => r.ProviderId).Order());
+        trio.B.Resume();
+        Assert.False(trio.Demo.IsDegraded);
+        var after = await run.TickAsync(reader, Token);
+        Assert.Equal(before.Keys.Order(), after.Select(r => r.ProviderId).Order());
+        foreach (var report in during.Concat(after))
+        {
+            Assert.Equal(before[report.ProviderId].SourceSessionId, report.SourceSessionId);
+        }
+
+        Assert.All(after, r => Assert.Equal("slot-3", r.ObservationId));
+        trio.B.Pause();
+        Assert.False(trio.Demo.IsDegraded);
+        Assert.Equal(SourceActivity.Paused, changes[^1].Sources[1].Activity);
+        await trio.B.StepAsync(Token);
+        trio.B.Silence();
+        Assert.True(trio.Demo.IsDegraded);
+        Assert.Equal(SourceActivity.Silent, changes[^1].Sources[1].Activity);
+        Assert.Equal(Sources.Epoch.AddSeconds(4), changes[^1].Sources[1].ChangedAt);
+        Assert.Equal(SourceConnectivity.Connected, changes[^1].Sources[1].Connectivity);
+    }
+
+    [Fact]
+    public async Task Stop_before_start_releases_attached_reader()
+    {
+        await using var trio = new Trio();
+        await trio.Demo.InitializeAsync(Token);
+        await using var reader = trio.Demo.ReadAsync(Token).GetAsyncEnumerator(Token);
+        var pending = reader.MoveNextAsync().AsTask();
+        await trio.Demo.StopAsync(Token);
+        Assert.False(await pending.WaitAsync(Limit, Token));
+        Assert.All(trio.Demo.Current.Sources, s => Assert.Equal(SourceConnectivity.Stopped, s.Connectivity));
+    }
+
+    [Fact]
+    public async Task Reader_cancellation_before_and_after_start_and_pending_shutdown()
+    {
+        await using var trio = new Trio();
+        await using var run = Combined(trio);
+        await run.Lifecycle.InitializeAsync(Token);
+        await CancelRead();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => run.Lifecycle.StartAsync(new CancellationToken(true)));
+        await using var reader = run.Stream.ReadAsync(Token).GetAsyncEnumerator(Token);
+        var pending = reader.MoveNextAsync().AsTask();
+        Assert.False(pending.IsCompleted);
+        await run.Lifecycle.StartAsync(Token);
+        await run.Lifecycle.StartAsync(Token);
+        await trio.A.StepAsync(Token);
+        Assert.True(await pending.WaitAsync(Limit, Token));
+        await reader.DisposeAsync();
+        await CancelRead();
+        await using var idle = run.Stream.ReadAsync(Token).GetAsyncEnumerator(Token);
+        pending = idle.MoveNextAsync().AsTask();
+        await run.DisposeAsync();
+        Assert.False(await pending.WaitAsync(Limit, Token));
+        Assert.Equal(0, trio.Demo.ActiveWorkers);
+        Assert.All(run.Health.Current.Sources, s => Assert.Equal(SourceConnectivity.Stopped, s.Connectivity));
+        await Assert.ThrowsAsync<ObjectDisposedException>(() => run.Lifecycle.StartAsync(Token));
+
+        async Task CancelRead()
+        {
+            using var cancel = CancellationTokenSource.CreateLinkedTokenSource(Token);
+            await using var waiting = run.Stream.ReadAsync(cancel.Token).GetAsyncEnumerator(Token);
+            var read = waiting.MoveNextAsync().AsTask();
+            Assert.False(read.IsCompleted);
+            await cancel.CancelAsync();
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => read.WaitAsync(Limit, Token));
+        }
+    }
+
+    [Fact]
+    public async Task Immutable_catalog_covers_replay_and_restart_by_origin()
+    {
+        await using var trio = new Trio();
+        await using var other = new Trio();
+        await using var run = Combined(trio);
+        await using var replay = Combined(other);
+        var catalog = await run.Metadata.LoadCatalogAsync(Token);
+        var snapshot = JsonSerializer.Serialize(catalog);
+        Assert.Equal(["a.overview-r1", "b.inspection-r1", "station.activity-r1"], catalog.Sources.Select(s => s.Revision));
+        var compiled = CatalogCompiler.Compile(catalog, "test.adapter");
+        await run.StartAsync(Token);
+        await replay.StartAsync(Token);
+        await using var reader = run.Stream.ReadAsync(Token).GetAsyncEnumerator(Token);
+        await using var second = replay.Stream.ReadAsync(Token).GetAsyncEnumerator(Token);
+        var first = await run.TickAsync(reader, Token);
+        var original = first[0].Data.GetRawText();
+        var again = (await replay.TickAsync(second, Token)).ToDictionary(r => r.ProviderId);
+        Assert.Equal(catalog.Sources.Select(s => s.ProviderId).Order(), first.Select(r => r.ProviderId).Order());
+        foreach (var report in first)
+        {
+            var match = again[report.ProviderId];
+            Assert.Equal(match.SourceTimestamp, report.SourceTimestamp);
+            Assert.Equal(match.ObservationId, report.ObservationId);
+            Assert.True(JsonElement.DeepEquals(match.Data, report.Data));
+            Assert.NotNull(report.EntityId);
+            Assert.True(compiled.HasEntity(report.ProviderId, report.EntityId));
+            Assert.True(compiled.TryGetReport(report.ProviderId, report.ReportId, out var plan));
+            Assert.Equal(plan.Descriptor.SchemaVersion, report.SchemaVersion);
+            Assert.Null(plan.Schema.Validate(report.Data));
+        }
+
+        var pending = reader.MoveNextAsync().AsTask();
+        await run.Lifecycle.StopAsync(Token);
+        await run.Lifecycle.StopAsync(Token);
+        Assert.False(await pending.WaitAsync(Limit, Token));
+        await run.Lifecycle.StartAsync(Token);
+        await using var restarted = run.Stream.ReadAsync(Token).GetAsyncEnumerator(Token);
+        foreach (var next in await run.TickAsync(restarted, Token))
+        {
+            Assert.NotNull(next.SourceSessionId);
+            Assert.NotEqual(first.Single(r => r.ProviderId == next.ProviderId).SourceSessionId, next.SourceSessionId);
+        }
+
+        await run.DisposeAsync();
+        Assert.Equal(original, first[0].Data.GetRawText());
+        Assert.Equal(snapshot, JsonSerializer.Serialize(catalog));
+    }
+}

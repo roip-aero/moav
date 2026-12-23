@@ -10,6 +10,7 @@ namespace Moav.Application.Catalog;
 /// <item>a cycle of in-place applications (<c>$ref</c>, <c>allOf</c>/<c>anyOf</c>/<c>oneOf</c>, <c>not</c>,
 /// <c>if</c>/<c>then</c>/<c>else</c>, <c>dependentSchemas</c>) that never consumes the instance;</item>
 /// <item>more than <see cref="MaxInPlaceExpansion"/> subschemas applied at one instance location;</item>
+/// <item>more than <see cref="MaxExpansion"/> applications across the acyclic component graph;</item>
 /// <item>recursive fan-out: a recursion through structural keywords (<c>properties</c>, <c>items</c>, ...) that applies
 /// the recursive part more than once at the same nested location, for example
 /// <c>{"properties":{"child":{"allOf":[{"$ref":"#"},{"$ref":"#"}]}}}</c>. Such a schema doubles validation work at
@@ -22,6 +23,8 @@ internal static class SchemaComplexity
 {
     /// <summary>Maximum number of subschema applications at one instance location.</summary>
     public const long MaxInPlaceExpansion = 1_000;
+
+    private const long MaxExpansion = 10_000;
 
     /// <summary>Maximum depth of nested in-place applications.</summary>
     public const int MaxChainLength = 128;
@@ -55,7 +58,7 @@ internal static class SchemaComplexity
             }
         }
 
-        return RecursiveFanOut(graph);
+        return CheckExpansion(graph);
     }
 
     private static long Expand(string path, Graph graph, Dictionary<string, long> expansion, HashSet<string> active, out string? error)
@@ -105,10 +108,35 @@ internal static class SchemaComplexity
     /// of its subschemas, counts how many times the part re-enters itself at each nested instance location. Two or more
     /// at one location (counting slots that can address the same location together) means exponential work.
     /// </summary>
-    private static string? RecursiveFanOut(Graph graph)
+    private static string? CheckExpansion(Graph graph)
     {
+        // Tarjan emits dependencies first. Charge each outgoing edge its full downstream
+        // cost, even when multiple branches share a target. Internal recursion is checked below.
+        var costs = new Dictionary<string, long>(StringComparer.Ordinal);
         foreach (var component in StronglyConnected(graph))
         {
+            long cost = component.Count;
+            foreach (var node in component)
+            {
+                foreach (var edge in graph.EdgesOf(node))
+                {
+                    if (!component.Contains(edge.Target))
+                    {
+                        cost += costs[edge.Target];
+                    }
+                }
+
+                if (cost > MaxExpansion)
+                {
+                    return $"{SchemaPathChecker.TooComplex}: '#{node}' exceeds {MaxExpansion} cumulative subschema applications";
+                }
+            }
+
+            foreach (var node in component)
+            {
+                costs[node] = cost;
+            }
+
             if (component.Count == 1 && !graph.EdgesOf(component.First()).Any(e => e.Target == component.First()))
             {
                 continue;

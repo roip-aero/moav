@@ -1,5 +1,6 @@
 using System.Text.Json;
 using System.Threading.Channels;
+using Moav.Application.Ingestion;
 using Moav.Contracts.Identity;
 using Moav.Contracts.Observations;
 using Moav.Contracts.Quality;
@@ -93,6 +94,7 @@ internal sealed class SubscriptionQueue
 
     public void Enqueue(StreamKey stream, SignalObservation observation)
     {
+        var overflow = false;
         lock (sync)
         {
             if (completed)
@@ -129,6 +131,7 @@ internal sealed class SubscriptionQueue
                 }
 
                 lost++;
+                overflow = true;
             }
 
             var node = fifo.AddLast(new Entry(observation, pendingSince));
@@ -139,6 +142,10 @@ internal sealed class SubscriptionQueue
         }
 
         signal.Writer.TryWrite(0);
+        if (overflow)
+        {
+            QueueMetrics.Overflow.Add(1);
+        }
     }
 
     /// <summary>Seeds the <see cref="DeliveryMode.OnChange"/> comparison baseline with the states sent in the snapshot.</summary>
@@ -193,16 +200,29 @@ internal sealed class SubscriptionQueue
     /// </summary>
     public QueueSeal Seal()
     {
+        QueueSeal seal;
         lock (sync)
         {
-            var seal = new QueueSeal(lost, fifo.Count);
+            if (completed)
+            {
+                return new QueueSeal(0, 0);
+            }
+
+            seal = new QueueSeal(lost, fifo.Count);
             completed = true;
             lost = 0;
             fifo.Clear();
             latestByStream.Clear();
             lastAccepted.Clear();
-            return seal;
         }
+
+        QueueMetrics.Shutdown.Add(1);
+        if (seal.Pending > 0)
+        {
+            QueueMetrics.Discarded.Add(seal.Pending);
+        }
+
+        return seal;
     }
 
     public async ValueTask<bool> WaitAsync(CancellationToken cancellationToken)
@@ -220,14 +240,7 @@ internal sealed class SubscriptionQueue
 
     public void Complete()
     {
-        lock (sync)
-        {
-            completed = true;
-            fifo.Clear();
-            latestByStream.Clear();
-            lastAccepted.Clear();
-        }
-
+        Seal();
         signal.Writer.TryComplete();
     }
 

@@ -9,7 +9,7 @@ namespace Moav.Application.Catalog;
 public sealed record SignalPlan(SignalDescriptor Descriptor, JsonPointer ValuePointer, JsonPointer? TimestampPointer);
 
 /// <summary>Prepared validation and extraction plan for one report definition.</summary>
-public sealed record ReportPlan(ReportDescriptor Descriptor, ReportSchema Schema, IReadOnlyList<SignalPlan> Signals);
+public sealed record ReportPlan(ReportDescriptor Descriptor, ReportSchema Schema, IReadOnlyList<SignalPlan> Signals, string SourceRevision);
 
 /// <summary>
 /// An immutable, validated catalog with prepared schemas and extraction plans. Lookups are ordinal and scoped by origin.

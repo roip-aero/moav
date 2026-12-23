@@ -43,6 +43,8 @@ public class JsonPointerTests
     [InlineData("a/b")]
     [InlineData("/a~2")]
     [InlineData("/a~")]
+    [InlineData("/arr/*")]
+    [InlineData("/*/nested")]
     [InlineData(null)]
     public void Malformed_pointers_are_rejected(string? path) => Assert.False(JsonPointer.TryParse(path, out _));
 

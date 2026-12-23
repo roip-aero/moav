@@ -296,7 +296,7 @@ internal static class SchemaPathChecker
 
             if (descriptor is null)
             {
-                return value.ValueKind == JsonValueKind.String;
+                return value.ValueKind == JsonValueKind.String && UtcTimestamp.TryParse(value.GetString(), out _);
             }
 
             // Schema numeric equality admits an integer wire representation even for 1.0 or 1e0.
@@ -414,7 +414,7 @@ internal static class SchemaPathChecker
 
             // Cardinality: an element at this index needs at least position + 1 elements.
             if (node.TryGetProperty("maxItems", out var maxItems) && maxItems.ValueKind == JsonValueKind.Number &&
-                maxItems.TryGetInt64(out var max) && position >= max)
+                maxItems.TryGetDecimal(out var max) && position >= max)
             {
                 return $"index {position} at {Location(tokens, index)} exceeds maxItems {max}";
             }
@@ -427,7 +427,22 @@ internal static class SchemaPathChecker
                 // A preceding element that can never exist makes every later index unreachable.
                 for (var i = 0; i < Math.Min(position, prefixCount); i++)
                 {
-                    if (prefix[i].ValueKind == JsonValueKind.False)
+                    var preceding = prefix[i];
+                    while (preceding.ValueKind == JsonValueKind.Object &&
+                        preceding.TryGetProperty("$ref", out var reference) && reference.ValueKind == JsonValueKind.String)
+                    {
+                        if (++visits > MaxVisits)
+                        {
+                            return complexity = $"{TooComplex}: resolving the path needs more than {MaxVisits} schema visits";
+                        }
+
+                        if (!TryResolveLocal(root, reference.GetString()!, out preceding))
+                        {
+                            break;
+                        }
+                    }
+
+                    if (preceding.ValueKind == JsonValueKind.False)
                     {
                         return $"index {position} at {Location(tokens, index)} is unreachable because prefixItems {i} is false";
                     }

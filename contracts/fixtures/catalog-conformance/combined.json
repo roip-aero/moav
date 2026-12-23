@@ -1,0 +1,115 @@
+{
+  "revision": "combined-r4",
+  "sources": [
+    {
+      "providerId": "lab.east",
+      "displayName": "east",
+      "revision": "east-r2",
+      "capabilities": [
+        "entities"
+      ]
+    },
+    {
+      "providerId": "lab.west",
+      "displayName": "west",
+      "revision": "west-r2",
+      "capabilities": [
+        "entities"
+      ]
+    }
+  ],
+  "entities": [
+    {
+      "providerId": "lab.east",
+      "id": "pod",
+      "displayName": "Pod"
+    },
+    {
+      "providerId": "lab.west",
+      "id": "pod",
+      "displayName": "Pod"
+    }
+  ],
+  "reports": [
+    {
+      "providerId": "lab.east",
+      "id": "east.scan",
+      "displayName": "Scan",
+      "schemaId": "lab.frame",
+      "schemaVersion": 1,
+      "entityScoped": true,
+      "categoryPath": [],
+      "tags": []
+    },
+    {
+      "providerId": "lab.west",
+      "id": "west.scan",
+      "displayName": "Scan",
+      "schemaId": "lab.frame",
+      "schemaVersion": 1,
+      "entityScoped": true,
+      "categoryPath": [],
+      "tags": []
+    }
+  ],
+  "signals": [
+    {
+      "providerId": "lab.east",
+      "id": "east.samples",
+      "reportId": "east.scan",
+      "valuePath": "/box~1a/~0samples",
+      "valueType": "array",
+      "displayName": "array",
+      "tags": [],
+      "categoryPath": []
+    },
+    {
+      "providerId": "lab.east",
+      "id": "east.second",
+      "reportId": "east.scan",
+      "valuePath": "/box~1a/~0samples/1",
+      "valueType": "int32",
+      "displayName": "int32",
+      "tags": [],
+      "categoryPath": []
+    }
+  ],
+  "schemas": [
+    {
+      "schemaId": "lab.frame",
+      "version": 1,
+      "schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "required": [
+          "box/a"
+        ],
+        "properties": {
+          "box/a": {
+            "$ref": "#/$defs/box"
+          }
+        },
+        "$defs": {
+          "box": {
+            "type": "object",
+            "required": [
+              "~samples"
+            ],
+            "properties": {
+              "~samples": {
+                "type": "array",
+                "maxItems": 2,
+                "items": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ]
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  ]
+}

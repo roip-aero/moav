@@ -34,6 +34,7 @@ public class CatalogCompilerTests
     public static TheoryData<string, string> BrokenCatalogs() => new()
     {
         { "duplicate-signal", "declared more than once" },
+        { "blank-revision", "revision" },
         { "signal-report-collision", "declared more than once" },
         { "dangling-report", "missing report" },
         { "missing-schema", "missing schema" },
@@ -68,6 +69,7 @@ public class CatalogCompilerTests
         var level = c.Signals.Single(s => s.Id == "a.level");
         return breakage switch
         {
+            "blank-revision" => c with { Sources = [c.Sources[0] with { Revision = " " }] },
             "duplicate-signal" => c with { Signals = [.. c.Signals, level] },
             "signal-report-collision" => c with { Signals = [.. c.Signals, level with { Id = "a.overview" }] },
             "dangling-report" => c with { Signals = [.. c.Signals, level with { Id = "a.orphan", ReportId = "a.nothing" }] },

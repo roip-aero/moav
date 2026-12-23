@@ -35,7 +35,7 @@ public sealed class JsonPointer
     /// <summary>Unescaped reference tokens.</summary>
     public ImmutableArray<string> Tokens { get; }
 
-    /// <summary>Parses <paramref name="text"/>. Returns false for malformed pointers or invalid escapes.</summary>
+    /// <summary>Parses <paramref name="text"/>. Returns false for malformed pointers or invalid escapes, or wildcard tokens.</summary>
     public static bool TryParse(string? text, out JsonPointer? result)
     {
         result = null;
@@ -49,7 +49,7 @@ public sealed class JsonPointer
         {
             foreach (var raw in text[1..].Split('/'))
             {
-                if (!TryUnescape(raw, out var token))
+                if (raw == "*" || !TryUnescape(raw, out var token))
                 {
                     return false;
                 }

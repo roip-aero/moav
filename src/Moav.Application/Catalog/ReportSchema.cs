@@ -12,12 +12,6 @@ namespace Moav.Application.Catalog;
 /// </summary>
 public sealed class ReportSchema
 {
-    private static readonly HashSet<string> UnsupportedKeywords = new(StringComparer.Ordinal)
-    {
-        "$anchor", "$dynamicRef", "$dynamicAnchor", "$recursiveRef", "$recursiveAnchor", "unevaluatedProperties", "unevaluatedItems",
-        "contentSchema", "dependentSchemas",
-    };
-
     // Corvus compiles generated validators with Roslyn at runtime; concurrent first use is not safe, so preparation is
     // serialized. It runs once per schema at catalog load, never on the ingestion path.
     private static readonly Lock PrepareLock = new();
@@ -113,23 +107,13 @@ public sealed class ReportSchema
         switch (node.ValueKind)
         {
             case JsonValueKind.Object:
+                var names = new HashSet<string>(StringComparer.Ordinal);
                 foreach (var property in node.EnumerateObject())
                 {
-                    if (UnsupportedKeywords.Contains(property.Name))
+                    if (!names.Add(property.Name))
                     {
-                        errors.Add($"{context} uses unsupported keyword '{property.Name}'.");
-                    }
-                    else if (property.Name == "$ref")
-                    {
-                        var reference = property.Value.ValueKind == JsonValueKind.String ? property.Value.GetString() : null;
-                        if (reference is null || !reference.StartsWith('#'))
-                        {
-                            errors.Add($"{context} has a non-local $ref.");
-                        }
-                        else if (reference != "#" && !reference.StartsWith("#/", StringComparison.Ordinal))
-                        {
-                            errors.Add($"{context} has an unsupported $ref; only '#' and '#/...' are allowed.");
-                        }
+                        errors.Add($"{context} contains duplicate property '{property.Name}'.");
+                        return;
                     }
 
                     Inspect(property.Value, context, depth + 1, maxDepth, errors);

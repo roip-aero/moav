@@ -6,7 +6,7 @@ using Moav.Provider.Abstractions;
 namespace Moav.Provider.SyntheticUavA;
 
 /// <summary>
-/// The provider catalog, embedded from the shared fixture <c>contracts/fixtures/a-overview/catalog.json</c> and checked for the
+/// The provider catalog, loaded from a file or the shared fixture <c>contracts/fixtures/a-overview/catalog.json</c> and checked for the
 /// shape this generator relies on. The gateway performs full catalog validation; this only guards the generator's assumptions.
 /// </summary>
 internal sealed class EmbeddedCatalog
@@ -25,7 +25,16 @@ internal sealed class EmbeddedCatalog
         Entities = [.. catalog.Entities.Where(entity => entity.ProviderId == source.ProviderId)];
     }
 
-    public static EmbeddedCatalog Instance => Loaded.Value;
+    public static EmbeddedCatalog FromPath(string? path)
+    {
+        if (path is null)
+        {
+            return Loaded.Value;
+        }
+
+        using var stream = File.OpenRead(path);
+        return Read(stream);
+    }
 
     public ProviderCatalog Catalog { get; }
 
@@ -39,8 +48,13 @@ internal sealed class EmbeddedCatalog
     {
         using var stream = typeof(EmbeddedCatalog).Assembly.GetManifestResourceStream(ResourceName)
             ?? throw new InvalidOperationException($"Embedded catalog resource '{ResourceName}' is missing.");
+        return Read(stream);
+    }
+
+    private static EmbeddedCatalog Read(Stream stream)
+    {
         var catalog = JsonSerializer.Deserialize<ProviderCatalog>(stream, MoavJson.Options)
-            ?? throw new InvalidOperationException("Embedded catalog is empty.");
+            ?? throw new InvalidOperationException("Synthetic catalog is empty.");
 
         var source = catalog.Sources.Count == 1 && catalog.Sources[0].ProviderId == ExpectedProviderId
             ? catalog.Sources[0]
@@ -62,5 +76,5 @@ internal sealed class EmbeddedCatalog
     }
 
     private static InvalidOperationException Invalid(string reason) =>
-        new($"Embedded synthetic UAV A catalog is not usable: {reason}.");
+        new($"Synthetic UAV A catalog is not usable: {reason}.");
 }

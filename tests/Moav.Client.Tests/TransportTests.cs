@@ -255,54 +255,28 @@ public sealed class TransportTests
     public async Task Abandoned_connection_failure_is_observed_after_all_waiters_cancel()
     {
         const string version = "9876.54";
-        var leaked = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        void OnUnobserved(object? sender, UnobservedTaskExceptionEventArgs args)
-        {
-            if (args.Exception.InnerException is MoavCompatibilityException { ServerApiVersion: version })
-            {
-                args.SetObserved();
-                leaked.TrySetResult();
-            }
-        }
+        var clock = new FakeTimeProvider();
+        var (client, handler, http) = Create((_, attempt) => attempt <= 2
+            ? throw new HttpRequestException("offline")
+            : FakeHandler.Json(HttpStatusCode.OK, FakeHandler.SystemInfo(version)), o => o.TimeProvider = clock);
+        await using var sdk = client;
+        using var transport = http;
+        using var cancel = CancellationTokenSource.CreateLinkedTokenSource(Ct);
+        var observed = new TaskCompletionSource<AggregateException>(TaskCreationOptions.RunContinuationsAsynchronously);
+        sdk.ConnectionFaultObservedForTests = error => observed.TrySetResult(error);
+        var waiter = sdk.ConnectAsync(cancel.Token);
+        await Eventually.TrueAsync(() => handler.Count == 2, "shared attempt in backoff");
+        await cancel.CancelAsync();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => waiter);
 
-        static async Task<WeakReference> AbandonAsync()
+        await Eventually.TrueAsync(() =>
         {
-            var clock = new FakeTimeProvider();
-            var (client, handler, http) = Create((_, attempt) => attempt <= 2
-                ? throw new HttpRequestException("offline")
-                : FakeHandler.Json(HttpStatusCode.OK, FakeHandler.SystemInfo(version)), o => o.TimeProvider = clock);
-            await using var sdk = client;
-            using var transport = http;
-            using var cancel = CancellationTokenSource.CreateLinkedTokenSource(Ct);
-            var waiter = sdk.ConnectAsync(cancel.Token);
-            await Eventually.TrueAsync(() => handler.Count == 2, "shared attempt in backoff");
-            await cancel.CancelAsync();
-            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => waiter);
-
-            await Eventually.TrueAsync(() =>
-            {
-                clock.Advance(TimeSpan.FromSeconds(2));
-                return sdk.Status == ConnectionStatus.Incompatible;
-            }, "abandoned attempt failed");
-            return new WeakReference(sdk);
-        }
-
-        TaskScheduler.UnobservedTaskException += OnUnobserved;
-        try
-        {
-            var abandoned = await Task.Run(AbandonAsync, Ct);
-            await Eventually.TrueAsync(() =>
-            {
-                GC.Collect();
-                GC.WaitForPendingFinalizers();
-                return !abandoned.IsAlive;
-            }, "abandoned client collected");
-            Assert.False(leaked.Task.IsCompleted);
-        }
-        finally
-        {
-            TaskScheduler.UnobservedTaskException -= OnUnobserved;
-        }
+            clock.Advance(TimeSpan.FromSeconds(2));
+            return sdk.Status == ConnectionStatus.Incompatible;
+        }, "abandoned attempt failed");
+        var failure = await observed.Task.WaitAsync(KestrelGateway.HangGuard, Ct);
+        var error = Assert.IsType<MoavCompatibilityException>(failure.InnerException);
+        Assert.Equal(version, error.ServerApiVersion);
     }
 
     [Fact]

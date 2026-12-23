@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.Collections.Frozen;
+using System.Diagnostics;
 using System.Globalization;
 using System.Net.Http.Headers;
 using System.Runtime.CompilerServices;
@@ -174,6 +175,8 @@ public sealed partial class CommunicationClient : ICommunicationClient, IDisposa
 
     internal Func<string, Task>? BeforeSendForTests { get; set; }
 
+    internal Action<AggregateException>? ConnectionFaultObservedForTests { get; set; }
+
     internal Action? SubscribeResultForTests { get; set; }
 
     internal Func<Task>? BeforeAckDispatchForTests { get; set; }
@@ -347,7 +350,11 @@ public sealed partial class CommunicationClient : ICommunicationClient, IDisposa
             var created = new ConnectAttempt(CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token));
             created.Task = Task.Run(() => ConnectCoreAsync(created), CancellationToken.None);
             // All callers may cancel their waits before this shared attempt fails.
-            _ = created.Task.ContinueWith(static task => _ = task.Exception, CancellationToken.None,
+            _ = created.Task.ContinueWith(task =>
+            {
+                var failure = task.Exception!;
+                ConnectionFaultObservedForTests?.Invoke(failure);
+            }, CancellationToken.None,
                 TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
             attempt = created;
         }
@@ -529,7 +536,7 @@ public sealed partial class CommunicationClient : ICommunicationClient, IDisposa
         catch (TimeoutException)
         {
             // The release continues in the background and keeps the ID reserved until it finishes.
-            LogReleasePending(logger, subscription.SubscriptionId);
+            LogReleasePending(logger, subscription.SubscriptionId, subscription.WireId);
         }
     }
 
@@ -544,7 +551,7 @@ public sealed partial class CommunicationClient : ICommunicationClient, IDisposa
         MarkIfPossiblyRegistered(subscription);
         if (Close(subscription, SubscriptionStatus.Faulted, error))
         {
-            LogOverflow(logger, subscription.SubscriptionId, subscription.BufferCapacity);
+            LogOverflow(logger, subscription.SubscriptionId, subscription.WireId, subscription.BufferCapacity);
             _ = StartRelease(subscription);
         }
     }
@@ -572,7 +579,7 @@ public sealed partial class CommunicationClient : ICommunicationClient, IDisposa
         }
 
         gap = gap with { SubscriptionId = subscription.SubscriptionId };
-        LogGap(logger, gap.SubscriptionId, gap.Lost, gap.Reason, gap.Closed);
+        LogGap(logger, gap.SubscriptionId, subscription.WireId, gap.Lost, gap.Reason, gap.Closed);
         subscription.OnGap(gap);
     }
 
@@ -628,6 +635,8 @@ public sealed partial class CommunicationClient : ICommunicationClient, IDisposa
             RemoveSubscription(subscription);
         }
 
+        using var activity = StartSubscriptionActivity("Moav.Client.SubscribeSignals", subscription);
+        using var scope = BeginSubscriptionScope(subscription);
         // Routed before invoking: the SubscriptionAck event drives the handle; the invocation result only confirms or rejects.
         // Releases wait for the whole operation, including snapshot initialization.
         SubscriptionAck result;
@@ -739,7 +748,7 @@ public sealed partial class CommunicationClient : ICommunicationClient, IDisposa
                 throw closing;
             }
 
-            LogSubscribed(logger, request.SubscriptionId, request.Streams.Count, result.Generation);
+            LogSubscribed(logger, request.SubscriptionId, subscription.WireId, request.Streams.Count, result.Generation);
             return subscription;
         }
         catch (MoavException error) when (subscription.Failure is MoavSubscriptionException { Gap: not null } loss && !ReferenceEquals(error, loss))
@@ -764,7 +773,7 @@ public sealed partial class CommunicationClient : ICommunicationClient, IDisposa
 
         if (Close(subscription, SubscriptionStatus.Faulted, error))
         {
-            LogProtocolViolation(logger, subscription.SubscriptionId, violation);
+            LogProtocolViolation(logger, subscription.SubscriptionId, subscription.WireId, violation);
         }
 
         _ = StartRelease(subscription);
@@ -950,6 +959,8 @@ public sealed partial class CommunicationClient : ICommunicationClient, IDisposa
                 return;
             }
 
+            using var activity = StartSubscriptionActivity("Moav.Client.Unsubscribe", subscription);
+            using var scope = BeginSubscriptionScope(subscription);
             for (var retry = 1; !lifetime.IsCancellationRequested; retry++)
             {
                 var connection = subscription.Connection;
@@ -965,14 +976,14 @@ public sealed partial class CommunicationClient : ICommunicationClient, IDisposa
                     // True or false: either way the gateway no longer holds it. Events it sent before the result may still be
                     // queued for dispatch: free the ID only after them, so they never reach a later subscription with this ID.
                     await InvokeAsync<bool>(subscription, HubNames.Unsubscribe, subscription.WireId, CancellationToken.None).ConfigureAwait(false);
-                    await DrainEventsAsync(connection, ended).ConfigureAwait(false);
+                    await DrainEventsAsync(subscription, ended).ConfigureAwait(false);
                     return;
                 }
                 catch (Exception ex) when (ex is MoavException or ObjectDisposedException)
                 {
                     // A failed invocation does not prove the release: keep the ID reserved and retry on the reconnect schedule
                     // (then every 30 s) until confirmed, or until the connection ends.
-                    LogReleaseFailed(logger, subscription.SubscriptionId, retry, ex);
+                    LogReleaseFailed(logger, subscription.SubscriptionId, subscription.WireId, retry, ex);
                 }
 
                 // Wake early when the epoch ends: the gateway then released it with that connection.
@@ -1294,9 +1305,9 @@ public sealed partial class CommunicationClient : ICommunicationClient, IDisposa
     /// <summary>
     /// Keep the ID reserved until all earlier events have been dispatched or this connection epoch ends.
     /// </summary>
-    private async Task DrainEventsAsync(HubConnection connection, CancellationToken ended)
+    private async Task DrainEventsAsync(SignalSubscription subscription, CancellationToken ended)
     {
-        if (!orderings.TryGetValue(connection, out var ordering))
+        if (!orderings.TryGetValue(subscription.Connection, out var ordering))
         {
             return;
         }
@@ -1309,7 +1320,7 @@ public sealed partial class CommunicationClient : ICommunicationClient, IDisposa
         }
         catch (TimeoutException)
         {
-            LogDrainTimeout(logger);
+            LogDrainTimeout(logger, subscription.SubscriptionId, subscription.WireId);
             await drain.WaitAsync(stop.Token).ConfigureAwait(false);
         }
     }
@@ -1842,8 +1853,8 @@ public sealed partial class CommunicationClient : ICommunicationClient, IDisposa
     [GeneratedRegex(@"(?<code>[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+): (?<detail>.*)\z", RegexOptions.Singleline | RegexOptions.CultureInvariant)]
     private static partial Regex HubErrorCodePattern();
 
-    [LoggerMessage(Level = LogLevel.Warning, Message = "StatusChanged handler failed for subscription {SubscriptionId}")]
-    internal partial void LogStatusHandlerFailure(string subscriptionId, Exception exception);
+    [LoggerMessage(Level = LogLevel.Warning, Message = "StatusChanged handler failed for subscription {SubscriptionId} (wire {WireSubscriptionId})")]
+    internal partial void LogStatusHandlerFailure(string subscriptionId, string wireSubscriptionId, Exception exception);
 
     [LoggerMessage(Level = LogLevel.Information, Message = "Connected to {HubUri} (gateway session {GatewaySessionId})")]
     private static partial void LogConnected(ILogger logger, Uri hubUri, string gatewaySessionId);
@@ -1863,36 +1874,74 @@ public sealed partial class CommunicationClient : ICommunicationClient, IDisposa
     [LoggerMessage(Level = LogLevel.Error, Message = "The gateway came back with incompatible API version {ApiVersion}; reconnecting stopped")]
     private static partial void LogIncompatible(ILogger logger, string? apiVersion);
 
-    [LoggerMessage(Level = LogLevel.Debug, Message = "Subscribed {SubscriptionId} to {StreamCount} streams (generation {Generation})")]
-    private static partial void LogSubscribed(ILogger logger, string subscriptionId, int streamCount, long generation);
+    [LoggerMessage(Level = LogLevel.Debug, Message = "Subscribed {SubscriptionId} (wire {WireSubscriptionId}) to {StreamCount} streams (generation {Generation})")]
+    private static partial void LogSubscribed(ILogger logger, string subscriptionId, string wireSubscriptionId, int streamCount, long generation);
 
-    [LoggerMessage(Level = LogLevel.Warning, Message = "Subscription {SubscriptionId} faulted: buffer of {Capacity} batches overflowed")]
-    private static partial void LogOverflow(ILogger logger, string subscriptionId, int capacity);
+    [LoggerMessage(Level = LogLevel.Warning, Message = "Subscription {SubscriptionId} (wire {WireSubscriptionId}) faulted: buffer of {Capacity} batches overflowed")]
+    private static partial void LogOverflow(ILogger logger, string subscriptionId, string wireSubscriptionId, int capacity);
 
-    [LoggerMessage(Level = LogLevel.Warning, Message = "Delivery gap on {SubscriptionId}: {Lost} observations lost ({Reason}), closed={Closed}")]
-    private static partial void LogGap(ILogger logger, string subscriptionId, long lost, string reason, bool closed);
+    [LoggerMessage(Level = LogLevel.Warning, Message = "Delivery gap on {SubscriptionId} (wire {WireSubscriptionId}): {Lost} observations lost ({Reason}), closed={Closed}")]
+    private static partial void LogGap(ILogger logger, string subscriptionId, string wireSubscriptionId, long lost, string reason, bool closed);
 
-    [LoggerMessage(Level = LogLevel.Warning, Message = "Releasing subscription {SubscriptionId} on the gateway failed (attempt {Attempt}); retrying")]
-    private static partial void LogReleaseFailed(ILogger logger, string subscriptionId, int attempt, Exception exception);
+    [LoggerMessage(Level = LogLevel.Warning, Message = "Releasing subscription {SubscriptionId} (wire {WireSubscriptionId}) on the gateway failed (attempt {Attempt}); retrying")]
+    private static partial void LogReleaseFailed(ILogger logger, string subscriptionId, string wireSubscriptionId, int attempt, Exception exception);
 
-    [LoggerMessage(Level = LogLevel.Warning, Message = "Subscription {SubscriptionId} faulted on a protocol error and was released: {Violation}")]
-    private static partial void LogProtocolViolation(ILogger logger, string subscriptionId, string violation);
+    [LoggerMessage(Level = LogLevel.Warning, Message = "Subscription {SubscriptionId} (wire {WireSubscriptionId}) faulted on a protocol error and was released: {Violation}")]
+    private static partial void LogProtocolViolation(ILogger logger, string subscriptionId, string wireSubscriptionId, string violation);
 
-    [LoggerMessage(Level = LogLevel.Debug, Message = "Release of subscription {SubscriptionId} is still pending; it continues in the background")]
-    private static partial void LogReleasePending(ILogger logger, string subscriptionId);
+    [LoggerMessage(Level = LogLevel.Debug, Message = "Release of subscription {SubscriptionId} (wire {WireSubscriptionId}) is still pending; it continues in the background")]
+    private static partial void LogReleasePending(ILogger logger, string subscriptionId, string wireSubscriptionId);
 
-    [LoggerMessage(Level = LogLevel.Warning, Message = "Events received before an invocation result were not dispatched within the request timeout")]
-    private static partial void LogDrainTimeout(ILogger logger);
+    [LoggerMessage(Level = LogLevel.Warning, Message = "Events for {SubscriptionId} (wire {WireSubscriptionId}) received before an invocation result were not dispatched within the request timeout")]
+    private static partial void LogDrainTimeout(ILogger logger, string subscriptionId, string wireSubscriptionId);
 
     [LoggerMessage(Level = LogLevel.Debug, Message = "Stopping the hub connection failed")]
     private static partial void LogStopFailed(ILogger logger, Exception exception);
 
     private sealed record CachedCatalog(EntityTagHeaderValue ETag, CatalogManifest Manifest);
 
+    private static readonly ActivitySource Activities = new("Moav.Client");
+
+    private static Activity? StartSubscriptionActivity(string name, SignalSubscription subscription) =>
+        Activities.StartActivity(name, ActivityKind.Client)?
+            .SetTag("moav.subscription.id", subscription.SubscriptionId)
+            .SetTag("moav.subscription.wire_id", subscription.WireId);
+
+    private static readonly Func<ILogger, string, string, IDisposable?> SubscriptionScope =
+        LoggerMessage.DefineScope<string, string>("Subscription {SubscriptionId} (wire {WireSubscriptionId})");
+
+    private IDisposable? BeginSubscriptionScope(SignalSubscription subscription) =>
+        SubscriptionScope(logger, subscription.SubscriptionId, subscription.WireId);
+
     // Diagnostics must never interrupt delivery, cleanup or reconnect verification.
     private sealed class SafeLogger(ILogger sink) : ILogger
     {
-        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+        public IDisposable? BeginScope<TState>(TState state) where TState : notnull
+        {
+            try
+            {
+                return sink.BeginScope(state) is { } scope ? new SafeScope(scope) : null;
+            }
+            catch (Exception)
+            {
+                return null;
+            }
+        }
+
+        private sealed class SafeScope(IDisposable scope) : IDisposable
+        {
+            public void Dispose()
+            {
+                try
+                {
+                    scope.Dispose();
+                }
+                catch (Exception)
+                {
+                    // A failed sink cannot report its own failure.
+                }
+            }
+        }
 
         public bool IsEnabled(LogLevel logLevel)
         {

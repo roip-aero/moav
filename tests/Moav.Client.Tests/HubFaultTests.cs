@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using Microsoft.AspNetCore.SignalR;
 using Microsoft.Extensions.Logging;
 using Moav.Contracts.Identity;
@@ -86,6 +87,70 @@ public sealed class HubFaultTests : IAsyncLifetime
         Assert.Equal(1, faults.UnsubscribeInvocations);
         Assert.Equal(1, Probe.ConnectionCount);
         Assert.Equal(ConnectionStatus.Connected, client.Status);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Subscription_scope_is_forwarded_and_sink_failures_are_isolated(bool failOnBegin)
+    {
+        using var listener = new ActivityListener
+        {
+            ShouldListenTo = source => source.Name == "Moav.Client",
+            Sample = (ref ActivityCreationOptions<ActivityContext> _) => ActivitySamplingResult.AllData,
+        };
+        ActivitySource.AddActivityListener(listener);
+        var sink = new ScopeSink(failOnBegin);
+        await using var client = new CommunicationClient(gateway.Options(), logger: sink);
+        await client.ConnectAsync(Ct);
+        string? wireId = null;
+        faults.RewriteSubscribeResult = ack =>
+        {
+            wireId = ack.SubscriptionId;
+            return ack;
+        };
+
+        await using var handle = await client.SubscribeSignalsAsync([LevelA], new SignalSubscriptionOptions { SubscriptionId = "reader" }, Ct);
+        Assert.Equal(SubscriptionStatus.Live, handle.Status);
+        Assert.NotNull(wireId);
+        Assert.NotEqual(handle.SubscriptionId, wireId);
+        Assert.Contains(handle.SubscriptionId, sink.Scope);
+        Assert.Contains(wireId, sink.Scope);
+        Assert.Equal(!failOnBegin, sink.Disposed);
+        Assert.Contains(handle.SubscriptionId, sink.Message);
+        Assert.Contains(wireId, sink.Message);
+        Assert.Equal(handle.SubscriptionId, sink.Activity?.GetTagItem("moav.subscription.id"));
+        Assert.Equal(wireId, sink.Activity?.GetTagItem("moav.subscription.wire_id"));
+    }
+
+    private sealed class ScopeSink(bool failOnBegin) : ILogger<CommunicationClient>, IDisposable
+    {
+        public Activity? Activity { get; private set; }
+        public string? Message { get; private set; }
+        public string? Scope { get; private set; }
+        public bool Disposed { get; private set; }
+
+        public IDisposable BeginScope<TState>(TState state) where TState : notnull
+        {
+            Scope = state.ToString();
+            return failOnBegin ? throw new InvalidOperationException() : this;
+        }
+
+        public void Dispose()
+        {
+            Disposed = true;
+            throw new InvalidOperationException();
+        }
+
+        public bool IsEnabled(LogLevel logLevel) => true;
+        public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter)
+        {
+            if (eventId.Name == "LogSubscribed")
+            {
+                Message = formatter(state, exception);
+                Activity = System.Diagnostics.Activity.Current;
+            }
+        }
     }
 
     internal sealed class BrokenSink : ILogger<CommunicationClient>

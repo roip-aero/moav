@@ -1162,11 +1162,14 @@
         "T-25",
         "T-26",
         "T-27",
-        "T-28"
+        "T-28",
+        "T-30",
+        "T-31",
+        "T-32"
       ],
       "status": "pending",
       "retries": 0,
-      "wave": 4,
+      "wave": 6,
       "branch": "agent/T-29-m2-exit-evidence",
       "worktree": "../wt-T-29",
       "adr_refs": [
@@ -1206,6 +1209,130 @@
         "npm test",
         "powershell -NoProfile -ExecutionPolicy Bypass -File ./scripts/verify.ps1",
         "git diff --check"
+      ]
+    },
+    {
+      "id": "T-30",
+      "key": "m2-gate-demo-lifecycle",
+      "milestone": "M2",
+      "title": "M2 gate fixes: Demo provider lifecycle, fair merge, combined catalog, conformance contracts",
+      "owner": "codex",
+      "reviewer": "gemini",
+      "reviewer_fallback": "claude",
+      "depends_on": [
+        "T-28"
+      ],
+      "status": "pending",
+      "retries": 0,
+      "wave": 5,
+      "branch": "agent/T-30-m2-gate-demo-lifecycle",
+      "worktree": "../wt-T-30",
+      "adr_refs": [
+        ".agents/reviews/M2-gate-review.md",
+        ".agents/context/roadmap-map.md#milestone-m2"
+      ],
+      "files": [
+        "providers/Moav.Provider.Demo/**",
+        "src/Moav.Provider.Abstractions/**",
+        "providers/Moav.Provider.SyntheticUavA/**",
+        "tests/Moav.Provider.Conformance.Tests/Composition/**",
+        "tests/Moav.Provider.Conformance.Tests/Standalone/**",
+        "tests/Moav.Provider.Conformance.Tests/Fakes/**",
+        "tests/Moav.Provider.Conformance.Tests/Harness/**",
+        "tests/Moav.Provider.SyntheticUavA.Tests/**"
+      ],
+      "acceptance_criteria": [
+        "Fix every finding in the findings file (C:/Workspaces/moav/.agents/reviews/T-30-findings.md), each with a deterministic regression test that fails before the fix",
+        "No regression: all verify commands pass (tests 3 times); build 0 warnings; dotnet format clean",
+        "Do not edit Moav.slnx or Directory.Packages.props"
+      ],
+      "verify": [
+        "dotnet build providers/Moav.Provider.Demo/Moav.Provider.Demo.csproj -c Release",
+        "dotnet test --project tests/Moav.Provider.Conformance.Tests/Moav.Provider.Conformance.Tests.csproj -c Release",
+        "dotnet test --project tests/Moav.Provider.SyntheticUavA.Tests/Moav.Provider.SyntheticUavA.Tests.csproj -c Release",
+        "dotnet test --project tests/Moav.Architecture.Tests/Moav.Architecture.Tests.csproj -c Release",
+        "dotnet test --project tests/Moav.Gateway.Tests/Moav.Gateway.Tests.csproj -c Release"
+      ]
+    },
+    {
+      "id": "T-31",
+      "key": "m2-gate-catalog",
+      "milestone": "M2",
+      "title": "M2 gate fixes: catalog compatibility, schema path checks, JSON pointers",
+      "owner": "codex",
+      "reviewer": "gemini",
+      "reviewer_fallback": "claude",
+      "depends_on": [
+        "T-28"
+      ],
+      "status": "pending",
+      "retries": 0,
+      "wave": 5,
+      "branch": "agent/T-31-m2-gate-catalog",
+      "worktree": "../wt-T-31",
+      "adr_refs": [
+        ".agents/reviews/M2-gate-review.md",
+        ".agents/context/roadmap-map.md#milestone-m2"
+      ],
+      "files": [
+        "src/Moav.Domain/Catalog/**",
+        "src/Moav.Domain/Extraction/**",
+        "src/Moav.Application/Catalog/**",
+        "tests/Moav.Domain.Tests/**",
+        "tests/Moav.Application.Tests/Catalog*.cs",
+        "tests/Moav.Application.Tests/Schema*.cs",
+        "contracts/fixtures/catalog-conformance/**"
+      ],
+      "acceptance_criteria": [
+        "Fix every finding in the findings file (C:/Workspaces/moav/.agents/reviews/T-31-findings.md), each with a deterministic regression test that fails before the fix",
+        "No regression: all verify commands pass (tests 3 times); build 0 warnings; dotnet format clean",
+        "Do not edit Moav.slnx or Directory.Packages.props"
+      ],
+      "verify": [
+        "dotnet build src/Moav.Application/Moav.Application.csproj -c Release",
+        "dotnet test --project tests/Moav.Domain.Tests/Moav.Domain.Tests.csproj -c Release",
+        "dotnet test --project tests/Moav.Application.Tests/Moav.Application.Tests.csproj -c Release"
+      ]
+    },
+    {
+      "id": "T-32",
+      "key": "m2-gate-ingestion",
+      "milestone": "M2",
+      "title": "M2 gate fixes: session admission, ingestion robustness, integration evidence",
+      "owner": "codex",
+      "reviewer": "gemini",
+      "reviewer_fallback": "claude",
+      "depends_on": [
+        "T-28"
+      ],
+      "status": "pending",
+      "retries": 0,
+      "wave": 5,
+      "branch": "agent/T-32-m2-gate-ingestion",
+      "worktree": "../wt-T-32",
+      "adr_refs": [
+        ".agents/reviews/M2-gate-review.md",
+        ".agents/context/roadmap-map.md#milestone-m2"
+      ],
+      "files": [
+        "src/Moav.Application/Ingestion/**",
+        "src/Moav.Application/Live/**",
+        "tests/Moav.Provider.Conformance.Tests/Integration/**",
+        "tests/Moav.Application.Tests/Ingestion*.cs",
+        "tests/Moav.Application.Tests/Session*.cs",
+        "tests/Moav.Application.Tests/Origin*.cs",
+        "tests/Moav.Application.Tests/State*.cs"
+      ],
+      "acceptance_criteria": [
+        "Fix every finding in the findings file (C:/Workspaces/moav/.agents/reviews/T-32-findings.md), each with a deterministic regression test that fails before the fix",
+        "No regression: all verify commands pass (tests 3 times); build 0 warnings; dotnet format clean",
+        "Do not edit Moav.slnx or Directory.Packages.props"
+      ],
+      "verify": [
+        "dotnet build src/Moav.Application/Moav.Application.csproj -c Release",
+        "dotnet test --project tests/Moav.Application.Tests/Moav.Application.Tests.csproj -c Release",
+        "dotnet test --project tests/Moav.Provider.Conformance.Tests/Moav.Provider.Conformance.Tests.csproj -c Release",
+        "dotnet test --project tests/Moav.Gateway.Tests/Moav.Gateway.Tests.csproj -c Release"
       ]
     }
   ],

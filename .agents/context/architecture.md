@@ -101,3 +101,7 @@ M0/M1 verification requirements (`docs/implementation/roadmap.md`, `docs/specifi
 ### Decision after the T-09 round-3 review: OpenAPI-generated TS REST types are deferred
 - `sdk.md` asks for TypeScript REST types generated from OpenAPI, but M1 has no OpenAPI document: the gateway does not publish one, and no M0/M1 task owns one. For M1, `@moav/client` keeps hand-written REST wire types, backed by the runtime validation in `validate.ts`.
 - Follow-up after M1: the gateway publishes an OpenAPI document (Microsoft.AspNetCore.OpenApi, with a checked-in `contracts/openapi/v1.json` and a drift test), and the TS SDK generates its REST wire types from it, with a drift-check script. Reviewers must not block M1 tasks on this.
+
+## Update (2026-12-23): OpenAPI deferral reversed
+
+T-22 implemented the deferred follow-up. The gateway now publishes `/openapi/v1.json`, generated at build time with Microsoft.AspNetCore.OpenApi. `packages/client/src/generated/rest.ts` is generated from it with openapi-typescript and replaces the hand-written REST types; runtime validation stays. `npm test` (`node scripts/openapi.mjs --check`) fails when the gateway document and the checked-in types diverge.

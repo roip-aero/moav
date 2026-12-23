@@ -4,21 +4,21 @@ Each row groups related decisions into a testable requirement. Question ranges t
 
 ## M0 and M1 verification
 
-Local Windows run on 2026-12-23 with .NET SDK 10.0.405 and Node 24.21.0. [Fast verification](../../scripts/verify.ps1) passed with 729 .NET tests, zero skipped, and 475 Vitest tests. Counts below cover whole suites, not individual requirements.
+Local Windows run on 2026-12-23 with .NET SDK 10.0.405 and Node 24.21.0. [Fast verification](../../scripts/verify.ps1) passed with 754 .NET tests, zero skipped, and 499 Vitest tests. Counts below cover whole suites, not individual requirements.
 
 | Suite | Passed |
 | --- | ---: |
 | [Moav.Architecture.Tests](../../tests/Moav.Architecture.Tests/) | 47 |
 | [Moav.Contracts.Tests](../../tests/Moav.Contracts.Tests/) | 86 |
 | [Moav.Domain.Tests](../../tests/Moav.Domain.Tests/) | 33 |
-| [Moav.Provider.SyntheticUavA.Tests](../../tests/Moav.Provider.SyntheticUavA.Tests/) | 53 |
-| [Moav.Application.Tests](../../tests/Moav.Application.Tests/) | 220 |
-| [Moav.Gateway.Tests](../../tests/Moav.Gateway.Tests/) | 114 |
-| [Moav.Client.Tests](../../tests/Moav.Client.Tests/) | 176 |
-| [@moav/client](../../packages/client/test/) | 417 |
-| [@moav/demo](../../apps/demo/) | 58 |
+| [Moav.Provider.SyntheticUavA.Tests](../../tests/Moav.Provider.SyntheticUavA.Tests/) | 56 |
+| [Moav.Application.Tests](../../tests/Moav.Application.Tests/) | 228 |
+| [Moav.Gateway.Tests](../../tests/Moav.Gateway.Tests/) | 126 |
+| [Moav.Client.Tests](../../tests/Moav.Client.Tests/) | 178 |
+| [@moav/client](../../packages/client/test/) | 440 |
+| [@moav/demo](../../apps/demo/) | 59 |
 
-Separately, both [Edge tests](../../apps/demo/e2e/live-signal.spec.ts) passed. The [smoke runs](../development.md#smoke-test-and-trace-evidence) covered PowerShell with both SDKs and Git Bash with Vue included. Node 20 and non-Windows runs remain unverified.
+Separately, both [Edge tests](../../apps/demo/e2e/live-signal.spec.ts) passed. The [smoke runs](../development.md#smoke-test-and-trace-evidence) covered PowerShell with both SDKs and Git Bash with Vue included. GitHub Actions CI ([ci.yml](../../.github/workflows/ci.yml)) runs verify on Ubuntu and Windows with Node 20 and 24, plus the smoke test on Ubuntu. Its first run passed every job except verify on Ubuntu with Node 24, which is being investigated.
 
 ## Requirements
 

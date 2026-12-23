@@ -88,3 +88,22 @@ Verification on `main` after both merges: `scripts/verify.ps1` exit 0. Results: 
 The remaining 18 findings from the full SDK reviews (7 Medium and 2 Low per SDK) were fixed in T-14 (C#) and T-15 (TypeScript). Codex implemented both, each fix with a regression test; Claude (Sonnet) subagents reviewed and approved both with no blockers. All 33 findings from the full reviews are now resolved.
 
 Verification on `main` after both merges: `scripts/verify.ps1` exit 0. Results: 729 .NET tests, 0 warnings; 417 `@moav/client` and 58 `@moav/demo` tests; Playwright 2/2; smoke test matched. The reviewers' non-blocking notes are recorded as follow-ups on T-14 and T-15.
+
+## Addendum 3 (2026-12-23): all follow-ups
+
+All remaining follow-ups were fixed in three waves, each task implemented by Codex in its own worktree:
+
+- **Wave 1** (Gemini-reviewed):
+  - T-16: C# SDK.
+  - T-17: TypeScript SDK, including the new `onConnectionStateChange` event.
+  - T-18: Provider A.
+  - T-19: ingestion core.
+  - T-20: gateway.
+- **Wave 2:** T-21: ESLint 10 with Vue linting; the demo uses the connection-state event; a file-backed catalog e2e; Aspire `AddViteApp`; GitHub Actions CI on Ubuntu and Windows with Node 20 and 24. The orchestrator fixed 2 moderate `minimatch` advisories with `npm audit fix`.
+- **Wave 3:** T-22: the gateway publishes an OpenAPI document; the TypeScript REST types are generated from it, with a drift check in `npm test`; `Provider:CatalogPath` is wired through gateway configuration. This reverses the earlier OpenAPI deferral.
+
+Verification on `main`: `scripts/verify.ps1` exit 0. Results: 754 .NET tests, 0 warnings; 440 `@moav/client` and 59 `@moav/demo` tests; Playwright 2/2; smoke test matched with both PowerShell and Bash.
+
+The first hosted CI run passed 4 of 5 jobs. Verify on Ubuntu with Node 24 failed with exit code 2, most likely one .NET test; diagnosing it needs the job log, which requires an authenticated `gh`.
+
+Not done by design: the stale `agent/T-01..T-03` branches (the user's call), and the locked `C:\Workspaces\wt-T-*` folders (manual deletion).

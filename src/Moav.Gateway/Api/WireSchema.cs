@@ -3,6 +3,7 @@ using System.Text.Json.Nodes;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.OpenApi;
 using Microsoft.OpenApi;
+using Moav.Contracts.History;
 using Moav.Contracts.Observations;
 using Moav.Contracts.Quality;
 
@@ -69,7 +70,41 @@ internal static class WireSchema
                 }
             }
 
-            if (type == typeof(SignalObservation))
+            var definition = type.IsGenericType ? type.GetGenericTypeDefinition() : type;
+            if (definition == typeof(RawItem<>))
+            {
+                schema.Required!.Add("observation");
+            }
+            else if (definition == typeof(RawSeries<,>))
+            {
+                schema.Required!.Add("stream");
+            }
+            else if (definition == typeof(HistoryQuery<>) || type == typeof(RecoveryQuery))
+            {
+                // openapi-typescript treats fields with defaults as required on input.
+                properties["limit"] = new OpenApiSchema
+                {
+                    Type = JsonSchemaType.Integer,
+                    Minimum = "1",
+                    Maximum = "10000",
+                    Description = "Defaults to 10000."
+                };
+                if (definition == typeof(HistoryQuery<>))
+                {
+                    properties["includePrevious"] = new OpenApiSchema { Type = JsonSchemaType.Boolean, Description = "Defaults to false." };
+                    foreach (var name in new[] { "from", "to" })
+                    {
+                        properties[name] = new OpenApiSchema { Type = JsonSchemaType.String, Format = "date-time", Pattern = @"(Z|\+00:00)$" };
+                    }
+                    if (properties["streams"] is OpenApiSchema streams)
+                    {
+                        streams.MinItems = 1;
+                        streams.MaxItems = 10000;
+                        streams.UniqueItems = true;
+                    }
+                }
+            }
+            else if (type == typeof(SignalObservation))
             {
                 properties["value"] = new OpenApiSchema
                 {

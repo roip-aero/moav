@@ -540,6 +540,365 @@ export interface paths {
     readonly patch?: never;
     readonly trace?: never;
   };
+  readonly '/api/v1/history/signals/query': {
+    readonly parameters: {
+      readonly query?: never;
+      readonly header?: never;
+      readonly path?: never;
+      readonly cookie?: never;
+    };
+    readonly get?: never;
+    readonly put?: never;
+    /** @description Raw UTC [from,to) by explicit stream. Previous observations count toward the global limit of 10000. If hasMore, narrow the query. No cursor is issued. Coverage always uses receipt time. 503 HISTORY_DISABLED or HISTORY_UNAVAILABLE. */
+    readonly post: {
+      readonly parameters: {
+        readonly query?: never;
+        readonly header?: never;
+        readonly path?: never;
+        readonly cookie?: never;
+      };
+      readonly requestBody: {
+        readonly content: {
+          readonly 'application/json': components['schemas']['HistoryQueryOfSignalKey'];
+        };
+      };
+      readonly responses: {
+        /** @description OK */
+        readonly 200: {
+          headers: {
+            readonly [name: string]: unknown;
+          };
+          content: {
+            readonly 'application/json': components['schemas']['HistoryResultOfSignalKeyAndSignalObservation'];
+          };
+        };
+        /** @description Bad Request */
+        readonly 400: {
+          headers: {
+            readonly [name: string]: unknown;
+          };
+          content: {
+            readonly 'application/problem+json': components['schemas']['ProblemDetails'];
+          };
+        };
+        /** @description Unsupported Media Type */
+        readonly 415: {
+          headers: {
+            readonly [name: string]: unknown;
+          };
+          content: {
+            readonly 'application/problem+json': components['schemas']['ProblemDetails'];
+          };
+        };
+        /** @description Service Unavailable */
+        readonly 503: {
+          headers: {
+            readonly [name: string]: unknown;
+          };
+          content: {
+            readonly 'application/problem+json': components['schemas']['ProblemDetails'];
+          };
+        };
+      };
+    };
+    readonly delete?: never;
+    readonly options?: never;
+    readonly head?: never;
+    readonly patch?: never;
+    readonly trace?: never;
+  };
+  readonly '/api/v1/history/reports/query': {
+    readonly parameters: {
+      readonly query?: never;
+      readonly header?: never;
+      readonly path?: never;
+      readonly cookie?: never;
+    };
+    readonly get?: never;
+    readonly put?: never;
+    /** @description Raw UTC [from,to) by explicit stream. Previous observations count toward the global limit of 10000. If hasMore, narrow the query. No cursor is issued. Coverage always uses receipt time. 503 HISTORY_DISABLED or HISTORY_UNAVAILABLE. */
+    readonly post: {
+      readonly parameters: {
+        readonly query?: never;
+        readonly header?: never;
+        readonly path?: never;
+        readonly cookie?: never;
+      };
+      readonly requestBody: {
+        readonly content: {
+          readonly 'application/json': components['schemas']['HistoryQueryOfReportKey'];
+        };
+      };
+      readonly responses: {
+        /** @description OK */
+        readonly 200: {
+          headers: {
+            readonly [name: string]: unknown;
+          };
+          content: {
+            readonly 'application/json': components['schemas']['HistoryResultOfReportKeyAndReportObservation'];
+          };
+        };
+        /** @description Bad Request */
+        readonly 400: {
+          headers: {
+            readonly [name: string]: unknown;
+          };
+          content: {
+            readonly 'application/problem+json': components['schemas']['ProblemDetails'];
+          };
+        };
+        /** @description Unsupported Media Type */
+        readonly 415: {
+          headers: {
+            readonly [name: string]: unknown;
+          };
+          content: {
+            readonly 'application/problem+json': components['schemas']['ProblemDetails'];
+          };
+        };
+        /** @description Service Unavailable */
+        readonly 503: {
+          headers: {
+            readonly [name: string]: unknown;
+          };
+          content: {
+            readonly 'application/problem+json': components['schemas']['ProblemDetails'];
+          };
+        };
+      };
+    };
+    readonly delete?: never;
+    readonly options?: never;
+    readonly head?: never;
+    readonly patch?: never;
+    readonly trace?: never;
+  };
+  readonly '/api/v1/history/reports/{observationRef}': {
+    readonly parameters: {
+      readonly query?: never;
+      readonly header?: never;
+      readonly path?: never;
+      readonly cookie?: never;
+    };
+    /** @description Original report, children and schema. 409 PARENT_PENDING, 410 PARENT_EXPIRED, 404 PARENT_UNKNOWN. 503 HISTORY_DISABLED or HISTORY_UNAVAILABLE. */
+    readonly get: {
+      readonly parameters: {
+        readonly query?: never;
+        readonly header?: never;
+        readonly path: {
+          readonly observationRef: string;
+        };
+        readonly cookie?: never;
+      };
+      readonly requestBody?: never;
+      readonly responses: {
+        /** @description OK */
+        readonly 200: {
+          headers: {
+            readonly [name: string]: unknown;
+          };
+          content: {
+            readonly 'application/json': components['schemas']['HistoryParent'];
+          };
+        };
+        /** @description Bad Request */
+        readonly 400: {
+          headers: {
+            readonly [name: string]: unknown;
+          };
+          content: {
+            readonly 'application/problem+json': components['schemas']['ProblemDetails'];
+          };
+        };
+        /** @description Not Found */
+        readonly 404: {
+          headers: {
+            readonly [name: string]: unknown;
+          };
+          content: {
+            readonly 'application/problem+json': components['schemas']['ProblemDetails'];
+          };
+        };
+        /** @description Conflict */
+        readonly 409: {
+          headers: {
+            readonly [name: string]: unknown;
+          };
+          content: {
+            readonly 'application/problem+json': components['schemas']['ProblemDetails'];
+          };
+        };
+        /** @description Gone */
+        readonly 410: {
+          headers: {
+            readonly [name: string]: unknown;
+          };
+          content: {
+            readonly 'application/problem+json': components['schemas']['ProblemDetails'];
+          };
+        };
+        /** @description Service Unavailable */
+        readonly 503: {
+          headers: {
+            readonly [name: string]: unknown;
+          };
+          content: {
+            readonly 'application/problem+json': components['schemas']['ProblemDetails'];
+          };
+        };
+      };
+    };
+    readonly put?: never;
+    readonly post?: never;
+    readonly delete?: never;
+    readonly options?: never;
+    readonly head?: never;
+    readonly patch?: never;
+    readonly trace?: never;
+  };
+  readonly '/api/v1/history/recovery/query': {
+    readonly parameters: {
+      readonly query?: never;
+      readonly header?: never;
+      readonly path?: never;
+      readonly cookie?: never;
+    };
+    readonly get?: never;
+    readonly put?: never;
+    /** @description Read complete occurrences in (after,through]. Omit through on the first request, then reuse it with the last processed position. 409 CHECKPOINT_FOREIGN or 410 CHECKPOINT_EXPIRED requires a new snapshot. 503 HISTORY_DISABLED or HISTORY_UNAVAILABLE. */
+    readonly post: {
+      readonly parameters: {
+        readonly query?: never;
+        readonly header?: never;
+        readonly path?: never;
+        readonly cookie?: never;
+      };
+      readonly requestBody: {
+        readonly content: {
+          readonly 'application/json': components['schemas']['RecoveryQuery'];
+        };
+      };
+      readonly responses: {
+        /** @description OK */
+        readonly 200: {
+          headers: {
+            readonly [name: string]: unknown;
+          };
+          content: {
+            readonly 'application/json': components['schemas']['RecoveryResult'];
+          };
+        };
+        /** @description Bad Request */
+        readonly 400: {
+          headers: {
+            readonly [name: string]: unknown;
+          };
+          content: {
+            readonly 'application/problem+json': components['schemas']['ProblemDetails'];
+          };
+        };
+        /** @description Conflict */
+        readonly 409: {
+          headers: {
+            readonly [name: string]: unknown;
+          };
+          content: {
+            readonly 'application/problem+json': components['schemas']['ProblemDetails'];
+          };
+        };
+        /** @description Gone */
+        readonly 410: {
+          headers: {
+            readonly [name: string]: unknown;
+          };
+          content: {
+            readonly 'application/problem+json': components['schemas']['ProblemDetails'];
+          };
+        };
+        /** @description Unsupported Media Type */
+        readonly 415: {
+          headers: {
+            readonly [name: string]: unknown;
+          };
+          content: {
+            readonly 'application/problem+json': components['schemas']['ProblemDetails'];
+          };
+        };
+        /** @description Service Unavailable */
+        readonly 503: {
+          headers: {
+            readonly [name: string]: unknown;
+          };
+          content: {
+            readonly 'application/problem+json': components['schemas']['ProblemDetails'];
+          };
+        };
+      };
+    };
+    readonly delete?: never;
+    readonly options?: never;
+    readonly head?: never;
+    readonly patch?: never;
+    readonly trace?: never;
+  };
+  readonly '/api/v1/history/availability': {
+    readonly parameters: {
+      readonly query?: never;
+      readonly header?: never;
+      readonly path?: never;
+      readonly cookie?: never;
+    };
+    /** @description Recorder-wide receipt coverage over UTC [from,to), defaulting to the configured retention window. 503 HISTORY_DISABLED or HISTORY_UNAVAILABLE. */
+    readonly get: {
+      readonly parameters: {
+        readonly query?: {
+          readonly from?: string;
+          readonly to?: string;
+        };
+        readonly header?: never;
+        readonly path?: never;
+        readonly cookie?: never;
+      };
+      readonly requestBody?: never;
+      readonly responses: {
+        /** @description OK */
+        readonly 200: {
+          headers: {
+            readonly [name: string]: unknown;
+          };
+          content: {
+            readonly 'application/json': components['schemas']['HistoryAvailability'];
+          };
+        };
+        /** @description Bad Request */
+        readonly 400: {
+          headers: {
+            readonly [name: string]: unknown;
+          };
+          content: {
+            readonly 'application/problem+json': components['schemas']['ProblemDetails'];
+          };
+        };
+        /** @description Service Unavailable */
+        readonly 503: {
+          headers: {
+            readonly [name: string]: unknown;
+          };
+          content: {
+            readonly 'application/problem+json': components['schemas']['ProblemDetails'];
+          };
+        };
+      };
+    };
+    readonly put?: never;
+    readonly post?: never;
+    readonly delete?: never;
+    readonly options?: never;
+    readonly head?: never;
+    readonly patch?: never;
+    readonly trace?: never;
+  };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -568,6 +927,8 @@ export interface components {
       /** @description Immutable snapshot. */
       readonly schemas?: readonly components['schemas']['SchemaDescriptor'][];
     };
+    /** @enum {unknown} */
+    readonly Continuity: 'unknown' | 'partial' | 'complete';
     /** @description Body of `POST /api/v1/current/signals/query`: an explicit list of signal streams. */
     readonly CurrentSignalsQuery: {
       /** @description Immutable snapshot. */
@@ -631,6 +992,78 @@ export interface components {
       /** Format: int32 */
       readonly maxIncomingReportBytes: number;
     };
+    /** @description Recorder-wide receipt-time coverage. Available describes retained receipts, independent of continuity. */
+    readonly HistoryAvailability: {
+      readonly committedPosition: components['schemas']['HistoryPosition'];
+      /** Format: double */
+      readonly recordingLagMs: number | LosslessNumber;
+      readonly degraded: boolean;
+      readonly available?: components['schemas']['ReceiptRange'];
+      readonly receiptCoverage: components['schemas']['ReceiptCoverage'];
+    };
+    readonly HistoryGap: {
+      readonly interval: components['schemas']['ReceiptRange'];
+      readonly reason: string;
+      readonly uncertain: boolean;
+      readonly lostCount?: string;
+      readonly providerId?: string;
+    };
+    readonly HistoryOccurrence: {
+      readonly position: components['schemas']['HistoryPosition'];
+      readonly report: components['schemas']['ReportObservation'];
+      readonly signals: readonly components['schemas']['SignalObservation'][];
+    };
+    readonly HistoryParent: {
+      readonly item: components['schemas']['HistoryOccurrence'];
+      readonly definition: components['schemas']['ReportDescriptor'];
+      readonly schema: components['schemas']['SchemaDescriptor'];
+    };
+    readonly HistoryPosition: {
+      readonly lineage: string;
+      readonly token: string;
+    };
+    readonly HistoryQueryOfReportKey: {
+      readonly streams: readonly components['schemas']['ReportKey'][];
+      /** Format: date-time */
+      readonly from: string;
+      /** Format: date-time */
+      readonly to: string;
+      readonly timeBasis?: components['schemas']['TimeBasis'];
+      readonly mode?: components['schemas']['QueryMode'];
+      readonly qualityPolicy?: components['schemas']['QualityPolicy'];
+      /** @description Defaults to false. */
+      readonly includePrevious?: boolean;
+      /** @description Defaults to 10000. */
+      readonly limit?: number;
+    };
+    readonly HistoryQueryOfSignalKey: {
+      readonly streams: readonly components['schemas']['SignalKey'][];
+      /** Format: date-time */
+      readonly from: string;
+      /** Format: date-time */
+      readonly to: string;
+      readonly timeBasis?: components['schemas']['TimeBasis'];
+      readonly mode?: components['schemas']['QueryMode'];
+      readonly qualityPolicy?: components['schemas']['QualityPolicy'];
+      /** @description Defaults to false. */
+      readonly includePrevious?: boolean;
+      /** @description Defaults to 10000. */
+      readonly limit?: number;
+    };
+    readonly HistoryResultOfReportKeyAndReportObservation: {
+      readonly items: readonly components['schemas']['RawSeriesOfReportKeyAndReportObservation'][];
+      readonly metadata: components['schemas']['HistoryAvailability'];
+      readonly hasMore: boolean;
+      /** Format: int32 */
+      readonly missingSourceCount: number;
+    };
+    readonly HistoryResultOfSignalKeyAndSignalObservation: {
+      readonly items: readonly components['schemas']['RawSeriesOfSignalKeyAndSignalObservation'][];
+      readonly metadata: components['schemas']['HistoryAvailability'];
+      readonly hasMore: boolean;
+      /** Format: int32 */
+      readonly missingSourceCount: number;
+    };
     readonly JsonElement: unknown;
     /**
      * @description Logical value types and their wire representation (contracts.md "Value semantics").
@@ -691,6 +1124,64 @@ export interface components {
     } & {
       readonly [key: string]: unknown;
     };
+    /**
+     * @description Which observations a subscription receives.
+     * @default allObservations
+     * @enum {unknown}
+     */
+    readonly QualityPolicy: 'allObservations' | 'excludeDuplicates' | 'validMeasurements';
+    /**
+     * @default raw
+     * @enum {unknown}
+     */
+    readonly QueryMode: 'raw';
+    readonly RawItemOfReportObservation: {
+      readonly observation: components['schemas']['ReportObservation'];
+      readonly position: components['schemas']['HistoryPosition'];
+      /** Format: date-time */
+      readonly timestamp: string;
+      readonly usedReceiptFallback: boolean;
+    };
+    readonly RawItemOfSignalObservation: {
+      readonly observation: components['schemas']['SignalObservation'];
+      readonly position: components['schemas']['HistoryPosition'];
+      /** Format: date-time */
+      readonly timestamp: string;
+      readonly usedReceiptFallback: boolean;
+    };
+    readonly RawSeriesOfReportKeyAndReportObservation: {
+      readonly stream: components['schemas']['ReportKey'];
+      readonly items: readonly components['schemas']['RawItemOfReportObservation'][];
+      readonly previous?: components['schemas']['RawItemOfReportObservation'];
+    };
+    readonly RawSeriesOfSignalKeyAndSignalObservation: {
+      readonly stream: components['schemas']['SignalKey'];
+      readonly items: readonly components['schemas']['RawItemOfSignalObservation'][];
+      readonly previous?: components['schemas']['RawItemOfSignalObservation'];
+    };
+    readonly ReceiptCoverage: {
+      readonly requested: components['schemas']['ReceiptRange'];
+      readonly status: components['schemas']['Continuity'];
+      readonly gaps: readonly components['schemas']['HistoryGap'][];
+      readonly covered: readonly components['schemas']['ReceiptRange'][];
+    };
+    readonly ReceiptRange: {
+      /** Format: date-time */
+      readonly from: string;
+      /** Format: date-time */
+      readonly to: string;
+    };
+    readonly RecoveryQuery: {
+      readonly after: components['schemas']['HistoryPosition'];
+      readonly through?: components['schemas']['HistoryPosition'];
+      /** @description Defaults to 10000. */
+      readonly limit?: number;
+    };
+    readonly RecoveryResult: {
+      readonly through: components['schemas']['HistoryPosition'];
+      readonly items: readonly components['schemas']['HistoryOccurrence'][];
+      readonly hasMore: boolean;
+    };
     /** @description Definition of a structured, coherent observation. */
     readonly ReportDescriptor: {
       /** @description Owning source. */
@@ -719,6 +1210,38 @@ export interface components {
       readonly categoryPath: readonly string[];
       /** @description Immutable snapshot. */
       readonly tags: readonly string[];
+    };
+    readonly ReportKey: {
+      readonly providerId: string;
+      readonly entityId?: string;
+      readonly reportId: string;
+    };
+    /**
+     * @description One admitted report occurrence as delivered by the gateway. Gateway-stamped fields (receipt time, occurrence reference,
+     *     ingestion sequence, gateway session) are assigned on admission and never taken from providers.
+     */
+    readonly ReportObservation: {
+      readonly providerId: string;
+      readonly entityId?: string;
+      readonly reportId: string;
+      readonly catalogRevision: string;
+      /** Format: int32 */
+      readonly schemaVersion: number;
+      readonly sourceSessionId?: string;
+      readonly observationId?: string;
+      readonly gatewaySessionId: string;
+      readonly ingestionSequence: string;
+      readonly observationRef: string;
+      /** Format: date-time */
+      readonly sourceTimestamp?: string;
+      /** Format: date-time */
+      readonly receivedTimestamp: string;
+      readonly validity: components['schemas']['Validity'];
+      readonly flags: components['schemas']['ObservationFlags'];
+      /** @description Historical admission, omitted for live observations. */
+      readonly restoredFrom?: components['schemas']['RestoredFrom'];
+      /** @description Immutable snapshot. */
+      readonly data: components['schemas']['JsonElement'];
     };
     /** @description Original admission coordinates of state restored at the new runtime's sequence-zero boundary. */
     readonly RestoredFrom: {
@@ -774,6 +1297,11 @@ export interface components {
       readonly categoryPath: readonly string[];
       /** @description Immutable snapshot. */
       readonly tags: readonly string[];
+    };
+    readonly SignalKey: {
+      readonly providerId: string;
+      readonly entityId?: string;
+      readonly signalId: string;
     };
     /**
      * @description One measurement extracted from a report occurrence. Explicit null and absence stay distinct on the wire:
@@ -867,6 +1395,11 @@ export interface components {
       /** @description Immutable snapshot. */
       readonly features: readonly string[];
     };
+    /**
+     * @default source
+     * @enum {unknown}
+     */
+    readonly TimeBasis: 'source' | 'received' | 'effective';
     /**
      * @description Whether an observation conformed to its schema (contracts.md "Quality and restoration").
      * @enum {unknown}

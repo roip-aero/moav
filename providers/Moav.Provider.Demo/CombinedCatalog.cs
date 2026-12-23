@@ -1,3 +1,4 @@
+using System.Security.Cryptography;
 using System.Text.Json;
 using Moav.Contracts.Catalog;
 using Moav.Contracts.Identity;
@@ -75,7 +76,15 @@ internal static class CombinedCatalog
             parts.Add(part);
         }
 
-        return new(string.Join("+", parts.Select(p => p.Revision)), [.. parts.SelectMany(p => p.Sources)],
+        var identity = parts.Select((part, i) => new
+        {
+            sources[i].Role,
+            part.Sources[0].ProviderId,
+            part.Revision,
+            SourceRevision = part.Sources[0].Revision,
+        });
+        var revision = Convert.ToHexStringLower(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(identity)));
+        return new(revision, [.. parts.SelectMany(p => p.Sources)],
             [.. parts.SelectMany(p => p.Entities)], [.. parts.SelectMany(p => p.Reports)],
             [.. parts.SelectMany(p => p.Signals)], [.. schemas.Values]);
     }

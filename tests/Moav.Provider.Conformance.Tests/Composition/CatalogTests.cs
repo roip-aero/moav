@@ -13,6 +13,31 @@ public sealed partial class CompositionTests
     }
 
     [Theory]
+    [InlineData("a", "b+c", "demo.uav-a", "r1")]
+    [InlineData("a+b", "c", "demo.other", "r1")]
+    [InlineData("a+b", "c", "demo.uav-a", "r2")]
+    public async Task Revision_distinguishes_component_boundaries_and_identity(string left, string right, string origin, string revision)
+    {
+        var baseline = await Compose("a+b", "c", "demo.uav-a", "r1");
+        Assert.NotEqual(baseline, await Compose(left, right, origin, revision));
+
+        static async Task<string> Compose(string first, string second, string id, string version)
+        {
+            var profile = Fakes.SourceProfile.For("A") with { Origin = id };
+            await using var a = new Fakes.ControlledSource(profile, new Microsoft.Extensions.Time.Testing.FakeTimeProvider(), 1);
+            await using var b = Sources.Fake("B");
+            await using var station = Sources.Fake("Station");
+            var part = profile.Catalog();
+            var one = part with { Revision = first, Sources = [part.Sources[0] with { Revision = version }] };
+            var two = (await b.LoadCatalogAsync(Token)) with { Revision = second };
+            await using var demo = new DemoProvider([
+                Bind(DemoRole.UavA, a) with { Metadata = new Metadata(one) },
+                Bind(DemoRole.UavB, b) with { Metadata = new Metadata(two) }, Bind(DemoRole.Station, station)]);
+            return (await demo.LoadCatalogAsync(Token)).Revision;
+        }
+    }
+
+    [Theory]
     [InlineData("missing")]
     [InlineData("empty")]
     [InlineData("duplicate")]

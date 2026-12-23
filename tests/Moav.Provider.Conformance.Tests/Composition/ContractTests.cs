@@ -57,15 +57,57 @@ public sealed partial class CompositionTests
     }
 
     [Fact]
-    public async Task Stop_before_start_releases_attached_reader()
+    public async Task Concurrent_starts_share_a_child_failure()
     {
         await using var trio = new Trio();
         await trio.Demo.InitializeAsync(Token);
-        await using var reader = trio.Demo.ReadAsync(Token).GetAsyncEnumerator(Token);
-        var pending = reader.MoveNextAsync().AsTask();
-        await trio.Demo.StopAsync(Token);
-        Assert.False(await pending.WaitAsync(Limit, Token));
-        Assert.All(trio.Demo.Current.Sources, s => Assert.Equal(SourceConnectivity.Stopped, s.Connectivity));
+        var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        trio.B.StartGate = gate.Task;
+        var first = trio.Demo.StartAsync(Token);
+        var second = trio.Demo.StartAsync(Token);
+        gate.SetException(new IOException("Synthetic start failure"));
+        await Assert.ThrowsAsync<IOException>(() => first);
+        await Assert.ThrowsAsync<IOException>(() => second);
+        Assert.Equal(1, trio.B.Starts);
+    }
+
+    [Fact]
+    public async Task Concurrent_starts_share_one_start_and_release_waits()
+    {
+        await using var trio = new Trio();
+        await trio.Demo.InitializeAsync(Token);
+        var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        trio.B.StartGate = gate.Task;
+        var first = trio.Demo.StartAsync(Token);
+        var second = trio.Demo.StartAsync(Token);
+        var release = trio.Demo.ReleaseAsync(Token);
+        var premature = release.IsCompleted;
+        gate.SetResult();
+        await Task.WhenAll(first, second, release).WaitAsync(Limit, Token);
+        Assert.False(premature);
+        Assert.Equal(1, trio.B.Starts);
+        Assert.Equal(0, trio.Demo.ActiveWorkers);
+    }
+
+    [Fact]
+    public async Task Cancelled_stop_preserves_the_running_session()
+    {
+        await using var trio = new Trio();
+        await using var run = Combined(trio);
+        await run.StartAsync(Token);
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => run.Lifecycle.StopAsync(new CancellationToken(true)));
+        await run.Lifecycle.StartAsync(Token);
+        Assert.Equal(3, trio.Demo.ActiveWorkers);
+        await using var reader = run.Stream.ReadAsync(Token).GetAsyncEnumerator(Token);
+        await run.TickAsync(reader, Token);
+    }
+
+    [Fact]
+    public async Task Stop_before_start_releases_attached_reader()
+    {
+        await using var trio = new Trio();
+        await using var run = Combined(trio);
+        await run.VerifyStopBeforeStartAsync(Token);
     }
 
     [Fact]
@@ -112,6 +154,7 @@ public sealed partial class CompositionTests
         await using var run = Combined(trio);
         await using var replay = Combined(other);
         var catalog = await run.Metadata.LoadCatalogAsync(Token);
+        CatalogAssertions.Immutable(catalog);
         var snapshot = JsonSerializer.Serialize(catalog);
         Assert.Equal(["a.overview-r1", "b.inspection-r1", "station.activity-r1"], catalog.Sources.Select(s => s.Revision));
         var compiled = CatalogCompiler.Compile(catalog, "test.adapter");

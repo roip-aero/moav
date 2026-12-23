@@ -48,8 +48,13 @@ internal sealed class ControlledSource(SourceProfile profile, FakeTimeProvider c
         return Task.CompletedTask;
     }
 
-    public Task StartAsync(CancellationToken cancellationToken)
+    public Task StartGate { get; set; } = Task.CompletedTask;
+    public int Starts { get; private set; }
+
+    public async Task StartAsync(CancellationToken cancellationToken)
     {
+        Starts++;
+        await StartGate.WaitAsync(cancellationToken);
         cancellationToken.ThrowIfCancellationRequested();
         ObjectDisposedException.ThrowIf(disposed, this);
         if (session is null)
@@ -59,8 +64,6 @@ internal sealed class ControlledSource(SourceProfile profile, FakeTimeProvider c
             session = Guid.NewGuid().ToString("N");
             Transition(SourceConnectivity.Connected, SourceActivity.Active);
         }
-
-        return Task.CompletedTask;
     }
 
     public void Pause() => Transition(SourceConnectivity.Connected, SourceActivity.Paused);
@@ -143,7 +146,7 @@ internal sealed class ControlledSource(SourceProfile profile, FakeTimeProvider c
     public Task StopAsync(CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        if (session is not null || disposed)
+        if (Current.Sources[0].Connectivity != SourceConnectivity.Stopped || disposed)
         {
             output.Writer.TryComplete();
             session = null;

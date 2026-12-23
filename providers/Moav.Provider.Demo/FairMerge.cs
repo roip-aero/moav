@@ -23,40 +23,79 @@ internal sealed class FairMerge(int capacity) : IAsyncDisposable
             SingleWriter = true,
         });
 
-    public void Start(DemoSource[] sources, Action<int, string> fault) =>
-        workers = sources.Select((source, i) => PumpAsync(source, i, fault, stop.Token)).ToArray();
+    public void Start(DemoSource[] sources, ProviderCatalog catalog, Action<int, string?> fault)
+    {
+        if (workers.Length != 0)
+        {
+            throw new InvalidOperationException("Merge already started.");
+        }
 
-    private async Task PumpAsync(DemoSource source, int index, Action<int, string> fault, CancellationToken token)
+        workers = sources.Select((source, i) => PumpAsync(source, i, catalog.Sources[i].ProviderId, fault, stop.Token)).ToArray();
+    }
+
+    private async Task PumpAsync(DemoSource source, int index, string origin, Action<int, string?> fault, CancellationToken token)
     {
         var writer = queues[index].Writer;
-        var origin = source.Health.Current.Sources.Single().ProviderId;
-        var reason = "streamEnded";
-        try
+        var reconnect = Channel.CreateBounded<byte>(1);
+        void OnHealthChanged(object? sender, ProviderHealthSnapshot snapshot)
         {
-            await using var reader = source.Stream.ReadAsync(token).GetAsyncEnumerator(token);
-            // Reserve space before pulling. Only this worker writes to its queue.
-            while (!token.IsCancellationRequested && await writer.WaitToWriteAsync(token).ConfigureAwait(false) &&
-                await reader.MoveNextAsync().ConfigureAwait(false))
+            if (snapshot?.Sources is [{ Connectivity: SourceConnectivity.Connected } health] && health.ProviderId == origin)
             {
-                if (reader.Current.ProviderId != origin)
-                {
-                    reason = "unexpectedOrigin";
-                    break;
-                }
-
-                writer.TryWrite(reader.Current);
-                ready.Writer.TryWrite(0);
+                reconnect.Writer.TryWrite(0);
             }
         }
-        catch (Exception)
-        {
-            // A terminal source failure must not end the other streams or escape at shutdown.
-            reason = "streamFailed";
-        }
 
-        if (!token.IsCancellationRequested)
+        source.Health.HealthChanged += OnHealthChanged;
+        try
         {
-            fault(index, reason);
+            var recovering = false;
+            while (!token.IsCancellationRequested)
+            {
+                var reason = "streamEnded";
+                try
+                {
+                    await using var reader = source.Stream.ReadAsync(token).GetAsyncEnumerator(token);
+                    // Reserve space before pulling. Only this worker writes to its queue.
+                    while (await writer.WaitToWriteAsync(token).ConfigureAwait(false) &&
+                        await reader.MoveNextAsync().ConfigureAwait(false))
+                    {
+                        if (reader.Current.ProviderId != origin)
+                        {
+                            reason = "unexpectedOrigin";
+                            break;
+                        }
+
+                        // Health transitions preceding a good report are no longer retry signals.
+                        reconnect.Reader.TryRead(out _);
+                        if (recovering)
+                        {
+                            recovering = false;
+                            fault(index, null);
+                        }
+
+                        await writer.WriteAsync(reader.Current, token).ConfigureAwait(false);
+                        ready.Writer.TryWrite(0);
+                    }
+                }
+                catch (Exception)
+                {
+                    reason = "streamFailed";
+                }
+
+                if (!token.IsCancellationRequested)
+                {
+                    recovering = true;
+                    fault(index, reason);
+                    await reconnect.Reader.ReadAsync(token).ConfigureAwait(false);
+                }
+            }
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested)
+        {
+        }
+        finally
+        {
+            source.Health.HealthChanged -= OnHealthChanged;
         }
     }
 
@@ -91,11 +130,21 @@ internal sealed class FairMerge(int capacity) : IAsyncDisposable
         }
     }
 
-    public async ValueTask DisposeAsync()
+    private Task? shutdown;
+
+    public ValueTask DisposeAsync() => new(shutdown ??= JoinAsync());
+
+    private async Task JoinAsync()
     {
         stop.Cancel();
         ready.Writer.TryComplete();
-        await Task.WhenAll(workers).ConfigureAwait(false);
-        stop.Dispose();
+        try
+        {
+            await Task.WhenAll(workers).ConfigureAwait(false);
+        }
+        finally
+        {
+            stop.Dispose();
+        }
     }
 }

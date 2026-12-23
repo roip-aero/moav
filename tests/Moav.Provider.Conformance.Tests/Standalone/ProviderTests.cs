@@ -13,6 +13,14 @@ public sealed class ProviderTests
 
     [Theory]
     [MemberData(nameof(Providers))]
+    public async Task Stop_before_start_releases_attached_reader(string kind)
+    {
+        await using var run = Sources.Create(kind);
+        await run.VerifyStopBeforeStartAsync(Token);
+    }
+
+    [Theory]
+    [MemberData(nameof(Providers))]
     public async Task Cancellation_wakes_pending_reader(string kind)
     {
         await using var run = Sources.Create(kind);
@@ -81,21 +89,7 @@ public sealed class ProviderTests
         var compiled = CatalogCompiler.Compile(catalog, "test.adapter");
         var source = Assert.Single(catalog.Sources);
         Assert.NotEmpty(source.Revision);
-        Frozen(catalog.Sources);
-        Frozen(catalog.Entities);
-        Frozen(catalog.Reports);
-        Frozen(catalog.Signals);
-        Frozen(catalog.Schemas);
-        Frozen(source.Capabilities);
-        foreach (var signal in catalog.Signals)
-        {
-            Frozen(signal.CategoryPath);
-            Frozen(signal.Tags);
-            if (signal.EnumValues is { } values)
-            {
-                Frozen(values);
-            }
-        }
+        CatalogAssertions.Immutable(catalog);
 
         await run.StartAsync(Token);
         await using var reader = run.Stream.ReadAsync(Token).GetAsyncEnumerator(Token);
@@ -117,14 +111,6 @@ public sealed class ProviderTests
 
         await run.DisposeAsync();
         Assert.Equal(snapshot, JsonSerializer.Serialize(catalog));
-    }
-
-    private static void Frozen<T>(IReadOnlyList<T> items)
-    {
-        if (items is IList<T> list)
-        {
-            Assert.Throws<NotSupportedException>(list.Clear);
-        }
     }
 
     [Theory]

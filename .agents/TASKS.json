@@ -494,6 +494,59 @@
         "Decimal check is syntax-only; align precision/range rules with the gateway via shared fixtures",
         "User-facing subscription ID no longer reaches the gateway; add it to SDK logs for correlation"
       ]
+    },
+    {
+      "id": "T-14",
+      "title": "C# SDK: medium + low findings from the full review",
+      "owner": "codex",
+      "reviewer": "claude",
+      "depends_on": [
+        "T-12"
+      ],
+      "status": "in_progress",
+      "retries": 0,
+      "branch": "agent/T-14-cs-sdk-medium",
+      "worktree": "../wt-T-14",
+      "adr_refs": [
+        "docs/specification/sdk.md",
+        ".agents/context/architecture.md"
+      ],
+      "files": [
+        "src/Moav.Client/**",
+        "tests/Moav.Client.Tests/**"
+      ],
+      "acceptance_criteria": [
+        "Every Medium and Low finding in the findings file is either fixed with a deterministic regression test that fails before the fix, or shown (with the reason, in the summary) to be already fixed by T-12/T-13 or not reachable",
+        "Keep the per-attempt nonce wire IDs and all T-12/T-13 behaviour; no regression: all existing tests pass 3 times in a row; build 0 warnings; lint/format clean",
+        "Public API changes are minimal and listed in the summary"
+      ],
+      "source_review": ".agents/reviews/SDK-cs-full-review.md"
+    },
+    {
+      "id": "T-15",
+      "title": "TypeScript SDK: medium + low findings from the full review",
+      "owner": "codex",
+      "reviewer": "claude",
+      "depends_on": [
+        "T-13"
+      ],
+      "status": "in_progress",
+      "retries": 0,
+      "branch": "agent/T-15-ts-sdk-medium",
+      "worktree": "../wt-T-15",
+      "adr_refs": [
+        "docs/specification/sdk.md",
+        ".agents/context/architecture.md"
+      ],
+      "files": [
+        "packages/client/**"
+      ],
+      "acceptance_criteria": [
+        "Every Medium and Low finding in the findings file is either fixed with a deterministic regression test that fails before the fix, or shown (with the reason, in the summary) to be already fixed by T-12/T-13 or not reachable",
+        "Keep the per-attempt nonce wire IDs and all T-12/T-13 behaviour; no regression: all existing tests pass 3 times in a row; build 0 warnings; lint/format clean",
+        "Public API changes are minimal and listed in the summary"
+      ],
+      "source_review": ".agents/reviews/SDK-ts-full-review.md"
     }
   ]
 }

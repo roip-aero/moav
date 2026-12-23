@@ -1,3 +1,4 @@
+using System.Runtime.CompilerServices;
 using Moav.Application.Catalog;
 using Moav.Contracts.Errors;
 using Moav.Contracts.Identity;
@@ -5,6 +6,8 @@ using Moav.Contracts.Observations;
 using Moav.Contracts.Quality;
 using Moav.Contracts.Subscriptions;
 using Moav.Domain.State;
+
+[assembly: InternalsVisibleTo("Moav.Provider.Conformance.Tests")]
 
 namespace Moav.Application.Live;
 
@@ -123,12 +126,11 @@ public sealed class LiveState
                 throw new InvalidOperationException($"Ingestion sequence {ingestionSequence} is not after committed sequence {committedSequence}.");
             }
 
-            // One generation per origin fences even delayed start markers. Earlier state stays visible
+            // A trusted start advances the fence even if its measurement is a duplicate. Earlier state stays visible
             // until each stream receives its first eligible replacement in the new generation.
             var session = sessions.GetValueOrDefault(report.ProviderId);
             if (syntheticSessionGeneration is { } generation &&
                 !string.IsNullOrEmpty(report.SourceSessionId) &&
-                !report.Flags.HasFlag(ObservationFlags.Duplicate) &&
                 (session is null || (generation > session.Generation && report.SourceSessionId != session.Id)))
             {
                 session = new SyntheticSession(report.SourceSessionId, generation, ingestionSequence);

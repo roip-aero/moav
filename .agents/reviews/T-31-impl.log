@@ -1,0 +1,2900 @@
+OpenAI Codex v0.179.0
+--------
+workdir: C:\Workspaces\wt-T-31
+model: gpt-6.3-astra
+provider: openai
+approval: on-request
+sandbox: workspace-write [workdir, /tmp, $TMPDIR] (network access enabled)
+reasoning effort: medium
+reasoning summaries: none
+session id: 01a2a466-761c-7822-9a71-8bcc9397718c
+--------
+user
+Implement task T-31: M2 gate fixes: catalog compatibility, schema path checks, JSON pointers.
+You are working in an isolated git worktree of the Moav repository on branch agent/T-31-m2-gate-catalog.
+Read C:/Workspaces/moav/.agents/GOAL.md and C:/Workspaces/moav/.agents/context/architecture.md (absolute paths in the main checkout; the "Orchestrator decisions" section is binding and newer than any copy in this worktree), and these ADR/spec references: .agents/reviews/M2-gate-review.md, .agents/context/roadmap-map.md#milestone-m2.
+Files you own (do not touch anything else): src/Moav.Domain/Catalog/**, src/Moav.Domain/Extraction/**, src/Moav.Application/Catalog/**, tests/Moav.Domain.Tests/**, tests/Moav.Application.Tests/Catalog*.cs, tests/Moav.Application.Tests/Schema*.cs, contracts/fixtures/catalog-conformance/**.
+NEVER edit Moav.slnx or Directory.Packages.props: build/test your projects by path (dotnet build <csproj>, dotnet test <csproj>); if you need a NuGet package not centrally declared, use VersionOverride on the PackageReference.
+Acceptance criteria:
+- Fix every finding in the findings file (C:/Workspaces/moav/.agents/reviews/T-31-findings.md), each with a deterministic regression test that fails before the fix
+- No regression: all verify commands pass (tests 3 times); build 0 warnings; dotnet format clean
+- Do not edit Moav.slnx or Directory.Packages.props
+If C:/Workspaces/moav/.agents/reviews/T-31-findings.md exists (absolute path, outside this worktree), fix every listed blocker in it first.
+Write tests first where the docs require it. Use only invented synthetic data.
+Before finishing run: dotnet build and dotnet test for your projects (-c Release, warnings are errors), dotnet format <csproj> --verify-no-changes, and for npm work: npm run lint, npm run format:check, npm test. Fix failures. Do NOT commit; leave changes in the working tree. End with a short summary of files changed and test results.
+
+codex
+I’ll read the binding decisions and findings first, then use the repository’s `tdd` skill to reproduce each blocker before changing production code.
+exec
+"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command 'Get-Content C:/Workspaces/moav/.agents/reviews/T-31-findings.md,.agents/skills/tdd/SKILL.md; git status -sb; Get-Item C:/Workspaces/moav/.agents/GOAL.md,C:/Workspaces/moav/.agents/context/architecture.md,.agents/reviews/M2-gate-review.md | Select-Object Name,Length' in C:\Workspaces\wt-T-31
+ succeeded in 621ms:
+### H6. Compatibility permits mutation of immutable schema references
+
+`src/Moav.Domain/Catalog/CatalogCompatibility.cs:17â€“42`
+
+The compatibility check compares reports and signals but never compares schema definitions.
+
+**Failure scenario:** A previous manifest defines a schema with an optional field. A candidate makes it mandatory while retaining the same schema ID and version. Both catalogs compile independently, and compilation with `previous` accepts the replacement. Historical reports now refer to an immutable schema identity with two different definitions.
+
+This violates the immutable schema requirement in `docs/specification/contracts.md:5`.
+
+**Minimal fix:** When both manifests contain definitions, compare intersecting `(schemaId, version)` keys structurally and reject changed definitions under existing keys. Require a new schema version.
+
+### M2. Impossible fixed indices still pass catalog compilation
+
+`src/Moav.Application/Catalog/SchemaPathChecker.cs:427â€“448`
+
+The preceding-index check detects literal `false` and direct reference chains to `false`, but misses equivalent prohibitions expressed through supported combinators.
+
+**Failure scenario:** A schema contains:
+
+```json
+{
+  "type": "array",
+  "prefixItems": [
+    { "allOf": [false] },
+    { "type": "integer" }
+  ]
+}
+```
+
+A signal targeting index `1` passes the new check. No schema-valid array can contain that element because index `0` is forbidden. The published signal will always be absent.
+
+**Minimal fix:** Extend the bounded preceding-item impossibility check to supported conjunctions and `$ref` siblings. Add the example above to the T-23 negative fixtures.
+
+### L1. Wildcard rejection also rejects valid local schema references
+
+`src/Moav.Domain/Extraction/JsonPointer.cs:52` Â· `src/Moav.Application/Catalog/SchemaPathChecker.cs:54`
+
+The wildcard restriction was added to the shared JSON Pointer parser, which also resolves schema references.
+
+**Failure scenario:** A schema declares a literal `$defs` member named `*` and references it through `#/$defs/*`. This is a valid local JSON Pointer reference, but catalog preparation rejects it as unresolved.
+
+**Minimal fix:** Apply the wildcard prohibition specifically to signal value and timestamp extraction paths. Preserve ordinary JSON Pointer semantics for schema references.
+
+---
+name: tdd
+description: Test-driven development. Use when the user wants to build features or fix bugs test-first, mentions "red-green-refactor", or wants integration tests.
+---
+
+# Test-Driven Development
+
+TDD is the red â†’ green loop. This skill is the reference that makes that loop produce tests worth keeping: what a good test is, where tests go, the anti-patterns, and the rules of the loop. Every section applies on every cycle: consult them before and during the loop, not after.
+
+When exploring the codebase, read `GLOSSARY.md` (if it exists) so test names and interface vocabulary match the project's domain language, and respect ADRs in the area you're touching.
+
+## What a good test is
+
+Tests verify behavior through public interfaces, not implementation details. Code can change entirely; tests shouldn't. A good test reads like a specification: "user can checkout with valid cart" tells you exactly what capability exists, and it survives refactors because it doesn't care about internal structure.
+
+See [tests.md](tests.md) for examples and [mocking.md](mocking.md) for mocking guidelines.
+
+## Seams: where tests go
+
+A **seam** is the public boundary you test at: the interface where you observe behavior without reaching inside. Tests live at seams, never against internals.
+
+**Test only at pre-agreed seams.** Before writing any test, write down the seams under test and confirm them with the user. No test is written at an unconfirmed seam. You can't test everything, so agreeing the seams up front is how testing effort lands on the critical paths and complex logic instead of every edge case.
+
+Ask: "What's the public interface, and which seams should we test?" Give each proposed seam a one-line note on what it catches and what it misses.
+
+When the shape of that interface is itself in question (how deep the module is, where the seam belongs, what the interface should expose), call the Skill tool with "codebase-design" for the vocabulary. It is the shared source of the module, interface, depth, seam, adapter, leverage and locality terms, and it is a reference to consult, not a session to run.
+
+## Anti-patterns
+
+- **Implementation-coupled**: mocks internal collaborators, tests private methods, or verifies through a side channel (querying the database instead of using the interface). The tell: the test breaks when you refactor but behavior hasn't changed.
+- **Tautological**: the assertion recomputes the expected value the way the code does (`expect(add(a, b)).toBe(a + b)`, a snapshot derived by hand the same way, a constant asserted equal to itself), so it passes by construction and can never disagree with the code. Expected values must come from an independent source of truth: a known-good literal, a worked example, the spec.
+- **Mock drift**: a boundary mock returns, raises or writes something the real dependency never would, so the test passes against behaviour that doesn't exist. Take the mock's behaviour from an independent source of truth too: a recorded response, the dependency's docs or types, a contract test.
+- **Horizontal slicing**: writing all tests first, then all implementation. Bulk tests verify _imagined_ behavior: you test the _shape_ of things rather than user-facing behavior, the tests go insensitive to real changes, and you commit to test structure before understanding the implementation. Work in **vertical slices** instead: one test â†’ one implementation â†’ repeat, each test a **tracer bullet** that responds to what the last cycle taught you.
+
+## Rules of the loop
+
+- **Red before green.** Write the failing test first, then only enough code to pass it. Don't anticipate future tests or add speculative features.
+- **One slice at a time.** One seam, one test, one minimal implementation per cycle.
+- **Refactoring is not part of the loop.** It belongs to the review stage (see the `code-review` skill), not the red â†’ green implementation cycle.
+## agent/T-31-m2-gate-catalog
+
+Name              Length
+----              ------
+GOAL.md             5500
+architecture.md    14876
+M2-gate-review.md  13821
+
+
+
+exec
+"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command "Get-Content -Encoding utf8 C:/Workspaces/moav/.agents/GOAL.md,C:/Workspaces/moav/.agents/context/architecture.md; Select-String 'milestone m2' .agents/context/roadmap-map.md -Context 0,10; Select-String '"'^#|catalog|pointer'"' .agents/reviews/M2-gate-review.md; Test-Path GLOSSARY.md" in C:\Workspaces\wt-T-31
+ succeeded in 376ms:
+# Goal · Implement roadmap M0 (Foundation) and M1 (First working vertical slice)
+
+Source of truth: `docs/implementation/roadmap.md` (M0, M1), `docs/architecture/overview.md`,
+`docs/specification/*.md`, `docs/decisions/README.md` (ADR-001…ADR-015), `GLOSSARY.md`.
+Where this file and the docs disagree, the docs win.
+
+## Done means
+
+**M0 exit** · A clean checkout can restore, build deterministically, lint/format-check, start the
+Gateway natively and through the Aspire AppHost, inspect `/health/live` and `/health/ready`,
+observe a traced HTTP request, and shut down cleanly. Fast tests pass with no distributed
+infrastructure and no OTLP exporter configured.
+
+**M1 exit** · One generated observation from synthetic provider A reaches the C# SDK, the
+TypeScript SDK and the Vue visualization with matching providerId, entityId, timestamp and value.
+One provider only (`demo.uav-a`). The three-source demo is M7–M8 and out of scope here.
+
+## Scope
+
+M0
+1. `global.json` pinning the .NET 10 SDK, `Moav.slnx`, `Directory.Build.props` (nullable,
+   deterministic, analyzers, warnings as errors), `Directory.Packages.props` (central versions),
+   `.editorconfig`, root `package.json` npm workspace with one lockfile, strict TypeScript,
+   ESLint, Prettier.
+2. `src/Moav.ServiceDefaults`, `src/Moav.Gateway`, `src/Moav.AppHost`: liveness, readiness,
+   structured logging, metrics, tracing, safe HTTP defaults. Before a provider exists the gateway
+   exposes only host probes and clearly reports data services as unavailable.
+3. Fast repository verification script (`scripts/verify.*`), project dependency-direction checks,
+   documented prerequisites and exact commands. No empty future projects.
+
+M1
+1. Shared JSON fixture (`synthetic/` or `contracts/fixtures/`) for `a.overview`: two fictional A
+   entities, two numeric measurements, one boolean, one enum. Failing schema, stream-identity,
+   snapshot and cancellation tests first. Test doubles use manually controlled time (TimeProvider).
+2. Minimal immutable contracts (`Moav.Contracts`), provider ports (`Moav.Provider.Abstractions`),
+   deterministic source A (`providers/Moav.Provider.SyntheticUavA`). Validate the catalog and
+   prepare JSON Pointer extraction paths. Atomic rejection of an invalid report; independent
+   current state per entity.
+3. Bounded channel, single ordered processor, snapshot store (`Moav.Domain`/`Moav.Application`).
+   REST: `/api/v1/system/info`, `/api/v1/catalog`, `/api/v1/signals`, `/api/v1/current/signals/query`.
+   Thin SignalR hub `/hubs/v1/communication` (SubscribeSignals, Unsubscribe, Snapshot,
+   SnapshotComplete, SignalBatch). Test: an observation arriving during snapshot initialization is
+   neither lost nor applied twice.
+4. Minimal C# (`Moav.Client`) and TypeScript (`packages/client`, `@moav/client`) SDKs: discovery,
+   connect, subscribe, unsubscribe, dispose. Both run against a real local gateway with the same
+   fixtures. Zero leaked subscriptions.
+5. Vue 3 + Vite + TS app (`apps/demo`) consuming `@moav/client` through the workspace only.
+   Discover a numeric stream, show live values. Browser automation (Playwright) verifies a changed
+   descriptor is discoverable and disconnect is visible.
+6. Startup instructions, trace evidence, end-to-end smoke test. No history, operations, scenarios
+   or station controls.
+
+## Constraints
+
+- All data invented. No restricted ICDs, real logs, production addresses or network bridges (spec README "Scope and trust").
+- Gateway core, SDKs and consumers never branch on fixture names (`demo.uav-a`, `unit-a`, …).
+- Dependency direction per `docs/architecture/overview.md` "Proposed repository" table.
+- Keep every increment runnable. Update `docs/implementation/requirements.md` / roadmap exit notes with actual evidence and known limits.
+
+## Retry-cap policy (user decision, 2026-12-21)
+When a task reaches its 3-fix-round cap with blockers left, it gets ONE extra fix round. After that round, run Codex once more, then merge unless the review finds a crash or a data-correctness bug. Any other remaining findings go into the final report as follow-ups. This applies to T-05 (approved rounds 4–6), T-09 (round 4) and any later task that hits the cap (T-06, T-07, T-08, T-10, T-11).
+
+## Advisory Gemini review (user decision, 2026-12-21)
+Every Codex review also runs Gemini (`gemini-3.5-flash-lite`, because the default model returns 503 for high demand) in parallel. Its output goes to `.agents/reviews/<id>-gemini-advisory.md`. The orchestrator triages Gemini's findings, but only Codex's verdict decides a merge. Set `ADVISORY_GEMINI=0` to skip it.
+
+## Token budget (user decision, 2026-12-21)
+To save Claude tokens, Gemini (`gemini-3.5-flash-lite`, via `.agents/bin/gemini-impl.sh`) implements T-11 and handles the remaining mechanical fix work. Codex reviews all of it. Claude only orchestrates: it dispatches work, triages findings, merges, and makes short verification runs. Claude subagents already in flight (T-06/T-07, T-08, T-09) finish their current round; any further rounds on those tasks go to Gemini, falling back to Codex when Gemini can't converge.
+
+Update: Gemini free tier (250k input tokens/min) cannot sustain implementation sessions (T-06 r4 attempt hit 429 and made no changes). Implementation rounds therefore go to Codex (`codex-impl.sh <id> <instructions>`). The Codex reviewer then confirms its own findings are resolved, and Gemini gives the independent advisory review. Gemini remains the advisory reviewer.
+# Architecture context for M0 + M1
+
+## Target layout
+Projects and packages required for M0 and M1 milestones, enforcing strict dependency direction (`docs/architecture/overview.md`).
+
+- **src/Moav.Contracts**: Immutable public envelopes, IDs, and error models. References: None.
+- **src/Moav.ServiceDefaults**: Shared Aspire/OpenTelemetry hosting configuration. References: None.
+- **src/Moav.Domain**: M1 ordering, quality invariants, and snapshot models. References: `Moav.Contracts`.
+- **src/Moav.Provider.Abstractions**: M1 provider ports (`IMetadataProvider`, `IReportSource`, `IProviderLifecycle`). References: `Moav.Contracts`.
+- **src/Moav.Application**: M1 bounded channel, ordered processor, and in-memory snapshot store. References: `Moav.Domain`, `Moav.Contracts`, `Moav.Provider.Abstractions`.
+- **src/Moav.Gateway**: REST/SignalR entry point and composition root. References: `Moav.Contracts`, `Moav.ServiceDefaults`, `Moav.Domain`, `Moav.Application`, `Moav.Provider.Abstractions`.
+- **src/Moav.AppHost**: .NET Aspire orchestration. References: `Moav.Gateway`.
+- **providers/Moav.Provider.SyntheticUavA**: M1 deterministic source A implementation. References: `Moav.Provider.Abstractions`, `Moav.Contracts`.
+- **src/Moav.Client**: C# NuGet SDK. References: `Moav.Contracts`.
+- **packages/client**: TypeScript npm package (`@moav/client`). References: None.
+- **apps/demo**: Vue 3 reference application. References: `@moav/client` (via workspace).
+- **contracts/fixtures/ (or synthetic/)**: Shared JSON fixtures for `a.overview`.
+
+## ADR map
+Constraints for M0/M1 derived from `docs/decisions/README.md`.
+
+- **ADR-001**: Constrains M1. Single gateway process per deployment (`docs/architecture/overview.md`).
+- **ADR-002**: Constrains M1. Signal has one owning report and explicit `valuePath` (`docs/specification/contracts.md`).
+- **ADR-003**: Constrains M1. Use JSON Schema Draft 2020-12 for report validation (`docs/specification/contracts.md`).
+- **ADR-004**: Constrains M1. Uses exactly one provider (`demo.uav-a`) for the first slice.
+- **ADR-005**: Constrains M1. Bounded channels for backpressure/loss disclosure (`docs/specification/contracts.md`).
+- **ADR-006**: Constrains M1. Live publication may precede persistence (M1 is in-memory only).
+- **ADR-007**: Deferred to M3. M1 uses in-memory snapshot store.
+- **ADR-008**: Constrains M1. REST for queries/actions; SignalR for live events (`docs/specification/api.md`).
+- **ADR-009**: Deferred to M5. M1 excludes durable asynchronous requests.
+- **ADR-010**: Constrains M1. SDK behavioral parity between C# and TS (`docs/specification/sdk.md`).
+- **ADR-011**: Deferred to M6. M1 uses direct SDK-to-Gateway connection.
+- **ADR-012**: Constrains M0. Aspire/OpenTelemetry for service orchestration (`docs/specification/operations.md`).
+- **ADR-013**: Constrains M0/M1. Synthetic-only data, no authentication (`docs/specification/README.md`).
+- **ADR-014**: Deferred to M4. M1 focuses on simple delivery without complex recovery.
+- **ADR-015**: Constrains M1. Generic JSON data only; no provider-supplied UI (`docs/specification/operations.md`).
+
+## Contracts in scope
+Exact M1 types and methods required for the first vertical slice (`docs/specification/contracts.md`, `docs/specification/api.md`).
+
+- **IncomingReport**: `providerId`, `entityId?`, `schemaVersion`, `sourceSessionId?`, `observationId`, `sourceTimestamp`, `receivedTimestamp`, `data` (JSON object).
+- **Descriptors**: `providerId`, `id`, `reportId`, `valuePath` (JSON Pointer), `valueType`, `unit`, `categoryPath[]`.
+- **Signal Observation**: `parentRef`, `signalId`, `value`, `sourceTimestamp`, `receivedTimestamp`, `flags`.
+- **Stream Key**: `(providerId, entityId?, signalId|reportId)`.
+- **Quality/Freshness**: `validity` (valid, invalid), `availability` (present, null, absent), `freshness` (fresh, stale).
+- **REST Routes**: `GET /system/info`, `GET /catalog`, `POST /current/signals/query`.
+- **SignalR Methods**: `SubscribeSignals`, `Unsubscribe`.
+- **SignalR Events**: `Snapshot`, `SnapshotComplete`, `SignalBatch`.
+
+## Toolchain and commands
+Standard repo environment and verification for M0/M1 (`docs/architecture/overview.md`, `docs/implementation/roadmap.md`).
+
+- **Runtime**: .NET 10 SDK (pinned in `global.json`), Node LTS (Node 20 compatibility floor).
+- **Orchestration**: .NET Aspire AppHost.
+- **Workspaces**: npm workspaces with a single `package-lock.json`.
+- **Formatting/Lint**: `.editorconfig`, `Directory.Build.props` (Analyzers, WarningsAsErrors), ESLint, Prettier.
+- **Verification**: `dotnet build`, `dotnet test`, `npm test`, `scripts/verify.*` (fast verification script).
+
+## Test obligations
+M0/M1 verification requirements (`docs/implementation/roadmap.md`, `docs/specification/verification.md`).
+
+- **TDD-First**: Failing schema, stream-identity, and cancellation tests must precede implementation.
+- **Controlled Time**: All time-dependent logic (stale-after, source vs receipt) must use `TimeProvider` fakes.
+- **Snapshot Race**: Explicit test for observations arriving during snapshot initialization.
+- **SDK Parity**: Verify C# and TS SDKs against the same gateway fixture and check for zero leaked subscriptions.
+- **Playwright**: Browser automation must verify descriptor discovery and live value updates in the Vue app.
+- **E2E Smoke**: Full path (Source A -> Gateway -> SDK -> Vue) with matching values and timestamps.
+
+## Conflicts, ambiguities and risks
+- **Persistence Gap**: `docs/specification/contracts.md` requires "restored provenance," but SQLite is M3. **Resolution**: M1 uses a mock/null persistence layer; state is volatile.
+- **API Availability**: `api.md` lists `/system/info`, but M0 roadmap says "expose only host probes" before a provider exists. **Resolution**: M0 implements `/health/live` and `/health/ready`; M1 adds catalog/info once Provider A is wired.
+- **Schema Dialect**: `contracts.md` proposes JSON Schema Draft 2020-12. **Risk**: Cross-language validator parity (C# vs TS). **Resolution**: M1 uses a strictly tested subset of Draft 2020-12 as specified in `VAL-01`.
+- **Versioning**: Roadmap mentions "catalog revisions" and "API versions." **Ambiguity**: Is the catalog revision a hash or a GUID? **Resolution**: M1 uses the fixture ID `demo-r1` as the revision string.
+
+## Orchestrator decisions (Claude, binding for all tasks)
+
+- **Corrections to the map above.** `IncomingReport` carries no gateway fields: the gateway stamps `receivedTimestamp`, `observationRef`, `ingestionSequence` and `gatewaySessionId` on admission and never trusts provider values (contracts.md "Processing order" 1). Provider supplies `providerId`, optional `entityId`, `reportId`, `schemaVersion`, optional `sourceSessionId`, optional `observationId`, optional `sourceTimestamp`, `data`. Signal observations carry `observationRef` (parent), `signalId`, stream key, logical `value`, `availability`, `validity`, `flags`, `sourceTimestamp?`, `receivedTimestamp`, `effectiveTimestamp`, `ingestionSequence` (decimal string). `/system/info` is added in M1 (T-07), not M0.
+- **Shared-file ownership (agent workflow only).** `Moav.slnx` and `Directory.Packages.props` are created by T-01 and afterwards edited ONLY by the orchestrator at merge time. A task adding a project builds/tests it by path; the orchestrator adds it to `Moav.slnx` in the merge commit. If a task needs a NuGet package not in `Directory.Packages.props`, it uses `VersionOverride` on its `PackageReference`; the orchestrator centralizes it on merge. `package.json` (root) workspaces are `packages/*` and `apps/*`, so npm tasks never edit the root file. This is a rule for concurrent agent tasks, not a repository convention: `docs/development.md` documents the permanent human workflow (add projects to `Moav.slnx`, versions to `Directory.Packages.props`) and must NOT mention agent ownership.
+- **Toolchain.** .NET SDK 10.0.405 is installed and pinned (`rollForward: latestFeature`). TFM `net10.0`. Node 24 LTS for development. The Node 20 compatibility floor applies to published/consumed packages (`@moav/client` declares `engines.node >= 20` and must avoid APIs newer than Node 20.0); the private root dev workspace may require newer Node for its tooling (`>= 20.19`, required by ESLint 9 dependencies). Testing on Node 20 is a separate matrix job scheduled for M9 (roadmap verification cadence) and is recorded as a known limit until then. Test framework: xUnit v3 + `Microsoft.Extensions.TimeProvider.Testing` (FakeTimeProvider). Packages shipped with the .NET 10 runtime/ASP.NET Core (Microsoft.AspNetCore.*, Microsoft.Extensions.* from dotnet/runtime) stay on 10.0.x. Packages from dotnet/extensions (Http.Resilience, ServiceDiscovery, TimeProvider.Testing, Diagnostics.Testing) use their own 10.N line, which targets net10.0. JSON Schema validation uses Corvus.Json.Validator (Apache-2.0, Draft 2020-12); JsonSchema.Net is excluded because of its OSMF EULA licence.
+- **Verification commands** (all tasks must leave these green): `dotnet build Moav.slnx -c Release`, `dotnet test Moav.slnx -c Release`, `dotnet format Moav.slnx --verify-no-changes`, `npm run lint`, `npm run format:check`, `npm test` — wrapped by `scripts/verify.sh` / `scripts/verify.ps1`.
+- **Fixture revision.** The a.overview fixture catalog revision is `demo-a-r1` (single-provider M1 fixture). `demo-r1` in the contracts.md example belongs to the future combined catalog; do not align them.
+- **Fixture names.** Only provider, fixture and test code may mention `demo.uav-a`, `unit-a`, `a.overview`. Gateway core, SDKs and the Vue app must discover them.
+- **Hosting decisions from T-02.** `/health/ready` returns 503 (provider entry Unhealthy, "no provider configured") until a provider is composed; T-07 turns it healthy once the catalog validates and the provider starts. Default dev URL is `http://127.0.0.1:5080` (launch profile only; Aspire/Compose set `ASPNETCORE_URLS`). `AllowedHosts` is limited to loopback names; Compose must override it. Known limit: Aspire 17 marks `Aspire.AppHost.Sdk` and `AddProject<T>` obsolete; the AppHost suppresses ASPIRE012/CS0618 locally. Migrating to `Aspire.Hosting.Dotnet`/`AddDotnetProject` is a follow-up, not M0/M1 scope.
+- **Test runner.** `dotnet test` runs in Microsoft.Testing.Platform mode (`global.json`). Use `dotnet test --project <csproj>` for one project and `dotnet test --solution Moav.slnx` for all. Test projects (name ends in `.Tests`) get xunit.v3 automatically; use `TestContext.Current.CancellationToken` and `FakeTimeProvider`.
+- **JSON Schema runtime compilation.** Corvus.Json.Validator compiles validators with Roslyn at runtime. Every entry project that loads catalogs through `Moav.Application` (Gateway, its test projects, any host) MUST set `<PreserveCompilationContext>true</PreserveCompilationContext>`; otherwise schema preparation fails with "type or namespace 'System' could not be found". Schema preparation is serialized and happens once per schema at catalog load (~0.5 s each).
+
+### Decisions after the T-05/T-06/T-07 Codex reviews (2026-12-20, binding)
+- **StreamKey wire name.** The third component of a signal stream key is `signalId` on the wire (api.md), C# property `Id`. Fixture `expected/extractions.json` uses `signalId`.
+- **Subscription acknowledgement ordering.** After an accepted `SubscribeSignals`, the gateway first sends the `SubscriptionAck` event (HubNames.SubscriptionAck, same payload as the invocation result) to the caller, then `Snapshot`* and `SnapshotComplete` (when requested), then live `SignalBatch`es. The event stream therefore follows api.md exactly; the invocation result repeats the ack. SDKs drive state from the events and treat the invocation result as confirmation/rejection.
+- **Loss is never silent.** When a subscription's bounded queue loses observations (overflow, including during snapshot initialization), the gateway sends `DeliveryGap` (lost count, last delivered batchSequence, reason `queueOverflow`, closed=true) and closes the subscription; the client must resubscribe with a snapshot. Full in-place reinitialization is a later milestone.
+- **No provider configured = host probes only** (as in M0): REST /api/v1 and the hub are not mapped; /health/live 200, /health/ready 503.
+- **Receipt time is stamped at admission** (when the pump takes a report from the provider), carried with the report through the bounded channel; the single processor assigns ingestion sequence and observationRef in channel order (= admission order with one pump per provider).
+- **Report value validation.** A report whose declared signal values contradict the descriptor's logical type (integer ranges, finite numbers, enum membership, boolean/string kinds) or whose declared per-signal timestamp is present but not a valid UTC timestamp is rejected atomically, before the duplicate window is touched.
+- **Freshness** uses the receipt time of the last eligible measurement (availability present or null); absences do not refresh it.
+- **Delivery modes.** `Latest` routes only observations that changed current state; `OnChange` delivers when value, availability, validity or quality flags (excluding duplicate) change per stream; `EveryObservation` delivers every eligible occurrence.
+- **Report state** (latest eligible occurrence per origin/entity/report) is maintained alongside signal state; REST exposure is a later milestone.
+- **--validate-config** is part of T-07: validates options and prepares the configured catalog, exits 0/1, never starts ingestion.
+- **Batching:** split by 500 items and 256 KiB serialized size; the 50 ms delay counts from the oldest pending eligible observation.
+- **Synthetic provider sessions** are unique per start (start time + random suffix) and excluded from determinism comparisons.
+
+### Decision after the T-09 round-3 review: OpenAPI-generated TS REST types are deferred
+- `sdk.md` asks for TypeScript REST types generated from OpenAPI, but M1 has no OpenAPI document: the gateway does not publish one, and no M0/M1 task owns one. For M1, `@moav/client` keeps hand-written REST wire types, backed by the runtime validation in `validate.ts`.
+- Follow-up after M1: the gateway publishes an OpenAPI document (Microsoft.AspNetCore.OpenApi, with a checked-in `contracts/openapi/v1.json` and a drift test), and the TS SDK generates its REST wire types from it, with a drift-check script. Reviewers must not block M1 tasks on this.
+
+## Update (2026-12-23): OpenAPI deferral reversed
+
+T-22 implemented the deferred follow-up. The gateway now publishes `/openapi/v1.json`, generated at build time with Microsoft.AspNetCore.OpenApi. `packages/client/src/generated/rest.ts` is generated from it with openapi-typescript and replaces the hand-written REST types; runtime validation stays. `npm test` (`node scripts/openapi.mjs --check`) fails when the gateway document and the checked-in types diverge.
+
+> .agents\context\roadmap-map.md:7:## Milestone M2 · Domain Rules, Quality Fixtures & Conformance
+  .agents\context\roadmap-map.md:8:
+  .agents\context\roadmap-map.md:9:### 1. Requirements & Roadmap Exit Evidence
+  .agents\context\roadmap-map.md:10:- **Requirements Satisfied:** CAT-01 (Q11–15), OBS-02 (Q27–34).
+  .agents\context\roadmap-map.md:11:- **Roadmap Exit Evidence:** Complete domain rules, provider conformance, 
+controlled time and quality fixtures. Exercise three fake sources for collision, fairness and identity tests before 
+storage design freezes.
+  .agents\context\roadmap-map.md:12:
+  .agents\context\roadmap-map.md:13:### 2. Specification Sections
+  .agents\context\roadmap-map.md:14:- `docs/specification/contracts.md#catalog`
+  .agents\context\roadmap-map.md:15:- `docs/specification/contracts.md#value-semantics`
+  .agents\context\roadmap-map.md:16:- `docs/specification/contracts.md#quality-and-restoration`
+  .agents\context\roadmap-map.md:17:- `docs/specification/simulation.md#synthetic-demonstration`
+.agents\reviews\M2-gate-review.md:1:## Critical
+.agents\reviews\M2-gate-review.md:5:## High
+.agents\reviews\M2-gate-review.md:7:### H1. Synthetic session resets are only wired into the tests
+.agents\reviews\M2-gate-review.md:17:### H2. Cancelled shutdown leaves a permanently inert adapter
+.agents\reviews\M2-gate-review.md:27:### H3. Concurrent lifecycle calls can orphan merge workers
+.agents\reviews\M2-gate-review.md:39:### H4. Shutdown can exceed its deadline indefinitely
+.agents\reviews\M2-gate-review.md:51:### H5. Combined catalog revisions can collide
+.agents\reviews\M2-gate-review.md:53:`providers/Moav.Provider.Demo/CombinedCatalog.cs:78`
+.agents\reviews\M2-gate-review.md:55:The combined revision is a `+`-joined list of arbitrary standalone catalog 
+revisions. There is no escaping, length framing or inclusion of origin identity.
+.agents\reviews\M2-gate-review.md:57:**Failure scenario:** Revisions `["a+b","c","d"]` and `["a","b+c","d"]` both 
+produce `a+b+c+d`. Both are accepted. A client caching by deployment and revision can reuse the wrong catalog, and 
+historical observations cannot reliably resolve their original source revision.
+.agents\reviews\M2-gate-review.md:59:**Minimal fix:** Derive the combined revision from an unambiguous canonical 
+representation of the ordered roles, provider IDs, catalog revisions and source revisions. Add collision and 
+changed-origin regression cases.
+.agents\reviews\M2-gate-review.md:61:### H6. Compatibility permits mutation of immutable schema references
+.agents\reviews\M2-gate-review.md:63:`src/Moav.Domain/Catalog/CatalogCompatibility.cs:17–42`
+.agents\reviews\M2-gate-review.md:67:**Failure scenario:** A previous manifest defines a schema with an optional 
+field. A candidate makes it mandatory while retaining the same schema ID and version. Both catalogs compile 
+independently, and compilation with `previous` accepts the replacement. Historical reports now refer to an immutable 
+schema identity with two different definitions.
+.agents\reviews\M2-gate-review.md:73:## Medium
+.agents\reviews\M2-gate-review.md:75:### M1. An unannounced session can poison its subsequent confirmed start
+.agents\reviews\M2-gate-review.md:85:### M2. Impossible fixed indices still pass catalog compilation
+.agents\reviews\M2-gate-review.md:87:`src/Moav.Application/Catalog/SchemaPathChecker.cs:427–448`
+.agents\reviews\M2-gate-review.md:107:### M3. A failed source stream cannot recover independently
+.agents\reviews\M2-gate-review.md:119:### M4. Source attribution depends on mutable health metadata
+.agents\reviews\M2-gate-review.md:123:The merge derives the expected origin from the current health snapshot again at 
+startup, instead of retaining the identity validated during catalog composition. The initial `Single()` call is also 
+outside the worker's exception handler.
+.agents\reviews\M2-gate-review.md:125:**Failure scenario:** B publishes correct catalog metadata, then exposes an 
+empty or malformed health snapshot during initialization. Its worker faults before entering the handler. The adapter 
+can report successful startup with a dead worker, and health reads or shutdown can subsequently throw. A changed 
+health origin can also defeat the intended origin check.
+.agents\reviews\M2-gate-review.md:127:**Minimal fix:** Bind each role to its validated catalog origin once. Validate 
+subsequent health snapshots against that binding and convert malformed snapshots into bounded, source-local fault 
+diagnostics.
+.agents\reviews\M2-gate-review.md:129:### M5. Invalid payload property names can terminate ordered ingestion
+.agents\reviews\M2-gate-review.md:139:### M6. The saturation test does not exercise a concurrent snapshot commit
+.agents\reviews\M2-gate-review.md:151:### M7. Standalone provider conformance misses stop-before-start
+.agents\reviews\M2-gate-review.md:163:## Low
+.agents\reviews\M2-gate-review.md:165:### L1. Wildcard rejection also rejects valid local schema references
+.agents\reviews\M2-gate-review.md:167:`src/Moav.Domain/Extraction/JsonPointer.cs:52` · 
+`src/Moav.Application/Catalog/SchemaPathChecker.cs:54`
+.agents\reviews\M2-gate-review.md:169:The wildcard restriction was added to the shared JSON Pointer parser, which also 
+resolves schema references.
+.agents\reviews\M2-gate-review.md:171:**Failure scenario:** A schema declares a literal `$defs` member named `*` and 
+references it through `#/$defs/*`. This is a valid local JSON Pointer reference, but catalog preparation rejects it as 
+unresolved.
+.agents\reviews\M2-gate-review.md:173:**Minimal fix:** Apply the wildcard prohibition specifically to signal value and 
+timestamp extraction paths. Preserve ordinary JSON Pointer semantics for schema references.
+.agents\reviews\M2-gate-review.md:175:### L2. Combined catalog immutability evidence is weaker than standalone evidence
+.agents\reviews\M2-gate-review.md:181:**Failure scenario:** A future combined adapter exposes mutable descriptor 
+collections that remain untouched during normal operation. Its immutability test still passes, while consumers could 
+alter the supposedly published catalog.
+.agents\reviews\M2-gate-review.md:183:**Minimal fix:** Extract and reuse the standalone collection-mutation assertions 
+against the combined catalog, including nested descriptor collections.
+.agents\reviews\M2-gate-review.md:187:**M2 exit verdict: NOT READY** — Session-transition evidence bypasses the actual 
+admission path, lifecycle failures can strand readers or workers, and catalog revision and schema identity protections 
+remain incomplete. These affect CAT-01, OBS-02 and the provider-conformance evidence required before storage design 
+freezes.
+True
+
+
+
+exec
+"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command "Get-Content src/Moav.Domain/Catalog/CatalogCompatibility.cs; rg -n 'JsonPointer|Wildcard|Compatibility|prefixItems|catalog-conformance' src/Moav.Domain src/Moav.Application tests/Moav.Domain.Tests tests/Moav.Application.Tests -g '*.cs'; Get-Content .agents/context/roadmap-map.md | Select-Object -Skip 17 -First 11; Select-String 'schema|catalog|pointer' GLOSSARY.md; dotnet --version" in C:\Workspaces\wt-T-31
+ succeeded in 576ms:
+using Moav.Contracts.Catalog;
+
+namespace Moav.Domain.Catalog;
+
+/// <summary>Checks reused resource IDs across two structurally valid manifests.</summary>
+public static class CatalogCompatibility
+{
+    /// <summary>Returns identity conflicts. Without history every descriptor is new.</summary>
+    public static IReadOnlyList<string> Check(CatalogManifest? previous, CatalogManifest candidate)
+    {
+        ArgumentNullException.ThrowIfNull(candidate);
+        if (previous is null)
+        {
+            return [];
+        }
+
+        var errors = new List<string>();
+        var reports = previous.Reports.ToDictionary(r => r.Id, StringComparer.Ordinal);
+        var signals = previous.Signals.ToDictionary(s => s.Id, StringComparer.Ordinal);
+        foreach (var report in candidate.Reports)
+        {
+            if (signals.ContainsKey(report.Id) ||
+                (reports.TryGetValue(report.Id, out var original) &&
+                 (original.ProviderId != report.ProviderId || original.EntityScoped != report.EntityScoped)))
+            {
+                errors.Add($"Report '{report.Id}' changed resource kind, origin or scope and requires a new ID.");
+            }
+        }
+
+        foreach (var signal in candidate.Signals)
+        {
+            if (reports.ContainsKey(signal.Id))
+            {
+                errors.Add($"Signal '{signal.Id}' reuses a report ID.");
+            }
+            else if (signals.TryGetValue(signal.Id, out var original) && Change(original, signal) is { } change)
+            {
+                errors.Add($"Signal '{signal.Id}' changed {change} and requires a new ID.");
+            }
+        }
+
+        return errors;
+    }
+
+    private static string? Change(SignalDescriptor previous, SignalDescriptor candidate)
+    {
+        if (previous.ProviderId != candidate.ProviderId || previous.ReportId != candidate.ReportId)
+        {
+            return "ownership";
+        }
+
+        if (previous.Unit != candidate.Unit)
+        {
+            return "unit";
+        }
+
+        if (previous.ValueType != candidate.ValueType)
+        {
+            return "logical type";
+        }
+
+        // Symbols are the only enum semantics on the wire. Order carries no meaning.
+        return previous.ValueType == LogicalValueType.Enum &&
+            !(previous.EnumValues ?? []).ToHashSet(StringComparer.Ordinal).SetEquals(candidate.EnumValues ?? [])
+            ? "enum symbols"
+            : null;
+    }
+}
+tests/Moav.Application.Tests\CatalogConformanceTests.cs:13:        JsonNode.Parse(File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "fixtures", "catalog-conformance", file)))!;
+tests/Moav.Application.Tests\CatalogSchemaPathTests.cs:19:    [InlineData("""{"properties":{"v":{"type":"array","prefixItems":[{"$ref":"#/$defs/end"}]}},"$defs":{"end":false}}""", "unreachable")]
+tests/Moav.Application.Tests\CatalogSchemaPathTests.cs:46:            "pair": { "type": "array", "prefixItems": [{ "type": "number" }, { "type": "string" }], "items": false },
+tests/Moav.Application.Tests\CatalogSchemaPathTests.cs:53:            "holes": { "type": "array", "prefixItems": [{ "type": "number" }, false], "items": { "type": "number" } },
+tests/Moav.Application.Tests\CatalogSchemaPathTests.cs:104:        { "prefix index out of range", "/pair/2", LogicalValueType.String, null, "outside the 2 fixed prefixItems" },
+tests/Moav.Application.Tests\CatalogSchemaPathTests.cs:113:        { "index after a false prefix item", "/holes/2", LogicalValueType.Float64, null, "prefixItems 1 is false" },
+tests/Moav.Application.Tests\CatalogSchemaPathTests.cs:114:        { "timestamp after a false prefix item", "/level", LogicalValueType.Int32, "/holes/3", "prefixItems 1 is false" },
+tests/Moav.Application.Tests\CatalogSchemaPathTests.cs:115:        { "timestamp beyond closed prefixItems", "/level", LogicalValueType.Int32, "/pair/5", "items is false" },
+tests/Moav.Application.Tests\CatalogSchemaPathTests.cs:175:    [InlineData("""{"type":"array","prefixItems":[{"type":"integer"}],"items":{"$ref":"#"},"contains":{"$ref":"#"}}""", "/0")]
+tests/Moav.Application.Tests\CatalogSchemaPathTests.cs:179:    [InlineData("""{"allOf":[{"prefixItems":[{"$ref":"#"}]},{"items":{"$ref":"#"}}]}""", "/0")]
+tests/Moav.Application.Tests\CatalogSchemaPathTests.cs:270:        Assert.StartsWith(SchemaPathChecker.TooComplex, SchemaPathChecker.CheckValue(bomb.RootElement, Domain.Extraction.JsonPointer.Parse("/bomb"), level), StringComparison.Ordinal);
+tests/Moav.Application.Tests\CatalogSchemaPathTests.cs:273:        Assert.StartsWith(SchemaPathChecker.TooComplex, SchemaPathChecker.CheckTimestamp(loop.RootElement, Domain.Extraction.JsonPointer.Parse("/self")), StringComparison.Ordinal);
+tests/Moav.Application.Tests\CatalogCompatibilityTests.cs:7:public class CatalogCompatibilityTests
+tests/Moav.Application.Tests\CatalogCompatibilityTests.cs:27:        Assert.Empty(CatalogCompatibility.Check(null, candidate));
+tests/Moav.Application.Tests\CatalogCompatibilityTests.cs:28:        Assert.Empty(CatalogCompatibility.Check(previous, candidate));
+tests/Moav.Application.Tests\CatalogCompatibilityTests.cs:47:            var errors = CatalogCompatibility.Check(previous, previous with { Signals = [signal] });
+tests/Moav.Application.Tests\CatalogCompatibilityTests.cs:49:            Assert.Empty(CatalogCompatibility.Check(previous, previous with { Signals = [signal with { Id = "lab.new" }] }));
+tests/Moav.Domain.Tests\JsonPointerTests.cs:6:public class JsonPointerTests
+tests/Moav.Domain.Tests\JsonPointerTests.cs:21:        Assert.Equal(PointerResolution.Present, JsonPointer.Parse(path).Resolve(Doc, out var value));
+tests/Moav.Domain.Tests\JsonPointerTests.cs:28:        Assert.Equal(PointerResolution.Null, JsonPointer.Parse("/a/n").Resolve(Doc, out _));
+tests/Moav.Domain.Tests\JsonPointerTests.cs:29:        Assert.Equal(PointerResolution.Absent, JsonPointer.Parse("/a/missing").Resolve(Doc, out _));
+tests/Moav.Domain.Tests\JsonPointerTests.cs:30:        Assert.Equal(PointerResolution.Absent, JsonPointer.Parse("/a/b/deeper").Resolve(Doc, out _));
+tests/Moav.Domain.Tests\JsonPointerTests.cs:40:        Assert.Equal(PointerResolution.Absent, JsonPointer.Parse(path).Resolve(Doc, out _));
+tests/Moav.Domain.Tests\JsonPointerTests.cs:49:    public void Malformed_pointers_are_rejected(string? path) => Assert.False(JsonPointer.TryParse(path, out _));
+tests/Moav.Domain.Tests\JsonPointerTests.cs:54:        Assert.True(JsonPointer.TryParse("", out var root));
+src/Moav.Domain\Extraction\JsonPointer.cs:24:public sealed class JsonPointer
+src/Moav.Domain\Extraction\JsonPointer.cs:26:    private JsonPointer(string text, ImmutableArray<string> tokens)
+src/Moav.Domain\Extraction\JsonPointer.cs:39:    public static bool TryParse(string? text, out JsonPointer? result)
+src/Moav.Domain\Extraction\JsonPointer.cs:61:        result = new JsonPointer(text, tokens.ToImmutable());
+src/Moav.Domain\Extraction\JsonPointer.cs:66:    public static JsonPointer Parse(string text) =>
+src/Moav.Application\Catalog\SchemaPathChecker.cs:13:/// <c>additionalProperties</c>, <c>prefixItems</c>/<c>items</c>/<c>maxItems</c>, catalog-local
+src/Moav.Application\Catalog\SchemaPathChecker.cs:31:    public static string? CheckValue(JsonElement root, JsonPointer pointer, SignalDescriptor descriptor, int maxDepth = 32)
+src/Moav.Application\Catalog\SchemaPathChecker.cs:39:    public static string? CheckTimestamp(JsonElement root, JsonPointer pointer, int maxDepth = 32)
+src/Moav.Application\Catalog\SchemaPathChecker.cs:54:        if (!reference.StartsWith("#/", StringComparison.Ordinal) || !JsonPointer.TryParse(Uri.UnescapeDataString(reference[1..]), out var pointer))
+src/Moav.Application\Catalog\SchemaPathChecker.cs:423:            if (node.TryGetProperty("prefixItems", out var prefix) && prefix.ValueKind == JsonValueKind.Array)
+src/Moav.Application\Catalog\SchemaPathChecker.cs:447:                        return $"index {position} at {Location(tokens, index)} is unreachable because prefixItems {i} is false";
+src/Moav.Application\Catalog\SchemaPathChecker.cs:460:                    ? $"index {position} at {Location(tokens, index)} is outside the {prefixCount} fixed prefixItems and items is false"
+src/Moav.Application\Catalog\CatalogCompiler.cs:169:            if (!JsonPointer.TryParse(signal.ValuePath, out var valuePointer) || valuePointer!.Tokens.Length == 0)
+src/Moav.Application\Catalog\CatalogCompiler.cs:175:            JsonPointer? timestampPointer = null;
+src/Moav.Application\Catalog\CatalogCompiler.cs:176:            if (signal.TimestampPath is not null && (!JsonPointer.TryParse(signal.TimestampPath, out timestampPointer) || timestampPointer!.Tokens.Length == 0))
+src/Moav.Application\Catalog\CatalogCompiler.cs:229:        var conflicts = CatalogCompatibility.Check(previous, manifest);
+src/Moav.Application\Catalog\CompiledCatalog.cs:9:public sealed record SignalPlan(SignalDescriptor Descriptor, JsonPointer ValuePointer, JsonPointer? TimestampPointer);
+src/Moav.Application\Catalog\SchemaComplexity.cs:38:        "allOf", "anyOf", "oneOf", "not", "if", "then", "else", "prefixItems", "items", "contains", "properties",
+src/Moav.Application\Catalog\SchemaComplexity.cs:200:    /// <c>x:pattern</c> (patternProperties), <c>a</c> (additionalProperties), <c>i</c> (items), <c>e:n</c> (prefixItems),
+src/Moav.Application\Catalog\SchemaComplexity.cs:451:            if (node.TryGetProperty("prefixItems", out var prefix) && prefix.ValueKind == JsonValueKind.Array)
+src/Moav.Application\Catalog\SchemaComplexity.cs:456:                    Link(list, Child(Child(path, "prefixItems"), Index(i)), child, "e:" + Index(i));
+src/Moav.Domain\Catalog\CatalogCompatibility.cs:6:public static class CatalogCompatibility
+- `docs/specification/simulation.md#composition-rules`
+- `docs/specification/simulation.md#anomaly-tests`
+
+### 3. Components Touched
+- `Moav.Domain`
+- `Moav.Application`
+- `Moav.Provider.Abstractions`
+- `Moav.Provider.SyntheticUavA` (and stubs/mocks for B and Ground Station)
+- Conformance test suites (`tests/Moav.Domain.Tests`, new provider conformance test harness)
+
+### 4. Dependencies & Open Questions
+
+GLOSSARY.md:5:| Provider | Adapter exposing a catalog, report stream, lifecycle and health to the gateway |
+GLOSSARY.md:9:| Catalog | Immutable, revisioned snapshot of descriptors, schemas and capabilities |
+GLOSSARY.md:16:| Operation | Explicitly registered capability with input and output schemas |
+10.0.405
+
+
+
+exec
+"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command "Get-Content tests/Moav.Application.Tests/CatalogCompatibilityTests.cs; Get-Content tests/Moav.Application.Tests/CatalogSchemaPathTests.cs -First 37; Get-Content src/Moav.Application/Catalog/SchemaPathChecker.cs | Select-Object -Skip 415 -First 52; rg -n 'Expand|False|Budget|allOf' src/Moav.Application/Catalog/SchemaPathChecker.cs; Get-Content src/Moav.Domain/Extraction/JsonPointer.cs -First 65; rg 'Schemas|Definition' src/Moav.Application/Catalog/CatalogCompiler.cs; Get-ChildItem contracts/fixtures/catalog-conformance -Name" in C:\Workspaces\wt-T-31
+ succeeded in 429ms:
+using Moav.Application.Catalog;
+using Moav.Contracts.Catalog;
+using Moav.Domain.Catalog;
+
+namespace Moav.Application.Tests;
+
+public class CatalogCompatibilityTests
+{
+    [Fact]
+    public void First_publication_and_display_or_path_changes_preserve_identity()
+    {
+        var previous = CatalogCompiler.Compile(TestFixture.LoadCatalog(), "lab.adapter").Manifest;
+        var phase = previous.Signals.Single(s => s.Id == "a.phase");
+        var candidate = previous with
+        {
+            Revision = "next",
+            Signals = [phase with
+            {
+                DisplayName = "Mode",
+                Description = "Synthetic mode",
+                CategoryPath = ["Detail"],
+                Tags = ["test"],
+                ValuePath = "/details/mode",
+                EnumValues = ["survey", "return", "idle"],
+            }],
+        };
+        Assert.Empty(CatalogCompatibility.Check(null, candidate));
+        Assert.Empty(CatalogCompatibility.Check(previous, candidate));
+    }
+
+    [Fact]
+    public void Reused_signal_ids_cannot_change_meaning_or_owner()
+    {
+        var previous = CatalogCompiler.Compile(TestFixture.LoadCatalog(), "lab.adapter").Manifest;
+        var phase = previous.Signals.Single(s => s.Id == "a.phase");
+        SignalDescriptor[] incompatible =
+        [
+            phase with { Unit = "ticks" },
+            phase with { ValueType = LogicalValueType.String, EnumValues = null },
+            phase with { ProviderId = "lab.other" },
+            phase with { ReportId = "lab.other" },
+            phase with { EnumValues = ["idle", "Survey", "return"] },
+            phase with { EnumValues = ["idle", "survey"] },
+        ];
+        foreach (var signal in incompatible)
+        {
+            var errors = CatalogCompatibility.Check(previous, previous with { Signals = [signal] });
+            Assert.Contains(phase.Id, Assert.Single(errors), StringComparison.Ordinal);
+            Assert.Empty(CatalogCompatibility.Check(previous, previous with { Signals = [signal with { Id = "lab.new" }] }));
+        }
+    }
+
+    [Fact]
+    public void Compiler_blocks_incompatible_publication_when_history_is_available()
+    {
+        var catalog = TestFixture.LoadCatalog();
+        var previous = CatalogCompiler.Compile(catalog, "lab.adapter").Manifest;
+        var candidate = catalog with { Signals = [catalog.Signals[0] with { Unit = "cycles" }] };
+        Assert.Throws<CatalogValidationException>(() => CatalogCompiler.Compile(candidate, "lab.adapter", previous: previous));
+    }
+}
+using System.Text.Json;
+using Moav.Application.Catalog;
+using Moav.Contracts.Catalog;
+using Moav.Provider.Abstractions;
+
+namespace Moav.Application.Tests;
+
+/// <summary>Signal paths are resolved against the owning report schema at catalog load.</summary>
+public class CatalogSchemaPathTests
+{
+    [Theory]
+    [InlineData("""{"properties":{"v":{"$ref":"#/$defs/missing"}}}""", "unresolved")]
+    [InlineData("""{"$defs":{"unused":{"$ref":"file:///invented.json"}}}""", "non-local")]
+    [InlineData("""{"properties":{"v":{"unevaluatedItems":false}}}""", "unsupported keyword")]
+    [InlineData("""{"properties":{"v":{"maxLengthHint":4}}}""", "unsupported keyword")]
+    [InlineData("""{"additionalItems":false}""", "unsupported keyword")]
+    [InlineData("""{"$schema":"https://example.invalid/dialect"}""", "unsupported dialect")]
+    [InlineData("""{"properties":{"v":{"type":"array","maxItems":2.0}}}""", "exceeds maxItems")]
+    [InlineData("""{"properties":{"v":{"type":"array","prefixItems":[{"$ref":"#/$defs/end"}]}},"$defs":{"end":false}}""", "unreachable")]
+    [InlineData("""{"properties":{"v":{"$ref":"https://example.invalid/schema","$ref":"#/$defs/v"}},"$defs":{"v":true}}""", "duplicate")]
+    public void Unsupported_or_impossible_schemas_fail_before_publication(string schema, string reason)
+    {
+        var candidate = WithSignal("/v/2", LogicalValueType.Int32, null, null, schema);
+        var error = Assert.Throws<CatalogValidationException>(() => CatalogCompiler.Compile(candidate, "lab.adapter"));
+        Assert.Contains(reason, error.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Timestamp_must_allow_a_utc_value()
+    {
+        const string schema = """{"properties":{"time":{"const":"never"}}}""";
+        var candidate = WithSignal("/v", LogicalValueType.Int32, "/time", null, schema);
+        var error = Assert.Throws<CatalogValidationException>(() => CatalogCompiler.Compile(candidate, "lab.adapter"));
+        Assert.Contains("timestampPath", error.Message, StringComparison.Ordinal);
+    }
+
+    private const string Schema = """
+            if (node.TryGetProperty("maxItems", out var maxItems) && maxItems.ValueKind == JsonValueKind.Number &&
+                maxItems.TryGetDecimal(out var max) && position >= max)
+            {
+                return $"index {position} at {Location(tokens, index)} exceeds maxItems {max}";
+            }
+
+            var prefixCount = 0;
+            if (node.TryGetProperty("prefixItems", out var prefix) && prefix.ValueKind == JsonValueKind.Array)
+            {
+                prefixCount = prefix.GetArrayLength();
+
+                // A preceding element that can never exist makes every later index unreachable.
+                for (var i = 0; i < Math.Min(position, prefixCount); i++)
+                {
+                    var preceding = prefix[i];
+                    while (preceding.ValueKind == JsonValueKind.Object &&
+                        preceding.TryGetProperty("$ref", out var reference) && reference.ValueKind == JsonValueKind.String)
+                    {
+                        if (++visits > MaxVisits)
+                        {
+                            return complexity = $"{TooComplex}: resolving the path needs more than {MaxVisits} schema visits";
+                        }
+
+                        if (!TryResolveLocal(root, reference.GetString()!, out preceding))
+                        {
+                            break;
+                        }
+                    }
+
+                    if (preceding.ValueKind == JsonValueKind.False)
+                    {
+                        return $"index {position} at {Location(tokens, index)} is unreachable because prefixItems {i} is false";
+                    }
+                }
+
+                if (position < prefixCount)
+                {
+                    return Walk(prefix[position], index + 1);
+                }
+            }
+
+            if (node.TryGetProperty("items", out var items))
+            {
+                return items.ValueKind == JsonValueKind.False
+                    ? $"index {position} at {Location(tokens, index)} is outside the {prefixCount} fixed prefixItems and items is false"
+                    : Walk(items, index + 1);
+            }
+
+            return null;
+        }
+    }
+}
+190:                case JsonValueKind.False:
+198:            // Conjunctive parts ($ref alongside siblings, allOf): any provable failure fails the path.
+216:            if (node.TryGetProperty("allOf", out var allOf) && allOf.ValueKind == JsonValueKind.Array)
+218:                foreach (var part in allOf.EnumerateArray())
+388:                if (additional.ValueKind == JsonValueKind.False)
+445:                    if (preceding.ValueKind == JsonValueKind.False)
+459:                return items.ValueKind == JsonValueKind.False
+using System.Collections.Immutable;
+using System.Text;
+using System.Text.Json;
+
+namespace Moav.Domain.Extraction;
+
+/// <summary>Outcome of resolving a JSON Pointer against a document.</summary>
+public enum PointerResolution
+{
+    /// <summary>The target exists and is not JSON null.</summary>
+    Present,
+
+    /// <summary>The target exists and is an explicit JSON null.</summary>
+    Null,
+
+    /// <summary>The target, or one of its parents, is missing.</summary>
+    Absent,
+}
+
+/// <summary>
+/// A parsed RFC 6901 JSON Pointer, prepared once at catalog load and evaluated for every report.
+/// Array indices must be explicit, canonical, non-negative integers (fixed indices only; no "-").
+/// </summary>
+public sealed class JsonPointer
+{
+    private JsonPointer(string text, ImmutableArray<string> tokens)
+    {
+        Text = text;
+        Tokens = tokens;
+    }
+
+    /// <summary>The original pointer text.</summary>
+    public string Text { get; }
+
+    /// <summary>Unescaped reference tokens.</summary>
+    public ImmutableArray<string> Tokens { get; }
+
+    /// <summary>Parses <paramref name="text"/>. Returns false for malformed pointers or invalid escapes, or wildcard tokens.</summary>
+    public static bool TryParse(string? text, out JsonPointer? result)
+    {
+        result = null;
+        if (text is null || (text.Length > 0 && text[0] != '/'))
+        {
+            return false;
+        }
+
+        var tokens = ImmutableArray.CreateBuilder<string>();
+        if (text.Length > 0)
+        {
+            foreach (var raw in text[1..].Split('/'))
+            {
+                if (raw == "*" || !TryUnescape(raw, out var token))
+                {
+                    return false;
+                }
+
+                tokens.Add(token);
+            }
+        }
+
+        result = new JsonPointer(text, tokens.ToImmutable());
+        return true;
+    }
+
+    /// <summary>Parses <paramref name="text"/> or throws <see cref="FormatException"/>.</summary>
+        foreach (var schema in catalog.Schemas)
+            catalog.Schemas);
+combined.json
+invalid.json
+
+exec
+"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command "rg -n 'Schema|schema' src/Moav.Application/Catalog/CatalogCompiler.cs; rg 'record (CatalogManifest|SchemaDefinition|ReportSchema)' src -A15; Get-Content tests/Moav.Application.Tests/CatalogConformanceTests.cs -First 100; Get-Content contracts/fixtures/catalog-conformance/invalid.json -Tail 30; Get-Content src/Moav.Application/Catalog/SchemaPathChecker.cs | Select-Object -Skip 145 -First 113; rg 'wildcard|/\\*' tests/Moav.Application.Tests tests/Moav.Domain.Tests -g '*.cs'" in C:\Workspaces\wt-T-31
+ succeeded in 426ms:
+39:/// Validates a provider catalog and prepares schemas and extraction plans before readiness (simulation.md "Composition
+45:    public static CompiledCatalog Compile(ProviderCatalog catalog, string adapterInstanceId, int maxSchemaDepth = 32, CatalogManifest? previous = null)
+100:        var schemas = new Dictionary<(string, int), ReportSchema>();
+101:        foreach (var schema in catalog.Schemas)
+103:            if (!ResourceId.IsValidNamespaced(schema.SchemaId))
+105:                errors.Add($"Schema id '{schema.SchemaId}' is malformed.");
+109:            if (schemas.ContainsKey((schema.SchemaId, schema.Version)))
+111:                errors.Add($"Schema '{schema.SchemaId}' v{schema.Version} is declared more than once.");
+115:            if (ReportSchema.TryPrepare(schema.SchemaId, schema.Version, schema.Schema, maxSchemaDepth, errors) is { } prepared)
+117:                schemas.Add((schema.SchemaId, schema.Version), prepared);
+124:        var reports = new Dictionary<(string, string), (ReportDescriptor Descriptor, ReportSchema? Schema, List<SignalPlan> Signals)>();
+140:            if (!schemas.TryGetValue((report.SchemaId, report.SchemaVersion), out var schema))
+142:                errors.Add($"Report '{report.Id}' references missing schema '{report.SchemaId}' v{report.SchemaVersion}.");
+145:            reports.Add((report.ProviderId, report.Id), (report, schema, []));
+198:            // Resolve both paths against the owning schema so impossible or type-incompatible paths fail readiness.
+199:            if (owner.Schema is { } ownerSchema)
+201:                if (SchemaPathChecker.CheckValue(ownerSchema.Document, valuePointer, signal, maxSchemaDepth) is { } valueProblem)
+203:                    errors.Add($"Signal '{signal.Id}' valuePath '{signal.ValuePath}' does not match schema '{ownerSchema.SchemaId}' v{ownerSchema.Version}: {valueProblem}.");
+206:                if (timestampPointer is not null && SchemaPathChecker.CheckTimestamp(ownerSchema.Document, timestampPointer, maxSchemaDepth) is { } timestampProblem)
+208:                    errors.Add($"Signal '{signal.Id}' timestampPath '{signal.TimestampPath}' does not match schema '{ownerSchema.SchemaId}' v{ownerSchema.Version}: {timestampProblem}.");
+228:            catalog.Schemas);
+237:            r.Descriptor, r.Schema!, r.Signals.AsReadOnly(), revisions[r.Descriptor.ProviderId]));
+src\Moav.Contracts\Catalog\Descriptors.cs:public sealed record CatalogManifest(
+src\Moav.Contracts\Catalog\Descriptors.cs-    string ApiVersion,
+src\Moav.Contracts\Catalog\Descriptors.cs-    string Revision,
+src\Moav.Contracts\Catalog\Descriptors.cs-    string AdapterInstanceId,
+src\Moav.Contracts\Catalog\Descriptors.cs-    IReadOnlyList<SourceDescriptor> Sources,
+src\Moav.Contracts\Catalog\Descriptors.cs-    IReadOnlyList<EntityDescriptor> Entities,
+src\Moav.Contracts\Catalog\Descriptors.cs-    IReadOnlyList<ReportDescriptor> Reports,
+src\Moav.Contracts\Catalog\Descriptors.cs-    IReadOnlyList<SignalDescriptor> Signals,
+src\Moav.Contracts\Catalog\Descriptors.cs-    IReadOnlyList<SchemaDescriptor>? Schemas)
+src\Moav.Contracts\Catalog\Descriptors.cs-{
+src\Moav.Contracts\Catalog\Descriptors.cs-    /// <summary>Immutable snapshot.</summary>
+src\Moav.Contracts\Catalog\Descriptors.cs-    public IReadOnlyList<SourceDescriptor> Sources { get; init => field = Snapshot.List(value); } = Snapshot.List(Sources);
+src\Moav.Contracts\Catalog\Descriptors.cs-
+src\Moav.Contracts\Catalog\Descriptors.cs-    /// <summary>Immutable snapshot.</summary>
+src\Moav.Contracts\Catalog\Descriptors.cs-    public IReadOnlyList<EntityDescriptor> Entities { get; init => field = Snapshot.List(value); } = Snapshot.List(Entities);
+src\Moav.Contracts\Catalog\Descriptors.cs-
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using Moav.Application.Catalog;
+using Moav.Contracts.Quality;
+using Moav.Contracts.Serialization;
+using Moav.Provider.Abstractions;
+
+namespace Moav.Application.Tests;
+
+public class CatalogConformanceTests
+{
+    private static JsonNode Read(string file) =>
+        JsonNode.Parse(File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "fixtures", "catalog-conformance", file)))!;
+
+    private static ProviderCatalog Combined() => Read("combined.json").Deserialize<ProviderCatalog>(MoavJson.Options)!;
+
+    [Fact]
+    public void Reports_retain_origin_and_revision_independently_of_adapter()
+    {
+        var compiled = CatalogCompiler.Compile(Combined(), "lab.adapter");
+        Assert.Equal("lab.adapter", compiled.Manifest.AdapterInstanceId);
+        Assert.False(compiled.HasSource("lab.adapter"));
+        Assert.True(compiled.HasEntity("lab.east", "pod"));
+        Assert.True(compiled.HasEntity("lab.west", "pod"));
+        Assert.False(compiled.HasEntity("lab.west", "Pod"));
+        Assert.False(compiled.TryGetReport("lab.west", "east.scan", out _));
+        Assert.True(compiled.TryGetReport("lab.west", "west.scan", out var west));
+        Assert.Equal("west-r2", west.SourceRevision);
+        Assert.Empty(west.Signals);
+        Assert.True(compiled.TryGetReport("lab.east", "east.scan", out var east));
+        Assert.Equal("east-r2", east.SourceRevision);
+        Assert.Throws<NotSupportedException>(() => ((IList<SignalPlan>)east.Signals).Clear());
+    }
+
+    [Fact]
+    public void Accepts_256_character_namespaced_signal()
+    {
+        var c = Combined();
+        var id = "x." + new string('a', 254);
+        var compiled = CatalogCompiler.Compile(c with { Signals = [c.Signals[0] with { Id = id }] }, "lab.adapter");
+        Assert.True(compiled.TryGetSignal("lab.east", id, out _));
+    }
+
+    [Fact]
+    public void Invalid_fixture_overrides_block_publication()
+    {
+        foreach (var change in Read("invalid.json").AsArray())
+        {
+            var catalog = Read("combined.json");
+            var descriptor = catalog[change!["collection"]!.ToString()]![0]!.AsObject();
+            var field = change["field"]!.ToString();
+            if (change["value"] is { } value)
+            {
+                descriptor[field] = value.DeepClone();
+            }
+            else
+            {
+                descriptor.Remove(field);
+            }
+
+            var candidate = catalog.Deserialize<ProviderCatalog>(MoavJson.Options)!;
+            var error = Assert.Throws<CatalogValidationException>(() => CatalogCompiler.Compile(candidate, "lab.adapter"));
+            Assert.Contains(change["error"]!.ToString(), error.Message, StringComparison.Ordinal);
+        }
+    }
+
+    [Theory]
+    [InlineData("[4]", Availability.Absent)]
+    [InlineData("[4,null]", Availability.Null)]
+    [InlineData("[4,7]", Availability.Present)]
+    public void Only_declared_arrays_and_indices_are_extracted(string samples, Availability availability)
+    {
+        var fixture = new TestFixture(catalog: Combined());
+        var data = JsonSerializer.Deserialize<JsonElement>("{\"box/a\":{\"~samples\":" + samples + "},\"extra\":42}");
+        var report = new IncomingReport("lab.east", "pod", "east.scan", 1, data);
+        var result = fixture.Processor.Process(report);
+        Assert.True(result.Accepted);
+        Assert.Equal(2, result.Signals.Count);
+        Assert.Equal(samples, result.Signals.Single(s => s.SignalId == "east.samples").Value!.Value.GetRawText());
+        var second = result.Signals.Single(s => s.SignalId == "east.second");
+        Assert.Equal(availability, second.Availability);
+        if (availability == Availability.Present)
+        {
+            Assert.Equal(7, second.Value!.Value.GetInt32());
+        }
+
+        var west = fixture.Processor.Process(new IncomingReport("lab.west", "pod", "west.scan", 1, data));
+        Assert.True(west.Accepted);
+        Assert.Empty(west.Signals);
+    }
+
+    [Theory]
+    [InlineData("{}")]
+    [InlineData("{\"box/a\":{}}")]
+    [InlineData("{\"box/a\":{\"~samples\":[true]}}")]
+    public void Required_fields_and_item_types_are_enforced_through_local_refs(string payload)
+    {
+        var fixture = new TestFixture(catalog: Combined());
+        var report = new IncomingReport("lab.east", "pod", "east.scan", 1, JsonSerializer.Deserialize<JsonElement>(payload));
+        Assert.False(fixture.Processor.Process(report).Accepted);
+    "collection": "sources",
+    "field": "providerId",
+    "value": "lab.west",
+    "error": "declared more than once"
+  },
+  {
+    "collection": "signals",
+    "field": "id",
+    "value": "missingnamespace",
+    "error": "malformed"
+  },
+  {
+    "collection": "reports",
+    "field": "id",
+    "value": "a..b",
+    "error": "malformed"
+  },
+  {
+    "collection": "sources",
+    "field": "providerId",
+    "value": "lab.East",
+    "error": "malformed"
+  },
+  {
+    "collection": "signals",
+    "field": "id",
+    "value": "x.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "error": "malformed"
+  }
+]
+                    enumMember = member;
+                    if (Walk(root, 0) is { } error)
+                    {
+                        return complexity ?? $"enumValues [{member}] are not allowed by the schema enum: {error}";
+                    }
+                }
+
+                return null;
+            }
+
+            var result = Walk(root, 0);
+            return complexity ?? result;
+        }
+
+        private string? Walk(JsonElement node, int index)
+        {
+            // References and combinators can add stack frames without consuming tokens.
+            if (depth >= SchemaComplexity.MaxChainLength)
+            {
+                return complexity = $"{TooComplex}: traversal depth exceeds {SchemaComplexity.MaxChainLength}";
+            }
+
+            depth++;
+            var result = Visit(node, index);
+            depth--;
+            return result;
+        }
+
+        private string? Visit(JsonElement node, int index)
+        {
+            if (complexity is not null)
+            {
+                return complexity;
+            }
+
+            if (++visits > MaxVisits)
+            {
+                return complexity = $"{TooComplex}: resolving the path needs more than {MaxVisits} schema visits";
+            }
+
+            switch (node.ValueKind)
+            {
+                case JsonValueKind.True:
+                    return null;
+                case JsonValueKind.False:
+                    return "the schema forbids any value at " + Location(tokens, index);
+                case JsonValueKind.Object:
+                    break;
+                default:
+                    return null;
+            }
+
+            // Conjunctive parts ($ref alongside siblings, allOf): any provable failure fails the path.
+            if (node.TryGetProperty("$ref", out var reference) && reference.ValueKind == JsonValueKind.String &&
+                TryResolveLocal(root, reference.GetString()!, out var target))
+            {
+                var key = (reference.GetString()!, index);
+                if (!activeReferences.Add(key))
+                {
+                    return complexity = $"{TooComplex}: $ref '{key.Item1}' refers back to itself without reaching {Location(tokens, index)}";
+                }
+
+                var refError = Walk(target, index);
+                activeReferences.Remove(key);
+                if (refError is not null)
+                {
+                    return refError;
+                }
+            }
+
+            if (node.TryGetProperty("allOf", out var allOf) && allOf.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var part in allOf.EnumerateArray())
+                {
+                    if (Walk(part, index) is { } error)
+                    {
+                        return error;
+                    }
+                }
+            }
+
+            // Disjunctive parts: the path fails only when every alternative provably fails.
+            foreach (var keyword in (ReadOnlySpan<string>)["anyOf", "oneOf"])
+            {
+                if (node.TryGetProperty(keyword, out var alternatives) && alternatives.ValueKind == JsonValueKind.Array && alternatives.GetArrayLength() > 0)
+                {
+                    string? first = null;
+                    var anyAccepted = false;
+                    foreach (var alternative in alternatives.EnumerateArray())
+                    {
+                        var error = Walk(alternative, index);
+                        if (complexity is not null)
+                        {
+                            return complexity;
+                        }
+
+                        anyAccepted |= error is null;
+                        first ??= error;
+                    }
+
+                    if (!anyAccepted)
+                    {
+                        return first;
+                    }
+                }
+            }
+
+            if (node.TryGetProperty("const", out var constant) && !Allows(constant, index))
+            {
+                return $"const at {Location(tokens, index)} is incompatible with the path or its type";
+            }
+
+            if (node.TryGetProperty("enum", out var values) && values.ValueKind == JsonValueKind.Array &&
+tests/Moav.Domain.Tests\JsonPointerTests.cs:    [InlineData("/arr/*")]
+tests/Moav.Domain.Tests\JsonPointerTests.cs:    [InlineData("/*/nested")]
+
+exec
+"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command "rg 'record SchemaDescriptor' src -A8; Get-Content contracts/fixtures/catalog-conformance/combined.json -Tail 62; Get-Content tests/Moav.Domain.Tests/JsonPointerTests.cs; Get-Content src/Moav.Application/Catalog/CatalogCompiler.cs | Select-Object -Skip 167 -First 16; rg 'wildcard|\\*' contracts/fixtures/catalog-conformance/invalid.json; Get-Content tests/Moav.Application.Tests/CatalogSchemaPathTests.cs -Tail 32" in C:\Workspaces\wt-T-31
+ succeeded in 430ms:
+src\Moav.Contracts\Catalog\Descriptors.cs:public sealed record SchemaDescriptor(string SchemaId, int Version, JsonElement Schema)
+src\Moav.Contracts\Catalog\Descriptors.cs-{
+src\Moav.Contracts\Catalog\Descriptors.cs-    /// <summary>Immutable snapshot.</summary>
+src\Moav.Contracts\Catalog\Descriptors.cs-    public JsonElement Schema { get; init => field = Snapshot.Json(value); } = Snapshot.Json(Schema);
+src\Moav.Contracts\Catalog\Descriptors.cs-}
+src\Moav.Contracts\Catalog\Descriptors.cs-
+src\Moav.Contracts\Catalog\Descriptors.cs-/// <summary>
+src\Moav.Contracts\Catalog\Descriptors.cs-/// Revisioned, immutable catalog snapshot exposed by the gateway. A deployment changes catalog only on restart.
+src\Moav.Contracts\Catalog\Descriptors.cs-/// </summary>
+  ],
+  "signals": [
+    {
+      "providerId": "lab.east",
+      "id": "east.samples",
+      "reportId": "east.scan",
+      "valuePath": "/box~1a/~0samples",
+      "valueType": "array",
+      "displayName": "array",
+      "tags": [],
+      "categoryPath": []
+    },
+    {
+      "providerId": "lab.east",
+      "id": "east.second",
+      "reportId": "east.scan",
+      "valuePath": "/box~1a/~0samples/1",
+      "valueType": "int32",
+      "displayName": "int32",
+      "tags": [],
+      "categoryPath": []
+    }
+  ],
+  "schemas": [
+    {
+      "schemaId": "lab.frame",
+      "version": 1,
+      "schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "required": [
+          "box/a"
+        ],
+        "properties": {
+          "box/a": {
+            "$ref": "#/$defs/box"
+          }
+        },
+        "$defs": {
+          "box": {
+            "type": "object",
+            "required": [
+              "~samples"
+            ],
+            "properties": {
+              "~samples": {
+                "type": "array",
+                "maxItems": 2,
+                "items": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ]
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  ]
+}
+using System.Text.Json;
+using Moav.Domain.Extraction;
+
+namespace Moav.Domain.Tests;
+
+public class JsonPointerTests
+{
+    private static readonly JsonElement Doc = JsonDocument.Parse("""
+        {"a":{"b":1,"n":null},"arr":[10,20,{"x":"y"}],"a/b":2,"m~n":3,"":4}
+        """).RootElement.Clone();
+
+    [Theory]
+    [InlineData("/a/b", "1")]
+    [InlineData("/arr/0", "10")]
+    [InlineData("/arr/2/x", "\"y\"")]
+    [InlineData("/a~1b", "2")]
+    [InlineData("/m~0n", "3")]
+    [InlineData("/", "4")]
+    public void Resolves_present_values_including_escapes(string path, string expected)
+    {
+        Assert.Equal(PointerResolution.Present, JsonPointer.Parse(path).Resolve(Doc, out var value));
+        Assert.Equal(expected, value.GetRawText());
+    }
+
+    [Fact]
+    public void Explicit_null_is_distinct_from_absence()
+    {
+        Assert.Equal(PointerResolution.Null, JsonPointer.Parse("/a/n").Resolve(Doc, out _));
+        Assert.Equal(PointerResolution.Absent, JsonPointer.Parse("/a/missing").Resolve(Doc, out _));
+        Assert.Equal(PointerResolution.Absent, JsonPointer.Parse("/a/b/deeper").Resolve(Doc, out _));
+    }
+
+    [Theory]
+    [InlineData("/arr/3")]
+    [InlineData("/arr/-")]
+    [InlineData("/arr/01")]
+    [InlineData("/arr/-1")]
+    [InlineData("/arr/x")]
+    public void Array_indices_must_be_explicit_canonical_and_in_range(string path) =>
+        Assert.Equal(PointerResolution.Absent, JsonPointer.Parse(path).Resolve(Doc, out _));
+
+    [Theory]
+    [InlineData("a/b")]
+    [InlineData("/a~2")]
+    [InlineData("/a~")]
+    [InlineData("/arr/*")]
+    [InlineData("/*/nested")]
+    [InlineData(null)]
+    public void Malformed_pointers_are_rejected(string? path) => Assert.False(JsonPointer.TryParse(path, out _));
+
+    [Fact]
+    public void Empty_pointer_is_the_whole_document()
+    {
+        Assert.True(JsonPointer.TryParse("", out var root));
+        Assert.Empty(root!.Tokens);
+    }
+}
+
+            if (!JsonPointer.TryParse(signal.ValuePath, out var valuePointer) || valuePointer!.Tokens.Length == 0)
+            {
+                errors.Add($"Signal '{signal.Id}' has an invalid valuePath '{signal.ValuePath}'.");
+                continue;
+            }
+
+            JsonPointer? timestampPointer = null;
+            if (signal.TimestampPath is not null && (!JsonPointer.TryParse(signal.TimestampPath, out timestampPointer) || timestampPointer!.Tokens.Length == 0))
+            {
+                errors.Add($"Signal '{signal.Id}' has an invalid timestampPath '{signal.TimestampPath}'.");
+                continue;
+            }
+
+            if (signal.ValueType == LogicalValueType.Enum && (signal.EnumValues is null || signal.EnumValues.Count == 0))
+            {
+    {
+        const string tree = """{"type":"object","properties":{"v":{"type":"integer"},"child":{"$ref":"#"}}}""";
+        var compiled = CatalogCompiler.Compile(WithSignal("/child/child/v", LogicalValueType.Int32, null, null, tree), "example.adapter");
+        Assert.True(compiled.TryGetSignal(TestFixture.ProviderId, "a.probe", out _));
+    }
+
+    /// <summary>Each level applies the next level twice at the same location: 2^depth applications.</summary>
+    private static string Bomb(int depth)
+    {
+        var defs = Enumerable.Range(0, depth).Select(i =>
+            "\"a" + i + "\":{\"allOf\":[{\"$ref\":\"#/$defs/a" + (i + 1) + "\"},{\"$ref\":\"#/$defs/a" + (i + 1) + "\"}]}");
+        return "{\"type\":\"object\",\"properties\":{\"bomb\":{\"$ref\":\"#/$defs/a0\"}},\"$defs\":{" +
+            string.Join(",", defs) + ",\"a" + depth + "\":{\"type\":\"integer\"}}}";
+    }
+
+    private static ProviderCatalog WithSignal(string path, LogicalValueType type, string? timestampPath, IReadOnlyList<string>? enumValues, string schemaText = Schema)
+    {
+        var c = TestFixture.LoadCatalog();
+        using var schema = JsonDocument.Parse(schemaText);
+        var template = c.Signals[0];
+        var probe = template with
+        {
+            Id = "a.probe",
+            ValuePath = path,
+            ValueType = type,
+            TimestampPath = timestampPath,
+            EnumValues = enumValues,
+            ExpectedRange = null,
+        };
+        return c with { Signals = [probe], Schemas = [c.Schemas[0] with { Schema = schema.RootElement }] };
+    }
+}
+
+codex
+The findings map to three existing test areas. I’ll use catalog compilation to check publication failures, the conformance fixture to exercise index 1, and the pointer tests to distinguish literal `*` keys from signal wildcards.
+apply patch
+patch: completed
+C:\Workspaces\wt-T-31\tests\Moav.Application.Tests\CatalogCompatibilityTests.cs
+diff --git a/tests/Moav.Application.Tests/CatalogCompatibilityTests.cs b/tests/Moav.Application.Tests/CatalogCompatibilityTests.cs
+index 1c8d2af4ba2455d63830cb6aa7be024df5f4940f..9006432af8352cbc87397ef2f14d05e5329ec585
+--- a/tests/Moav.Application.Tests/CatalogCompatibilityTests.cs
++++ b/tests/Moav.Application.Tests/CatalogCompatibilityTests.cs
+@@ -1,3 +1,4 @@
++using System.Text.Json;
+ using Moav.Application.Catalog;
+ using Moav.Contracts.Catalog;
+ using Moav.Domain.Catalog;
+@@ -7,6 +8,34 @@
+ public class CatalogCompatibilityTests
+ {
+     [Fact]
++    public void Changing_an_optional_field_to_required_needs_a_new_schema_version()
++    {
++        var catalog = TestFixture.LoadCatalog();
++        var schema = catalog.Schemas[0] with
++        {
++            Schema = JsonElement.Parse("""{"type":"object","properties":{"extra":{"type":"string"}}}"""),
++        };
++        catalog = catalog with { Schemas = [schema], Signals = [] };
++        var previous = CatalogCompiler.Compile(catalog, "lab.adapter").Manifest;
++        var reordered = schema with
++        {
++            Schema = JsonElement.Parse("""{ "properties":{"extra":{"type":"string"}}, "type":"object" }"""),
++        };
++        Assert.Empty(CatalogCompatibility.Check(previous, previous with { Schemas = [reordered] }));
++
++        var changed = schema with
++        {
++            Schema = JsonElement.Parse("""{"type":"object","properties":{"extra":{"type":"string"}},"required":["extra"]}"""),
++        };
++        var candidate = catalog with { Schemas = [changed] };
++        CatalogCompiler.Compile(candidate, "lab.adapter");
++        var error = Assert.Throws<CatalogValidationException>(() =>
++            CatalogCompiler.Compile(candidate, "lab.adapter", previous: previous));
++        Assert.Contains(schema.SchemaId, error.Message, StringComparison.Ordinal);
++        Assert.Empty(CatalogCompatibility.Check(previous, previous with { Schemas = [changed with { Version = changed.Version + 1 }] }));
++    }
++
++    [Fact]
+     public void First_publication_and_display_or_path_changes_preserve_identity()
+     {
+         var previous = CatalogCompiler.Compile(TestFixture.LoadCatalog(), "lab.adapter").Manifest;
+
+exec
+"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command 'dotnet test --project tests/Moav.Application.Tests/Moav.Application.Tests.csproj -c Release -p:TreatWarningsAsErrors=true --filter-method  "*Changing_an_optional_field*" ' in C:\Workspaces\wt-T-31
+ exited 1 in 2866ms:
+Build failed with exit code: 1.
+
+exec
+"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command 'dotnet build tests/Moav.Application.Tests/Moav.Application.Tests.csproj -c Release -warnaserror | Select-Object -Last 16; Get-Content src/Moav.Application/Catalog/SchemaPathChecker.cs -First 80' in C:\Workspaces\wt-T-31
+ succeeded in 3302ms:
+  Determining projects to restore...
+
+Build FAILED.
+    0 Warning(s)
+    0 Error(s)
+
+Time Elapsed 00:00:02.49
+using System.Text.Json;
+using Moav.Application.Ingestion;
+using Moav.Contracts.Catalog;
+using Moav.Contracts.Serialization;
+using Moav.Domain.Extraction;
+
+namespace Moav.Application.Catalog;
+
+/// <summary>
+/// Resolves a signal's JSON Pointer against the owning report's JSON Schema at catalog load and proves impossible or
+/// type-incompatible paths (contracts.md "Value semantics": path cardinality, types, optionality, enum sets, nullability).
+/// It walks <c>properties</c>, <c>patternProperties</c> (evaluated with <see cref="SchemaPatterns"/>),
+/// <c>additionalProperties</c>, <c>prefixItems</c>/<c>items</c>/<c>maxItems</c>, catalog-local
+/// <c>$ref</c> and the combinators. Only what can be proven is rejected: where a combinator (<c>anyOf</c>/<c>oneOf</c>) or
+/// an unevaluated keyword leaves the outcome undecided, the path is accepted and runtime validation remains the guard.
+/// </summary>
+/// <remarks>
+/// Resolution is bounded: every check has a budget of <see cref="MaxVisits"/> schema visits and <c>$ref</c> cycles that
+/// never consume a path token are detected. A path that cannot be resolved within these bounds is rejected as too complex,
+/// never accepted as undecided.
+/// </remarks>
+internal static class SchemaPathChecker
+{
+    /// <summary>Schema visits allowed for resolving one path.</summary>
+    public const int MaxVisits = 10_000;
+
+    /// <summary>Prefix of every complexity rejection.</summary>
+    public const string TooComplex = "schema too complex";
+
+    /// <summary>Checks a value path against the logical type of <paramref name="descriptor"/>. Returns null when compatible, otherwise the reason.</summary>
+    public static string? CheckValue(JsonElement root, JsonPointer pointer, SignalDescriptor descriptor, int maxDepth = 32)
+    {
+        ArgumentNullException.ThrowIfNull(pointer);
+        ArgumentNullException.ThrowIfNull(descriptor);
+        return new Walker(root, pointer.Tokens, descriptor).Run(maxDepth);
+    }
+
+    /// <summary>Checks that a timestamp path resolves to a string. Returns null when compatible, otherwise the reason.</summary>
+    public static string? CheckTimestamp(JsonElement root, JsonPointer pointer, int maxDepth = 32)
+    {
+        ArgumentNullException.ThrowIfNull(pointer);
+        return new Walker(root, pointer.Tokens, null).Run(maxDepth);
+    }
+
+    /// <summary>Resolves a catalog-local reference (<c>#</c> or <c>#/...</c>) against <paramref name="root"/>.</summary>
+    internal static bool TryResolveLocal(JsonElement root, string reference, out JsonElement target)
+    {
+        target = root;
+        if (reference == "#")
+        {
+            return true;
+        }
+
+        if (!reference.StartsWith("#/", StringComparison.Ordinal) || !JsonPointer.TryParse(Uri.UnescapeDataString(reference[1..]), out var pointer))
+        {
+            return false;
+        }
+
+        return pointer!.Resolve(root, out target) != PointerResolution.Absent;
+    }
+
+    private static string? CheckLogicalType(JsonElement node, SignalDescriptor descriptor)
+    {
+        var types = Types(node);
+        string[] compatible = descriptor.ValueType switch
+        {
+            LogicalValueType.Int32 or LogicalValueType.UInt32 => ["integer"],
+            LogicalValueType.Float32 or LogicalValueType.Float64 => ["number", "integer"],
+
+            // Precision-sensitive kinds travel as invariant decimal strings (contracts.md "Value semantics").
+            LogicalValueType.Int64 or LogicalValueType.UInt64 or LogicalValueType.Decimal => ["string"],
+            LogicalValueType.Boolean => ["boolean"],
+            LogicalValueType.String or LogicalValueType.Enum or LogicalValueType.Timestamp => ["string"],
+            LogicalValueType.Array => ["array"],
+            LogicalValueType.Object => ["object"],
+            _ => [],
+        };
+
+        if (types is not null && compatible.Length > 0 && !compatible.Any(types.Contains))
+        {
+
+exec
+"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command 'dotnet build tests/Moav.Application.Tests/Moav.Application.Tests.csproj -c Release -warnaserror -m:1' in C:\Workspaces\wt-T-31
+ succeeded in 10909ms:
+  Determining projects to restore...
+  Restored C:\Workspaces\wt-T-31\src\Moav.Provider.Abstractions\Moav.Provider.Abstractions.csproj (in 82 ms).
+  Restored C:\Workspaces\wt-T-31\src\Moav.Domain\Moav.Domain.csproj (in 82 ms).
+  Restored C:\Workspaces\wt-T-31\src\Moav.Contracts\Moav.Contracts.csproj (in 74 ms).
+  Restored C:\Workspaces\wt-T-31\src\Moav.Application\Moav.Application.csproj (in 275 ms).
+  Restored C:\Workspaces\wt-T-31\tests\Moav.Application.Tests\Moav.Application.Tests.csproj (in 302 ms).
+  Moav.Contracts -> C:\Workspaces\wt-T-31\src\Moav.Contracts\bin\Release\net10.0\Moav.Contracts.dll
+  Moav.Domain -> C:\Workspaces\wt-T-31\src\Moav.Domain\bin\Release\net10.0\Moav.Domain.dll
+  Moav.Provider.Abstractions -> C:\Workspaces\wt-T-31\src\Moav.Provider.Abstractions\bin\Release\net10.0\Moav.Provider.Abstractions.dll
+  Moav.Application -> C:\Workspaces\wt-T-31\src\Moav.Application\bin\Release\net10.0\Moav.Application.dll
+  Moav.Application.Tests -> C:\Workspaces\wt-T-31\tests\Moav.Application.Tests\bin\Release\net10.0\Moav.Application.Tests.dll
+
+Build succeeded.
+    0 Warning(s)
+    0 Error(s)
+
+Time Elapsed 00:00:10.34
+
+exec
+"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command 'dotnet test --project tests/Moav.Application.Tests/Moav.Application.Tests.csproj -c Release --no-build --filter-method "*Changing_an_optional_field*"' in C:\Workspaces\wt-T-31
+exec
+"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command "Get-Content contracts/fixtures/catalog-conformance/invalid.json -First 24; rg 'Location\\(' src/Moav.Application/Catalog/SchemaPathChecker.cs | Select-Object -First 3; git status --short" in C:\Workspaces\wt-T-31
+ succeeded in 545ms:
+[
+  {
+    "collection": "sources",
+    "field": "revision",
+    "value": null,
+    "error": "revision"
+  },
+  {
+    "collection": "signals",
+    "field": "providerId",
+    "value": "lab.west",
+    "error": "missing report"
+  },
+  {
+    "collection": "reports",
+    "field": "providerId",
+    "value": "lab.absent",
+    "error": "undeclared source"
+  },
+  {
+    "collection": "reports",
+    "field": "schemaId",
+    "value": "lab.missing",
+    "error": "missing schema"
+    private static string Location(IReadOnlyList<string> tokens, int index) =>
+                    return "the schema forbids any value at " + Location(tokens, index);
+                    return complexity = $"{TooComplex}: $ref '{key.Item1}' refers back to itself without reaching {Location(tokens, index)}";
+ M tests/Moav.Application.Tests/CatalogCompatibilityTests.cs
+
+exec
+"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command 'Get-Process dotnet,Moav.Application.Tests -ErrorAction SilentlyContinue | Select-Object Id,CPU,StartTime; Get-Content global.json' in C:\Workspaces\wt-T-31
+ succeeded in 435ms:
+
+    Id       CPU StartTime            
+    --       --- ---------            
+  3720  0.171875 12/23/2026 9:35:41 PM
+ 11052  0.140625 12/23/2026 9:36:03 PM
+ 27292  0.234375 12/23/2026 9:35:52 PM
+ 30904  0.140625 12/23/2026 9:35:49 PM
+ 31928  0.203125 12/23/2026 9:36:14 PM
+ 33944  0.171875 12/23/2026 9:36:15 PM
+ 35484  0.171875 12/23/2026 9:35:41 PM
+ 40424  0.171875 12/23/2026 9:36:03 PM
+ 42868     0.125 12/23/2026 9:36:13 PM
+ 44764  0.171875 12/23/2026 9:36:14 PM
+ 49004     0.125 12/23/2026 9:36:14 PM
+ 52688    0.1875 12/23/2026 9:36:15 PM
+ 54896   0.65625 12/23/2026 9:36:39 PM
+ 55576  0.140625 12/23/2026 9:36:03 PM
+ 57876  0.171875 12/23/2026 9:35:51 PM
+ 59468   0.15625 12/23/2026 9:35:51 PM
+ 59500  0.171875 12/23/2026 9:36:01 PM
+ 59544   0.15625 12/23/2026 9:36:03 PM
+ 62328  0.140625 12/23/2026 9:36:03 PM
+ 65136    0.1875 12/23/2026 9:35:49 PM
+ 65876  0.203125 12/23/2026 9:35:51 PM
+ 67316    0.1875 12/23/2026 9:35:51 PM
+ 70820  0.140625 12/23/2026 9:35:50 PM
+ 71016    0.1875 12/23/2026 9:35:52 PM
+ 72936   0.15625 12/23/2026 9:35:51 PM
+ 73128     0.125 12/23/2026 9:35:48 PM
+ 73352  0.203125 12/23/2026 9:36:02 PM
+ 73772     0.125 12/23/2026 9:36:04 PM
+ 74032  0.171875 12/23/2026 9:36:15 PM
+ 74440  0.171875 12/23/2026 9:35:41 PM
+ 74856   0.15625 12/23/2026 9:36:01 PM
+ 74944    0.1875 12/23/2026 9:35:41 PM
+ 75140   0.15625 12/23/2026 9:35:50 PM
+ 75160  0.171875 12/23/2026 9:35:51 PM
+ 75844  0.140625 12/23/2026 9:35:48 PM
+ 75856  0.171875 12/23/2026 9:35:55 PM
+ 75924     0.125 12/23/2026 9:35:41 PM
+ 75956  0.140625 12/23/2026 9:35:55 PM
+ 76064   0.15625 12/23/2026 9:35:48 PM
+ 76412    0.1875 12/23/2026 9:35:42 PM
+ 76444  0.171875 12/23/2026 9:35:51 PM
+ 76828   0.15625 12/23/2026 9:36:04 PM
+ 76932    0.1875 12/23/2026 9:35:49 PM
+ 77304  0.140625 12/23/2026 9:35:55 PM
+ 78664  0.140625 12/23/2026 9:35:41 PM
+ 79688  0.171875 12/23/2026 9:35:55 PM
+ 79892    0.1875 12/23/2026 9:35:50 PM
+ 80728   0.21875 12/23/2026 9:35:52 PM
+ 81352    0.1875 12/23/2026 9:36:03 PM
+ 81568     0.125 12/23/2026 9:35:42 PM
+ 81740   0.15625 12/23/2026 9:36:14 PM
+ 82964  0.203125 12/23/2026 9:35:51 PM
+ 83080  0.140625 12/23/2026 9:36:01 PM
+ 83236   0.15625 12/23/2026 9:35:48 PM
+ 84752  0.171875 12/23/2026 9:35:51 PM
+ 84968  0.171875 12/23/2026 9:35:50 PM
+ 85640   0.15625 12/23/2026 9:35:56 PM
+ 87216   0.15625 12/23/2026 9:36:00 PM
+ 89136   0.15625 12/23/2026 9:35:55 PM
+ 89412    0.1875 12/23/2026 9:36:02 PM
+ 89768  0.171875 12/23/2026 9:35:51 PM
+ 89780  0.171875 12/23/2026 9:36:13 PM
+ 90128  0.140625 12/23/2026 9:35:52 PM
+ 91112   0.15625 12/23/2026 9:36:13 PM
+ 91500         1 12/23/2026 6:12:08 PM
+ 92020    0.6875 12/23/2026 9:36:10 PM
+ 92288  0.140625 12/23/2026 9:36:02 PM
+ 92676 36.765625 12/23/2026 6:11:53 PM
+ 92768   0.15625 12/23/2026 9:35:48 PM
+ 93880  0.140625 12/23/2026 9:36:01 PM
+ 94440    0.1875 12/23/2026 9:35:51 PM
+ 95020  0.171875 12/23/2026 9:36:04 PM
+ 95064    0.1875 12/23/2026 9:35:52 PM
+ 95756   0.15625 12/23/2026 9:35:48 PM
+ 96552   0.15625 12/23/2026 9:35:52 PM
+ 96892   0.21875 12/23/2026 9:35:52 PM
+ 97104   0.15625 12/23/2026 9:35:55 PM
+ 97148   0.15625 12/23/2026 9:35:48 PM
+ 99200   0.15625 12/23/2026 9:35:50 PM
+ 99252  0.171875 12/23/2026 9:36:13 PM
+ 99340  0.203125 12/23/2026 9:36:02 PM
+ 99408  0.578125 12/23/2026 9:36:24 PM
+ 99668  0.171875 12/23/2026 9:35:50 PM
+ 99760   0.15625 12/23/2026 9:35:56 PM
+100360  0.203125 12/23/2026 9:36:13 PM
+100452   0.15625 12/23/2026 9:35:49 PM
+100544  0.140625 12/23/2026 9:35:49 PM
+100732   0.15625 12/23/2026 9:35:50 PM
+100856  0.171875 12/23/2026 9:35:50 PM
+101156    0.1875 12/23/2026 9:36:15 PM
+102172   0.15625 12/23/2026 9:35:48 PM
+102668  0.140625 12/23/2026 9:35:50 PM
+103108   0.15625 12/23/2026 9:35:51 PM
+103152    0.1875 12/23/2026 9:35:41 PM
+103836     0.125 12/23/2026 9:36:03 PM
+103896   0.15625 12/23/2026 9:36:14 PM
+103900  0.140625 12/23/2026 9:35:48 PM
+104164    0.1875 12/23/2026 9:35:41 PM
+104508   0.15625 12/23/2026 9:35:55 PM
+104844   0.15625 12/23/2026 9:35:51 PM
+105072  0.140625 12/23/2026 9:36:03 PM
+105200  0.171875 12/23/2026 9:36:02 PM
+105612  0.171875 12/23/2026 9:35:50 PM
+105680  0.109375 12/23/2026 9:36:03 PM
+105720    0.1875 12/23/2026 9:35:56 PM
+105772  0.140625 12/23/2026 9:36:02 PM
+106048  0.140625 12/23/2026 9:36:04 PM
+106344   0.15625 12/23/2026 9:35:42 PM
+106888     0.125 12/23/2026 9:36:03 PM
+107024    0.1875 12/23/2026 9:35:51 PM
+107280   0.15625 12/23/2026 9:35:50 PM
+107456  0.171875 12/23/2026 9:36:14 PM
+107584  0.171875 12/23/2026 9:36:14 PM
+107704    0.1875 12/23/2026 9:35:54 PM
+107712  0.171875 12/23/2026 9:36:00 PM
+109008   0.15625 12/23/2026 9:35:51 PM
+109160   0.15625 12/23/2026 9:36:13 PM
+109304    0.1875 12/23/2026 9:35:54 PM
+109956  0.171875 12/23/2026 9:35:50 PM
+109976  0.171875 12/23/2026 9:35:49 PM
+110068  0.140625 12/23/2026 9:36:01 PM
+110176  0.140625 12/23/2026 9:36:13 PM
+110304    0.1875 12/23/2026 9:35:50 PM
+110420     0.125 12/23/2026 9:35:49 PM
+110456   0.15625 12/23/2026 9:35:42 PM
+110728    0.1875 12/23/2026 9:35:42 PM
+111140  0.171875 12/23/2026 9:35:49 PM
+111588    0.1875 12/23/2026 9:35:51 PM
+111796   0.15625 12/23/2026 9:35:51 PM
+111856  0.109375 12/23/2026 9:35:50 PM
+112228  0.171875 12/23/2026 9:35:50 PM
+112712    0.1875 12/23/2026 9:36:14 PM
+112824  0.171875 12/23/2026 9:35:50 PM
+114096  0.171875 12/23/2026 9:35:52 PM
+114308   0.15625 12/23/2026 9:35:49 PM
+114632   0.15625 12/23/2026 9:36:04 PM
+115532    0.1875 12/23/2026 9:35:51 PM
+115784   0.15625 12/23/2026 9:35:51 PM
+115876    0.1875 12/23/2026 9:36:14 PM
+115944  0.171875 12/23/2026 9:35:40 PM
+116376  0.171875 12/23/2026 9:35:42 PM
+116788  0.140625 12/23/2026 9:35:52 PM
+117900  0.140625 12/23/2026 9:35:56 PM
+118648  0.140625 12/23/2026 9:35:42 PM
+118748  0.171875 12/23/2026 9:35:49 PM
+119364  0.171875 12/23/2026 9:36:13 PM
+119932  0.171875 12/23/2026 9:35:50 PM
+120380  0.171875 12/23/2026 9:35:50 PM
+120724    0.1875 12/23/2026 9:36:13 PM
+121020  0.140625 12/23/2026 9:35:50 PM
+121432   0.15625 12/23/2026 9:35:51 PM
+121468  0.140625 12/23/2026 9:35:40 PM
+121720  0.203125 12/23/2026 9:36:02 PM
+122112  0.171875 12/23/2026 9:35:42 PM
+122264   0.15625 12/23/2026 9:36:03 PM
+122492  0.171875 12/23/2026 9:35:50 PM
+122520  0.171875 12/23/2026 9:36:02 PM
+122772  0.171875 12/23/2026 9:35:41 PM
+122784  2.390625 12/23/2026 6:12:02 PM
+122832   0.21875 12/23/2026 9:35:52 PM
+122836  0.171875 12/23/2026 9:35:50 PM
+122892   0.15625 12/23/2026 9:36:14 PM
+123032  0.171875 12/23/2026 9:35:48 PM
+123408    0.1875 12/23/2026 9:36:14 PM
+123540   0.15625 12/23/2026 9:36:14 PM
+123688    0.1875 12/23/2026 9:35:49 PM
+123768    0.1875 12/23/2026 9:36:01 PM
+123792  0.171875 12/23/2026 9:36:04 PM
+123912  0.171875 12/23/2026 9:35:42 PM
+124028   0.15625 12/23/2026 9:35:41 PM
+124104   0.15625 12/23/2026 9:35:41 PM
+124160  0.140625 12/23/2026 9:35:49 PM
+124688  0.171875 12/23/2026 9:36:15 PM
+125020  0.140625 12/23/2026 9:35:56 PM
+125588  0.171875 12/23/2026 9:35:49 PM
+126296   0.15625 12/23/2026 9:35:41 PM
+126324   0.15625 12/23/2026 9:35:48 PM
+126412  0.203125 12/23/2026 9:35:50 PM
+126568  0.140625 12/23/2026 9:35:42 PM
+126900     0.125 12/23/2026 9:35:48 PM
+127236  0.140625 12/23/2026 9:35:42 PM
+127436  0.171875 12/23/2026 9:35:42 PM
+127448   0.15625 12/23/2026 9:35:56 PM
+127796  0.171875 12/23/2026 9:36:13 PM
+128116  0.171875 12/23/2026 9:36:15 PM
+128124    0.1875 12/23/2026 9:36:15 PM
+128536   0.15625 12/23/2026 9:36:14 PM
+128608  0.171875 12/23/2026 9:35:51 PM
+128708  0.203125 12/23/2026 9:35:42 PM
+128748   0.15625 12/23/2026 9:36:14 PM
+128832  0.171875 12/23/2026 9:35:49 PM
+128836   0.15625 12/23/2026 9:36:01 PM
+128852   0.15625 12/23/2026 9:35:50 PM
+128872   0.15625 12/23/2026 9:35:40 PM
+128912    0.1875 12/23/2026 9:35:51 PM
+129364   0.15625 12/23/2026 9:35:51 PM
+129440  0.140625 12/23/2026 9:36:13 PM
+129736  0.171875 12/23/2026 9:36:02 PM
+129932  0.140625 12/23/2026 9:35:41 PM
+130020     0.125 12/23/2026 9:35:48 PM
+130024  0.171875 12/23/2026 9:36:02 PM
+130100     0.125 12/23/2026 9:35:41 PM
+130172    0.1875 12/23/2026 9:36:02 PM
+130264  0.171875 12/23/2026 9:35:51 PM
+130488   0.15625 12/23/2026 9:35:55 PM
+130648  0.140625 12/23/2026 9:35:48 PM
+130696   0.15625 12/23/2026 9:35:51 PM
+130708   0.15625 12/23/2026 9:36:02 PM
+130780  0.109375 12/23/2026 9:36:04 PM
+130836     0.125 12/23/2026 9:35:48 PM
+130844   0.15625 12/23/2026 9:35:41 PM
+130924  0.171875 12/23/2026 9:36:02 PM
+130928  0.140625 12/23/2026 9:35:42 PM
+130948   0.15625 12/23/2026 9:36:13 PM
+131188    0.1875 12/23/2026 9:35:52 PM
+131232    0.1875 12/23/2026 9:35:51 PM
+131284    0.1875 12/23/2026 9:35:56 PM
+131392  0.171875 12/23/2026 9:36:02 PM
+131564   0.15625 12/23/2026 9:35:48 PM
+131600     0.125 12/23/2026 9:35:42 PM
+131664   0.15625 12/23/2026 9:36:02 PM
+131812  0.171875 12/23/2026 9:36:04 PM
+131820  0.140625 12/23/2026 9:35:49 PM
+131992  0.140625 12/23/2026 9:36:13 PM
+132448   0.15625 12/23/2026 9:36:03 PM
+132464     0.125 12/23/2026 9:36:01 PM
+132548     0.125 12/23/2026 9:35:42 PM
+132660  0.171875 12/23/2026 9:35:50 PM
+132676  0.171875 12/23/2026 9:36:03 PM
+132684  0.171875 12/23/2026 9:35:48 PM
+132884   0.15625 12/23/2026 9:35:48 PM
+132892  0.171875 12/23/2026 9:36:04 PM
+132960  0.203125 12/23/2026 9:35:50 PM
+133036    0.1875 12/23/2026 9:36:13 PM
+133132  0.171875 12/23/2026 9:35:50 PM
+133144  0.171875 12/23/2026 9:35:51 PM
+133156  0.140625 12/23/2026 9:35:48 PM
+133340  0.203125 12/23/2026 9:35:52 PM
+133348   0.15625 12/23/2026 9:36:01 PM
+133352  0.171875 12/23/2026 9:36:15 PM
+133528  0.140625 12/23/2026 9:35:42 PM
+133684  0.109375 12/23/2026 9:36:03 PM
+133800    0.1875 12/23/2026 9:35:50 PM
+133840    0.1875 12/23/2026 9:35:42 PM
+134244  0.171875 12/23/2026 9:35:42 PM
+134684  0.171875 12/23/2026 9:35:50 PM
+134740     0.125 12/23/2026 9:35:55 PM
+134828  0.171875 12/23/2026 9:36:14 PM
+135016  0.171875 12/23/2026 9:35:50 PM
+135072  0.140625 12/23/2026 9:36:02 PM
+135212  0.171875 12/23/2026 9:35:41 PM
+135536  0.171875 12/23/2026 9:35:49 PM
+135660   0.59375 12/23/2026 9:36:31 PM
+135832    0.1875 12/23/2026 9:35:51 PM
+135860  0.140625 12/23/2026 9:35:50 PM
+135920  0.140625 12/23/2026 9:35:56 PM
+135956  0.203125 12/23/2026 9:36:13 PM
+135972   0.15625 12/23/2026 9:36:03 PM
+136096  0.140625 12/23/2026 9:35:40 PM
+136120  0.171875 12/23/2026 9:35:48 PM
+136188  0.171875 12/23/2026 9:35:50 PM
+136784  0.140625 12/23/2026 9:35:50 PM
+136820  0.171875 12/23/2026 9:36:13 PM
+136968  0.140625 12/23/2026 9:36:01 PM
+137040  0.171875 12/23/2026 9:35:42 PM
+137064  0.171875 12/23/2026 9:35:55 PM
+137128   0.15625 12/23/2026 9:36:14 PM
+ 59244                                
+ 86676  0.234375 12/23/2026 9:36:25 PM
+{
+  "sdk": {
+    "rollForward": "latestFeature",
+    "version": "10.0.405"
+  },
+  "test": {
+    "runner": "Microsoft.Testing.Platform"
+  }
+}
+
+
+
+exec
+"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command 'tests/Moav.Application.Tests/bin/Release/net10.0/Moav.Application.Tests.exe --filter-method "*Changing_an_optional_field*"' in C:\Workspaces\wt-T-31
+ exited 1 in 321ms:
+error: unknown option: --filter-method
+
+exec
+"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command 'tests/Moav.Application.Tests/bin/Release/net10.0/Moav.Application.Tests.exe -method  "Moav.Application.Tests.CatalogCompatibilityTests.Changing_an_optional_field_to_required_needs_a_new_schema_version"' in C:\Workspaces\wt-T-31
+ exited 1 in 2820ms:
+xUnit.net v3 In-Process Runner v4.0.4+bc682a7565 (64-bit .NET 10.0.16)
+  Discovering: Moav.Application.Tests
+  Discovered:  Moav.Application.Tests
+  Starting:    Moav.Application.Tests
+    Moav.Application.Tests.CatalogCompatibilityTests.Changing_an_optional_field_to_required_needs_a_new_schema_version [FAIL]
+      Assert.Throws() Failure: No exception was thrown
+      Expected: typeof(Moav.Application.Catalog.CatalogValidationException)
+      Stack Trace:
+        tests\Moav.Application.Tests\CatalogCompatibilityTests.cs(32,0): at Moav.Application.Tests.CatalogCompatibilityTests.Changing_an_optional_field_to_required_needs_a_new_schema_version()
+           at System.Reflection.MethodBaseInvoker.InterpretedInvoke_Method(Object obj, IntPtr* args)
+           at System.Reflection.MethodBaseInvoker.InvokeWithNoArgs(Object obj, BindingFlags invokeAttr)
+  Finished:    Moav.Application.Tests (ID = '71c3ed8f55d71f689a17d7ce7cb85e6d726b908e4364c030f9de0febaa8fccc3')
+=== TEST EXECUTION SUMMARY ===
+   Moav.Application.Tests  Total: 1, Errors: 0, Failed: 1, Skipped: 0, Not Run: 0, Time: 2.263s
+
+codex
+I reproduced the schema identity bug. Both catalogs compiled independently, and the compiler accepted the changed definition with history supplied. I’ll compare shared schema IDs and versions structurally so reordering object properties stays valid.
+apply patch
+patch: completed
+C:\Workspaces\wt-T-31\contracts\fixtures\catalog-conformance\invalid.json
+C:\Workspaces\wt-T-31\src\Moav.Domain\Catalog\CatalogCompatibility.cs
+C:\Workspaces\wt-T-31\tests\Moav.Application.Tests\CatalogSchemaPathTests.cs
+diff --git a/contracts/fixtures/catalog-conformance/invalid.json b/contracts/fixtures/catalog-conformance/invalid.json
+index 571e761041278f0cf78ce2be8cbefab1e8fdd8f8..cb92e8cee711317d708286700a60f0f8aea6573b
+--- a/contracts/fixtures/catalog-conformance/invalid.json
++++ b/contracts/fixtures/catalog-conformance/invalid.json
+@@ -1,5 +1,23 @@
+ [
+   {
++    "collection": "schemas",
++    "field": "schema",
++    "value": {
++      "type": "object",
++      "properties": {
++        "box/a": {
++          "properties": {
++            "~samples": {
++              "type": "array",
++              "prefixItems": [{ "allOf": [false] }, { "type": "integer" }]
++            }
++          }
++        }
++      }
++    },
++    "error": "index 1 at /box~1a/~0samples is unreachable"
++  },
++  {
+     "collection": "sources",
+     "field": "revision",
+     "value": null,
+diff --git a/src/Moav.Domain/Catalog/CatalogCompatibility.cs b/src/Moav.Domain/Catalog/CatalogCompatibility.cs
+index 322d44cce3ddba28fc0efcee7813c5f6996f7d3e..831bf64ded87dece843607b2120d486542c1aca5
+--- a/src/Moav.Domain/Catalog/CatalogCompatibility.cs
++++ b/src/Moav.Domain/Catalog/CatalogCompatibility.cs
+@@ -1,3 +1,4 @@
++using System.Text.Json;
+ using Moav.Contracts.Catalog;
+ 
+ namespace Moav.Domain.Catalog;
+@@ -15,6 +16,19 @@
+         }
+ 
+         var errors = new List<string>();
++        if (previous.Schemas is not null && candidate.Schemas is not null)
++        {
++            var schemas = previous.Schemas.ToDictionary(s => (s.SchemaId, s.Version));
++            foreach (var schema in candidate.Schemas)
++            {
++                if (schemas.TryGetValue((schema.SchemaId, schema.Version), out var original) &&
++                    !JsonElement.DeepEquals(original.Schema, schema.Schema))
++                {
++                    errors.Add($"Schema '{schema.SchemaId}' v{schema.Version} changed definition and requires a new version.");
++                }
++            }
++        }
++
+         var reports = previous.Reports.ToDictionary(r => r.Id, StringComparer.Ordinal);
+         var signals = previous.Signals.ToDictionary(s => s.Id, StringComparer.Ordinal);
+         foreach (var report in candidate.Reports)
+diff --git a/tests/Moav.Application.Tests/CatalogCompatibilityTests.cs b/tests/Moav.Application.Tests/CatalogCompatibilityTests.cs
+index 1c8d2af4ba2455d63830cb6aa7be024df5f4940f..9006432af8352cbc87397ef2f14d05e5329ec585
+--- a/tests/Moav.Application.Tests/CatalogCompatibilityTests.cs
++++ b/tests/Moav.Application.Tests/CatalogCompatibilityTests.cs
+@@ -1,3 +1,4 @@
++using System.Text.Json;
+ using Moav.Application.Catalog;
+ using Moav.Contracts.Catalog;
+ using Moav.Domain.Catalog;
+@@ -7,6 +8,34 @@
+ public class CatalogCompatibilityTests
+ {
+     [Fact]
++    public void Changing_an_optional_field_to_required_needs_a_new_schema_version()
++    {
++        var catalog = TestFixture.LoadCatalog();
++        var schema = catalog.Schemas[0] with
++        {
++            Schema = JsonElement.Parse("""{"type":"object","properties":{"extra":{"type":"string"}}}"""),
++        };
++        catalog = catalog with { Schemas = [schema], Signals = [] };
++        var previous = CatalogCompiler.Compile(catalog, "lab.adapter").Manifest;
++        var reordered = schema with
++        {
++            Schema = JsonElement.Parse("""{ "properties":{"extra":{"type":"string"}}, "type":"object" }"""),
++        };
++        Assert.Empty(CatalogCompatibility.Check(previous, previous with { Schemas = [reordered] }));
++
++        var changed = schema with
++        {
++            Schema = JsonElement.Parse("""{"type":"object","properties":{"extra":{"type":"string"}},"required":["extra"]}"""),
++        };
++        var candidate = catalog with { Schemas = [changed] };
++        CatalogCompiler.Compile(candidate, "lab.adapter");
++        var error = Assert.Throws<CatalogValidationException>(() =>
++            CatalogCompiler.Compile(candidate, "lab.adapter", previous: previous));
++        Assert.Contains(schema.SchemaId, error.Message, StringComparison.Ordinal);
++        Assert.Empty(CatalogCompatibility.Check(previous, previous with { Schemas = [changed with { Version = changed.Version + 1 }] }));
++    }
++
++    [Fact]
+     public void First_publication_and_display_or_path_changes_preserve_identity()
+     {
+         var previous = CatalogCompiler.Compile(TestFixture.LoadCatalog(), "lab.adapter").Manifest;
+diff --git a/tests/Moav.Application.Tests/CatalogSchemaPathTests.cs b/tests/Moav.Application.Tests/CatalogSchemaPathTests.cs
+index dadc573d4339d588a7d52779afd774bdb9f348e5..ff34151445294bec3170a3e1086ca3cf0c1a8ff4
+--- a/tests/Moav.Application.Tests/CatalogSchemaPathTests.cs
++++ b/tests/Moav.Application.Tests/CatalogSchemaPathTests.cs
+@@ -9,6 +9,7 @@
+ public class CatalogSchemaPathTests
+ {
+     [Theory]
++    [InlineData("""{"properties":{"v":{"type":"array","prefixItems":[{"$ref":"#/$defs/open","allOf":[false]}]}},"$defs":{"open":true}}""", "unreachable")]
+     [InlineData("""{"properties":{"v":{"$ref":"#/$defs/missing"}}}""", "unresolved")]
+     [InlineData("""{"$defs":{"unused":{"$ref":"file:///invented.json"}}}""", "non-local")]
+     [InlineData("""{"properties":{"v":{"unevaluatedItems":false}}}""", "unsupported keyword")]
+
+exec
+"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command '$env:DOTNET_PROCESSOR_COUNT='"'2'; dotnet build tests/Moav.Application.Tests/Moav.Application.Tests.csproj -c Release -warnaserror -m:1 --no-restore -v:q; if ("'$LASTEXITCODE) {exit 1}; tests/Moav.Application.Tests/bin/Release/net10.0/Moav.Application.Tests.exe -class Moav.Application.Tests.CatalogCompatibilityTests -method Moav.Application.Tests.CatalogConformanceTests.Invalid_fixture_overrides_block_publication -method Moav.Application.Tests.CatalogSchemaPathTests.Unsupported_or_impossible_schemas_fail_before_publication' in C:\Workspaces\wt-T-31
+exec
+"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command "Get-Process Moav.Application.Tests | Select-Object Id,Path; rg 'private static string Location' src/Moav.Application/Catalog/SchemaPathChecker.cs -A2; dotnet test --help | Select-String 'modules|project|build'" in C:\Workspaces\wt-T-31
+ exited 1 in 17480ms:
+C:\Program Files\dotnet\sdk\10.0.405\Microsoft.Common.CurrentVersion.targets(5455,5): error MSB3026: Could not copy "C:\Workspaces\wt-T-31\tests\Moav.Application.Tests\obj\Release\net10.0\apphost.exe" to "bin\Release\net10.0\Moav.Application.Tests.exe". Beginning retry 1 in 1000ms. The process cannot access the file 'C:\Workspaces\wt-T-31\tests\Moav.Application.Tests\bin\Release\net10.0\Moav.Application.Tests.exe' because it is being used by another process.  [C:\Workspaces\wt-T-31\tests\Moav.Application.Tests\Moav.Application.Tests.csproj]
+C:\Program Files\dotnet\sdk\10.0.405\Microsoft.Common.CurrentVersion.targets(5455,5): error MSB3026: Could not copy "C:\Workspaces\wt-T-31\tests\Moav.Application.Tests\obj\Release\net10.0\apphost.exe" to "bin\Release\net10.0\Moav.Application.Tests.exe". Beginning retry 2 in 1000ms. The process cannot access the file 'C:\Workspaces\wt-T-31\tests\Moav.Application.Tests\bin\Release\net10.0\Moav.Application.Tests.exe' because it is being used by another process.  [C:\Workspaces\wt-T-31\tests\Moav.Application.Tests\Moav.Application.Tests.csproj]
+C:\Program Files\dotnet\sdk\10.0.405\Microsoft.Common.CurrentVersion.targets(5455,5): error MSB3026: Could not copy "C:\Workspaces\wt-T-31\tests\Moav.Application.Tests\obj\Release\net10.0\apphost.exe" to "bin\Release\net10.0\Moav.Application.Tests.exe". Beginning retry 3 in 1000ms. The process cannot access the file 'C:\Workspaces\wt-T-31\tests\Moav.Application.Tests\bin\Release\net10.0\Moav.Application.Tests.exe' because it is being used by another process.  [C:\Workspaces\wt-T-31\tests\Moav.Application.Tests\Moav.Application.Tests.csproj]
+C:\Program Files\dotnet\sdk\10.0.405\Microsoft.Common.CurrentVersion.targets(5455,5): error MSB3026: Could not copy "C:\Workspaces\wt-T-31\tests\Moav.Application.Tests\obj\Release\net10.0\apphost.exe" to "bin\Release\net10.0\Moav.Application.Tests.exe". Beginning retry 4 in 1000ms. The process cannot access the file 'C:\Workspaces\wt-T-31\tests\Moav.Application.Tests\bin\Release\net10.0\Moav.Application.Tests.exe' because it is being used by another process.  [C:\Workspaces\wt-T-31\tests\Moav.Application.Tests\Moav.Application.Tests.csproj]
+C:\Program Files\dotnet\sdk\10.0.405\Microsoft.Common.CurrentVersion.targets(5455,5): error MSB3026: Could not copy "C:\Workspaces\wt-T-31\tests\Moav.Application.Tests\obj\Release\net10.0\apphost.exe" to "bin\Release\net10.0\Moav.Application.Tests.exe". Beginning retry 5 in 1000ms. The process cannot access the file 'C:\Workspaces\wt-T-31\tests\Moav.Application.Tests\bin\Release\net10.0\Moav.Application.Tests.exe' because it is being used by another process.  [C:\Workspaces\wt-T-31\tests\Moav.Application.Tests\Moav.Application.Tests.csproj]
+C:\Program Files\dotnet\sdk\10.0.405\Microsoft.Common.CurrentVersion.targets(5455,5): error MSB3026: Could not copy "C:\Workspaces\wt-T-31\tests\Moav.Application.Tests\obj\Release\net10.0\apphost.exe" to "bin\Release\net10.0\Moav.Application.Tests.exe". Beginning retry 6 in 1000ms. The process cannot access the file 'C:\Workspaces\wt-T-31\tests\Moav.Application.Tests\bin\Release\net10.0\Moav.Application.Tests.exe' because it is being used by another process.  [C:\Workspaces\wt-T-31\tests\Moav.Application.Tests\Moav.Application.Tests.csproj]
+C:\Program Files\dotnet\sdk\10.0.405\Microsoft.Common.CurrentVersion.targets(5455,5): error MSB3026: Could not copy "C:\Workspaces\wt-T-31\tests\Moav.Application.Tests\obj\Release\net10.0\apphost.exe" to "bin\Release\net10.0\Moav.Application.Tests.exe". Beginning retry 7 in 1000ms. The process cannot access the file 'C:\Workspaces\wt-T-31\tests\Moav.Application.Tests\bin\Release\net10.0\Moav.Application.Tests.exe' because it is being used by another process.  [C:\Workspaces\wt-T-31\tests\Moav.Application.Tests\Moav.Application.Tests.csproj]
+C:\Program Files\dotnet\sdk\10.0.405\Microsoft.Common.CurrentVersion.targets(5455,5): error MSB3026: Could not copy "C:\Workspaces\wt-T-31\tests\Moav.Application.Tests\obj\Release\net10.0\apphost.exe" to "bin\Release\net10.0\Moav.Application.Tests.exe". Beginning retry 8 in 1000ms. The process cannot access the file 'C:\Workspaces\wt-T-31\tests\Moav.Application.Tests\bin\Release\net10.0\Moav.Application.Tests.exe' because it is being used by another process.  [C:\Workspaces\wt-T-31\tests\Moav.Application.Tests\Moav.Application.Tests.csproj]
+C:\Program Files\dotnet\sdk\10.0.405\Microsoft.Common.CurrentVersion.targets(5455,5): error MSB3026: Could not copy "C:\Workspaces\wt-T-31\tests\Moav.Application.Tests\obj\Release\net10.0\apphost.exe" to "bin\Release\net10.0\Moav.Application.Tests.exe". Beginning retry 9 in 1000ms. The process cannot access the file 'C:\Workspaces\wt-T-31\tests\Moav.Application.Tests\bin\Release\net10.0\Moav.Application.Tests.exe' because it is being used by another process.  [C:\Workspaces\wt-T-31\tests\Moav.Application.Tests\Moav.Application.Tests.csproj]
+C:\Program Files\dotnet\sdk\10.0.405\Microsoft.Common.CurrentVersion.targets(5455,5): error MSB3026: Could not copy "C:\Workspaces\wt-T-31\tests\Moav.Application.Tests\obj\Release\net10.0\apphost.exe" to "bin\Release\net10.0\Moav.Application.Tests.exe". Beginning retry 10 in 1000ms. The process cannot access the file 'C:\Workspaces\wt-T-31\tests\Moav.Application.Tests\bin\Release\net10.0\Moav.Application.Tests.exe' because it is being used by another process.  [C:\Workspaces\wt-T-31\tests\Moav.Application.Tests\Moav.Application.Tests.csproj]
+C:\Program Files\dotnet\sdk\10.0.405\Microsoft.Common.CurrentVersion.targets(5455,5): error MSB3027: Could not copy "C:\Workspaces\wt-T-31\tests\Moav.Application.Tests\obj\Release\net10.0\apphost.exe" to "bin\Release\net10.0\Moav.Application.Tests.exe". Exceeded retry count of 10. Failed.  [C:\Workspaces\wt-T-31\tests\Moav.Application.Tests\Moav.Application.Tests.csproj]
+C:\Program Files\dotnet\sdk\10.0.405\Microsoft.Common.CurrentVersion.targets(5455,5): error MSB3021: Unable to copy file "C:\Workspaces\wt-T-31\tests\Moav.Application.Tests\obj\Release\net10.0\apphost.exe" to "bin\Release\net10.0\Moav.Application.Tests.exe". The process cannot access the file 'C:\Workspaces\wt-T-31\tests\Moav.Application.Tests\bin\Release\net10.0\Moav.Application.Tests.exe' because it is being used by another process. [C:\Workspaces\wt-T-31\tests\Moav.Application.Tests\Moav.Application.Tests.csproj]
+
+Build FAILED.
+
+C:\Program Files\dotnet\sdk\10.0.405\Microsoft.Common.CurrentVersion.targets(5455,5): error MSB3026: Could not copy "C:\Workspaces\wt-T-31\tests\Moav.Application.Tests\obj\Release\net10.0\apphost.exe" to "bin\Release\net10.0\Moav.Application.Tests.exe". Beginning retry 1 in 1000ms. The process cannot access the file 'C:\Workspaces\wt-T-31\tests\Moav.Application.Tests\bin\Release\net10.0\Moav.Application.Tests.exe' because it is being used by another process.  [C:\Workspaces\wt-T-31\tests\Moav.Application.Tests\Moav.Application.Tests.csproj]
+C:\Program Files\dotnet\sdk\10.0.405\Microsoft.Common.CurrentVersion.targets(5455,5): error MSB3026: Could not copy "C:\Workspaces\wt-T-31\tests\Moav.Application.Tests\obj\Release\net10.0\apphost.exe" to "bin\Release\net10.0\Moav.Application.Tests.exe". Beginning retry 2 in 1000ms. The process cannot access the file 'C:\Workspaces\wt-T-31\tests\Moav.Application.Tests\bin\Release\net10.0\Moav.Application.Tests.exe' because it is being used by another process.  [C:\Workspaces\wt-T-31\tests\Moav.Application.Tests\Moav.Application.Tests.csproj]
+C:\Program Files\dotnet\sdk\10.0.405\Microsoft.Common.CurrentVersion.targets(5455,5): error MSB3026: Could not copy "C:\Workspaces\wt-T-31\tests\Moav.Application.Tests\obj\Release\net10.0\apphost.exe" to "bin\Release\net10.0\Moav.Application.Tests.exe". Beginning retry 3 in 1000ms. The process cannot access the file 'C:\Workspaces\wt-T-31\tests\Moav.Application.Tests\bin\Release\net10.0\Moav.Application.Tests.exe' because it is being used by another process.  [C:\Workspaces\wt-T-31\tests\Moav.Application.Tests\Moav.Application.Tests.csproj]
+C:\Program Files\dotnet\sdk\10.0.405\Microsoft.Common.CurrentVersion.targets(5455,5): error MSB3026: Could not copy "C:\Workspaces\wt-T-31\tests\Moav.Application.Tests\obj\Release\net10.0\apphost.exe" to "bin\Release\net10.0\Moav.Application.Tests.exe". Beginning retry 4 in 1000ms. The process cannot access the file 'C:\Workspaces\wt-T-31\tests\Moav.Application.Tests\bin\Release\net10.0\Moav.Application.Tests.exe' because it is being used by another process.  [C:\Workspaces\wt-T-31\tests\Moav.Application.Tests\Moav.Application.Tests.csproj]
+C:\Program Files\dotnet\sdk\10.0.405\Microsoft.Common.CurrentVersion.targets(5455,5): error MSB3026: Could not copy "C:\Workspaces\wt-T-31\tests\Moav.Application.Tests\obj\Release\net10.0\apphost.exe" to "bin\Release\net10.0\Moav.Application.Tests.exe". Beginning retry 5 in 1000ms. The process cannot access the file 'C:\Workspaces\wt-T-31\tests\Moav.Application.Tests\bin\Release\net10.0\Moav.Application.Tests.exe' because it is being used by another process.  [C:\Workspaces\wt-T-31\tests\Moav.Application.Tests\Moav.Application.Tests.csproj]
+C:\Program Files\dotnet\sdk\10.0.405\Microsoft.Common.CurrentVersion.targets(5455,5): error MSB3026: Could not copy "C:\Workspaces\wt-T-31\tests\Moav.Application.Tests\obj\Release\net10.0\apphost.exe" to "bin\Release\net10.0\Moav.Application.Tests.exe". Beginning retry 6 in 1000ms. The process cannot access the file 'C:\Workspaces\wt-T-31\tests\Moav.Application.Tests\bin\Release\net10.0\Moav.Application.Tests.exe' because it is being used by another process.  [C:\Workspaces\wt-T-31\tests\Moav.Application.Tests\Moav.Application.Tests.csproj]
+C:\Program Files\dotnet\sdk\10.0.405\Microsoft.Common.CurrentVersion.targets(5455,5): error MSB3026: Could not copy "C:\Workspaces\wt-T-31\tests\Moav.Application.Tests\obj\Release\net10.0\apphost.exe" to "bin\Release\net10.0\Moav.Application.Tests.exe". Beginning retry 7 in 1000ms. The process cannot access the file 'C:\Workspaces\wt-T-31\tests\Moav.Application.Tests\bin\Release\net10.0\Moav.Application.Tests.exe' because it is being used by another process.  [C:\Workspaces\wt-T-31\tests\Moav.Application.Tests\Moav.Application.Tests.csproj]
+C:\Program Files\dotnet\sdk\10.0.405\Microsoft.Common.CurrentVersion.targets(5455,5): error MSB3026: Could not copy "C:\Workspaces\wt-T-31\tests\Moav.Application.Tests\obj\Release\net10.0\apphost.exe" to "bin\Release\net10.0\Moav.Application.Tests.exe". Beginning retry 8 in 1000ms. The process cannot access the file 'C:\Workspaces\wt-T-31\tests\Moav.Application.Tests\bin\Release\net10.0\Moav.Application.Tests.exe' because it is being used by another process.  [C:\Workspaces\wt-T-31\tests\Moav.Application.Tests\Moav.Application.Tests.csproj]
+C:\Program Files\dotnet\sdk\10.0.405\Microsoft.Common.CurrentVersion.targets(5455,5): error MSB3026: Could not copy "C:\Workspaces\wt-T-31\tests\Moav.Application.Tests\obj\Release\net10.0\apphost.exe" to "bin\Release\net10.0\Moav.Application.Tests.exe". Beginning retry 9 in 1000ms. The process cannot access the file 'C:\Workspaces\wt-T-31\tests\Moav.Application.Tests\bin\Release\net10.0\Moav.Application.Tests.exe' because it is being used by another process.  [C:\Workspaces\wt-T-31\tests\Moav.Application.Tests\Moav.Application.Tests.csproj]
+C:\Program Files\dotnet\sdk\10.0.405\Microsoft.Common.CurrentVersion.targets(5455,5): error MSB3026: Could not copy "C:\Workspaces\wt-T-31\tests\Moav.Application.Tests\obj\Release\net10.0\apphost.exe" to "bin\Release\net10.0\Moav.Application.Tests.exe". Beginning retry 10 in 1000ms. The process cannot access the file 'C:\Workspaces\wt-T-31\tests\Moav.Application.Tests\bin\Release\net10.0\Moav.Application.Tests.exe' because it is being used by another process.  [C:\Workspaces\wt-T-31\tests\Moav.Application.Tests\Moav.Application.Tests.csproj]
+C:\Program Files\dotnet\sdk\10.0.405\Microsoft.Common.CurrentVersion.targets(5455,5): error MSB3027: Could not copy "C:\Workspaces\wt-T-31\tests\Moav.Application.Tests\obj\Release\net10.0\apphost.exe" to "bin\Release\net10.0\Moav.Application.Tests.exe". Exceeded retry count of 10. Failed.  [C:\Workspaces\wt-T-31\tests\Moav.Application.Tests\Moav.Application.Tests.csproj]
+C:\Program Files\dotnet\sdk\10.0.405\Microsoft.Common.CurrentVersion.targets(5455,5): error MSB3021: Unable to copy file "C:\Workspaces\wt-T-31\tests\Moav.Application.Tests\obj\Release\net10.0\apphost.exe" to "bin\Release\net10.0\Moav.Application.Tests.exe". The process cannot access the file 'C:\Workspaces\wt-T-31\tests\Moav.Application.Tests\bin\Release\net10.0\Moav.Application.Tests.exe' because it is being used by another process. [C:\Workspaces\wt-T-31\tests\Moav.Application.Tests\Moav.Application.Tests.csproj]
+    0 Warning(s)
+    12 Error(s)
+
+Time Elapsed 00:00:16.86
+
+ succeeded in 4823ms:
+
+    private static string Location(IReadOnlyList<string> tokens, int index) =>
+        index == 0 ? "the report root" : "'/" + string.Join('/', tokens.Take(index).Select(t => t.Replace("~", "~0", StringComparison.Ordinal).Replace("/", "~1", StringComparison.Ordinal))) + "'";
+
+Build failed with exit code: 1.
+   Id Path                                                                                             
+   -- ----                                                                                             
+59244                                                                                                  
+86676 C:\Workspaces\wt-T-31\tests\Moav.Application.Tests\bin\Release\net10.0\Moav.Application.Tests.exe
+      InputStream                                                                                      
+      InputStream                                                                                      
+      InputStream                                                                                      
+      InputStream                                                                                      
+      InputStream                                                                                      
+      InputStream                                                                                      
+      InputStream                                                                                      
+      InputStream                                                                                      
+      InputStream                                                                                      
+      InputStream                                                                                      
+      InputStream                                                                                      
+      InputStream                                                                                      
+
+
+
+exec
+"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command 'Get-Process -Id 86676 -ErrorAction SilentlyContinue | Where-Object Path -eq "$PWD'"\\tests\\Moav.Application.Tests\\bin\\Release\\net10.0\\Moav.Application.Tests.exe\" | Stop-Process; "'$env:DOTNET_PROCESSOR_COUNT='"'2'; dotnet test --help --no-restore | Select-String 'modules|project|build'" in C:\Workspaces\wt-T-31
+ exited 1 in 74880ms:
+C:\Workspaces\wt-T-31\tests\Moav.Application.Tests\bin\Release\net10.0\Moav.Application.Tests.dll (net10.0) Zero tests ran
+Exit code: -1
+  Error output: Unhandled exception. System.UnauthorizedAccessException: Access to the path is denied.
+     at System.IO.Pipes.NamedPipeClientStream.TryConnect(Int32 timeout)
+     at System.IO.Pipes.NamedPipeClientStream.ConnectInternal(Int32 timeout, CancellationToken cancellationToken, Int32 startTime)
+     at System.Threading.ExecutionContext.RunFromThreadPoolDispatchLoop(Thread threadPoolThread, ExecutionContext executionContext, ContextCallback callback, Object state)
+  --- End of stack trace from previous location ---
+     at System.Threading.ExecutionContext.RunFromThreadPoolDispatchLoop(Thread threadPoolThread, ExecutionContext executionContext, ContextCallback callback, Object state)
+     at System.Threading.Tasks.Task.ExecuteWithThreadLocal(Task& currentTaskSlot, Thread threadPoolThread)
+  --- End of stack trace from previous location ---
+     at Microsoft.Testing.Platform.IPC.NamedPipeClient.ConnectAsync(CancellationToken cancellationToken)
+     at Microsoft.Testing.Platform.DotnetTestConnection.AfterCommonServiceSetupAsync()
+     at Microsoft.Testing.Platform.Hosts.TestHostBuilder.BuildHostAsync(BuildContext context)
+     at Microsoft.Testing.Platform.Hosts.TestHostBuilder.BuildAsync(ApplicationLoggingState loggingState, TestApplicationOptions testApplicationOptions, IUnhandledExceptionsHandler unhandledExceptionsHandler, DateTimeOffset createBuilderStart)
+     at Microsoft.Testing.Platform.Builder.TestApplicationBuilder.BuildAsync()
+     at Xunit.MicrosoftTestingPlatform.TestPlatformTestFramework.RunAsync(String[] args, Action`2 extensionRegistration) in /_/src/common/MicrosoftTestingPlatform/TestPlatformTestFramework.cs:line 395
+     at Xunit.AutoGenerated._T2áLelDVw.XunitAutoGeneratedEntryPoint.Main(String[] args) in C:\Workspaces\wt-T-31\tests\Moav.Application.Tests\obj\Release\net10.0\XunitAutoGeneratedEntryPoint.cs:line 15
+
+Test run summary: Failed!
+  error: 1
+
+  total: 0
+  failed: 0
+  succeeded: 0
+  skipped: 0
+  duration: 1m 14s 033ms
+Test run completed with non-success exit code: -1 (see: https://aka.ms/testingplatform/exitcodes)
+
+Handshake failures:
+  C:\Workspaces\wt-T-31\tests\Moav.Application.Tests\bin\Release\net10.0\Moav.Application.Tests.dll (net10.0)
+Exit code: -1
+  Error output: Unhandled exception. System.UnauthorizedAccessException: Access to the path is denied.
+     at System.IO.Pipes.NamedPipeClientStream.TryConnect(Int32 timeout)
+     at System.IO.Pipes.NamedPipeClientStream.ConnectInternal(Int32 timeout, CancellationToken cancellationToken, Int32 startTime)
+     at System.Threading.ExecutionContext.RunFromThreadPoolDispatchLoop(Thread threadPoolThread, ExecutionContext executionContext, ContextCallback callback, Object state)
+  --- End of stack trace from previous location ---
+     at System.Threading.ExecutionContext.RunFromThreadPoolDispatchLoop(Thread threadPoolThread, ExecutionContext executionContext, ContextCallback callback, Object state)
+     at System.Threading.Tasks.Task.ExecuteWithThreadLocal(Task& currentTaskSlot, Thread threadPoolThread)
+  --- End of stack trace from previous location ---
+     at Microsoft.Testing.Platform.IPC.NamedPipeClient.ConnectAsync(CancellationToken cancellationToken)
+     at Microsoft.Testing.Platform.DotnetTestConnection.AfterCommonServiceSetupAsync()
+     at Microsoft.Testing.Platform.Hosts.TestHostBuilder.BuildHostAsync(BuildContext context)
+     at Microsoft.Testing.Platform.Hosts.TestHostBuilder.BuildAsync(ApplicationLoggingState loggingState, TestApplicationOptions testApplicationOptions, IUnhandledExceptionsHandler unhandledExceptionsHandler, DateTimeOffset createBuilderStart)
+     at Microsoft.Testing.Platform.Builder.TestApplicationBuilder.BuildAsync()
+     at Xunit.MicrosoftTestingPlatform.TestPlatformTestFramework.RunAsync(String[] args, Action`2 extensionRegistration) in /_/src/common/MicrosoftTestingPlatform/TestPlatformTestFramework.cs:line 395
+     at Xunit.AutoGenerated._T2áLelDVw.XunitAutoGeneratedEntryPoint.Main(String[] args) in C:\Workspaces\wt-T-31\tests\Moav.Application.Tests\obj\Release\net10.0\XunitAutoGeneratedEntryPoint.cs:line 15
+
+apply patch
+patch: completed
+C:\Workspaces\wt-T-31\contracts\fixtures\catalog-conformance\invalid.json
+diff --git a/contracts/fixtures/catalog-conformance/invalid.json b/contracts/fixtures/catalog-conformance/invalid.json
+index 571e761041278f0cf78ce2be8cbefab1e8fdd8f8..c5e5398d2d1fbf784a1fd77df0ae4ce4354649d3
+--- a/contracts/fixtures/catalog-conformance/invalid.json
++++ b/contracts/fixtures/catalog-conformance/invalid.json
+@@ -1,5 +1,23 @@
+ [
+   {
++    "collection": "schemas",
++    "field": "schema",
++    "value": {
++      "type": "object",
++      "properties": {
++        "box/a": {
++          "properties": {
++            "~samples": {
++              "type": "array",
++              "prefixItems": [{ "allOf": [false] }, { "type": "integer" }]
++            }
++          }
++        }
++      }
++    },
++    "error": "index 1 at '/box~1a/~0samples' is unreachable"
++  },
++  {
+     "collection": "sources",
+     "field": "revision",
+     "value": null,
+diff --git a/src/Moav.Domain/Catalog/CatalogCompatibility.cs b/src/Moav.Domain/Catalog/CatalogCompatibility.cs
+index 322d44cce3ddba28fc0efcee7813c5f6996f7d3e..831bf64ded87dece843607b2120d486542c1aca5
+--- a/src/Moav.Domain/Catalog/CatalogCompatibility.cs
++++ b/src/Moav.Domain/Catalog/CatalogCompatibility.cs
+@@ -1,3 +1,4 @@
++using System.Text.Json;
+ using Moav.Contracts.Catalog;
+ 
+ namespace Moav.Domain.Catalog;
+@@ -15,6 +16,19 @@
+         }
+ 
+         var errors = new List<string>();
++        if (previous.Schemas is not null && candidate.Schemas is not null)
++        {
++            var schemas = previous.Schemas.ToDictionary(s => (s.SchemaId, s.Version));
++            foreach (var schema in candidate.Schemas)
++            {
++                if (schemas.TryGetValue((schema.SchemaId, schema.Version), out var original) &&
++                    !JsonElement.DeepEquals(original.Schema, schema.Schema))
++                {
++                    errors.Add($"Schema '{schema.SchemaId}' v{schema.Version} changed definition and requires a new version.");
++                }
++            }
++        }
++
+         var reports = previous.Reports.ToDictionary(r => r.Id, StringComparer.Ordinal);
+         var signals = previous.Signals.ToDictionary(s => s.Id, StringComparer.Ordinal);
+         foreach (var report in candidate.Reports)
+diff --git a/tests/Moav.Application.Tests/CatalogCompatibilityTests.cs b/tests/Moav.Application.Tests/CatalogCompatibilityTests.cs
+index 1c8d2af4ba2455d63830cb6aa7be024df5f4940f..9006432af8352cbc87397ef2f14d05e5329ec585
+--- a/tests/Moav.Application.Tests/CatalogCompatibilityTests.cs
++++ b/tests/Moav.Application.Tests/CatalogCompatibilityTests.cs
+@@ -1,3 +1,4 @@
++using System.Text.Json;
+ using Moav.Application.Catalog;
+ using Moav.Contracts.Catalog;
+ using Moav.Domain.Catalog;
+@@ -7,6 +8,34 @@
+ public class CatalogCompatibilityTests
+ {
+     [Fact]
++    public void Changing_an_optional_field_to_required_needs_a_new_schema_version()
++    {
++        var catalog = TestFixture.LoadCatalog();
++        var schema = catalog.Schemas[0] with
++        {
++            Schema = JsonElement.Parse("""{"type":"object","properties":{"extra":{"type":"string"}}}"""),
++        };
++        catalog = catalog with { Schemas = [schema], Signals = [] };
++        var previous = CatalogCompiler.Compile(catalog, "lab.adapter").Manifest;
++        var reordered = schema with
++        {
++            Schema = JsonElement.Parse("""{ "properties":{"extra":{"type":"string"}}, "type":"object" }"""),
++        };
++        Assert.Empty(CatalogCompatibility.Check(previous, previous with { Schemas = [reordered] }));
++
++        var changed = schema with
++        {
++            Schema = JsonElement.Parse("""{"type":"object","properties":{"extra":{"type":"string"}},"required":["extra"]}"""),
++        };
++        var candidate = catalog with { Schemas = [changed] };
++        CatalogCompiler.Compile(candidate, "lab.adapter");
++        var error = Assert.Throws<CatalogValidationException>(() =>
++            CatalogCompiler.Compile(candidate, "lab.adapter", previous: previous));
++        Assert.Contains(schema.SchemaId, error.Message, StringComparison.Ordinal);
++        Assert.Empty(CatalogCompatibility.Check(previous, previous with { Schemas = [changed with { Version = changed.Version + 1 }] }));
++    }
++
++    [Fact]
+     public void First_publication_and_display_or_path_changes_preserve_identity()
+     {
+         var previous = CatalogCompiler.Compile(TestFixture.LoadCatalog(), "lab.adapter").Manifest;
+diff --git a/tests/Moav.Application.Tests/CatalogSchemaPathTests.cs b/tests/Moav.Application.Tests/CatalogSchemaPathTests.cs
+index dadc573d4339d588a7d52779afd774bdb9f348e5..ff34151445294bec3170a3e1086ca3cf0c1a8ff4
+--- a/tests/Moav.Application.Tests/CatalogSchemaPathTests.cs
++++ b/tests/Moav.Application.Tests/CatalogSchemaPathTests.cs
+@@ -9,6 +9,7 @@
+ public class CatalogSchemaPathTests
+ {
+     [Theory]
++    [InlineData("""{"properties":{"v":{"type":"array","prefixItems":[{"$ref":"#/$defs/open","allOf":[false]}]}},"$defs":{"open":true}}""", "unreachable")]
+     [InlineData("""{"properties":{"v":{"$ref":"#/$defs/missing"}}}""", "unresolved")]
+     [InlineData("""{"$defs":{"unused":{"$ref":"file:///invented.json"}}}""", "non-local")]
+     [InlineData("""{"properties":{"v":{"unevaluatedItems":false}}}""", "unsupported keyword")]
+
+exec
+"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command '$env:DOTNET_PROCESSOR_COUNT='"'2'; dotnet build tests/Moav.Application.Tests/Moav.Application.Tests.csproj -c Release -warnaserror -m:1 --no-restore -v:q; if ("'$LASTEXITCODE) {exit 1}; tests/Moav.Application.Tests/bin/Release/net10.0/Moav.Application.Tests.exe -class Moav.Application.Tests.CatalogCompatibilityTests -method Moav.Application.Tests.CatalogConformanceTests.Invalid_fixture_overrides_block_publication -method Moav.Application.Tests.CatalogSchemaPathTests.Unsupported_or_impossible_schemas_fail_before_publication' in C:\Workspaces\wt-T-31
+ succeeded in 2189ms:
+
+Build succeeded.
+    0 Warning(s)
+    0 Error(s)
+
+Time Elapsed 00:00:01.09
+xUnit.net v3 In-Process Runner v4.0.4+bc682a7565 (64-bit .NET 10.0.16)
+  Discovering: Moav.Application.Tests
+  Discovered:  Moav.Application.Tests
+  Starting:    Moav.Application.Tests
+  Finished:    Moav.Application.Tests (ID = '71c3ed8f55d71f689a17d7ce7cb85e6d726b908e4364c030f9de0febaa8fccc3')
+=== TEST EXECUTION SUMMARY ===
+   Moav.Application.Tests  Total: 0
+
+ succeeded in 16608ms:
+
+  --project <PROJECT_OR_SOLUTION_PATH>            Defines the path of the project or solution file to test. Use path 
+to the project file, or path to the directory containing the project file. If not specified, it defaults to the 
+current directory.
+  --test-modules <EXPRESSION>                     Run tests for the specified test modules.
+  --root-directory <ROOT_PATH>                    The test modules have the specified root directory.
+                                                  'flat' (the default) places the results of every test project 
+directly in the results directory.
+                                                  'per-module' gives every test project its own 
+'<project>/<target-framework>_<runtime>' subdirectory, so reports with the same file name cannot overwrite each other.
+  --max-parallel-test-modules <NUMBER>            The max number of test modules that can run in parallel.
+  -c, --configuration <CONFIGURATION>             The configuration to use for running tests. The default for most 
+projects is 'Debug'.
+  -f, --framework <FRAMEWORK>                     The target framework to run tests for. The target framework must 
+also be specified in the project file.
+  -v, -verbosity <LEVEL>                          Set the MSBuild verbosity level. Allowed values are q[uiet], 
+m[inimal], n[ormal], d[etailed], and diag[nostic].
+  --no-restore                                    Do not restore the project before building. [default: False]
+  --no-build                                      Do not build the project before testing. Implies --no-restore. 
+[default: False]
+  --artifacts-path <ARTIFACTS_DIR>                The artifacts path. All output from the project, including build, 
+publish, and pack output, will go in subfolders under the specified path.
+Build failed with exit code: 1.
+
+
+
+exec
+"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command 'tests/Moav.Application.Tests/bin/Release/net10.0/Moav.Application.Tests.exe -method Moav.Application.Tests.CatalogCompatibilityTests.Changing_an_optional_field_to_required_needs_a_new_schema_version -method Moav.Application.Tests.CatalogConformanceTests.Invalid_fixture_overrides_block_publication -method Moav.Application.Tests.CatalogSchemaPathTests.Unsupported_or_impossible_schemas_fail_before_publication' in C:\Workspaces\wt-T-31
+ exited 1 in 5227ms:
+xUnit.net v3 In-Process Runner v4.0.4+bc682a7565 (64-bit .NET 10.0.16)
+  Discovering: Moav.Application.Tests
+  Discovered:  Moav.Application.Tests
+  Starting:    Moav.Application.Tests
+    Moav.Application.Tests.CatalogSchemaPathTests.Unsupported_or_impossible_schemas_fail_before_publication(schema: "{\"properties\":{\"v\":{\"type\":\"array\",\"prefixItems\":["···, reason: "unreachable") [FAIL]
+      Assert.Throws() Failure: No exception was thrown
+      Expected: typeof(Moav.Application.Catalog.CatalogValidationException)
+      Stack Trace:
+        tests\Moav.Application.Tests\CatalogSchemaPathTests.cs(25,0): at Moav.Application.Tests.CatalogSchemaPathTests.Unsupported_or_impossible_schemas_fail_before_publication(String schema, String reason)
+           at System.Reflection.MethodBaseInvoker.InterpretedInvoke_Method(Object obj, IntPtr* args)
+           at System.Reflection.MethodBaseInvoker.InvokeDirectByRefWithFewArgs(Object obj, Span`1 copyOfArgs, BindingFlags invokeAttr)
+    Moav.Application.Tests.CatalogConformanceTests.Invalid_fixture_overrides_block_publication [FAIL]
+      Assert.Throws() Failure: No exception was thrown
+      Expected: typeof(Moav.Application.Catalog.CatalogValidationException)
+      Stack Trace:
+        tests\Moav.Application.Tests\CatalogConformanceTests.cs(62,0): at Moav.Application.Tests.CatalogConformanceTests.Invalid_fixture_overrides_block_publication()
+           at System.Reflection.MethodBaseInvoker.InterpretedInvoke_Method(Object obj, IntPtr* args)
+           at System.Reflection.MethodBaseInvoker.InvokeWithNoArgs(Object obj, BindingFlags invokeAttr)
+  Finished:    Moav.Application.Tests (ID = '71c3ed8f55d71f689a17d7ce7cb85e6d726b908e4364c030f9de0febaa8fccc3')
+=== TEST EXECUTION SUMMARY ===
+   Moav.Application.Tests  Total: 12, Errors: 0, Failed: 2, Skipped: 0, Not Run: 0, Time: 4.608s
+
+codex
+The compatibility regression passes. Both new array cases failed as expected, including the one with `allOf` beside `$ref`. I’ll reuse the bounded schema traversal for earlier items and skip the target signal’s type checks there.
+exec
+"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command '$p='"'src/Moav.Application/Catalog/SchemaPathChecker.cs'
+"'$s=[IO.File]::ReadAllText((Resolve-Path $p))
+$s=$s.Replace('"'Walk(JsonElement node, int index)','Walk(JsonElement node, int index, bool existenceOnly = false)').Replace('Visit(JsonElement node, int index)','Visit(JsonElement node, int index, bool existenceOnly)').Replace('Visit(node, index);','Visit(node, index, existenceOnly);')
+foreach("'$name in '"'target','part','alternative') { "'$s=$s.Replace("Walk($name, index)", "Walk($name, index, existenceOnly)") }
+$s=$s.Insert($s.IndexOf('"'            if (node.TryGetProperty(\"const\", out var constant)'),'            // Earlier array items need only admit some value, independent of the signal type.
+            if (existenceOnly)
+            {
+                return null;
+            }
+
+')
+"'$a=$s.IndexOf('"'                    var preceding = prefix[i];')
+"'$b=$s.IndexOf('"'                        return "'$"index {position}'"', "'$a)
+$s=$s.Substring(0,$a)+'"'                    if (Walk(prefix[i], index + 1, existenceOnly: true) is not null)
+                    {
+'+"'$s.Substring($b)
+[IO.File]::WriteAllText((Resolve-Path $p),$s)
+rg -n '"'existenceOnly' "'$p' in C:\Workspaces\wt-T-31
+ succeeded in 338ms:
+160:        private string? Walk(JsonElement node, int index, bool existenceOnly = false)
+169:            var result = Visit(node, index, existenceOnly);
+174:        private string? Visit(JsonElement node, int index, bool existenceOnly)
+208:                var refError = Walk(target, index, existenceOnly);
+220:                    if (Walk(part, index, existenceOnly) is { } error)
+236:                        var error = Walk(alternative, index, existenceOnly);
+254:            if (existenceOnly)
+436:                    if (Walk(prefix[i], index + 1, existenceOnly: true) is not null)
+
+apply patch
+patch: completed
+C:\Workspaces\wt-T-31\tests\Moav.Application.Tests\CatalogSchemaPathTests.cs
+diff --git a/contracts/fixtures/catalog-conformance/invalid.json b/contracts/fixtures/catalog-conformance/invalid.json
+index 571e761041278f0cf78ce2be8cbefab1e8fdd8f8..c5e5398d2d1fbf784a1fd77df0ae4ce4354649d3
+--- a/contracts/fixtures/catalog-conformance/invalid.json
++++ b/contracts/fixtures/catalog-conformance/invalid.json
+@@ -1,5 +1,23 @@
+ [
+   {
++    "collection": "schemas",
++    "field": "schema",
++    "value": {
++      "type": "object",
++      "properties": {
++        "box/a": {
++          "properties": {
++            "~samples": {
++              "type": "array",
++              "prefixItems": [{ "allOf": [false] }, { "type": "integer" }]
++            }
++          }
++        }
++      }
++    },
++    "error": "index 1 at '/box~1a/~0samples' is unreachable"
++  },
++  {
+     "collection": "sources",
+     "field": "revision",
+     "value": null,
+diff --git a/src/Moav.Domain/Catalog/CatalogCompatibility.cs b/src/Moav.Domain/Catalog/CatalogCompatibility.cs
+index 322d44cce3ddba28fc0efcee7813c5f6996f7d3e..831bf64ded87dece843607b2120d486542c1aca5
+--- a/src/Moav.Domain/Catalog/CatalogCompatibility.cs
++++ b/src/Moav.Domain/Catalog/CatalogCompatibility.cs
+@@ -1,3 +1,4 @@
++using System.Text.Json;
+ using Moav.Contracts.Catalog;
+ 
+ namespace Moav.Domain.Catalog;
+@@ -15,6 +16,19 @@
+         }
+ 
+         var errors = new List<string>();
++        if (previous.Schemas is not null && candidate.Schemas is not null)
++        {
++            var schemas = previous.Schemas.ToDictionary(s => (s.SchemaId, s.Version));
++            foreach (var schema in candidate.Schemas)
++            {
++                if (schemas.TryGetValue((schema.SchemaId, schema.Version), out var original) &&
++                    !JsonElement.DeepEquals(original.Schema, schema.Schema))
++                {
++                    errors.Add($"Schema '{schema.SchemaId}' v{schema.Version} changed definition and requires a new version.");
++                }
++            }
++        }
++
+         var reports = previous.Reports.ToDictionary(r => r.Id, StringComparer.Ordinal);
+         var signals = previous.Signals.ToDictionary(s => s.Id, StringComparer.Ordinal);
+         foreach (var report in candidate.Reports)
+diff --git a/tests/Moav.Application.Tests/CatalogCompatibilityTests.cs b/tests/Moav.Application.Tests/CatalogCompatibilityTests.cs
+index 1c8d2af4ba2455d63830cb6aa7be024df5f4940f..9006432af8352cbc87397ef2f14d05e5329ec585
+--- a/tests/Moav.Application.Tests/CatalogCompatibilityTests.cs
++++ b/tests/Moav.Application.Tests/CatalogCompatibilityTests.cs
+@@ -1,3 +1,4 @@
++using System.Text.Json;
+ using Moav.Application.Catalog;
+ using Moav.Contracts.Catalog;
+ using Moav.Domain.Catalog;
+@@ -7,6 +8,34 @@
+ public class CatalogCompatibilityTests
+ {
+     [Fact]
++    public void Changing_an_optional_field_to_required_needs_a_new_schema_version()
++    {
++        var catalog = TestFixture.LoadCatalog();
++        var schema = catalog.Schemas[0] with
++        {
++            Schema = JsonElement.Parse("""{"type":"object","properties":{"extra":{"type":"string"}}}"""),
++        };
++        catalog = catalog with { Schemas = [schema], Signals = [] };
++        var previous = CatalogCompiler.Compile(catalog, "lab.adapter").Manifest;
++        var reordered = schema with
++        {
++            Schema = JsonElement.Parse("""{ "properties":{"extra":{"type":"string"}}, "type":"object" }"""),
++        };
++        Assert.Empty(CatalogCompatibility.Check(previous, previous with { Schemas = [reordered] }));
++
++        var changed = schema with
++        {
++            Schema = JsonElement.Parse("""{"type":"object","properties":{"extra":{"type":"string"}},"required":["extra"]}"""),
++        };
++        var candidate = catalog with { Schemas = [changed] };
++        CatalogCompiler.Compile(candidate, "lab.adapter");
++        var error = Assert.Throws<CatalogValidationException>(() =>
++            CatalogCompiler.Compile(candidate, "lab.adapter", previous: previous));
++        Assert.Contains(schema.SchemaId, error.Message, StringComparison.Ordinal);
++        Assert.Empty(CatalogCompatibility.Check(previous, previous with { Schemas = [changed with { Version = changed.Version + 1 }] }));
++    }
++
++    [Fact]
+     public void First_publication_and_display_or_path_changes_preserve_identity()
+     {
+         var previous = CatalogCompiler.Compile(TestFixture.LoadCatalog(), "lab.adapter").Manifest;
+diff --git a/tests/Moav.Application.Tests/CatalogSchemaPathTests.cs b/tests/Moav.Application.Tests/CatalogSchemaPathTests.cs
+index dadc573d4339d588a7d52779afd774bdb9f348e5..84b6883afc4487ef1cc856f33ebe5afd326579c5
+--- a/tests/Moav.Application.Tests/CatalogSchemaPathTests.cs
++++ b/tests/Moav.Application.Tests/CatalogSchemaPathTests.cs
+@@ -9,6 +9,7 @@
+ public class CatalogSchemaPathTests
+ {
+     [Theory]
++    [InlineData("""{"properties":{"v":{"type":"array","prefixItems":[{"$ref":"#/$defs/open","allOf":[false]}]}},"$defs":{"open":true}}""", "unreachable")]
+     [InlineData("""{"properties":{"v":{"$ref":"#/$defs/missing"}}}""", "unresolved")]
+     [InlineData("""{"$defs":{"unused":{"$ref":"file:///invented.json"}}}""", "non-local")]
+     [InlineData("""{"properties":{"v":{"unevaluatedItems":false}}}""", "unsupported keyword")]
+@@ -26,6 +27,15 @@
+     }
+ 
+     [Fact]
++    public void Local_reference_can_address_a_literal_asterisk()
++    {
++        const string schema = """{"properties":{"v":{"$ref":"#/$defs/*"}},"$defs":{"*":{"type":"integer"}}}""";
++        var candidate = WithSignal("/v", LogicalValueType.Int32, null, null, schema);
++        var compiled = CatalogCompiler.Compile(candidate, "lab.adapter");
++        Assert.True(compiled.TryGetSignal(TestFixture.ProviderId, "a.probe", out _));
++    }
++
++    [Fact]
+     public void Timestamp_must_allow_a_utc_value()
+     {
+         const string schema = """{"properties":{"time":{"const":"never"}}}""";
+
+exec
+"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command '$env:DOTNET_PROCESSOR_COUNT='"'2'; dotnet build tests/Moav.Application.Tests/Moav.Application.Tests.csproj -c Release -warnaserror -m:1 --no-restore -v:q; if ("'$LASTEXITCODE) {exit 1}; tests/Moav.Application.Tests/bin/Release/net10.0/Moav.Application.Tests.exe -method Moav.Application.Tests.CatalogCompatibilityTests.Changing_an_optional_field_to_required_needs_a_new_schema_version -method Moav.Application.Tests.CatalogConformanceTests.Invalid_fixture_overrides_block_publication -method Moav.Application.Tests.CatalogSchemaPathTests.Unsupported_or_impossible_schemas_fail_before_publication -method Moav.Application.Tests.CatalogSchemaPathTests.Local_reference_can_address_a_literal_asterisk' in C:\Workspaces\wt-T-31
+ exited 1 in 11338ms:
+
+Build succeeded.
+    0 Warning(s)
+    0 Error(s)
+
+Time Elapsed 00:00:05.29
+xUnit.net v3 In-Process Runner v4.0.4+bc682a7565 (64-bit .NET 10.0.16)
+  Discovering: Moav.Application.Tests
+  Discovered:  Moav.Application.Tests
+  Starting:    Moav.Application.Tests
+    Moav.Application.Tests.CatalogSchemaPathTests.Local_reference_can_address_a_literal_asterisk [FAIL]
+      Moav.Application.Catalog.CatalogValidationException : Catalog validation failed with 2 error(s): Schema 'a.overview' v1 is rejected: unresolved $ref '#/$defs/*' at '#/properties/v'.; Report 'a.overview' references missing schema 'a.overview' v1.
+      Stack Trace:
+        src\Moav.Application\Catalog\CatalogCompiler.cs(217,0): at Moav.Application.Catalog.CatalogCompiler.Compile(ProviderCatalog catalog, String adapterInstanceId, Int32 maxSchemaDepth, CatalogManifest previous)
+        tests\Moav.Application.Tests\CatalogSchemaPathTests.cs(33,0): at Moav.Application.Tests.CatalogSchemaPathTests.Local_reference_can_address_a_literal_asterisk()
+           at System.Reflection.MethodBaseInvoker.InterpretedInvoke_Method(Object obj, IntPtr* args)
+           at System.Reflection.MethodBaseInvoker.InvokeWithNoArgs(Object obj, BindingFlags invokeAttr)
+  Finished:    Moav.Application.Tests (ID = '71c3ed8f55d71f689a17d7ce7cb85e6d726b908e4364c030f9de0febaa8fccc3')
+=== TEST EXECUTION SUMMARY ===
+   Moav.Application.Tests  Total: 13, Errors: 0, Failed: 1, Skipped: 0, Not Run: 0, Time: 5.214s
+
+exec
+"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command "rg 'valuePointer|private static' src/Moav.Application/Catalog/CatalogCompiler.cs; git diff --stat; Get-Content .editorconfig -First 16; Test-Path node_modules" in C:\Workspaces\wt-T-31
+ succeeded in 575ms:
+            if (!JsonPointer.TryParse(signal.ValuePath, out var valuePointer) || valuePointer!.Tokens.Length == 0)
+                if (SchemaPathChecker.CheckValue(ownerSchema.Document, valuePointer, signal, maxSchemaDepth) is { } valueProblem)
+            owner.Signals.Add(new SignalPlan(signal, valuePointer, timestampPointer));
+ .../fixtures/catalog-conformance/invalid.json      | 18 +++++++++++
+ src/Moav.Application/Catalog/SchemaPathChecker.cs  | 35 ++++++++--------------
+ src/Moav.Domain/Catalog/CatalogCompatibility.cs    | 14 +++++++++
+ .../CatalogCompatibilityTests.cs                   | 29 ++++++++++++++++++
+ .../CatalogSchemaPathTests.cs                      | 10 +++++++
+ 5 files changed, 84 insertions(+), 22 deletions(-)
+root = true
+
+[*]
+charset = utf-8
+end_of_line = lf
+indent_style = space
+indent_size = 2
+insert_final_newline = true
+trim_trailing_whitespace = true
+
+[*.md]
+trim_trailing_whitespace = false
+
+[*.{ps1,cmd}]
+end_of_line = crlf
+
+False
+
+apply patch
+patch: completed
+C:\Workspaces\wt-T-31\contracts\fixtures\catalog-conformance\invalid.json
+C:\Workspaces\wt-T-31\src\Moav.Application\Catalog\CatalogCompiler.cs
+C:\Workspaces\wt-T-31\src\Moav.Domain\Extraction\JsonPointer.cs
+C:\Workspaces\wt-T-31\tests\Moav.Domain.Tests\JsonPointerTests.cs
+diff --git a/contracts/fixtures/catalog-conformance/invalid.json b/contracts/fixtures/catalog-conformance/invalid.json
+index 571e761041278f0cf78ce2be8cbefab1e8fdd8f8..1de4b9ac85afd4a7968fe7a143630bcb6a1ca8c8
+--- a/contracts/fixtures/catalog-conformance/invalid.json
++++ b/contracts/fixtures/catalog-conformance/invalid.json
+@@ -1,5 +1,35 @@
+ [
+   {
++    "collection": "signals",
++    "field": "valuePath",
++    "value": "/arr/*",
++    "error": "invalid valuePath"
++  },
++  {
++    "collection": "signals",
++    "field": "timestampPath",
++    "value": "/*/nested",
++    "error": "invalid timestampPath"
++  },
++  {
++    "collection": "schemas",
++    "field": "schema",
++    "value": {
++      "type": "object",
++      "properties": {
++        "box/a": {
++          "properties": {
++            "~samples": {
++              "type": "array",
++              "prefixItems": [{ "allOf": [false] }, { "type": "integer" }]
++            }
++          }
++        }
++      }
++    },
++    "error": "index 1 at '/box~1a/~0samples' is unreachable"
++  },
++  {
+     "collection": "sources",
+     "field": "revision",
+     "value": null,
+diff --git a/src/Moav.Application/Catalog/CatalogCompiler.cs b/src/Moav.Application/Catalog/CatalogCompiler.cs
+index 0b49008e801c9a620bf53776357b8f2c6553f03f..3954883b0fdf778f8aaf7f0bb03e97207a1a7bf5
+--- a/src/Moav.Application/Catalog/CatalogCompiler.cs
++++ b/src/Moav.Application/Catalog/CatalogCompiler.cs
+@@ -166,14 +166,14 @@
+                 continue;
+             }
+ 
+-            if (!JsonPointer.TryParse(signal.ValuePath, out var valuePointer) || valuePointer!.Tokens.Length == 0)
++            if (ParseSignalPath(signal.ValuePath) is not { } valuePointer)
+             {
+                 errors.Add($"Signal '{signal.Id}' has an invalid valuePath '{signal.ValuePath}'.");
+                 continue;
+             }
+ 
+-            JsonPointer? timestampPointer = null;
+-            if (signal.TimestampPath is not null && (!JsonPointer.TryParse(signal.TimestampPath, out timestampPointer) || timestampPointer!.Tokens.Length == 0))
++            var timestampPointer = ParseSignalPath(signal.TimestampPath);
++            if (signal.TimestampPath is not null && timestampPointer is null)
+             {
+                 errors.Add($"Signal '{signal.Id}' has an invalid timestampPath '{signal.TimestampPath}'.");
+                 continue;
+@@ -237,4 +237,9 @@
+             r.Descriptor, r.Schema!, r.Signals.AsReadOnly(), revisions[r.Descriptor.ProviderId]));
+         return new CompiledCatalog(manifest, plans, entities, sources);
+     }
++
++    private static JsonPointer? ParseSignalPath(string? path) =>
++        JsonPointer.TryParse(path, out var pointer) && pointer!.Tokens.Length > 0 && !pointer.Tokens.Contains("*")
++            ? pointer
++            : null;
+ }
+diff --git a/src/Moav.Domain/Catalog/CatalogCompatibility.cs b/src/Moav.Domain/Catalog/CatalogCompatibility.cs
+index 322d44cce3ddba28fc0efcee7813c5f6996f7d3e..831bf64ded87dece843607b2120d486542c1aca5
+--- a/src/Moav.Domain/Catalog/CatalogCompatibility.cs
++++ b/src/Moav.Domain/Catalog/CatalogCompatibility.cs
+@@ -1,3 +1,4 @@
++using System.Text.Json;
+ using Moav.Contracts.Catalog;
+ 
+ namespace Moav.Domain.Catalog;
+@@ -15,6 +16,19 @@
+         }
+ 
+         var errors = new List<string>();
++        if (previous.Schemas is not null && candidate.Schemas is not null)
++        {
++            var schemas = previous.Schemas.ToDictionary(s => (s.SchemaId, s.Version));
++            foreach (var schema in candidate.Schemas)
++            {
++                if (schemas.TryGetValue((schema.SchemaId, schema.Version), out var original) &&
++                    !JsonElement.DeepEquals(original.Schema, schema.Schema))
++                {
++                    errors.Add($"Schema '{schema.SchemaId}' v{schema.Version} changed definition and requires a new version.");
++                }
++            }
++        }
++
+         var reports = previous.Reports.ToDictionary(r => r.Id, StringComparer.Ordinal);
+         var signals = previous.Signals.ToDictionary(s => s.Id, StringComparer.Ordinal);
+         foreach (var report in candidate.Reports)
+diff --git a/src/Moav.Domain/Extraction/JsonPointer.cs b/src/Moav.Domain/Extraction/JsonPointer.cs
+index 5a3dc3f4c6308d06122c0de24c962ac40201a91d..c23a35467cf939f7a3098c373b929ac325d5b908
+--- a/src/Moav.Domain/Extraction/JsonPointer.cs
++++ b/src/Moav.Domain/Extraction/JsonPointer.cs
+@@ -35,7 +35,7 @@
+     /// <summary>Unescaped reference tokens.</summary>
+     public ImmutableArray<string> Tokens { get; }
+ 
+-    /// <summary>Parses <paramref name="text"/>. Returns false for malformed pointers or invalid escapes, or wildcard tokens.</summary>
++    /// <summary>Parses <paramref name="text"/>. Returns false for malformed pointers or invalid escapes.</summary>
+     public static bool TryParse(string? text, out JsonPointer? result)
+     {
+         result = null;
+@@ -49,7 +49,7 @@
+         {
+             foreach (var raw in text[1..].Split('/'))
+             {
+-                if (raw == "*" || !TryUnescape(raw, out var token))
++                if (!TryUnescape(raw, out var token))
+                 {
+                     return false;
+                 }
+diff --git a/tests/Moav.Application.Tests/CatalogCompatibilityTests.cs b/tests/Moav.Application.Tests/CatalogCompatibilityTests.cs
+index 1c8d2af4ba2455d63830cb6aa7be024df5f4940f..9006432af8352cbc87397ef2f14d05e5329ec585
+--- a/tests/Moav.Application.Tests/CatalogCompatibilityTests.cs
++++ b/tests/Moav.Application.Tests/CatalogCompatibilityTests.cs
+@@ -1,3 +1,4 @@
++using System.Text.Json;
+ using Moav.Application.Catalog;
+ using Moav.Contracts.Catalog;
+ using Moav.Domain.Catalog;
+@@ -7,6 +8,34 @@
+ public class CatalogCompatibilityTests
+ {
+     [Fact]
++    public void Changing_an_optional_field_to_required_needs_a_new_schema_version()
++    {
++        var catalog = TestFixture.LoadCatalog();
++        var schema = catalog.Schemas[0] with
++        {
++            Schema = JsonElement.Parse("""{"type":"object","properties":{"extra":{"type":"string"}}}"""),
++        };
++        catalog = catalog with { Schemas = [schema], Signals = [] };
++        var previous = CatalogCompiler.Compile(catalog, "lab.adapter").Manifest;
++        var reordered = schema with
++        {
++            Schema = JsonElement.Parse("""{ "properties":{"extra":{"type":"string"}}, "type":"object" }"""),
++        };
++        Assert.Empty(CatalogCompatibility.Check(previous, previous with { Schemas = [reordered] }));
++
++        var changed = schema with
++        {
++            Schema = JsonElement.Parse("""{"type":"object","properties":{"extra":{"type":"string"}},"required":["extra"]}"""),
++        };
++        var candidate = catalog with { Schemas = [changed] };
++        CatalogCompiler.Compile(candidate, "lab.adapter");
++        var error = Assert.Throws<CatalogValidationException>(() =>
++            CatalogCompiler.Compile(candidate, "lab.adapter", previous: previous));
++        Assert.Contains(schema.SchemaId, error.Message, StringComparison.Ordinal);
++        Assert.Empty(CatalogCompatibility.Check(previous, previous with { Schemas = [changed with { Version = changed.Version + 1 }] }));
++    }
++
++    [Fact]
+     public void First_publication_and_display_or_path_changes_preserve_identity()
+     {
+         var previous = CatalogCompiler.Compile(TestFixture.LoadCatalog(), "lab.adapter").Manifest;
+diff --git a/tests/Moav.Application.Tests/CatalogSchemaPathTests.cs b/tests/Moav.Application.Tests/CatalogSchemaPathTests.cs
+index dadc573d4339d588a7d52779afd774bdb9f348e5..84b6883afc4487ef1cc856f33ebe5afd326579c5
+--- a/tests/Moav.Application.Tests/CatalogSchemaPathTests.cs
++++ b/tests/Moav.Application.Tests/CatalogSchemaPathTests.cs
+@@ -9,6 +9,7 @@
+ public class CatalogSchemaPathTests
+ {
+     [Theory]
++    [InlineData("""{"properties":{"v":{"type":"array","prefixItems":[{"$ref":"#/$defs/open","allOf":[false]}]}},"$defs":{"open":true}}""", "unreachable")]
+     [InlineData("""{"properties":{"v":{"$ref":"#/$defs/missing"}}}""", "unresolved")]
+     [InlineData("""{"$defs":{"unused":{"$ref":"file:///invented.json"}}}""", "non-local")]
+     [InlineData("""{"properties":{"v":{"unevaluatedItems":false}}}""", "unsupported keyword")]
+@@ -26,6 +27,15 @@
+     }
+ 
+     [Fact]
++    public void Local_reference_can_address_a_literal_asterisk()
++    {
++        const string schema = """{"properties":{"v":{"$ref":"#/$defs/*"}},"$defs":{"*":{"type":"integer"}}}""";
++        var candidate = WithSignal("/v", LogicalValueType.Int32, null, null, schema);
++        var compiled = CatalogCompiler.Compile(candidate, "lab.adapter");
++        Assert.True(compiled.TryGetSignal(TestFixture.ProviderId, "a.probe", out _));
++    }
++
++    [Fact]
+     public void Timestamp_must_allow_a_utc_value()
+     {
+         const string schema = """{"properties":{"time":{"const":"never"}}}""";
+diff --git a/tests/Moav.Domain.Tests/JsonPointerTests.cs b/tests/Moav.Domain.Tests/JsonPointerTests.cs
+index 0c899b45ad7475900e0d34a915afba287b45e456..e67ebee1629c34896913f1caa2384204632b401c
+--- a/tests/Moav.Domain.Tests/JsonPointerTests.cs
++++ b/tests/Moav.Domain.Tests/JsonPointerTests.cs
+@@ -6,7 +6,7 @@
+ public class JsonPointerTests
+ {
+     private static readonly JsonElement Doc = JsonDocument.Parse("""
+-        {"a":{"b":1,"n":null},"arr":[10,20,{"x":"y"}],"a/b":2,"m~n":3,"":4}
++        {"a":{"b":1,"n":null},"arr":[10,20,{"x":"y"}],"a/b":2,"m~n":3,"":4,"*":{"nested":5}}
+         """).RootElement.Clone();
+ 
+     [Theory]
+@@ -16,6 +16,7 @@
+     [InlineData("/a~1b", "2")]
+     [InlineData("/m~0n", "3")]
+     [InlineData("/", "4")]
++    [InlineData("/*/nested", "5")]
+     public void Resolves_present_values_including_escapes(string path, string expected)
+     {
+         Assert.Equal(PointerResolution.Present, JsonPointer.Parse(path).Resolve(Doc, out var value));
+@@ -43,8 +44,6 @@
+     [InlineData("a/b")]
+     [InlineData("/a~2")]
+     [InlineData("/a~")]
+-    [InlineData("/arr/*")]
+-    [InlineData("/*/nested")]
+     [InlineData(null)]
+     public void Malformed_pointers_are_rejected(string? path) => Assert.False(JsonPointer.TryParse(path, out _));
+ 
+
+exec
+"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command '$env:DOTNET_PROCESSOR_COUNT='"'2'; "'$env:MSBUILDDISABLENODEREUSE='"'1'; foreach("'$project in '"'src/Moav.Domain/Moav.Domain.csproj','src/Moav.Application/Moav.Application.csproj','tests/Moav.Domain.Tests/Moav.Domain.Tests.csproj','tests/Moav.Application.Tests/Moav.Application.Tests.csproj'){dotnet build "'$project -c Release -warnaserror -m:1 -v:q; if($LASTEXITCODE){exit 1}}; tests/Moav.Application.Tests/bin/Release/net10.0/Moav.Application.Tests.exe -method Moav.Application.Tests.CatalogCompatibilityTests.Changing_an_optional_field_to_required_needs_a_new_schema_version -method Moav.Application.Tests.CatalogConformanceTests.Invalid_fixture_overrides_block_publication -method Moav.Application.Tests.CatalogSchemaPathTests.Unsupported_or_impossible_schemas_fail_before_publication -method Moav.Application.Tests.CatalogSchemaPathTests.Local_reference_can_address_a_literal_asterisk' in C:\Workspaces\wt-T-31
+ succeeded in 17717ms:
+
+Build succeeded.
+    0 Warning(s)
+    0 Error(s)
+
+Time Elapsed 00:00:02.46
+
+Build succeeded.
+    0 Warning(s)
+    0 Error(s)
+
+Time Elapsed 00:00:03.35
+
+Build succeeded.
+    0 Warning(s)
+    0 Error(s)
+
+Time Elapsed 00:00:03.29
+
+Build succeeded.
+    0 Warning(s)
+    0 Error(s)
+
+Time Elapsed 00:00:01.45
+xUnit.net v3 In-Process Runner v4.0.4+bc682a7565 (64-bit .NET 10.0.16)
+  Discovering: Moav.Application.Tests
+  Discovered:  Moav.Application.Tests
+  Starting:    Moav.Application.Tests
+  Finished:    Moav.Application.Tests (ID = '71c3ed8f55d71f689a17d7ce7cb85e6d726b908e4364c030f9de0febaa8fccc3')
+=== TEST EXECUTION SUMMARY ===
+   Moav.Application.Tests  Total: 13, Errors: 0, Failed: 0, Skipped: 0, Not Run: 0, Time: 5.338s
+
+codex
+All 13 focused cases now pass, and all four Release builds finished with zero warnings. I’ll run both full test suites three times and verify formatting. The sandboxed `dotnet test` runner failed to start cleanly, so I’ll retry it outside the sandbox.
+exec
+"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command '$env:DOTNET_PROCESSOR_COUNT='"'2'; "'$env:MSBUILDDISABLENODEREUSE='"'1'; foreach("'$round in 1..3){foreach($project in '"'tests/Moav.Domain.Tests/Moav.Domain.Tests.csproj','tests/Moav.Application.Tests/Moav.Application.Tests.csproj'){dotnet test --project "'$project -c Release --no-build -p:TreatWarningsAsErrors=true; if($LASTEXITCODE){exit 1}}}' in C:\Workspaces\wt-T-31
+exec
+"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command '$env:DOTNET_PROCESSOR_COUNT='"'2'; "'$env:MSBUILDDISABLENODEREUSE='"'1'; foreach("'$project in '"'src/Moav.Domain/Moav.Domain.csproj','src/Moav.Application/Moav.Application.csproj','tests/Moav.Domain.Tests/Moav.Domain.Tests.csproj','tests/Moav.Application.Tests/Moav.Application.Tests.csproj'){Write-Output "'$project; dotnet format $project --verify-no-changes --no-restore; if($LASTEXITCODE){exit 1}}' in C:\Workspaces\wt-T-31
+ exited 1 in 2310ms:
+src/Moav.Domain/Moav.Domain.csproj
+Unhandled exception: System.Exception: The build host was started but we were unable to connect to it's pipe. The process exited with -1. Process output:
+info: BuildHost Runtime Version: .NET 11.0.0-rc.3.26522.148
+
+ ---> System.UnauthorizedAccessException: Access to the path is denied.
+   at System.IO.Pipes.NamedPipeClientStream.TryConnect(Int32 timeout)
+   at System.IO.Pipes.NamedPipeClientStream.ConnectInternal(Int32 timeout, CancellationToken cancellationToken, Int32 startTime)
+   at System.Threading.ExecutionContext.RunFromThreadPoolDispatchLoop(Thread threadPoolThread, ExecutionContext executionContext, ContextCallback callback, Object state)
+--- End of stack trace from previous location ---
+   at System.Threading.ExecutionContext.RunFromThreadPoolDispatchLoop(Thread threadPoolThread, ExecutionContext executionContext, ContextCallback callback, Object state)
+   at System.Threading.Tasks.Task.ExecuteWithThreadLocal(Task& currentTaskSlot, Thread threadPoolThread)
+--- End of stack trace from previous location ---
+   at Microsoft.CodeAnalysis.MSBuild.BuildHostProcessManager.BuildHostProcess.ConnectAsync(String pipeName)
+   at Microsoft.CodeAnalysis.MSBuild.BuildHostProcessManager.<GetBuildHostAsync>g__NoLock_GetBuildHostAsync|17_0(BuildHostProcessKind buildHostKind, String projectOrSolutionFilePath, String dotnetPath, CancellationToken cancellationToken)
+   --- End of inner exception stack trace ---
+   at Microsoft.CodeAnalysis.MSBuild.BuildHostProcessManager.<GetBuildHostAsync>g__NoLock_GetBuildHostAsync|17_0(BuildHostProcessKind buildHostKind, String projectOrSolutionFilePath, String dotnetPath, CancellationToken cancellationToken)
+   at Microsoft.CodeAnalysis.MSBuild.BuildHostProcessManager.GetBuildHostAsync(BuildHostProcessKind buildHostKind, String projectOrSolutionFilePath, String dotnetPath, CancellationToken cancellationToken)
+   at Microsoft.CodeAnalysis.MSBuild.BuildHostProcessManager.GetBuildHostWithFallbackAsync(BuildHostProcessKind buildHostKind, String projectOrSolutionFilePath, CancellationToken cancellationToken)
+   at Microsoft.CodeAnalysis.MSBuild.BuildHostProjectFileInfoProvider.LoadProjectFileInfosAsync(String projectPath, DiagnosticReportingOptions reportingOptions, CancellationToken cancellationToken)
+   at Microsoft.CodeAnalysis.MSBuild.MSBuildProjectLoader.Worker.LoadProjectInfosFromPathAsync(String projectPath, DiagnosticReportingOptions reportingOptions, CancellationToken cancellationToken)
+   at Microsoft.CodeAnalysis.MSBuild.MSBuildProjectLoader.Worker.LoadAsync(CancellationToken cancellationToken)
+   at Microsoft.CodeAnalysis.MSBuild.MSBuildProjectLoader.LoadInfoAsync(ImmutableArray`1 projectPaths, ProjectMap projectMap, IProgress`1 progress, ILogger msbuildLogger, DiagnosticReportingOptions requestedProjectOptions, DiagnosticReportingOptions discoveredProjectOptions, Boolean preferMetadataForReferencesOfDiscoveredProjects, CancellationToken cancellationToken)
+   at Microsoft.CodeAnalysis.MSBuild.MSBuildProjectLoader.LoadInfoAsync(ImmutableArray`1 projectPaths, ProjectMap projectMap, IProgress`1 progress, ILogger msbuildLogger, DiagnosticReportingOptions requestedProjectOptions, DiagnosticReportingOptions discoveredProjectOptions, Boolean preferMetadataForReferencesOfDiscoveredProjects, CancellationToken cancellationToken)
+   at Microsoft.CodeAnalysis.MSBuild.MSBuildWorkspace.OpenProjectAsync(String projectFilePath, ILogger msbuildLogger, IProgress`1 progress, CancellationToken cancellationToken)
+   at Microsoft.CodeAnalysis.Tools.Workspaces.MSBuildWorkspaceLoader.LoadAsync(String solutionOrProjectPath, WorkspaceType workspaceType, String binaryLogPath, Boolean logWorkspaceWarnings, ILogger logger, CancellationToken cancellationToken)
+   at Microsoft.CodeAnalysis.Tools.CodeFormatter.OpenMSBuildWorkspaceAsync(String solutionOrProjectPath, WorkspaceType workspaceType, Boolean noRestore, Boolean requiresSemantics, String binaryLogPath, Boolean logWorkspaceWarnings, ILogger logger, CancellationToken cancellationToken)
+   at Microsoft.CodeAnalysis.Tools.CodeFormatter.FormatWorkspaceAsync(FormatOptions formatOptions, ILogger logger, CancellationToken cancellationToken, String binaryLogPath)
+   at Microsoft.CodeAnalysis.Tools.FormatCommandCommon.FormatAsync(FormatOptions formatOptions, ILogger`1 logger, CancellationToken cancellationToken)
+   at Microsoft.CodeAnalysis.Tools.Commands.RootFormatCommand.FormatCommandDefaultHandler.InvokeAsync(ParseResult parseResult, CancellationToken cancellationToken)
+   at System.CommandLine.Invocation.InvocationPipeline.InvokeAsync(ParseResult parseResult, CancellationToken cancellationToken)
+
+exec
+"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command "git diff --check; git status -sb; git diff src/Moav.Application/Catalog/SchemaPathChecker.cs; Get-Content .prettierignore; Get-Content package.json | Select-String 'format|prettier'" in C:\Workspaces\wt-T-31
+ succeeded in 765ms:
+## agent/T-31-m2-gate-catalog
+ M contracts/fixtures/catalog-conformance/invalid.json
+ M src/Moav.Application/Catalog/CatalogCompiler.cs
+ M src/Moav.Application/Catalog/SchemaPathChecker.cs
+ M src/Moav.Domain/Catalog/CatalogCompatibility.cs
+ M src/Moav.Domain/Extraction/JsonPointer.cs
+ M tests/Moav.Application.Tests/CatalogCompatibilityTests.cs
+ M tests/Moav.Application.Tests/CatalogSchemaPathTests.cs
+ M tests/Moav.Domain.Tests/JsonPointerTests.cs
+diff --git a/src/Moav.Application/Catalog/SchemaPathChecker.cs b/src/Moav.Application/Catalog/SchemaPathChecker.cs
+index 46e0b38..9b8d7d0 100644
+--- a/src/Moav.Application/Catalog/SchemaPathChecker.cs
++++ b/src/Moav.Application/Catalog/SchemaPathChecker.cs
+@@ -157,7 +157,7 @@ internal static class SchemaPathChecker
+             return complexity ?? result;
+         }
+ 
+-        private string? Walk(JsonElement node, int index)
++        private string? Walk(JsonElement node, int index, bool existenceOnly = false)
+         {
+             // References and combinators can add stack frames without consuming tokens.
+             if (depth >= SchemaComplexity.MaxChainLength)
+@@ -166,12 +166,12 @@ internal static class SchemaPathChecker
+             }
+ 
+             depth++;
+-            var result = Visit(node, index);
++            var result = Visit(node, index, existenceOnly);
+             depth--;
+             return result;
+         }
+ 
+-        private string? Visit(JsonElement node, int index)
++        private string? Visit(JsonElement node, int index, bool existenceOnly)
+         {
+             if (complexity is not null)
+             {
+@@ -205,7 +205,7 @@ internal static class SchemaPathChecker
+                     return complexity = $"{TooComplex}: $ref '{key.Item1}' refers back to itself without reaching {Location(tokens, index)}";
+                 }
+ 
+-                var refError = Walk(target, index);
++                var refError = Walk(target, index, existenceOnly);
+                 activeReferences.Remove(key);
+                 if (refError is not null)
+                 {
+@@ -217,7 +217,7 @@ internal static class SchemaPathChecker
+             {
+                 foreach (var part in allOf.EnumerateArray())
+                 {
+-                    if (Walk(part, index) is { } error)
++                    if (Walk(part, index, existenceOnly) is { } error)
+                     {
+                         return error;
+                     }
+@@ -233,7 +233,7 @@ internal static class SchemaPathChecker
+                     var anyAccepted = false;
+                     foreach (var alternative in alternatives.EnumerateArray())
+                     {
+-                        var error = Walk(alternative, index);
++                        var error = Walk(alternative, index, existenceOnly);
+                         if (complexity is not null)
+                         {
+                             return complexity;
+@@ -250,6 +250,12 @@ internal static class SchemaPathChecker
+                 }
+             }
+ 
++            // Earlier array items need only admit some value, independent of the signal type.
++            if (existenceOnly)
++            {
++                return null;
++            }
++
+             if (node.TryGetProperty("const", out var constant) && !Allows(constant, index))
+             {
+                 return $"const at {Location(tokens, index)} is incompatible with the path or its type";
+@@ -427,22 +433,7 @@ internal static class SchemaPathChecker
+                 // A preceding element that can never exist makes every later index unreachable.
+                 for (var i = 0; i < Math.Min(position, prefixCount); i++)
+                 {
+-                    var preceding = prefix[i];
+-                    while (preceding.ValueKind == JsonValueKind.Object &&
+-                        preceding.TryGetProperty("$ref", out var reference) && reference.ValueKind == JsonValueKind.String)
+-                    {
+-                        if (++visits > MaxVisits)
+-                        {
+-                            return complexity = $"{TooComplex}: resolving the path needs more than {MaxVisits} schema visits";
+-                        }
+-
+-                        if (!TryResolveLocal(root, reference.GetString()!, out preceding))
+-                        {
+-                            break;
+-                        }
+-                    }
+-
+-                    if (preceding.ValueKind == JsonValueKind.False)
++                    if (Walk(prefix[i], index + 1, existenceOnly: true) is not null)
+                     {
+                         return $"index {position} at {Location(tokens, index)} is unreachable because prefixItems {i} is false";
+                     }
+# Prettier formats the npm workspace and its configuration only.
+*.md
+docs/
+.agents/
+.claude/
+graphify-out/
+skills-lock.json
+**/bin/
+**/obj/
+**/dist/
+**/coverage/
+**/playwright-report/
+**/test-results/
+package-lock.json
+*.cs
+*.csproj
+*.props
+*.slnx
+*.ps1
+*.sh
+contracts/
+synthetic/
+
+    "format": "prettier --write . --ignore-unknown",
+    "format:check": "prettier --check . --ignore-unknown"
+    "eslint-config-prettier": "^10.2.0",
+    "prettier": "^3.10.3",
+
+
+
+exec
+"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command '$env:DOTNET_PROCESSOR_COUNT='"'2'; "'$env:MSBUILDDISABLENODEREUSE='"'1'; foreach("'$project in '"'src/Moav.Domain/Moav.Domain.csproj','src/Moav.Application/Moav.Application.csproj','tests/Moav.Domain.Tests/Moav.Domain.Tests.csproj','tests/Moav.Application.Tests/Moav.Application.Tests.csproj'){Write-Output "'$project; dotnet format $project --verify-no-changes --no-restore; if($LASTEXITCODE){exit 1}}' in C:\Workspaces\wt-T-31
+ succeeded in 28937ms:
+src/Moav.Domain/Moav.Domain.csproj
+src/Moav.Application/Moav.Application.csproj
+tests/Moav.Domain.Tests/Moav.Domain.Tests.csproj
+tests/Moav.Application.Tests/Moav.Application.Tests.csproj
+
+ succeeded in 55301ms:
+Running tests from C:\Workspaces\wt-T-31\tests\Moav.Domain.Tests\bin\Release\net10.0\Moav.Domain.Tests.dll (net10.0|x64)
+C:\Workspaces\wt-T-31\tests\Moav.Domain.Tests\bin\Release\net10.0\Moav.Domain.Tests.dll (net10.0|x64) passed (790ms)
+
+Test run summary: Passed!
+  total: 34
+  failed: 0
+  succeeded: 34
+  skipped: 0
+  duration: 1s 094ms
+Running tests from C:\Workspaces\wt-T-31\tests\Moav.Application.Tests\bin\Release\net10.0\Moav.Application.Tests.dll (net10.0|x64)
+C:\Workspaces\wt-T-31\tests\Moav.Application.Tests\bin\Release\net10.0\Moav.Application.Tests.dll (net10.0|x64) passed (16s 324ms)
+
+Test run summary: Passed!
+  total: 258
+  failed: 0
+  succeeded: 258
+  skipped: 0
+  duration: 16s 626ms
+Running tests from C:\Workspaces\wt-T-31\tests\Moav.Domain.Tests\bin\Release\net10.0\Moav.Domain.Tests.dll (net10.0|x64)
+C:\Workspaces\wt-T-31\tests\Moav.Domain.Tests\bin\Release\net10.0\Moav.Domain.Tests.dll (net10.0|x64) passed (831ms)
+
+Test run summary: Passed!
+  total: 34
+  failed: 0
+  succeeded: 34
+  skipped: 0
+  duration: 1s 176ms
+Running tests from C:\Workspaces\wt-T-31\tests\Moav.Application.Tests\bin\Release\net10.0\Moav.Application.Tests.dll (net10.0|x64)
+C:\Workspaces\wt-T-31\tests\Moav.Application.Tests\bin\Release\net10.0\Moav.Application.Tests.dll (net10.0|x64) passed (15s 630ms)
+
+Test run summary: Passed!
+  total: 258
+  failed: 0
+  succeeded: 258
+  skipped: 0
+  duration: 15s 921ms
+Running tests from C:\Workspaces\wt-T-31\tests\Moav.Domain.Tests\bin\Release\net10.0\Moav.Domain.Tests.dll (net10.0|x64)
+C:\Workspaces\wt-T-31\tests\Moav.Domain.Tests\bin\Release\net10.0\Moav.Domain.Tests.dll (net10.0|x64) passed (776ms)
+
+Test run summary: Passed!
+  total: 34
+  failed: 0
+  succeeded: 34
+  skipped: 0
+  duration: 1s 067ms
+Running tests from C:\Workspaces\wt-T-31\tests\Moav.Application.Tests\bin\Release\net10.0\Moav.Application.Tests.dll (net10.0|x64)
+C:\Workspaces\wt-T-31\tests\Moav.Application.Tests\bin\Release\net10.0\Moav.Application.Tests.dll (net10.0|x64) passed (15s 149ms)
+
+Test run summary: Passed!
+  total: 258
+  failed: 0
+  succeeded: 258
+  skipped: 0
+  duration: 15s 430ms
+
+codex
+Implemented T-31 and fixed all three findings.
+
+- **H6** — Reject changed schema definitions under existing IDs and versions.
+- **M2** — Reject unreachable array indices through combinators and `$ref` siblings.
+- **L1** — Allow literal `*` in schema references while rejecting signal extraction wildcards.
+
+Updated four production files, three test files, and the negative conformance fixture. Each regression was reproduced before its fix.
+
+**Verification passed**
+- Four Release builds with zero warnings or errors.
+- 292 tests passed on each of three runs.
+- `dotnet format --verify-no-changes` passed for all four projects.
+- `git diff --check` passed.
+
+No npm files changed. `Moav.slnx` and `Directory.Packages.props` remain untouched. Changes are uncommitted.
+tokens used
+46,093
+Implemented T-31 and fixed all three findings.
+
+- **H6** — Reject changed schema definitions under existing IDs and versions.
+- **M2** — Reject unreachable array indices through combinators and `$ref` siblings.
+- **L1** — Allow literal `*` in schema references while rejecting signal extraction wildcards.
+
+Updated four production files, three test files, and the negative conformance fixture. Each regression was reproduced before its fix.
+
+**Verification passed**
+- Four Release builds with zero warnings or errors.
+- 292 tests passed on each of three runs.
+- `dotnet format --verify-no-changes` passed for all four projects.
+- `git diff --check` passed.
+
+No npm files changed. `Moav.slnx` and `Directory.Packages.props` remain untouched. Changes are uncommitted.

@@ -12,7 +12,7 @@ import { createSignalRConnection, HUB_PATH, retryDelay } from './hub.js';
 import type { HubConnectionFactory, HubConnectionLike } from './hub.js';
 import { APPLICATION_ID_HEADER, RestTransport } from './http.js';
 import type { FetchLike, RestRequest, RestResponse, RetryOptions } from './http.js';
-import { safeLogger, type MoavLogger } from './logger.js';
+import { safeLogger, subscriptionContext, type MoavLogger } from './logger.js';
 import { isCompatibleApiVersion, streamKeyToString, SUPPORTED_API_MAJOR } from './presence.js';
 import { DEFAULT_BUFFER_CAPACITY, sameAcknowledgement, SubscriptionHandle } from './subscription.js';
 import type { OverflowPolicy, SignalSubscription } from './subscription.js';
@@ -119,6 +119,9 @@ export interface SubscribeSignalsOptions {
 /** `disconnected` → `connecting` → `connected` (⇄ `reconnecting`) → `disconnected`; `disposed` is final. */
 export type ConnectionState = 'disconnected' | 'connecting' | 'connected' | 'reconnecting' | 'disposed';
 
+type CancelledRoute = Pick<SubscriptionHandle, 'wireId' | 'subscriptionId'>;
+type Route = SubscriptionHandle | CancelledRoute;
+
 const DEFAULT_TIMEOUT_MS = 30_000;
 const DEFAULT_RETRY: Required<RetryOptions> = { maxAttempts: 3, baseDelayMs: 250, maxDelayMs: 10_000 };
 
@@ -150,15 +153,20 @@ export class CommunicationClient {
   #catalogRevision: string | undefined;
   #adapterInstanceId: string | undefined;
   /** Signal descriptors of the most recently fetched catalog, keyed by provider and signal. */
-  #descriptors: { readonly revision: string; readonly signals: ReadonlyMap<string, SignalDescriptor> } | undefined;
+  #descriptors:
+    | {
+        readonly revision: string;
+        readonly adapterInstanceId: string;
+        readonly signals: ReadonlyMap<string, SignalDescriptor>;
+      }
+    | undefined;
   /** Shared lazy catalog fetch for value validation. */
   #descriptorLoad: Promise<void> | undefined;
   #unverified = 0;
-  readonly #routes = new Map<string, SubscriptionHandle>();
+  readonly #routes = new Map<string, Route>();
   readonly #subscriptions = new Map<string, SubscriptionHandle>();
-  readonly #cancelTimers = new Map<SubscriptionHandle, ReturnType<typeof setTimeout>>();
   /** Handles whose gateway release is in flight (routing is kept until it is confirmed). */
-  readonly #releasing = new Set<SubscriptionHandle>();
+  readonly #releasing = new Set<Route>();
   #state: ConnectionState = 'disconnected';
   #connection: HubConnectionLike | undefined;
   /** Gateway session of the current connection (from /system/info at connect). */
@@ -212,6 +220,31 @@ export class CommunicationClient {
   /** Real-time connection state. REST works in every state except `disposed`. */
   get connectionState(): ConnectionState {
     return this.#state;
+  }
+
+  readonly #listeners = new Set<(state: ConnectionState) => void>();
+
+  /** Observe future transitions in order, asynchronously. Returns an idempotent removal function. */
+  onConnectionStateChange(listener: (state: ConnectionState) => void): () => void {
+    if (this.#isDisposed()) throw new MoavDisposedError();
+    const notify = (state: ConnectionState) => listener(state);
+    this.#listeners.add(notify);
+    return () => {
+      this.#listeners.delete(notify);
+    };
+  }
+
+  #setState(state: ConnectionState): void {
+    if (state === this.#state) return;
+    this.#state = state;
+    for (const notify of this.#listeners) {
+      void Promise.resolve()
+        .then(() => {
+          if (this.#listeners.has(notify)) return notify(state);
+        })
+        .catch((error: unknown) => this.#logger?.error?.(`moav: connection listener failed: ${describe(error)}`));
+    }
+    if (state === 'disposed') queueMicrotask(() => this.#listeners.clear());
   }
 
   /**
@@ -505,7 +538,7 @@ export class CommunicationClient {
    */
   dispose(): Promise<void> {
     if (!this.#disposing) {
-      this.#state = 'disposed';
+      this.#setState('disposed');
       this.#lifetime.abort(new MoavDisposedError());
       this.#disposing = this.#disconnect().then(
         () => {
@@ -533,7 +566,14 @@ export class CommunicationClient {
     this.#catalogRevision = revision;
     this.#adapterInstanceId = adapter;
     this.#catalogCache.clear();
-    this.#descriptors = undefined;
+    if (
+      !adapter ||
+      !this.#descriptors ||
+      revision !== this.#descriptors.revision ||
+      adapter !== this.#descriptors.adapterInstanceId
+    ) {
+      this.#descriptors = undefined;
+    }
   }
 
   #isCurrentCatalog(epoch: number, manifest: CatalogManifest): boolean {
@@ -549,7 +589,7 @@ export class CommunicationClient {
     for (const descriptor of manifest.signals) {
       signals.set(descriptorKey(descriptor.providerId, descriptor.id), descriptor);
     }
-    this.#descriptors = { revision: manifest.revision, signals };
+    this.#descriptors = { revision: manifest.revision, adapterInstanceId: manifest.adapterInstanceId, signals };
   }
 
   /**
@@ -713,7 +753,7 @@ export class CommunicationClient {
 
   async #connect(attempt: ConnectAttempt): Promise<void> {
     const { signal } = attempt.controller;
-    this.#state = 'connecting';
+    this.#setState('connecting');
     const deadline = this.#connectTimeoutMs === undefined ? undefined : Date.now() + this.#connectTimeoutMs;
     try {
       // Failure n waits retryDelay(n - 1): 0, 1, 2, 5, 10, 30, 30, ... s - the automatic-reconnect schedule.
@@ -735,7 +775,7 @@ export class CommunicationClient {
       }
     } catch (error) {
       if (this.#attempt === attempt && !this.#isDisposed()) {
-        this.#state = 'disconnected';
+        this.#setState('disconnected');
       }
       throw signal.aborted ? abortReason(signal) : error;
     }
@@ -779,7 +819,7 @@ export class CommunicationClient {
     this.#connection = connection;
     this.#gatewaySessionId = info.gatewaySessionId;
     this.#resetCatalog(info.catalogRevision, info.adapterInstanceId);
-    this.#state = 'connected';
+    this.#setState('connected');
   }
 
   /** Single-attempt `GET /system/info` plus the API-major check (`MoavCompatibilityError` is permanent). */
@@ -802,6 +842,17 @@ export class CommunicationClient {
           this.#logger?.debug?.('moav: dropping an event for unknown subscription ' + String(id));
           return;
         }
+        if (!(target instanceof SubscriptionHandle)) {
+          if (kind === 'SubscriptionAck') {
+            try {
+              const ack = validateSubscriptionAck(payload);
+              if (ack.gatewaySessionId === this.#gatewaySessionId) this.#settleCancelled(connection, target, ack);
+            } catch {
+              // A malformed event cannot confirm ownership.
+            }
+          }
+          return;
+        }
         target.handleEvent(
           kind,
           id === target.subscriptionId ? payload : { ...(payload as object), subscriptionId: target.subscriptionId },
@@ -819,7 +870,7 @@ export class CommunicationClient {
       }
       // Supersede a verification still running for an earlier reconnect.
       this.#cancelVerification();
-      this.#state = 'reconnecting';
+      this.#setState('reconnecting');
       this.#reconnectWait ??= deferred();
       // Gateway subscriptions are connection-scoped and M1 does not restore them: end every handle as interrupted.
       this.#closeAll(
@@ -836,7 +887,7 @@ export class CommunicationClient {
       // Stay 'reconnecting' until /system/info confirms compatibility and refreshes the gateway session: until then no
       // subscription can be made (or acknowledged) against the previous session.
       this.#cancelVerification();
-      this.#state = 'reconnecting';
+      this.#setState('reconnecting');
       this.#reconnectWait ??= deferred();
       const verification = new AbortController();
       this.#verification = verification;
@@ -869,7 +920,7 @@ export class CommunicationClient {
     this.#connection = undefined;
     this.#cancelVerification();
     if (!this.#isDisposed()) {
-      this.#state = 'disconnected';
+      this.#setState('disconnected');
     }
     const wait = this.#reconnectWait;
     this.#reconnectWait = undefined;
@@ -926,7 +977,7 @@ export class CommunicationClient {
       this.#verification = undefined;
       this.#gatewaySessionId = info.gatewaySessionId;
       this.#resetCatalog(info.catalogRevision, info.adapterInstanceId);
-      this.#state = 'connected';
+      this.#setState('connected');
       const wait = this.#reconnectWait;
       this.#reconnectWait = undefined;
       wait?.resolve();
@@ -1008,8 +1059,6 @@ export class CommunicationClient {
    */
   #closeAll(state: 'closed' | 'interrupted', error: Error): void {
     const handles = [...this.#subscriptions.values()];
-    for (const timer of this.#cancelTimers.values()) clearTimeout(timer);
-    this.#cancelTimers.clear();
     this.#subscriptions.clear();
     this.#routes.clear();
     for (const handle of handles) {
@@ -1018,13 +1067,11 @@ export class CommunicationClient {
     }
   }
 
-  #forget(handle: SubscriptionHandle): void {
+  #forget(handle: Route): void {
     if (this.#subscriptions.get(handle.subscriptionId) === handle) {
-      clearTimeout(this.#cancelTimers.get(handle));
-      this.#cancelTimers.delete(handle);
       this.#subscriptions.delete(handle.subscriptionId);
-      this.#routes.delete(handle.wireId);
     }
+    if (this.#routes.get(handle.wireId) === handle) this.#routes.delete(handle.wireId);
   }
 
   /**
@@ -1043,25 +1090,27 @@ export class CommunicationClient {
     } else {
       handle.terminate('closed');
       if (this.#routes.get(handle.wireId) === handle) {
-        // Only the original route can own an unknown registration. Reconnect clears all timers.
-        this.#cancelTimers.set(
-          handle,
-          setTimeout(() => {
-            if (this.#routes.get(handle.wireId) !== handle || this.#connection !== connection) return;
-            this.#dropConnection(
-              connection,
-              new MoavConnectionError('Cancelled subscription removal was not confirmed.'),
-            );
-            void this.#stopTransport(connection).catch(() => undefined);
-          }, DEFAULT_TIMEOUT_MS),
-        );
+        // Keep only the IDs. A late acceptance must never release a replacement with the same public ID.
+        this.#forget(handle);
+        const route = { wireId: handle.wireId, subscriptionId: handle.subscriptionId };
+        this.#routes.set(route.wireId, route);
+        this.#watchCancelled(connection, route, invocation);
       }
-      invocation.then(
-        (result) => this.#abandon(connection, handle, result),
-        () => this.#abandon(connection, handle, undefined),
-      );
     }
     return reason;
+  }
+
+  #watchCancelled(connection: HubConnectionLike, route: CancelledRoute, invocation: Promise<unknown>): void {
+    invocation.then(
+      (result) => this.#settleCancelled(connection, route, result),
+      () => this.#settleCancelled(connection, route, undefined),
+    );
+  }
+
+  #settleCancelled(connection: HubConnectionLike, route: CancelledRoute, result: unknown): void {
+    if (this.#routes.get(route.wireId) !== route || this.#releasing.has(route)) return;
+    if (isAccepted(result)) void this.#releaseOnServer(connection, route).catch(() => undefined);
+    else this.#forget(route);
   }
 
   /**
@@ -1084,7 +1133,7 @@ export class CommunicationClient {
    * fails on a healthy connection, removal cannot be confirmed: the connection is stopped so the gateway releases
    * everything it holds for it, and the failure is reported as `MoavConnectionError`.
    */
-  async #releaseOnServer(connection: HubConnectionLike, handle: SubscriptionHandle): Promise<void> {
+  async #releaseOnServer(connection: HubConnectionLike, handle: Route): Promise<void> {
     // Reconnect reuses the hub object but invalidates every wire route.
     const ownsRoute = () =>
       this.#routes.get(handle.wireId) === handle && this.#connection === connection && connection.state === 'Connected';
@@ -1108,7 +1157,7 @@ export class CommunicationClient {
       }
       const cause = failure ?? new MoavProtocolError('Unsubscribe result', '$', 'must be a boolean');
       this.#logger?.warn?.(
-        `moav: Unsubscribe '${handle.subscriptionId}' was not confirmed (${describe(cause)}); stopping the connection.`,
+        `moav: ${subscriptionContext(handle)} Unsubscribe was not confirmed (${describe(cause)}); stopping the connection.`,
       );
       const error = new MoavConnectionError(
         `Unsubscribe of '${handle.subscriptionId}' could not be confirmed (${describe(cause)}); the real-time ` +

@@ -56,6 +56,13 @@ export function raceAbort<T>(promise: Promise<T>, signal: AbortSignal | undefine
   });
 }
 
+/** Browser timers are numeric. Node timers must not keep an otherwise idle process alive. */
+export function scheduleTimeout(callback: () => void, ms: number) {
+  const timer = setTimeout(callback, ms);
+  (timer as unknown as { unref?(): void }).unref?.();
+  return timer;
+}
+
 /** Waits `ms` milliseconds unless `signal` aborts first. */
 export function delay(ms: number, signal?: AbortSignal): Promise<void> {
   return new Promise<void>((resolve, reject) => {
@@ -67,7 +74,7 @@ export function delay(ms: number, signal?: AbortSignal): Promise<void> {
       clearTimeout(timer);
       reject(abortReason(signal as AbortSignal));
     };
-    const timer = setTimeout(() => {
+    const timer = scheduleTimeout(() => {
       signal?.removeEventListener('abort', onAbort);
       resolve();
     }, ms);

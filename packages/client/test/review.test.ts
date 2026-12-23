@@ -99,11 +99,12 @@ it('releases a reservation after synchronous invocation failure', async () => {
   expect(hub.wireId(1)).not.toBe(hub.wireId());
   await client.dispose();
 });
-it('retires a connection when cancellation gets neither event nor confirmation', async () => {
+it('reserves only the cancelled wire route until late acceptance', async () => {
   const { client, hub } = await connected();
   const controller = new AbortController();
   vi.useFakeTimers();
   try {
+    const invoke = hub.onInvoke;
     hub.onInvoke = () => {
       controller.abort();
       return new Promise(() => undefined);
@@ -111,10 +112,17 @@ it('retires a connection when cancellation gets neither event nor confirmation',
     await expect(client.subscribeSignals({ ...options, signal: controller.signal })).rejects.toMatchObject({
       name: 'AbortError',
     });
-    await vi.advanceTimersByTimeAsync(30000);
-    expect(hub.state).toBe('Disconnected');
-    await client.connect();
-    await client.subscribeSignals(options);
+    expect(client.activeSubscriptionCount).toBe(0);
+    hub.onInvoke = invoke;
+    const replacement = await client.subscribeSignals({ ...options, includeSnapshot: false });
+    await vi.advanceTimersByTimeAsync(31000);
+    expect(hub.stopCount).toBe(0);
+    hub.emit('SubscriptionAck', ack(hub.wireId()));
+    hub.emit('SubscriptionAck', ack(hub.wireId()));
+    await Promise.resolve();
+    expect(hub.invocations.filter((i) => i.method === 'Unsubscribe').map((i) => i.args)).toEqual([[hub.wireId()]]);
+    expect(client.activeSubscriptionCount).toBe(1);
+    expect(replacement.state).toBe('live');
   } finally {
     vi.useRealTimers();
     await client.dispose();
@@ -210,4 +218,92 @@ it('reuses matching descriptors fetched before a current query', async () => {
   await client.getCatalog();
   await client.queryCurrentSignals([KEY]);
   expect(fake.requests).toHaveLength(2);
+});
+
+it('reports distinct connection transitions in order and isolates listeners', async () => {
+  const { client, hub } = await connected();
+  const states: string[] = [];
+  client.onConnectionStateChange(() => {
+    throw new Error('listener');
+  });
+  client.onConnectionStateChange(async () => {
+    throw new Error('async listener');
+  });
+  client.onConnectionStateChange((state) => states.push(state));
+  const removed = vi.fn();
+  const off = client.onConnectionStateChange(removed);
+  off();
+  hub.simulateReconnecting();
+  hub.simulateReconnected();
+  await client.connect();
+  await client.disconnect();
+  await client.connect();
+  await client.dispose();
+  expect(states).toEqual(['reconnecting', 'connected', 'disconnected', 'connecting', 'connected', 'disposed']);
+  expect(removed).not.toHaveBeenCalled();
+});
+
+it('reuses verified descriptors across reconnects until the catalog revision changes', async () => {
+  let info = systemInfo();
+  const fake = new FakeFetch().respond(
+    byPath({
+      'system/info': () => new Response(JSON.stringify(info)),
+      catalog: () => new Response(JSON.stringify(catalog('int32', info.catalogRevision))),
+    }),
+  );
+  const { client, hub } = await connected(fake);
+  await client.getCatalog();
+  for (const revision of ['rev-1', 'rev-2']) {
+    info = { ...info, catalogRevision: revision };
+    hub.simulateReconnecting();
+    hub.simulateReconnected();
+    await client.connect();
+    await client.subscribeSignals(options);
+    expect(fake.requests.filter((r) => r.url.endsWith('/catalog'))).toHaveLength(revision === 'rev-1' ? 1 : 2);
+  }
+  await client.dispose();
+});
+
+it('unrefs REST attempt and retry timers on Node', async () => {
+  vi.useFakeTimers();
+  const timers = vi.spyOn(globalThis, 'setTimeout');
+  try {
+    const fake = new FakeFetch().respond(json({}, 503), json(systemInfo()));
+    const client = new CommunicationClient({ baseUrl, fetch: fake.fetch });
+    const pending = client.getSystemInfo();
+    await vi.runAllTimersAsync();
+    await pending;
+    expect(timers.mock.results.map((r) => r.value.hasRef())).toEqual([false, false, false]);
+    await client.dispose();
+  } finally {
+    timers.mockRestore();
+    vi.useRealTimers();
+  }
+});
+
+it('ignores cancelled invocations completing in a later epoch of the same hub', async () => {
+  const { client, hub } = await connected();
+  const controller = new AbortController();
+  const invoke = hub.onInvoke;
+  let finish!: (result: unknown) => void;
+  hub.onInvoke = () =>
+    new Promise((resolve) => {
+      finish = resolve;
+      controller.abort();
+    });
+  await expect(client.subscribeSignals({ ...options, signal: controller.signal })).rejects.toMatchObject({
+    name: 'AbortError',
+  });
+  hub.simulateReconnecting();
+  hub.simulateReconnected();
+  await client.connect();
+  hub.onInvoke = invoke;
+  const replacement = await client.subscribeSignals({ ...options, includeSnapshot: false });
+  finish(ack(hub.wireId()));
+  await Promise.resolve();
+  await Promise.resolve();
+  expect(hub.invocations.filter((i) => i.method === 'Unsubscribe')).toHaveLength(0);
+  expect(client.activeSubscriptionCount).toBe(1);
+  expect(replacement.state).toBe('live');
+  await client.dispose();
 });

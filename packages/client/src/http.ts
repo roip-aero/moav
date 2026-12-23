@@ -1,4 +1,4 @@
-import { abortReason, delay, linkSignals, throwIfAborted } from './abort.js';
+import { abortReason, delay, linkSignals, scheduleTimeout, throwIfAborted } from './abort.js';
 import { MoavApiError, MoavConnectionError, MoavProtocolError } from './errors.js';
 import { parseJson } from './json.js';
 import type { MoavLogger } from './logger.js';
@@ -143,7 +143,7 @@ export class RestTransport {
   async #attempt(request: RestRequest): Promise<RawResponse> {
     const timeout = new AbortController();
     const timeoutMs = this.#options.requestTimeoutMs;
-    const timer = setTimeout(() => timeout.abort(), timeoutMs);
+    const timer = scheduleTimeout(() => timeout.abort(), timeoutMs);
     const linked = linkSignals(request.signal, timeout.signal);
     const headers: Record<string, string> = {
       Accept: 'application/json, application/problem+json',

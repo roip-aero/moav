@@ -6,7 +6,7 @@ namespace Moav.Domain.Tests;
 public class JsonPointerTests
 {
     private static readonly JsonElement Doc = JsonDocument.Parse("""
-        {"a":{"b":1,"n":null},"arr":[10,20,{"x":"y"}],"a/b":2,"m~n":3,"":4}
+        {"a":{"b":1,"n":null},"arr":[10,20,{"x":"y"}],"a/b":2,"m~n":3,"":4,"*":{"nested":5}}
         """).RootElement.Clone();
 
     [Theory]
@@ -16,6 +16,7 @@ public class JsonPointerTests
     [InlineData("/a~1b", "2")]
     [InlineData("/m~0n", "3")]
     [InlineData("/", "4")]
+    [InlineData("/*/nested", "5")]
     public void Resolves_present_values_including_escapes(string path, string expected)
     {
         Assert.Equal(PointerResolution.Present, JsonPointer.Parse(path).Resolve(Doc, out var value));
@@ -43,8 +44,6 @@ public class JsonPointerTests
     [InlineData("a/b")]
     [InlineData("/a~2")]
     [InlineData("/a~")]
-    [InlineData("/arr/*")]
-    [InlineData("/*/nested")]
     [InlineData(null)]
     public void Malformed_pointers_are_rejected(string? path) => Assert.False(JsonPointer.TryParse(path, out _));
 

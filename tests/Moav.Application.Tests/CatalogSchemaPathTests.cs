@@ -9,6 +9,7 @@ namespace Moav.Application.Tests;
 public class CatalogSchemaPathTests
 {
     [Theory]
+    [InlineData("""{"properties":{"v":{"type":"array","prefixItems":[{"$ref":"#/$defs/open","allOf":[false]}]}},"$defs":{"open":true}}""", "unreachable")]
     [InlineData("""{"properties":{"v":{"$ref":"#/$defs/missing"}}}""", "unresolved")]
     [InlineData("""{"$defs":{"unused":{"$ref":"file:///invented.json"}}}""", "non-local")]
     [InlineData("""{"properties":{"v":{"unevaluatedItems":false}}}""", "unsupported keyword")]
@@ -23,6 +24,15 @@ public class CatalogSchemaPathTests
         var candidate = WithSignal("/v/2", LogicalValueType.Int32, null, null, schema);
         var error = Assert.Throws<CatalogValidationException>(() => CatalogCompiler.Compile(candidate, "lab.adapter"));
         Assert.Contains(reason, error.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Local_reference_can_address_a_literal_asterisk()
+    {
+        const string schema = """{"properties":{"v":{"$ref":"#/$defs/*"}},"$defs":{"*":{"type":"integer"}}}""";
+        var candidate = WithSignal("/v", LogicalValueType.Int32, null, null, schema);
+        var compiled = CatalogCompiler.Compile(candidate, "lab.adapter");
+        Assert.True(compiled.TryGetSignal(TestFixture.ProviderId, "a.probe", out _));
     }
 
     [Fact]

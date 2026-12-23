@@ -157,7 +157,7 @@ internal static class SchemaPathChecker
             return complexity ?? result;
         }
 
-        private string? Walk(JsonElement node, int index)
+        private string? Walk(JsonElement node, int index, bool existenceOnly = false)
         {
             // References and combinators can add stack frames without consuming tokens.
             if (depth >= SchemaComplexity.MaxChainLength)
@@ -166,12 +166,12 @@ internal static class SchemaPathChecker
             }
 
             depth++;
-            var result = Visit(node, index);
+            var result = Visit(node, index, existenceOnly);
             depth--;
             return result;
         }
 
-        private string? Visit(JsonElement node, int index)
+        private string? Visit(JsonElement node, int index, bool existenceOnly)
         {
             if (complexity is not null)
             {
@@ -205,7 +205,7 @@ internal static class SchemaPathChecker
                     return complexity = $"{TooComplex}: $ref '{key.Item1}' refers back to itself without reaching {Location(tokens, index)}";
                 }
 
-                var refError = Walk(target, index);
+                var refError = Walk(target, index, existenceOnly);
                 activeReferences.Remove(key);
                 if (refError is not null)
                 {
@@ -217,7 +217,7 @@ internal static class SchemaPathChecker
             {
                 foreach (var part in allOf.EnumerateArray())
                 {
-                    if (Walk(part, index) is { } error)
+                    if (Walk(part, index, existenceOnly) is { } error)
                     {
                         return error;
                     }
@@ -233,7 +233,7 @@ internal static class SchemaPathChecker
                     var anyAccepted = false;
                     foreach (var alternative in alternatives.EnumerateArray())
                     {
-                        var error = Walk(alternative, index);
+                        var error = Walk(alternative, index, existenceOnly);
                         if (complexity is not null)
                         {
                             return complexity;
@@ -248,6 +248,12 @@ internal static class SchemaPathChecker
                         return first;
                     }
                 }
+            }
+
+            // Earlier array items need only admit some value, independent of the signal type.
+            if (existenceOnly)
+            {
+                return null;
             }
 
             if (node.TryGetProperty("const", out var constant) && !Allows(constant, index))
@@ -427,22 +433,7 @@ internal static class SchemaPathChecker
                 // A preceding element that can never exist makes every later index unreachable.
                 for (var i = 0; i < Math.Min(position, prefixCount); i++)
                 {
-                    var preceding = prefix[i];
-                    while (preceding.ValueKind == JsonValueKind.Object &&
-                        preceding.TryGetProperty("$ref", out var reference) && reference.ValueKind == JsonValueKind.String)
-                    {
-                        if (++visits > MaxVisits)
-                        {
-                            return complexity = $"{TooComplex}: resolving the path needs more than {MaxVisits} schema visits";
-                        }
-
-                        if (!TryResolveLocal(root, reference.GetString()!, out preceding))
-                        {
-                            break;
-                        }
-                    }
-
-                    if (preceding.ValueKind == JsonValueKind.False)
+                    if (Walk(prefix[i], index + 1, existenceOnly: true) is not null)
                     {
                         return $"index {position} at {Location(tokens, index)} is unreachable because prefixItems {i} is false";
                     }

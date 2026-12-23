@@ -1,0 +1,271 @@
+{
+  "milestone": "M2",
+  "notes": "M1 already implements substantial catalog validation, extraction, duplicate detection, freshness and bounded ingestion. Extend these paths through failing tests first. Retain Corvus.Json.Validator and explicitly test the supported Draft 2020-12 subset. Source revision provenance and session fencing need explicit coverage before M3. Use three scripted sources for M2, leaving production B, station, scenarios and combined startup for M7. Persistence and durable restoration remain M3. Use xUnit v3, FakeTimeProvider and Microsoft.Testing.Platform throughout. New catalog-loading test projects require PreserveCompilationContext=true.",
+  "tasks": [
+    {
+      "key": "m2-catalog-rules",
+      "title": "Complete catalog compatibility, schema and extraction rules",
+      "wave": 1,
+      "files": [
+        "src/Moav.Application/Catalog/**",
+        "src/Moav.Domain/Extraction/**",
+        "src/Moav.Domain/Catalog/**",
+        "tests/Moav.Application.Tests/Catalog*.cs",
+        "tests/Moav.Domain.Tests/JsonPointerTests.cs",
+        "tests/Moav.Domain.Tests/Catalog*.cs",
+        "contracts/fixtures/catalog-conformance/**"
+      ],
+      "needs_projects": [],
+      "needs_packages": [],
+      "depends_on": [],
+      "acceptance_criteria": [
+        "CAT-01, contracts.md#catalog: Add positive and negative catalog fixtures covering namespaced identifier boundaries, case sensitivity, origin-scoped entity names, report ownership, missing source revisions, duplicate descriptors and dangling references. Invalid catalogs fail compilation before publication.",
+        "CAT-01, contracts.md#catalog: Introduce a pure compatibility check accepting previous and candidate manifests. Verify that display metadata and compatible path changes preserve identity, while unit changes, incompatible logical types, ownership changes and incompatible enum semantics require a new identity. Support invocation without a previous manifest.",
+        "CAT-01, contracts.md#catalog and contracts.md#value-semantics: Exercise escaped JSON Pointer tokens, nested objects, whole arrays, fixed indices, optional short arrays and reports with zero signals. Reject impossible indices and wildcard extraction. Undeclared fields never produce signals.",
+        "VAL-01, contracts.md#value-semantics: Specify the supported Draft 2020-12 subset through executable cases for local references, required and nullable fields, enum membership, type compatibility, timestamp paths, bounded complexity and unsupported validation keywords. Reject external references without network access.",
+        "CAT-01, simulation.md#composition-rules rules 2-3: Preserve immutable origin and revision associations in compiled plans and expose a deterministic lookup for the source revision of each report. Keep the adapter instance ID separate from provider identity.",
+        "Write failing cases before extending existing CatalogCompiler, SchemaPathChecker and JsonPointer behavior. Preserve the existing demo-a-r1 fixture and dependency direction."
+      ],
+      "verify": [
+        "dotnet build src/Moav.Application/Moav.Application.csproj -c Release",
+        "dotnet test --project tests/Moav.Domain.Tests/Moav.Domain.Tests.csproj -c Release",
+        "dotnet test --project tests/Moav.Application.Tests/Moav.Application.Tests.csproj -c Release",
+        "dotnet test --project tests/Moav.Architecture.Tests/Moav.Architecture.Tests.csproj -c Release",
+        "npm run format:check"
+      ]
+    },
+    {
+      "key": "m2-quality-state",
+      "title": "Complete observation identity, ordering and quality state transitions",
+      "wave": 1,
+      "files": [
+        "src/Moav.Domain/Identity/**",
+        "src/Moav.Domain/State/**",
+        "src/Moav.Application/Ingestion/**",
+        "src/Moav.Application/Live/LiveState.cs",
+        "src/Moav.Application/IngestionOptions.cs",
+        "tests/Moav.Domain.Tests/SignalStateCellTests.cs",
+        "tests/Moav.Domain.Tests/FreshnessAndDuplicateTests.cs",
+        "tests/Moav.Domain.Tests/Quality*.cs",
+        "tests/Moav.Application.Tests/IngestionProcessorTests.cs",
+        "tests/Moav.Application.Tests/StateAndAdmissionTests.cs",
+        "tests/Moav.Application.Tests/ReportValidationTests.cs",
+        "tests/Moav.Application.Tests/Quality*.cs",
+        "contracts/fixtures/quality/**"
+      ],
+      "needs_projects": [],
+      "needs_packages": [],
+      "depends_on": [],
+      "acceptance_criteria": [
+        "OBS-02, contracts.md#processing-order steps 3-5 and contracts.md#quality-and-restoration: Create a shared JSON timeline with fixed UTC timestamps, ordered admissions and expected report, signal, last-valid, last-arrival and freshness outcomes after every step. Replay it with FakeTimeProvider without wall-clock sleeps.",
+        "OBS-02, contracts.md#quality-and-restoration: Cover never received, unknown without a threshold, fresh at the existing threshold boundary and stale immediately after it. Explicit null refreshes measurement receipt and retains last valid. Absence preserves measurement receipt and last valid while marking the latest snapshot absent.",
+        "OBS-02, contracts.md#processing-order: Verify signal timestamp precedence, report timestamp fallback, receipt fallback with sourceTimeUnavailable, equal-time sequence ordering, independent report and signal ordering, and preservation of late arrivals for diagnostics without current rollback.",
+        "OBS-02, contracts.md#processing-order step 4: Exercise every identity component, missing and empty observation IDs, identical values with distinct IDs, repeated identities, changed-content conflicts and bounded FIFO eviction. Semantically equivalent JSON objects with reordered properties or insignificant whitespace do not produce false conflict diagnostics. Every accepted occurrence retains a distinct gateway reference.",
+        "OBS-02, simulation.md#repeatability: Add explicit, origin-scoped synthetic session transition handling that permits a newly established session to rewind source time and fences delayed arrivals from retired sessions. An ordinary changed or missing observation ID cannot trigger a reset. Keep state bounded.",
+        "OBS-02 and OBS-01, simulation.md#anomaly-tests: Invalid types, missing required properties and malformed declared timestamps reject the entire report before duplicate tracking or current-state mutation. Out-of-range schema-valid values remain valid with the expected flag. Diagnostics are bounded and evictions are observable.",
+        "Preserve the single ordered processor, gateway-owned receipt and sequence fields, independent latest report state, snapshot boundary and existing delivery-mode behavior. Keep restored provenance separate from live quality and defer durable restoration to M3."
+      ],
+      "verify": [
+        "dotnet build src/Moav.Application/Moav.Application.csproj -c Release",
+        "dotnet test --project tests/Moav.Domain.Tests/Moav.Domain.Tests.csproj -c Release",
+        "dotnet test --project tests/Moav.Application.Tests/Moav.Application.Tests.csproj -c Release",
+        "dotnet test --project tests/Moav.Gateway.Tests/Moav.Gateway.Tests.csproj -c Release",
+        "npm run format:check"
+      ]
+    },
+    {
+      "key": "m2-provider-conformance",
+      "title": "Build a reusable read-only provider conformance harness and three controlled sources",
+      "wave": 1,
+      "files": [
+        "tests/Moav.Provider.Conformance.Tests/Moav.Provider.Conformance.Tests.csproj",
+        "tests/Moav.Provider.Conformance.Tests/Harness/**",
+        "tests/Moav.Provider.Conformance.Tests/Fakes/**",
+        "tests/Moav.Provider.Conformance.Tests/Standalone/**",
+        "contracts/fixtures/provider-conformance/**",
+        "providers/Moav.Provider.SyntheticUavA/**",
+        "tests/Moav.Provider.SyntheticUavA.Tests/**"
+      ],
+      "needs_projects": [
+        "tests/Moav.Provider.Conformance.Tests/Moav.Provider.Conformance.Tests.csproj"
+      ],
+      "needs_packages": [],
+      "depends_on": [],
+      "acceptance_criteria": [
+        "PRV-01 and CAT-01, simulation.md#composition-rules rule 6: Create a net10.0 xUnit v3 conformance project referencing the existing provider ports, contracts, application and SyntheticUavA. Enable PreserveCompilationContext and use the centrally available Microsoft.Extensions.TimeProvider.Testing package.",
+        "PRV-01, simulation.md#synthetic-demonstration and simulation.md#three-independently-discoverable-sources: Implement reusable test factories for three independently scripted fake sources representing A, B and station. Each has its own catalog revision, one default entity, clock, session, bounded output and health. Include a distinct comparable count signal for each origin, nested fields, enum, boolean, nullable fields and arrays.",
+        "PRV-01, simulation.md#composition-rules: Run the same applicable read-only contract assertions against each fake and the existing real SyntheticUavA provider. Verify immutable metadata, declared report and entity membership, schema-valid emissions, payload ownership, start, cancellation, stop, disposal and health transitions.",
+        "SIM-01, simulation.md#repeatability: Replaying fixed seeds, source start times and manual advancement produces equal logical payloads and source timestamps. Restart generates a distinct session. Exclude session randomness and receipt time from deterministic content comparisons.",
+        "OBS-02 and SIM-02, simulation.md#anomaly-tests: Provide deterministic controls for suppression, duplicate emission, delay, malformed payloads, nulls, source-time omission, pause, silence, interruption and bounded bursts. Assert exact attempted, suppressed, emitted, duplicate, delayed and malformed counts for the scripted timeline.",
+        "Use explicit synchronization and FakeTimeProvider. Write cancellation and ownership tests first. Keep source-specific names confined to provider, fixture and test code. Do not add real B or station providers, public operation ports or gateway configuration."
+      ],
+      "verify": [
+        "dotnet build tests/Moav.Provider.Conformance.Tests/Moav.Provider.Conformance.Tests.csproj -c Release",
+        "dotnet test --project tests/Moav.Provider.Conformance.Tests/Moav.Provider.Conformance.Tests.csproj -c Release",
+        "dotnet test --project tests/Moav.Provider.SyntheticUavA.Tests/Moav.Provider.SyntheticUavA.Tests.csproj -c Release",
+        "dotnet test --project tests/Moav.Architecture.Tests/Moav.Architecture.Tests.csproj -c Release",
+        "npm run format:check"
+      ]
+    },
+    {
+      "key": "m2-value-fixtures",
+      "title": "Verify logical values and quality fixtures across both SDKs",
+      "wave": 2,
+      "files": [
+        "contracts/fixtures/value-semantics/**",
+        "tests/Moav.Contracts.Tests/ValueSemantics*.cs",
+        "tests/Moav.Contracts.Tests/QualityFixture*.cs",
+        "tests/Moav.Contracts.Tests/Moav.Contracts.Tests.csproj",
+        "tests/Moav.Client.Tests/ValueSemantics*.cs",
+        "tests/Moav.Client.Tests/QualityFixture*.cs",
+        "tests/Moav.Client.Tests/Moav.Client.Tests.csproj",
+        "src/Moav.Client/**",
+        "packages/client/src/validate.ts",
+        "packages/client/src/json.ts",
+        "packages/client/src/presence.ts",
+        "packages/client/src/types.ts",
+        "packages/client/test/value-semantics.test.ts",
+        "packages/client/test/quality-fixtures.test.ts"
+      ],
+      "needs_projects": [],
+      "needs_packages": [],
+      "depends_on": [
+        "m2-catalog-rules",
+        "m2-quality-state"
+      ],
+      "acceptance_criteria": [
+        "VAL-01, contracts.md#value-semantics: Add one shared fixture corpus consumed by xUnit and Vitest covering booleans, Unicode strings, enums, Int32 and UInt32 boundaries, finite Float32 and Float64, Int64 and UInt64 decimal strings, exact decimals, fractional UTC timestamps, objects and arrays.",
+        "VAL-01, contracts.md#value-semantics: Assert matching acceptance or rejection at equivalent SDK boundaries for out-of-range values, incompatible JSON kinds, malformed precision-sensitive strings and invalid timestamps. Preserve valid precision-sensitive strings and timestamps exactly without lossy JavaScript Number or Date conversion.",
+        "OBS-02, contracts.md#quality-and-restoration: Consume the wire-facing cases from the shared quality timeline and verify present zero, false, explicit null, absence, freshness, validity and combined flags remain distinguishable in both SDKs.",
+        "CAT-01, contracts.md#catalog: Verify origin and optional entity identity, signalId wire spelling, structured arrays, fixed-index values, catalog revision and parent observation references survive equivalent SDK reads.",
+        "ADR-010 and VAL-01: Exercise existing SDK decoding paths. Preserve generated REST types and OpenAPI drift checks. Keep the tested schema subset explicit and leave complete operation-schema and package conformance to their later gates."
+      ],
+      "verify": [
+        "dotnet build src/Moav.Client/Moav.Client.csproj -c Release",
+        "dotnet test --project tests/Moav.Contracts.Tests/Moav.Contracts.Tests.csproj -c Release",
+        "dotnet test --project tests/Moav.Client.Tests/Moav.Client.Tests.csproj -c Release",
+        "npm run build --workspace @moav/client",
+        "npm test --workspace @moav/client",
+        "npm run lint",
+        "npm run format:check"
+      ]
+    },
+    {
+      "key": "m2-fair-composition",
+      "title": "Exercise fixed three-source catalog composition, fair merging and failure isolation",
+      "wave": 2,
+      "files": [
+        "providers/Moav.Provider.Demo/**",
+        "tests/Moav.Provider.Conformance.Tests/Moav.Provider.Conformance.Tests.csproj",
+        "tests/Moav.Provider.Conformance.Tests/Composition/**"
+      ],
+      "needs_projects": [
+        "providers/Moav.Provider.Demo/Moav.Provider.Demo.csproj"
+      ],
+      "needs_packages": [],
+      "depends_on": [
+        "m2-catalog-rules",
+        "m2-provider-conformance"
+      ],
+      "acceptance_criteria": [
+        "CAT-01 and PRV-01, simulation.md#composition-rules rules 1-3 and ADR-004: Implement the fixed three-role composition adapter against existing provider ports, exercised with the three scripted factories. Require exactly one source for each role. Keep real source selection and gateway startup configuration deferred to M7.",
+        "CAT-01, simulation.md#composition-rules rule 2: Build one immutable combined catalog retaining original provider IDs, source revisions and origin-scoped entities. Reject missing mandatory catalogs, duplicate origins, globally colliding report or signal IDs, conflicting schema definitions and dangling ownership before readiness. Never rename or overwrite collisions.",
+        "ING-01, simulation.md#composition-rules rule 4 and ADR-005: Give each source an independently bounded queue and use deterministic fair arbitration. With all three continuously ready, each appears once per round and preserves its own FIFO order. With two ready, neither waits for the idle third.",
+        "ING-01, simulation.md#anomaly-tests: Use gated readers and writers to fill one source queue, prove its cooperative producer is backpressured at capacity, and prove the other two progress. Verify cancellation and disposal release blocked operations with zero remaining workers.",
+        "PRV-01 and DEMO-01, simulation.md#composition-rules rules 3-4: Interrupt B, observe its independent health and aggregate degradation, advance A and station, then recover B without resetting either healthy source. Distinguish intentional pause from unexpected silence using controlled clocks.",
+        "PRV-01, simulation.md#composition-rules rule 6: Run the reusable applicable provider assertions against the combined adapter. Preserve the adapter dependency boundary with no Application, Gateway, SDK or persistence reference and no general runtime provider discovery."
+      ],
+      "verify": [
+        "dotnet build providers/Moav.Provider.Demo/Moav.Provider.Demo.csproj -c Release",
+        "dotnet test --project tests/Moav.Provider.Conformance.Tests/Moav.Provider.Conformance.Tests.csproj -c Release",
+        "dotnet test --project tests/Moav.Architecture.Tests/Moav.Architecture.Tests.csproj -c Release",
+        "dotnet test --project tests/Moav.Application.Tests/Moav.Application.Tests.csproj -c Release"
+      ]
+    },
+    {
+      "key": "m2-ingestion-conformance",
+      "title": "Prove end-to-end origin isolation and anomaly classification before storage",
+      "wave": 3,
+      "files": [
+        "tests/Moav.Provider.Conformance.Tests/Integration/**",
+        "tests/Moav.Provider.Conformance.Tests/Moav.Provider.Conformance.Tests.csproj",
+        "src/Moav.Application/Ingestion/**",
+        "src/Moav.Application/Live/LiveState.cs",
+        "src/Moav.Application/Catalog/CompiledCatalog.cs",
+        "tests/Moav.Application.Tests/Origin*.cs",
+        "tests/Moav.Application.Tests/Session*.cs"
+      ],
+      "needs_projects": [],
+      "needs_packages": [],
+      "depends_on": [
+        "m2-catalog-rules",
+        "m2-quality-state",
+        "m2-provider-conformance",
+        "m2-fair-composition"
+      ],
+      "acceptance_criteria": [
+        "CAT-01 and OBS-02, contracts.md#processing-order and simulation.md#composition-rules: Drive the combined adapter through the real CatalogCompiler, ReportPump, bounded ingestion channel, IngestionProcessor and LiveState using controlled time. Repeat the applicable assertions for the three standalone fakes.",
+        "CAT-01, contracts.md#catalog: Use intentionally coincident local entity, session and observation IDs across origins and skewed source clocks. Assert independent current report and signal state, duplicate detection, diagnostics and freshness. Resolve every accepted occurrence to its originating source revision through its immutable catalog revision and provider ID.",
+        "OBS-02, contracts.md#processing-order steps 1-5: Assert receipt is captured as the pump takes each report, gateway references are unique, sequence is monotonic in merged admission order, parent and child references match, and per-source FIFO order survives concurrent production.",
+        "OBS-02 and SIM-02, simulation.md#anomaly-tests: Replay the fixed anomaly timeline and compare exact provider counts with independently classified gateway acceptance, rejection, duplicate, conflict, late, null, absence and range outcomes. Verify malformed observations leave no partial current updates or duplicate-window entries.",
+        "OBS-02, simulation.md#repeatability and simulation.md#composition-rules: Pause or interrupt B while A and station advance. Verify only B ages or degrades, a confirmed new B session accepts rewound time, and a delayed retired-session arrival cannot replace current B state. Preserve both unaffected origins and bounded state.",
+        "ING-01, contracts.md#processing-order step 6: Force saturation and a snapshot initialization boundary with deterministic gates. Verify bounded queues, cooperative backpressure, coherent snapshot sequencing and visible overflow through the existing gap behavior. No silent loss or leaked subscriptions after cancellation.",
+        "Preserve the default single-provider gateway, public wire contract, existing SDK behavior and volatile storage. Use no SQLite, real network services or wall-clock scheduling for the new conformance cases."
+      ],
+      "verify": [
+        "dotnet build src/Moav.Application/Moav.Application.csproj -c Release",
+        "dotnet build tests/Moav.Provider.Conformance.Tests/Moav.Provider.Conformance.Tests.csproj -c Release",
+        "dotnet test --project tests/Moav.Provider.Conformance.Tests/Moav.Provider.Conformance.Tests.csproj -c Release",
+        "dotnet test --project tests/Moav.Domain.Tests/Moav.Domain.Tests.csproj -c Release",
+        "dotnet test --project tests/Moav.Application.Tests/Moav.Application.Tests.csproj -c Release",
+        "dotnet test --project tests/Moav.Gateway.Tests/Moav.Gateway.Tests.csproj -c Release",
+        "dotnet test --project tests/Moav.Architecture.Tests/Moav.Architecture.Tests.csproj -c Release"
+      ]
+    },
+    {
+      "key": "m2-exit-evidence",
+      "title": "Run the milestone gate and record M2 exit evidence",
+      "wave": 4,
+      "files": [
+        "docs/implementation/roadmap.md",
+        "docs/implementation/requirements.md",
+        "docs/implementation/m2-evidence.md"
+      ],
+      "needs_projects": [],
+      "needs_packages": [],
+      "depends_on": [
+        "m2-catalog-rules",
+        "m2-quality-state",
+        "m2-provider-conformance",
+        "m2-value-fixtures",
+        "m2-fair-composition",
+        "m2-ingestion-conformance"
+      ],
+      "acceptance_criteria": [
+        "DOC-01, roadmap.md M2 and requirements.md: Run the repository verification gate after orchestrator integration. Record actual environment versions, commands, suite counts, skipped tests, failures and evidence links. Do not infer passing results from prior milestone counts.",
+        "CAT-01, contracts.md#catalog and simulation.md#composition-rules: Update the requirement status with links to identifier, compatibility, explicit extraction, fixed-index, collision and three-origin isolation fixtures and executable tests. Mark the M2 gate complete only when its corresponding evidence passes.",
+        "OBS-02, contracts.md#quality-and-restoration and simulation.md#anomaly-tests: Update the status with linked evidence for each quality outcome, identity conflict, controlled freshness boundary, late arrival and session transition. Include the expected and observed anomaly counts.",
+        "VAL-01, PRV-01, OBS-01, ING-01, SIM-01, SIM-02, DEMO-01, TST-01 and DOC-01: Update only substantiated incremental evidence in the status cells, preserving later milestone gates. Reconcile stale OpenAPI generation statements using the existing generated REST types and measured drift-check results.",
+        "Add M2 exit notes to roadmap.md linking the detailed evidence and requirements matrix. Record the tested JSON Schema subset, exact fairness assertion, duplicate-window limits, source revision lookup and remaining storage assumptions.",
+        "Explicitly distinguish fake-source composition from the M7 real demonstration, volatile session handling from M3 durable restoration, and fixture parity from complete SDK conformance. Preserve historical M0 and M1 verification results and leave unresolved gates open."
+      ],
+      "verify": [
+        "dotnet build tests/Moav.Provider.Conformance.Tests/Moav.Provider.Conformance.Tests.csproj -c Release",
+        "dotnet test --project tests/Moav.Provider.Conformance.Tests/Moav.Provider.Conformance.Tests.csproj -c Release",
+        "dotnet test --project tests/Moav.Domain.Tests/Moav.Domain.Tests.csproj -c Release",
+        "dotnet test --project tests/Moav.Application.Tests/Moav.Application.Tests.csproj -c Release",
+        "dotnet test --project tests/Moav.Contracts.Tests/Moav.Contracts.Tests.csproj -c Release",
+        "dotnet test --project tests/Moav.Client.Tests/Moav.Client.Tests.csproj -c Release",
+        "dotnet test --project tests/Moav.Provider.SyntheticUavA.Tests/Moav.Provider.SyntheticUavA.Tests.csproj -c Release",
+        "dotnet test --project tests/Moav.Gateway.Tests/Moav.Gateway.Tests.csproj -c Release",
+        "dotnet test --project tests/Moav.Architecture.Tests/Moav.Architecture.Tests.csproj -c Release",
+        "npm run lint",
+        "npm run format:check",
+        "npm run build",
+        "npm test",
+        "powershell -NoProfile -ExecutionPolicy Bypass -File ./scripts/verify.ps1",
+        "git diff --check"
+      ]
+    }
+  ]
+}

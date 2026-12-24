@@ -2942,6 +2942,43 @@
         "npm test --workspace @moav/client",
         "npm run lint"
       ]
+    },
+    {
+      "id": "T-66",
+      "key": "m5-test-ledger-isolation",
+      "milestone": "M5",
+      "title": "Isolate request ledger files in tests; tolerate a briefly locked ledger",
+      "owner": "claude",
+      "reviewer": "gemini",
+      "reviewer_fallback": "codex",
+      "depends_on": [
+        "T-56"
+      ],
+      "status": "pending",
+      "retries": 0,
+      "wave": 4,
+      "branch": "agent/T-66-m5-test-ledger-isolation",
+      "worktree": "../wt-T-66",
+      "adr_refs": [
+        "docs/decisions/README.md"
+      ],
+      "files": [
+        "tests/Moav.Gateway.Tests/**",
+        "tests/Moav.Client.Tests/**",
+        "tests/Moav.Provider.Conformance.Tests/**",
+        "src/Moav.Infrastructure.Sqlite/Requests/**",
+        "src/Moav.Gateway/Composition/RequestOptions.cs"
+      ],
+      "acceptance_criteria": [
+        "Fix the finding in C:/Workspaces/moav/.agents/reviews/T-66-findings.md",
+        "dotnet test --solution Moav.slnx -c Release passes 3 times in a row",
+        "No regression: build 0 warnings; dotnet format clean",
+        "Do not edit Moav.slnx or Directory.Packages.props"
+      ],
+      "verify": [
+        "dotnet build Moav.slnx -c Release",
+        "dotnet test --solution Moav.slnx -c Release"
+      ]
     }
   ],
   "open_items": [

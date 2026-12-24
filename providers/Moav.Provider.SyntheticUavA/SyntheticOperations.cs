@@ -68,8 +68,16 @@ internal static class SyntheticOperations
     private static bool TryReadInt(JsonElement input, string name, int minimum, int maximum, out int value)
     {
         value = 0;
-        return input.ValueKind == JsonValueKind.Object && input.TryGetProperty(name, out var property) &&
-            property.ValueKind == JsonValueKind.Number && property.TryGetInt32(out value) && value >= minimum && value <= maximum;
+        if (input.ValueKind != JsonValueKind.Object || !input.TryGetProperty(name, out var property) ||
+            property.ValueKind != JsonValueKind.Number || !property.TryGetDecimal(out var number) ||
+            number < minimum || number > maximum || decimal.Truncate(number) != number)
+        {
+            return false;
+        }
+
+        // Decimal parsing can round a long fraction. Compare the original JSON number exactly.
+        value = (int)number;
+        return JsonElement.DeepEquals(property, JsonSerializer.SerializeToElement(value, MoavJson.Options));
     }
 
     private static OperationResult Success<T>(T output) =>

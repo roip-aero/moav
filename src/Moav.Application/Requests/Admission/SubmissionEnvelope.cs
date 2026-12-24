@@ -168,7 +168,7 @@ public static class SubmissionEnvelope
     }
 
     // Recursion is bounded by the parser's depth limit.
-    private static bool IsDeeperThan(JsonElement value, int remaining) => value.ValueKind switch
+    internal static bool IsDeeperThan(JsonElement value, int remaining) => value.ValueKind switch
     {
         JsonValueKind.Object => remaining == 0 || value.EnumerateObject().Any(m => IsDeeperThan(m.Value, remaining - 1)),
         JsonValueKind.Array => remaining == 0 || value.EnumerateArray().Any(item => IsDeeperThan(item, remaining - 1)),

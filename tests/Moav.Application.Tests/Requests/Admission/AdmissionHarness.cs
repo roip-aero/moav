@@ -66,11 +66,17 @@ internal sealed class AdmissionHarness : IAdmissionEnvironment, IRequestDispatch
     /// <summary>
     /// The fixture catalog. <c>a.generate-sample</c> accepts any JSON so fingerprint and input limit cases reach admission.
     /// </summary>
-    public static CompiledCatalog Compile()
+    public static CompiledCatalog Compile(string? outputSchema = null)
     {
         var document = JsonNode.Parse(File.ReadAllText(Fixture("operations-catalog.json")))!;
         var schema = document["schemas"]!.AsArray().Single(s => (string?)s!["schemaId"] == "a.generate-sample.input")!;
         schema["schema"] = JsonNode.Parse("""{"$schema":"https://json-schema.org/draft/2020-12/schema"}""");
+        if (outputSchema is not null)
+        {
+            var output = document["schemas"]!.AsArray().Single(s => (string?)s!["schemaId"] == "a.generate-sample.output")!;
+            output["schema"] = JsonNode.Parse(outputSchema);
+        }
+
         return CatalogCompiler.Compile(document.Deserialize<ProviderCatalog>(MoavJson.Options)!, Adapter);
     }
 

@@ -49,6 +49,18 @@ public sealed class OperationTests
         Assert.True(JsonElement.DeepEquals(one.Output!.Value, two.Output!.Value));
     }
 
+    [Theory]
+    [InlineData("5.000000000000000000000000000000001")]
+    [InlineData("4.999999999999999999999999999999999")]
+    [InlineData("21e0")]
+    [InlineData("1e99")]
+    public async Task Count_must_be_exactly_integral_and_in_range(string count)
+    {
+        await using var provider = Create();
+        var result = await Run(provider, Invocation("a.generate-sample", $$"""{"count":{{count}}}""", "unit-a"));
+        Assert.Equal(ErrorCodes.InputSchemaInvalid, result.Error!.Code);
+    }
+
     [Fact]
     public async Task Progress_follows_the_controlled_clock()
     {

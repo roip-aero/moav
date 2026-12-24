@@ -1,5 +1,6 @@
 using Microsoft.Data.Sqlite;
 using Moav.Application.Requests.Abstractions;
+using Moav.Application.Requests.Admission;
 using Moav.Contracts.Requests;
 using Moav.Domain.Requests;
 
@@ -87,6 +88,7 @@ public sealed partial class SqliteRequestLedger
             }
         }
 
+        request = RequestAdmissionService.StampAcceptance(request);
         var context = request.Context;
         Execute(transaction,
             """

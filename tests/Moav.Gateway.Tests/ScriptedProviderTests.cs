@@ -2,6 +2,9 @@ using System.Diagnostics;
 using System.Net;
 using System.Text.Json;
 using Microsoft.AspNetCore.SignalR.Client;
+using Microsoft.AspNetCore.TestHost;
+using Microsoft.Extensions.DependencyInjection;
+using Moav.Application.Catalog;
 using Moav.Contracts.Identity;
 using Moav.Contracts.Observations;
 using Moav.Contracts.Serialization;
@@ -127,6 +130,37 @@ public sealed class ScriptedProviderTests
         Assert.Equal(3, gap.Lost);
         Assert.True(gap.Closed);
         await AssertClosedAsync(factory, connection, recorder, "g");
+    }
+
+    [Fact]
+    public async Task Shutdown_releases_provider_while_catalog_compilation_is_still_running()
+    {
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var finished = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var resume = new ManualResetEventSlim();
+        var provider = new ScriptedProvider(Fixtures.Catalog());
+        await using var factory = new ScriptedGatewayFactory(provider);
+        await using var host = factory.WithWebHostBuilder(builder => builder.ConfigureTestServices(services =>
+            services.AddSingleton<Func<ProviderCatalog, string, int, CompiledCatalog>>((_, _, _) =>
+            {
+                entered.SetResult();
+                resume.Wait(Ct);
+                finished.SetResult();
+                throw new InvalidOperationException("Synthetic late compiler failure");
+            })));
+        _ = host.Server;
+        await entered.Task.WaitAsync(ProviderGatewayFactory.HangGuard, Ct);
+        try
+        {
+            await host.DisposeAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(3), Ct);
+            Assert.True(provider.Released);
+            Assert.False(provider.Started);
+        }
+        finally
+        {
+            resume.Set();
+            await finished.Task.WaitAsync(ProviderGatewayFactory.HangGuard, Ct);
+        }
     }
 
     [Fact]

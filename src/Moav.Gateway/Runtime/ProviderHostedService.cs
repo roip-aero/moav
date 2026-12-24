@@ -5,6 +5,7 @@ using Moav.Application.Catalog;
 using Moav.Application.Ingestion;
 using Moav.Gateway.Composition;
 using Moav.Gateway.Hubs;
+using Moav.Provider.Abstractions;
 using Moav.ServiceDefaults;
 
 namespace Moav.Gateway.Runtime;
@@ -30,10 +31,14 @@ internal sealed partial class ProviderHostedService(
     TimeProvider time,
     IMeterFactory meterFactory,
     IHostApplicationLifetime lifetime,
-    ILogger<ProviderHostedService> logger) : IHostedService, IDisposable
+    ILogger<ProviderHostedService> logger,
+    Func<ProviderCatalog, string, int, CompiledCatalog>? compileCatalog = null) : IHostedService, IDisposable
 {
     /// <summary>Longest wait for the pump to drain a stopped provider before it is cancelled.</summary>
     internal static readonly TimeSpan PumpDrainTimeout = TimeSpan.FromSeconds(5);
+
+    private readonly Func<ProviderCatalog, string, int, CompiledCatalog> compile = compileCatalog
+        ?? ((catalog, adapter, depth) => CatalogCompiler.Compile(catalog, adapter, depth));
 
     private readonly CancellationTokenSource startupCts = new();
     private readonly CancellationTokenSource pumpCts = new();
@@ -208,10 +213,23 @@ internal sealed partial class ProviderHostedService(
             await composed.Lifecycle.InitializeAsync(cancellationToken).ConfigureAwait(false);
             var providerCatalog = await composed.Metadata.LoadCatalogAsync(cancellationToken).ConfigureAwait(false);
 
+            // Schema compilation is synchronous and cannot be cancelled. Only the immutable
+            // catalog and compiler inputs may outlive shutdown, never the startup sequence.
+            var compiler = compile;
+            var adapter = runtime.AdapterInstanceId!;
+            var depth = ingestion.MaxDepth;
+            var compilation = Task.Run(() => compiler(providerCatalog, adapter, depth), cancellationToken);
             CompiledCatalog catalog;
             try
             {
-                catalog = CatalogCompiler.Compile(providerCatalog, runtime.AdapterInstanceId!, ingestion.MaxDepth);
+                catalog = await compilation.WaitAsync(cancellationToken).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                // Observe a late failure without touching disposed host services.
+                _ = compilation.ContinueWith(static task => _ = task.Exception, CancellationToken.None,
+                    TaskContinuationOptions.OnlyOnFaulted, TaskScheduler.Default);
+                throw;
             }
             catch (CatalogValidationException ex)
             {

@@ -4,9 +4,9 @@ using Microsoft.Extensions.Time.Testing;
 using Moav.Client.Internal;
 using Moav.Contracts.History;
 using Moav.Contracts.Identity;
-using Moav.Contracts.Serialization;
 using Moav.Contracts.Observations;
 using Moav.Contracts.Quality;
+using Moav.Contracts.Serialization;
 using Moav.Contracts.Subscriptions;
 
 namespace Moav.Client.Tests;

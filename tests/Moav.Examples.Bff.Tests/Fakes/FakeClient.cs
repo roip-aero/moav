@@ -1,6 +1,7 @@
 using System.Reflection;
 using System.Threading.Channels;
 using Moav.Client;
+using Moav.Contracts.Observations;
 
 namespace Moav.Examples.Bff.Tests.Fakes;
 
@@ -13,6 +14,12 @@ public class FakeClient : DispatchProxy
     private int count;
 
     public ICommunicationClient Client { get; private set; } = null!;
+
+    public CurrentSignalsResult? Current { get; set; }
+
+    public Func<ConnectionStatus>? Status { get; set; }
+
+    public Action? Connect { get; set; }
 
     public int SubscribeCount => Volatile.Read(ref count);
 
@@ -33,9 +40,27 @@ public class FakeClient : DispatchProxy
     {
         ArgumentNullException.ThrowIfNull(targetMethod);
         ArgumentNullException.ThrowIfNull(args);
+        if (targetMethod.Name == "get_Status")
+        {
+            return Status!();
+        }
+
+        if (targetMethod.Name == nameof(IAsyncDisposable.DisposeAsync))
+        {
+            return ValueTask.CompletedTask;
+        }
+
+        if (targetMethod.Name == nameof(ICommunicationClient.ConnectAsync))
+        {
+            Connect!();
+            return Task.CompletedTask;
+        }
+
         var token = (CancellationToken)args[^1]!;
         return targetMethod.Name switch
         {
+            nameof(ICommunicationClient.GetCatalogAsync) => Task.FromResult(FakeHistory.Catalog()),
+            nameof(ICommunicationClient.QueryCurrentSignalsAsync) => Task.FromResult(Current!),
             nameof(ICommunicationClient.SubscribeSignalsAsync) when args.Length == 3 =>
                 Register<ISignalSubscription>(args[0]!, args[1], token),
             nameof(ICommunicationClient.SubscribeReportsAsync) when args.Length == 3 =>

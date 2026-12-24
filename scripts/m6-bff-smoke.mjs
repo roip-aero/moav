@@ -153,7 +153,7 @@ async function consumer(url, query) {
 async function collected(url) {
   return until('local records', async () => {
     const [collection] = await get(url, '/api/collection');
-    if (collection.recordCount === 0) return false;
+    if (collection.recordCount === 0 || collection.coverage === 'pending') return false;
     assert.equal(collection.coverage, 'complete');
     return { records: collection.recordCount };
   });

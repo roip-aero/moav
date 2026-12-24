@@ -49,3 +49,27 @@ jobs:
           cache: npm
       - run: npm ci
       - run: bash scripts/smoke.sh
+
+  m6:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-dotnet@v5
+        with:
+          global-json-file: global.json
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 20
+      - run: echo "MOAV_NODE20=$(command -v node)" >> "$GITHUB_ENV"
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npx playwright install --with-deps chromium
+      - run: node scripts/pack-m6.mjs
+      - run: node scripts/check-package-metadata.mjs --self-test
+      - run: node scripts/m6-package-smoke.mjs --packages artifacts/m6/packages --suite isolation-negative
+      # Includes the installed-package Chromium probe and both Node runtimes.
+      - run: node scripts/m6-package-smoke.mjs --packages artifacts/m6/packages --suite all
+      - run: node scripts/m6-bff-smoke.mjs

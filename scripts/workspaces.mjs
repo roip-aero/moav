@@ -10,6 +10,9 @@ if (!script) {
   process.exit(2);
 }
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+if (script === 'test') {
+  execFileSync(process.execPath, ['--test', 'scripts/m6-gate.test.mjs'], { cwd: root, stdio: 'inherit' });
+}
 const dirs = ['packages', 'apps']
   .filter((d) => existsSync(path.join(root, d)))
   .flatMap((d) => readdirSync(path.join(root, d)).map((n) => path.join(d, n)))

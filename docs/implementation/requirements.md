@@ -43,6 +43,25 @@ Local Windows Release verification on 2026-12-24 passed with zero failures or sk
 | [@moav/demo](../../apps/demo/) | 59 | 0 |
 | **Vitest total** | **585** | **0** |
 
+## M4 verification
+
+Local Windows Release run on 2026-12-24. All eight .NET test projects ran by path with zero failures. The two .NET skips and the Vitest skip are [parity runner roles](m4-evidence.md#verification-run). See the [M4 exit record](m4-evidence.md) for commands, parity results and limits. Counts cover whole suites.
+
+| Suite | Passed | Failed | Skipped |
+| --- | ---: | ---: | ---: |
+| [Moav.Architecture.Tests](../../tests/Moav.Architecture.Tests/) | 47 | 0 | 0 |
+| [Moav.Contracts.Tests](../../tests/Moav.Contracts.Tests/) | 88 | 0 | 0 |
+| [Moav.Domain.Tests](../../tests/Moav.Domain.Tests/) | 34 | 0 | 0 |
+| [Moav.Provider.SyntheticUavA.Tests](../../tests/Moav.Provider.SyntheticUavA.Tests/) | 56 | 0 | 0 |
+| [Moav.Provider.Conformance.Tests](../../tests/Moav.Provider.Conformance.Tests/) | 78 | 0 | 0 |
+| [Moav.Application.Tests](../../tests/Moav.Application.Tests/) | 368 | 0 | 0 |
+| [Moav.Gateway.Tests](../../tests/Moav.Gateway.Tests/) | 190 | 0 | 1 |
+| [Moav.Client.Tests](../../tests/Moav.Client.Tests/) | 300 | 0 | 1 |
+| **.NET total** | **1,161** | **0** | **2** |
+| [@moav/client](../../packages/client/test/) | 562 | 0 | 1 |
+| [@moav/demo](../../apps/demo/) | 59 | 0 | 0 |
+| **Vitest total** | **621** | **0** | **1** |
+
 ## Requirements
 
 | ID | Interview | Required behavior and acceptance evidence | Gate | Status |
@@ -56,12 +75,12 @@ Local Windows Release verification on 2026-12-24 passed with zero failures or sk
 | ING-01 | Q41–45 | Saturated bounded queues, ordered updates and snapshot lookups verified under load | M3 | M3 passed · [Bounded queues and ordered snapshots](evidence/m3/README.md#correctness) passed. [Sustained gate](evidence/m3/README.md#sustained-measurements) passed at 2,048 recorder slots. The measured capacity is now the default |
 | REL-01 | Q46–52 | Fault storage, restore compatible state, reconnect, drain and replace provider with unchanged consumers | M7–M9 | Partial · [Storage failures, degraded operation and drain](../../tests/Moav.Gateway.Tests/History/Hosting/) and [compatible restoration](../../tests/Moav.Application.Tests/History/Restoration/) passed. Reconnect, provider replacement and endurance remain open |
 | STO-01 | Q53–57 | Parent and children commit atomically through replaceable storage ports. Measure individual row feasibility | M3 | M3 passed · [Atomic rollback and replay](../../tests/Moav.Application.Tests/History/SqliteWriting/) passed. [SQLite measurements](evidence/m3/README.md#sustained-measurements) passed all four p95 targets and the provisional budget at 2,048 slots |
-| STO-02 | Q58–61 | Receipt-time retention, disk pressure, repeated samples and preservation through export verified | M4 | Partial · [Receipt cutoff, pressure, tie handling and WAL accounting](../../tests/Moav.Application.Tests/History/Maintenance/) passed. Export preservation remains M4 |
-| HIS-01 | Q62–67 | Multi-stream filters, clocks, cursors and preceding values pass concurrent writes and retention cases | M4 | Partial · [Raw pages, clocks, preceding values and concurrent reads](../../tests/Moav.Application.Tests/History/Reading/) passed. General filtering and cursors remain M4 |
-| HIS-02 | Q68–74 | Preserve peaks, transitions, empty buckets and parent links. Validate CSV and self-contained bundle | M4–M9 | Planned |
-| API-01 | Q75–81 | REST works offline from hub, ETags, structured errors, versioned OpenAPI and single JSON hub verified | M4 | Partial · [History REST, parent lookup, recovery and cancellation](../../tests/Moav.Gateway.Tests/History/Api/) and [OpenAPI drift](m2-evidence.md#sdk-fixtures-and-openapi) passed. Full API acceptance remains M4 |
-| SUB-01 | Q82–89 | Atomic updates, snapshot boundary, mode-specific queues, discontinuities and slow clients tested | M4 | Partial · [Snapshot boundary](../../tests/Moav.Application.Tests/LiveSubscriptionTests.cs) and [dispatcher races](../../tests/Moav.Gateway.Tests/DispatcherRaceTests.cs) tested. Overflow closes with DeliveryGap |
-| REC-01 | Q90–96 | Restore valid handles independently, reconcile version and coverage, enforce anonymous ceilings | M4–M6 | Partial · [Lifecycle tests](../../tests/Moav.Client.Tests/LifecycleTests.cs) cover reconnect faults. Automatic handle restoration pending |
+| STO-02 | Q58–61 | Receipt-time retention, disk pressure, repeated samples and preservation through export verified | M4 | M4 passed · [Receipt cutoff, pressure, tie handling and WAL accounting](../../tests/Moav.Application.Tests/History/Maintenance/), [repeated samples through export](../../tests/Moav.Gateway.Tests/History/Export/) and [SDK export parity](m4-evidence.md#expected-and-actual) passed. Two-hour retention and endurance remain M9 |
+| HIS-01 | Q62–67 | Multi-stream filters, clocks, cursors and preceding values pass concurrent writes and retention cases | M4 | M4 passed · [Raw pages, clocks, preceding values and concurrent reads](../../tests/Moav.Application.Tests/History/Reading/), [filters and cursors](../../tests/Moav.Gateway.Tests/History/Api/) and [SDK traversal parity](m4-evidence.md#expected-and-actual) passed. Query benchmarks remain M9 |
+| HIS-02 | Q68–74 | Preserve peaks, transitions, empty buckets and parent links. Validate CSV and self-contained bundle | M4–M9 | M4 passed · [Buckets and transitions](../../tests/Moav.Application.Tests/History/Aggregation/), [CSV and bundle](../../tests/Moav.Gateway.Tests/History/Export/) and [SDK parity](m4-evidence.md#expected-and-actual) passed. M8 investigation workflows and M9 measurements remain |
+| API-01 | Q75–81 | REST works offline from hub, ETags, structured errors, versioned OpenAPI and single JSON hub verified | M4 | Partial · [History REST, parent lookup, recovery and cancellation](../../tests/Moav.Gateway.Tests/History/Api/) [catalog ETags](../../tests/Moav.Gateway.Tests/RestApiTests.cs), [OpenAPI drift](m2-evidence.md#sdk-fixtures-and-openapi) and [SDK parity](m4-evidence.md#expected-and-actual) passed. System capabilities, provider, health and diagnostics routes are [not implemented](m4-evidence.md#left-to-later-milestones) |
+| SUB-01 | Q82–89 | Atomic updates, snapshot boundary, mode-specific queues, discontinuities and slow clients tested | M4 | M4 passed for signals and reports · [Snapshot boundary](../../tests/Moav.Application.Tests/LiveSubscriptionTests.cs), [dispatcher races and slow clients](../../tests/Moav.Gateway.Tests/DispatcherRaceTests.cs), [Latest coalescing](../../tests/Moav.Gateway.Tests/Delivery/) and [SDK delivery parity](m4-evidence.md#expected-and-actual) passed. Request and health events remain M5 and M7 |
+| REC-01 | Q90–96 | Restore valid handles independently, reconcile version and coverage, enforce anonymous ceilings | M4–M6 | Partial · [Lifecycle tests](../../tests/Moav.Client.Tests/LifecycleTests.cs) and [SDK reconnect and checkpoint parity](m4-evidence.md#expected-and-actual) passed, including automatic handle restoration. [Snapshot after backfill differs](m4-evidence.md#sdk-differences) between SDKs. Anonymous ceilings remain M6 |
 | OPS-01 | Q97–105 | Registered schema-only operations, target validation and durable idempotent submission under races | M5 | Planned |
 | OPS-02 | Q106–114 | Exercise every terminal path, cancellation races, invalid output and crash recovery | M5 | Planned |
 | OPS-03 | Q115–120 | Filter shared lifecycle events, reconcile REST results and test provider-wide scenario changes | M5–M7 | Planned |
@@ -81,7 +100,7 @@ Local Windows Release verification on 2026-12-24 passed with zero failures or sk
 | TST-02 | Q220–226 | Crash, races, two workload profiles, mixed run and endurance targets backed by measurements | M9 | Planned |
 | CI-01 | Q227–230 | Enforce boundaries and coverage and verify clean package consumption | M9 | Partial · Local dependency checks pass. CI, coverage gates and isolated installs pending |
 | REP-01 | Q231–241 | Moav project names, dependency graph, workspace and coordinated package metadata checked | M0–M6 | M0 · [Dependency rules](../../tests/Moav.Architecture.Tests/DependencyTests.cs) and workspace build passed. Packaging due M6 |
-| DOC-01 | Q242–250 | Maintain glossary, decision records, staged acceptance criteria and evidence at every exit | M0–M9 | [M0 and M1](#m0-and-m1-verification), [M2](m2-evidence.md) and [M3 measurements and limitations](evidence/m3/README.md) recorded. Continue at every exit |
-| COV-01 | Q251–253 | Reconcile coverage, compatible revision history and persisted checkpoints after restart and reset | M4 | Partial · [Coverage, gaps and restart](../../tests/Moav.Gateway.Tests/History/Hosting/) and [pinned recovery](../../tests/Moav.Gateway.Tests/History/Api/) passed. SDK reconciliation and reset workflows remain open |
+| DOC-01 | Q242–250 | Maintain glossary, decision records, staged acceptance criteria and evidence at every exit | M0–M9 | [M0 and M1](#m0-and-m1-verification), [M2](m2-evidence.md), [M3 measurements and limitations](evidence/m3/README.md) and [M4](m4-evidence.md) recorded. Continue at every exit |
+| COV-01 | Q251–253 | Reconcile coverage, compatible revision history and persisted checkpoints after restart and reset | M4 | M4 passed · [Coverage, gaps and restart](../../tests/Moav.Gateway.Tests/History/Hosting/), [pinned recovery](../../tests/Moav.Gateway.Tests/History/Api/), [restart, expiry and new lineage](../../tests/Moav.Gateway.Tests/History/Integration/M4RecoveryTests.cs) and [SDK parity](m4-evidence.md#restart-and-coverage) passed. Crash behavior is simulated, process-kill tests remain M9 |
 | ARC-01 | Q254–258 | Optional capabilities, isolation, independent hosting and generic JSON input verified before release | M9 | Planned |
 | DEMO-01 | Q259–260 and final scope | Two independent synthetic UAV providers and exactly one station operate together. Interrupt B without stopping A or station. Repeat standalone | M7–M8 | Partial · [Three fake origins and isolated B interruption](../../tests/Moav.Provider.Conformance.Tests/Integration/IngestionTests.cs) passed. Actual B, station, combined startup and walkthrough pending |

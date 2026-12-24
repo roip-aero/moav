@@ -1,0 +1,158 @@
+{
+  "history": {
+    "queries": {
+      "source": { "test.one/test.number": "01 | 02 04 07 05 06 08 11 12", "test.two/test.number": "- | 03 10" },
+      "sourcePaged": { "test.one/test.number": "01 | 02 04 07 05 06 08 11 12", "test.two/test.number": "- | 03 10" },
+      "receivedPaged": {
+        "test.one/test.number": "01 | 02 04 05 06 07 08 09 11 12",
+        "test.two/test.number": "- | 03 10"
+      },
+      "effectivePaged": {
+        "test.one/test.number": "01 | 02 04 07 05 06 08 09 11 12",
+        "test.two/test.number": "- | 03 10"
+      },
+      "excludeDuplicates": { "test.one/test.number": "01 | 02 04 07 05 06 11 12", "test.two/test.number": "- | 03 10" },
+      "validMeasurements": { "test.one/test.number": "01 | 02 04 11 12", "test.two/test.number": "- | 03 10" },
+      "requiredFlags": { "test.one/test.number": "- | 07", "test.two/test.number": "- | " },
+      "excludedFlags": { "test.one/test.number": "01 | 02 04 07 05 06 11", "test.two/test.number": "- | 03 10" },
+      "reports": { "test.one/test.packet": "01 | 02 04 05 06 07 08 09 11 12", "test.two/test.packet": "- | 03 10" }
+    },
+    "pages": {
+      "source": 1,
+      "sourcePaged": 6,
+      "receivedPaged": 12,
+      "effectivePaged": 4,
+      "excludeDuplicates": 1,
+      "validMeasurements": 1,
+      "requiredFlags": 1,
+      "excludedFlags": 1,
+      "reports": 6
+    },
+    "missingSourceCount": 1,
+    "buckets": [
+      [
+        "2/5 avg=25 first=02=30 last=04=20 min=04=20 max=02=30",
+        "0/1 avg=- first=- last=- min=- max=-",
+        "2/2 avg=9223372036854775808 first=11=18446744073709551615 last=12=1 min=12=1 max=11=18446744073709551615"
+      ],
+      [
+        "1/1 avg=9007199254740993.000000000001 first=03=9007199254740993.000000000001 last=03=9007199254740993.000000000001 min=03=9007199254740993.000000000001 max=03=9007199254740993.000000000001",
+        "1/1 avg=-0.5 first=10=-0.5 last=10=-0.5 min=10=-0.5 max=10=-0.5",
+        "0/0 avg=- first=- last=- min=- max=-"
+      ]
+    ],
+    "validBuckets": [
+      [
+        "2/2 avg=25 first=02=30 last=04=20 min=04=20 max=02=30",
+        "0/0 avg=- first=- last=- min=- max=-",
+        "2/2 avg=9223372036854775808 first=11=18446744073709551615 last=12=1 min=12=1 max=11=18446744073709551615"
+      ],
+      [
+        "1/1 avg=9007199254740993.000000000001 first=03=9007199254740993.000000000001 last=03=9007199254740993.000000000001 min=03=9007199254740993.000000000001 max=03=9007199254740993.000000000001",
+        "1/1 avg=-0.5 first=10=-0.5 last=10=-0.5 min=10=-0.5 max=10=-0.5",
+        "0/0 avg=- first=- last=- min=- max=-"
+      ]
+    ],
+    "transitions": ["02=true 04=false 06=true 11=false", "02=idle 04=busy 06=idle 11=busy"],
+    "coverage": { "status": "partial", "gaps": ["recordingOverflow:2"] },
+    "parents": ["m4-ref-01:m4-r1:test.schema", "m4-ref-04:m4-r2:test.schema"],
+    "csv": [
+      "02=30",
+      "04=20",
+      "07=5",
+      "05=null",
+      "06=absent",
+      "08=20",
+      "11=18446744073709551615",
+      "12=1",
+      "03=9007199254740993.000000000001",
+      "10=-0.5"
+    ],
+    "csvFilteredRows": 9,
+    "zip": {
+      "entries": [
+        "catalog.json",
+        "manifest.json",
+        "reports.ndjson",
+        "schemas/0.json",
+        "schemas/1.json",
+        "signals.ndjson"
+      ],
+      "complete": true,
+      "revisions": ["m4-r1", "m4-r2"],
+      "signals": 10,
+      "reports": 10
+    }
+  },
+  "delivery": {
+    "modes": {
+      "signal.everyObservation": ["5@1", "5@2", "7@3", "7@4", "9@5", "100@6"],
+      "report.everyObservation": ["5@1", "5@2", "7@3", "7@4", "9@5", "100@6"],
+      "signal.onChange": ["5@1", "7@3", "9@5", "100@6"],
+      "report.onChange": ["5@1", "7@3", "9@5", "100@6"],
+      "signal.latest": ["9@5", "100@6"],
+      "report.latest": ["9@5", "100@6"]
+    },
+    "replacement": {
+      "delivered": ["1@1", "4@4", "5@5"],
+      "replacementSnapshot": 2,
+      "rejection": "UNKNOWN_STREAM",
+      "revision": 2
+    },
+    "gap": {
+      "state": "faulted",
+      "lost": "6",
+      "reason": "queueOverflow",
+      "closed": true,
+      "delivered": [],
+      "resubscribedSnapshot": 6
+    },
+    "reconnect": {
+      "snapshot": { "delivered": [1, 2, 5], "snapshot": 4 },
+      "liveOnly": { "delivered": [1, 2, 5] },
+      "historicalBackfill": { "delivered": [1, 2, 3, 4, 5], "complete": true },
+      "reportBackfill": { "delivered": [1, 2, 3, 4, 5], "complete": true }
+    },
+    "unusableCheckpoint": {
+      "expired": { "delivered": [2], "snapshot": 3, "complete": false },
+      "foreign": { "delivered": [2], "snapshot": 3, "complete": false }
+    }
+  },
+  "restart": {
+    "processed": ["1:demo-a-r1:4"],
+    "first": ["2:demo-a-r1:4"],
+    "rest": ["3:demo-a-r1:4", "4:demo-a-r2:4"],
+    "more": [true, false],
+    "parent": "demo-a-r1:a.overview:1",
+    "coverageAcrossRestart": "unknown",
+    "newLineage": "CHECKPOINT_FOREIGN",
+    "newLineageCurrent": null,
+    "newLineageSnapshot": 6,
+    "expired": "CHECKPOINT_EXPIRED",
+    "expiredCurrent": 7,
+    "expiredCoverage": "partial"
+  },
+  "leaks": {
+    "modes": { "subscriptions": 0, "streams": 0, "loops": 0 },
+    "replacement": { "subscriptions": 0, "streams": 0, "loops": 0 },
+    "gap": { "subscriptions": 0, "streams": 0, "loops": 0 },
+    "gapResubscribe": { "subscriptions": 0, "streams": 0, "loops": 0 },
+    "reconnect": { "subscriptions": 0, "streams": 0, "loops": 0 },
+    "unusableCheckpoint": { "subscriptions": 0, "streams": 0, "loops": 0 },
+    "newLineage": { "subscriptions": 0, "streams": 0, "loops": 0 }
+  },
+  "sdkSpecific": {
+    "cs": {
+      "expired": "CHECKPOINT_EXPIRED",
+      "foreign": "CHECKPOINT_FOREIGN",
+      "historicalBackfill.snapshotAfterReconnect": 4,
+      "reportBackfill.snapshotAfterReconnect": 4
+    },
+    "ts": {
+      "expired": "CHECKPOINT_EXPIRED",
+      "foreign": "Storage lineage changed",
+      "historicalBackfill.snapshotAfterReconnect": null,
+      "reportBackfill.snapshotAfterReconnect": null
+    }
+  }
+}

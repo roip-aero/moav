@@ -1,6 +1,6 @@
 # Implementation roadmap
 
-**Status** · M0 through M2 are implemented and verified in CI through [GitHub Actions](../../.github/workflows/ci.yml). M3 passed [local SQLite feasibility checks](evidence/m3/README.md#sustained-measurements) at a recorder capacity of 2,048. See the [evidence matrix](requirements.md) for test counts and outstanding V1 requirements.
+**Status** · M0 to M4 are implemented and verified in CI through [GitHub Actions](../../.github/workflows/ci.yml). The [M4 parity and recovery additions](m4-evidence.md) have so far passed locally only. M3 passed [local SQLite feasibility checks](evidence/m3/README.md#sustained-measurements) at a recorder capacity of 2,048. See the [evidence matrix](requirements.md) for test counts and outstanding V1 requirements.
 
 ## M0 · Foundation
 
@@ -41,11 +41,16 @@ The [catalog tests](m2-evidence.md#catalog-and-composition) cover a Draft 2020-1
 
 The [15-minute ADR-007 run](evidence/m3/README.md#sustained-measurements) retained all 270,000 reports at 2,048 recorder slots. All four latency targets passed and the projected database occupied 5.08 GiB per hour. [Earlier runs](evidence/m3/README.md#adapter-revisions) motivated catalog caching, smaller pages, a filtered index and a receipt-time merge. The former 1,024-slot queue lost 136 reports. The measured 2,048 slots are now the default. Raw latency covers only receipt-time signal reads without previous values. Source (the default), effective time, `IncludePrevious` and report queries were not measured. M4 still owns full history workflows, M7 the Benchmark provider and M9 endurance and deployment verification.
 
+## M4 · History, export and delivery
+
+**Exit notes** · Aggregation, export, pagination, filtering, mode-specific delivery, gaps and recovery are verified in both SDKs. The [exit record](m4-evidence.md) gives the commands, suite counts, a [cross-SDK parity run](m4-evidence.md#parity-runner) over one dataset and [restart and coverage checks](m4-evidence.md#restart-and-coverage). HIS-01, HIS-02, STO-02, SUB-01 and COV-01 passed. API-01 and REC-01 stay partial.
+
+M4 leaves these open. The system capabilities, provider, health and diagnostics routes are not implemented. The two SDKs differ on the handle snapshot after a historical backfill. Request and health subscriptions belong to M5 and M7, anonymous ceilings and packaging to M6, investigation workflows to M8, and query benchmarks and endurance to M9. See [obligations by stage](m4-evidence.md#left-to-later-milestones).
+
 ## Remaining milestones
 
 | Stage | Deliverable and exit evidence |
 | --- | --- |
-| M4 | Aggregation, export, pagination, filtering, mode-specific delivery, gaps and recovery verified in both SDKs |
 | M5 | Durable request lifecycle, schema validation, progress, deduplication, deadline and crash tests |
 | M6 | Installable packages, isolated examples, reference BFF and shared subscription verification |
 | M7 | Real synthetic A, B and station standalone and combined. Finish deterministic scenarios, Benchmark provider and source-isolation walkthrough |

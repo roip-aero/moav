@@ -1,0 +1,25 @@
+Implement task T-50: Verify integrated SDK parity, restart recovery and record the M4 exit.
+You are working in an isolated git worktree of the Moav repository on branch agent/T-50-m4-exit-evidence.
+Read C:/Workspaces/moav/.agents/GOAL.md and C:/Workspaces/moav/.agents/context/architecture.md (absolute paths in the main checkout; the "Orchestrator decisions" section is binding and newer than any copy in this worktree), and these ADR/spec references: docs/decisions/README.md, .agents/context/architecture.md, .agents/context/roadmap-map.md#milestone-m4.
+Files you own (do not touch anything else): contracts/fixtures/m4-parity/**, tests/Moav.Client.Tests/M4Parity*.cs, tests/Moav.Gateway.Tests/History/Integration/**, packages/client/test/m4-parity*.ts, scripts/m4-parity.mjs, docs/implementation/m4-evidence.md, docs/implementation/roadmap.md, docs/implementation/requirements.md.
+NEVER edit Moav.slnx or Directory.Packages.props: build/test your projects by path (dotnet build <csproj>, dotnet test <csproj>); if you need a NuGet package not centrally declared, use VersionOverride on the PackageReference.
+Acceptance criteria:
+- HIS-01, HIS-02, STO-02 and API-01, history.md#queries, history.md#retention-and-export and api.md#rest-under-api-v1. Add a deterministic cross-SDK parity runner using an isolated temporary SQLite database and the same Gateway dataset. Compare normalized stream identities, predecessor rows, complete page traversal, flag filters, bucket extrema and counts, transitions, parent revisions, parsed CSV rows and ZIP manifest and record contents. Fail on any unexpected difference.
+- SUB-01 and REC-01, api.md#signalr-hubs-v1-communication and api.md#recovery. Exercise both SDKs against equivalent deterministic delivery timelines for all modes, replacement, injected gap and reconnect. Assert the expected occurrence identities, restoration outcomes and zero leaked subscriptions. The runner exits nonzero on mismatch or timeout and shuts down spawned hosts on failure.
+- COV-01 and REC-01, history.md#coverage-and-recovery and api.md#recovery. Record a processed checkpoint, restart against the same database and verify strict-after recovery through a pinned boundary across compatible revisions. Repeat with retention expiry and a new database lineage. Verify explicit failure and snapshot recovery, known gaps as partial, unprovable crash windows as unknown and independently reported source activity.
+- DOC-01 and STO-02, roadmap.md#verification-cadence and history.md#retention-and-export. Record the applicable M3 feasibility evidence or explicitly identify any unresolved prerequisite. Document exact verification commands, observed suite counts, expected versus actual parity results, cleanup behavior, cursor lifetime, numeric rounding and export completion limitations in docs/implementation/m4-evidence.md.
+- DOC-01, HIS-01, HIS-02, STO-02, API-01, SUB-01, REC-01 and COV-01, roadmap.md#remaining-milestones and requirements.md#requirements. Add M4 exit notes to docs/implementation/roadmap.md and update docs/implementation/requirements.md status cells and measured .NET and Vitest suite totals, including failures and skips. Preserve earlier historical counts, link executable evidence and identify remaining M6–M9 obligations. Mark only verified behavior passed.
+- Do not edit Moav.slnx or Directory.Packages.props: list needed projects/packages in the summary (the orchestrator adds them)
+- Resolves M4 gate finding H11 (.agents/reviews/M4-gate-review.md): the integrated exit evidence
+If C:/Workspaces/moav/.agents/reviews/T-50-findings.md exists (absolute path, outside this worktree), fix every listed blocker in it first.
+Write tests first where the docs require it. Use only invented synthetic data.
+Before finishing run: dotnet build and dotnet test for your projects (-c Release, warnings are errors), dotnet format <csproj> --verify-no-changes, and for npm work: npm run lint, npm run format:check, npm test. Fix failures. Do NOT commit; leave changes in the working tree. End with a short summary of files changed and test results.
+
+ADDITIONAL INSTRUCTIONS (this round):
+Notes for T-50 (M4 exit evidence):
+- M4 tasks T-43 to T-49, the fixes T-51 and T-60, and the milestone-gate fix tasks T-61 to T-65 are merged on main. The gate review is .agents/reviews/M4-gate-review.md, and the follow-up check is .agents/reviews/M4-fix-check.md. This task also resolves H11, the missing integrated exit evidence.
+- If a parity or integration test exposes a real product bug, fix it minimally and say so in your summary.
+- Keep any load or parity runs bounded, so each verify command finishes in a few minutes. Write raw outputs to the ignored artifacts/ folder; commit only compact summaries (under 100 KB per file).
+- Record evidence factually from the actual test projects and counts you run. Update the status line at the top of docs/implementation/roadmap.md: M0 to M4 are implemented and verified in CI (GitHub Actions). State what M4 leaves to later milestones.
+
+Work only inside C:/Workspaces/wt-T-50. Do not commit, push, or change git branches. End with a concise summary per acceptance criterion.

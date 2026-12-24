@@ -228,6 +228,51 @@ public sealed class LiveState
         committedSequence = 0;
     }
 
+    /// <summary>
+    /// Checks that <paramref name="stream"/> names a declared report stream: a known report of the origin and, for
+    /// entity-scoped reports, a declared entity of that origin (or no entity for source-level reports).
+    /// Returns null when valid, otherwise an error code and detail.
+    /// </summary>
+    public (string Code, string Detail)? CheckReportStream(ReportKey stream)
+    {
+        ArgumentNullException.ThrowIfNull(stream);
+        if (!new StreamKey(stream.ProviderId, stream.EntityId, stream.ReportId).IsValid)
+        {
+            return (ErrorCodes.InvalidIdentifier, "Malformed report stream identifier.");
+        }
+
+        if (!catalog.TryGetReport(stream.ProviderId, stream.ReportId, out var plan))
+        {
+            return (ErrorCodes.UnknownStream, "Report is not declared by this provider.");
+        }
+
+        if (plan.Descriptor.EntityScoped && stream.EntityId is null)
+        {
+            return (ErrorCodes.AmbiguousTarget, "An entity is required.");
+        }
+
+        if (stream.EntityId is not null && (!plan.Descriptor.EntityScoped || !catalog.HasEntity(stream.ProviderId, stream.EntityId)))
+        {
+            return (ErrorCodes.UnknownStream, "Entity is not valid for this report.");
+        }
+
+        return null;
+    }
+
+    /// <summary>
+    /// Latest eligible occurrence of explicit report streams, captured atomically. Streams must already be validated
+    /// with <see cref="CheckReportStream"/>. A stream without state has no <see cref="CurrentReportState.Latest"/>.
+    /// </summary>
+    public IReadOnlyList<CurrentReportState> QueryReports(IReadOnlyList<ReportKey> streams)
+    {
+        ArgumentNullException.ThrowIfNull(streams);
+        lock (gate)
+        {
+            return [.. streams.Select(key => new CurrentReportState(key.ProviderId, key.EntityId, key.ReportId,
+                reports.GetValueOrDefault((key.ProviderId, key.EntityId, key.ReportId))))];
+        }
+    }
+
     /// <summary>Latest eligible occurrence of a report of an origin and entity, or null if none was admitted.</summary>
     public ReportObservation? QueryReport(string providerId, string? entityId, string reportId)
     {
@@ -387,21 +432,9 @@ public sealed class LiveState
 
         foreach (var key in distinct)
         {
-            if (!new StreamKey(key.ProviderId, key.EntityId, key.ReportId).IsValid)
+            if (CheckReportStream(key) is { } problem)
             {
-                rejections.Add(new(key, ErrorCodes.InvalidIdentifier, "Malformed report stream identifier."));
-            }
-            else if (!catalog.TryGetReport(key.ProviderId, key.ReportId, out var plan))
-            {
-                rejections.Add(new(key, ErrorCodes.UnknownStream, "Report is not declared by this provider."));
-            }
-            else if (plan.Descriptor.EntityScoped && key.EntityId is null)
-            {
-                rejections.Add(new(key, ErrorCodes.AmbiguousTarget, "An entity is required."));
-            }
-            else if (key.EntityId is not null && (!plan.Descriptor.EntityScoped || !catalog.HasEntity(key.ProviderId, key.EntityId)))
-            {
-                rejections.Add(new(key, ErrorCodes.UnknownStream, "Entity is not valid for this report."));
+                rejections.Add(new(key, problem.Code, problem.Detail));
             }
         }
 

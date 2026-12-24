@@ -74,6 +74,9 @@ internal sealed partial class SubscriptionDispatcher(
     /// <summary>Registered hub connections.</summary>
     public int ConnectionCount => connections.Count;
 
+    /// <summary>True when another connection would exceed the ceiling.</summary>
+    public bool ConnectionsExhausted => connections.Count >= deliveryOptions.Value.MaxConnections;
+
     /// <summary>Test hook awaited before every event sent for a subscription: (event name, subscription ID).</summary>
     internal Func<string, string, Task>? SendHookForTests { get; set; }
 
@@ -82,18 +85,23 @@ internal sealed partial class SubscriptionDispatcher(
 
     /// <summary>
     /// Registers a connection and assigns its gateway-wide monotonic generation. <paramref name="abort"/> closes the
-    /// connection; during shutdown it is called at once and the connection is not registered.
+    /// connection; during shutdown it is called at once and the connection is not registered. Returns null, leaving the
+    /// connection unregistered and open, when the connection ceiling is reached: the caller refuses it with an error.
     /// </summary>
-    public long Connect(string connectionId, Action abort)
+    public long? Connect(string connectionId, Action abort)
     {
         ArgumentException.ThrowIfNullOrEmpty(connectionId);
         ArgumentNullException.ThrowIfNull(abort);
         var generation = Interlocked.Increment(ref generations);
         lock (connectionAdmission)
         {
-            if (!shuttingDown && connections.Count < deliveryOptions.Value.MaxConnections &&
-                connections.TryAdd(connectionId, new ConnectionState(connectionId, generation, abort)))
+            if (!shuttingDown)
             {
+                if (ConnectionsExhausted || !connections.TryAdd(connectionId, new ConnectionState(connectionId, generation, abort)))
+                {
+                    return null;
+                }
+
                 metrics.ConnectionOpened();
                 return generation;
             }

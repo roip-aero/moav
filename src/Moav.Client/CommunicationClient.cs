@@ -67,6 +67,7 @@ public sealed partial class CommunicationClient : ICommunicationClient, IDisposa
     private readonly ConcurrentDictionary<string, SignalSubscription> wireRoutes = new(StringComparer.Ordinal);
     private readonly CachedCatalog?[] catalogCache = new CachedCatalog?[2];
     private readonly ConditionalWeakTable<HubConnection, OrderedEventsProtocol> orderings = new();
+    private readonly ConditionalWeakTable<HubConnection, MoavConnectionLimitException> refusals = new();
 
     // Guarded by gate.
     private HubConnection? hub;
@@ -1143,9 +1144,22 @@ public sealed partial class CommunicationClient : ICommunicationClient, IDisposa
         var published = false;
         try
         {
-            await connection.StartAsync(token).ConfigureAwait(false);
+            try
+            {
+                await connection.StartAsync(token).ConfigureAwait(false);
+            }
+            catch (Exception ex) when (!token.IsCancellationRequested && MoavConnectionLimitException.From(ex) is not null)
+            {
+                throw MoavConnectionLimitException.From(ex)!;
+            }
+
             lock (gate)
             {
+                if (refusals.TryGetValue(connection, out var refused))
+                {
+                    throw refused;
+                }
+
                 // A disconnect or disposal that cancelled this attempt wins, even if the handshake just completed.
                 if (!current.Abort.IsCancellationRequested)
                 {
@@ -1178,7 +1192,7 @@ public sealed partial class CommunicationClient : ICommunicationClient, IDisposa
     /// <summary>Transient: network errors and timeouts, 408, 429, 502, 503 and 504. Incompatibility and other statuses are permanent.</summary>
     private static bool IsTransientConnectFailure(Exception error) => error switch
     {
-        MoavCompatibilityException or ObjectDisposedException => false,
+        MoavCompatibilityException or MoavConnectionLimitException or ObjectDisposedException => false,
         MoavApiException api => RestTransport.IsTransient(api.Status),
         HttpRequestException { StatusCode: { } status } => RestTransport.IsTransient(status),
         _ => true,
@@ -1229,6 +1243,7 @@ public sealed partial class CommunicationClient : ICommunicationClient, IDisposa
         var json = new JsonHubProtocolOptions();
         MoavJson.Configure(json.PayloadSerializerOptions);
         var ordering = new OrderedEventsProtocol(new JsonHubProtocol(Options.Create(json)), EventTargets);
+        HubConnection? built = null;
         var builder = new HubConnectionBuilder()
             .WithUrl(hubUri, connectionOptions =>
             {
@@ -1237,9 +1252,10 @@ public sealed partial class CommunicationClient : ICommunicationClient, IDisposa
                     connectionOptions.Headers[RestTransport.ApplicationIdHeader] = applicationId;
                 }
             })
-            .WithAutomaticReconnect(new ReconnectPolicy());
+            .WithAutomaticReconnect(new ReconnectPolicy(limit => OnReconnectLimited(built, limit)));
         builder.Services.AddSingleton<IHubProtocol>(ordering);
         var connection = builder.Build();
+        built = connection;
         orderings.AddOrUpdate(connection, ordering);
         ordering.BindingFailed = (target, id) =>
         {
@@ -1334,11 +1350,36 @@ public sealed partial class CommunicationClient : ICommunicationClient, IDisposa
         };
         connection.Closed += error =>
         {
+            if (MoavConnectionLimitException.From(error) is { } limit)
+            {
+                // Remembered in case the connection is not published yet (see ConnectOnceAsync).
+                refusals.AddOrUpdate(connection, limit);
+            }
+
             ordering.Reset();
             OnConnectionClosed(connection, error);
             return Task.CompletedTask;
         };
         return connection;
+    }
+
+    /// <summary>
+    /// A reconnect attempt was refused for the connection limit. Reconnecting continues with backoff; whoever waits for
+    /// this reconnect gets the typed failure now, and later callers wait for the next outcome.
+    /// </summary>
+    private void OnReconnectLimited(HubConnection? connection, MoavConnectionLimitException limit)
+    {
+        lock (gate)
+        {
+            if (connection is null || !ReferenceEquals(hub, connection) || !transportLost || verification.Task.IsCompleted)
+            {
+                return;
+            }
+
+            var refused = verification;
+            verification = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            Fail(refused, limit);
+        }
     }
 
     private static void Dispatch(OrderedEventsProtocol ordering, Action handle)
@@ -1716,7 +1757,8 @@ public sealed partial class CommunicationClient : ICommunicationClient, IDisposa
                 AdvanceEpoch();
                 superseded = verifyLoop;
                 verifyLoop = null;
-                Fail(verification, new MoavConnectionException("The real-time connection closed before the gateway was verified.", cause));
+                Fail(verification, (Exception?)MoavConnectionLimitException.From(cause) ??
+                    new MoavConnectionException("The real-time connection closed before the gateway was verified.", cause));
             }
         }
 
@@ -1726,7 +1768,8 @@ public sealed partial class CommunicationClient : ICommunicationClient, IDisposa
             subscription.TakeRegistration();
             if (!subscription.IsTerminal)
             {
-                Close(subscription, SubscriptionStatus.Faulted, new MoavConnectionException($"The real-time connection closed; subscription '{subscription.SubscriptionId}' ended.", cause));
+                Close(subscription, SubscriptionStatus.Faulted, (Exception?)MoavConnectionLimitException.From(cause) ??
+                    new MoavConnectionException($"The real-time connection closed; subscription '{subscription.SubscriptionId}' ended.", cause));
                 RemoveSubscription(subscription);
             }
         }

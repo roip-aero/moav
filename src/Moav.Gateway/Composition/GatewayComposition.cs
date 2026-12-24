@@ -101,6 +101,7 @@ internal static class GatewayComposition
             .Validate(options => options.MaxConnections > 0, "Ingestion:MaxConnections must be positive.")
             .ValidateOnStart();
         services.AddSingleton<SubscriptionDispatcher>();
+        services.AddSingleton<IStartupFilter, ConnectionCeiling>();
         AddRequests(services);
         services.AddHostedService<ProviderHostedService>();
 

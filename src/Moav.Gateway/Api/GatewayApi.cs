@@ -11,6 +11,8 @@ internal static class GatewayApi
         SystemEndpoints.Map(api);
         CatalogEndpoints.Map(api);
         CurrentSignalsEndpoints.Map(api);
+        CurrentReportsEndpoints.Map(api);
+        SchemaEndpoints.Map(api);
         HistoryEndpoints.Map(api);
         RequestEndpoints.Map(api);
         return endpoints;

@@ -664,6 +664,149 @@ export interface paths {
     readonly patch?: never;
     readonly trace?: never;
   };
+  readonly '/api/v1/current/reports/query': {
+    readonly parameters: {
+      readonly query?: never;
+      readonly header?: never;
+      readonly path?: never;
+      readonly cookie?: never;
+    };
+    readonly get?: never;
+    readonly put?: never;
+    readonly post: {
+      readonly parameters: {
+        readonly query?: never;
+        readonly header?: never;
+        readonly path?: never;
+        readonly cookie?: never;
+      };
+      readonly requestBody: {
+        readonly content: {
+          readonly 'application/json': components['schemas']['CurrentReportsQuery'];
+        };
+      };
+      readonly responses: {
+        /** @description OK */
+        readonly 200: {
+          headers: {
+            readonly [name: string]: unknown;
+          };
+          content: {
+            readonly 'application/json': components['schemas']['CurrentReportsResult'];
+          };
+        };
+        /** @description Bad Request */
+        readonly 400: {
+          headers: {
+            readonly [name: string]: unknown;
+          };
+          content: {
+            readonly 'application/problem+json': components['schemas']['ProblemDetails'];
+          };
+        };
+        /** @description Unsupported Media Type */
+        readonly 415: {
+          headers: {
+            readonly [name: string]: unknown;
+          };
+          content: {
+            readonly 'application/problem+json': components['schemas']['ProblemDetails'];
+          };
+        };
+        /** @description Service Unavailable */
+        readonly 503: {
+          headers: {
+            readonly [name: string]: unknown;
+          };
+          content: {
+            readonly 'application/problem+json': components['schemas']['ProblemDetails'];
+          };
+        };
+      };
+    };
+    readonly delete?: never;
+    readonly options?: never;
+    readonly head?: never;
+    readonly patch?: never;
+    readonly trace?: never;
+  };
+  readonly '/api/v1/schemas/{schemaId}/versions/{version}': {
+    readonly parameters: {
+      readonly query?: never;
+      readonly header?: never;
+      readonly path?: never;
+      readonly cookie?: never;
+    };
+    /** @description Optional revision scopes the lookup to a catalog revision. Only the active revision is served. Any other returns 409 CATALOG_REVISION_UNAVAILABLE. */
+    readonly get: {
+      readonly parameters: {
+        readonly query?: {
+          readonly revision?: string;
+        };
+        readonly header?: never;
+        readonly path: {
+          readonly schemaId: string;
+          readonly version: number;
+        };
+        readonly cookie?: never;
+      };
+      readonly requestBody?: never;
+      readonly responses: {
+        /** @description OK */
+        readonly 200: {
+          headers: {
+            readonly [name: string]: unknown;
+          };
+          content: {
+            readonly 'application/json': components['schemas']['SchemaDescriptor'];
+          };
+        };
+        /** @description Bad Request */
+        readonly 400: {
+          headers: {
+            readonly [name: string]: unknown;
+          };
+          content: {
+            readonly 'application/problem+json': components['schemas']['ProblemDetails'];
+          };
+        };
+        /** @description Not Found */
+        readonly 404: {
+          headers: {
+            readonly [name: string]: unknown;
+          };
+          content: {
+            readonly 'application/problem+json': components['schemas']['ProblemDetails'];
+          };
+        };
+        /** @description Conflict */
+        readonly 409: {
+          headers: {
+            readonly [name: string]: unknown;
+          };
+          content: {
+            readonly 'application/problem+json': components['schemas']['ProblemDetails'];
+          };
+        };
+        /** @description Service Unavailable */
+        readonly 503: {
+          headers: {
+            readonly [name: string]: unknown;
+          };
+          content: {
+            readonly 'application/problem+json': components['schemas']['ProblemDetails'];
+          };
+        };
+      };
+    };
+    readonly put?: never;
+    readonly post?: never;
+    readonly delete?: never;
+    readonly options?: never;
+    readonly head?: never;
+    readonly patch?: never;
+    readonly trace?: never;
+  };
   readonly '/api/v1/requests': {
     readonly parameters: {
       readonly query?: never;
@@ -1572,6 +1715,25 @@ export interface components {
     };
     /** @enum {unknown} */
     readonly Continuity: 'unknown' | 'partial' | 'complete';
+    /** @description Body of `POST /api/v1/current/reports/query`: an explicit list of report streams. */
+    readonly CurrentReportsQuery: {
+      /** @description Immutable snapshot. */
+      readonly streams: readonly components['schemas']['ReportKey'][];
+    };
+    /** @description Result of a current report query. Streams without state are listed with no latest report. */
+    readonly CurrentReportsResult: {
+      readonly gatewaySessionId: string;
+      readonly catalogRevision: string;
+      /** @description Immutable snapshot. */
+      readonly items: readonly components['schemas']['CurrentReportState'][];
+    };
+    /** @description Latest eligible report, absent for a stream with no current state. */
+    readonly CurrentReportState: {
+      readonly providerId: string;
+      readonly entityId?: string;
+      readonly reportId: string;
+      readonly latest?: components['schemas']['ReportObservation'];
+    };
     /** @description Body of `POST /api/v1/current/signals/query`: an explicit list of signal streams. */
     readonly CurrentSignalsQuery: {
       /** @description Immutable snapshot. */

@@ -1,5 +1,6 @@
 import { HubConnectionBuilder, JsonHubProtocol, LogLevel, MessageType } from '@microsoft/signalr';
 import type { HubMessage, ILogger, IRetryPolicy, RetryContext } from '@microsoft/signalr';
+import { MoavConnectionLimitError } from './errors.js';
 import { parseJson } from './json.js';
 import type { MoavLogger } from './logger.js';
 
@@ -27,16 +28,39 @@ export function retryDelay(previousRetryCount: number, random: () => number = Ma
   return jitter(RECONNECT_DELAYS_MS[index] ?? MAX_RETRY_DELAY_MS, random);
 }
 
+/** Shortest wait after the gateway refused a reconnect attempt for its connection limit (ms). */
+export const MIN_CONNECTION_LIMIT_DELAY_MS = 1000;
+
+/**
+ * The connection-limit failure `error` reports, or undefined. Negotiation answers 429 (SignalR only keeps the status in
+ * the message); a connection refused after the handshake is closed with a hub error carrying the code.
+ */
+export function asConnectionLimit(error: unknown): MoavConnectionLimitError | undefined {
+  if (error instanceof MoavConnectionLimitError) return error;
+  if (!(error instanceof Error)) return undefined;
+  const limited =
+    (error as { statusCode?: unknown }).statusCode === 429 ||
+    /CONNECTION_LIMIT_EXCEEDED|Status code '429'/.test(error.message);
+  return limited ? new MoavConnectionLimitError({ cause: error }) : undefined;
+}
+
 /** Jittered automatic-reconnect policy that never gives up; reconnecting ends only when the connection is stopped. */
 export class JitteredRetryPolicy implements IRetryPolicy {
   readonly #random: () => number;
+  readonly #limited: ((error: MoavConnectionLimitError) => void) | undefined;
 
-  constructor(random: () => number = Math.random) {
+  constructor(random: () => number = Math.random, connectionLimited?: (error: MoavConnectionLimitError) => void) {
     this.#random = random;
+    this.#limited = connectionLimited;
   }
 
   nextRetryDelayInMilliseconds(context: RetryContext): number {
-    return retryDelay(context.previousRetryCount, this.#random);
+    const delayMs = retryDelay(context.previousRetryCount, this.#random);
+    const limit = asConnectionLimit(context.retryReason);
+    if (!limit) return delayMs;
+    // Never the immediate retry: a full gateway is not asked again at once.
+    this.#limited?.(limit);
+    return Math.max(delayMs, MIN_CONNECTION_LIMIT_DELAY_MS);
   }
 }
 
@@ -114,6 +138,8 @@ export interface HubConnectionFactoryOptions {
   readonly url: string;
   readonly headers: Readonly<Record<string, string>>;
   readonly logger: MoavLogger | undefined;
+  /** To be called when an automatic reconnect attempt is refused for the gateway's connection limit. */
+  readonly onConnectionLimit?: ((error: MoavConnectionLimitError) => void) | undefined;
 }
 
 export type HubConnectionFactory = (options: HubConnectionFactoryOptions) => HubConnectionLike;
@@ -123,7 +149,7 @@ export const createSignalRConnection: HubConnectionFactory = (options) =>
   new HubConnectionBuilder()
     .withUrl(options.url, { headers: { ...options.headers } })
     .withHubProtocol(new LosslessJsonHubProtocol())
-    .withAutomaticReconnect(new JitteredRetryPolicy())
+    .withAutomaticReconnect(new JitteredRetryPolicy(Math.random, options.onConnectionLimit))
     .configureLogging(adaptLogger(options.logger))
     .build();
 

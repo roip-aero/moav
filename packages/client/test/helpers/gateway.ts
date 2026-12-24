@@ -23,7 +23,11 @@ const LISTENING = /Now listening on:\s*(http:\/\/127\.0\.0\.1:\d+)/;
  * Starts the real gateway with synthetic provider A on an ephemeral loopback port and waits for `/health/ready`.
  * Only the started process tree is ever killed; a process-exit hook kills it if the test run ends abruptly.
  */
-export async function startGateway(timeoutMs = 90_000, operations = false): Promise<GatewayProcess> {
+export async function startGateway(
+  timeoutMs = 90_000,
+  operations = false,
+  environment: Record<string, string> = {},
+): Promise<GatewayProcess> {
   const directory = mkdtempSync(join(tmpdir(), 'moav-test-'));
   const log = join(directory, 'invocations');
   const invocations = () => (existsSync(log) ? readFileSync(log, 'utf8').trim().split(/\r?\n/u) : []);
@@ -54,6 +58,7 @@ export async function startGateway(timeoutMs = 90_000, operations = false): Prom
         Provider__IntervalMs: '100',
         DOTNET_CLI_TELEMETRY_OPTOUT: '1',
         DOTNET_NOLOGO: '1',
+        ...environment,
       },
       stdio: ['ignore', 'pipe', 'pipe'],
       detached: process.platform !== 'win32',

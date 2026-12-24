@@ -116,11 +116,11 @@ public sealed class DispatcherRaceTests
             dispatcher.Connect($"client-{i}", () => aborted = true);
         }
         Assert.False(aborted);
-        dispatcher.Connect("overflow", () => aborted = true);
-        Assert.True(aborted);
+        Assert.Null(dispatcher.Connect("overflow", () => aborted = true));
+        Assert.False(aborted);
         Assert.Equal(30, dispatcher.ConnectionCount);
         await dispatcher.DisconnectAsync("client-0");
-        dispatcher.Connect("replacement", () => Assert.Fail("free slot rejected"));
+        Assert.NotNull(dispatcher.Connect("replacement", () => Assert.Fail("free slot aborted")));
         Assert.Equal(30, dispatcher.ConnectionCount);
         await dispatcher.DisconnectAsync("replacement");
         for (var i = 1; i < 30; i++)

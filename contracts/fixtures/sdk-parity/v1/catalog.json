@@ -1,0 +1,110 @@
+{
+  "revision": "sdk-parity-r1",
+  "sources": [
+    {
+      "providerId": "demo.parity",
+      "displayName": "Invented parity rig",
+      "revision": "p-r1",
+      "capabilities": ["entities", "sourceTime", "sourceSession", "observationIdentity"]
+    }
+  ],
+  "entities": [
+    { "providerId": "demo.parity", "id": "rig-1", "displayName": "Rig 1", "entityType": "fictional-rig" },
+    { "providerId": "demo.parity", "id": "rig-2", "displayName": "Rig 2", "entityType": "fictional-rig" }
+  ],
+  "reports": [
+    {
+      "providerId": "demo.parity",
+      "id": "parity.packet",
+      "displayName": "Parity packet",
+      "schemaId": "parity.packet",
+      "schemaVersion": 1,
+      "entityScoped": true,
+      "categoryPath": ["Parity"],
+      "tags": ["sample"]
+    }
+  ],
+  "signals": [
+    {
+      "providerId": "demo.parity",
+      "id": "parity.counter",
+      "reportId": "parity.packet",
+      "valuePath": "/counter",
+      "valueType": "int64",
+      "displayName": "Counter",
+      "categoryPath": ["Parity"],
+      "tags": []
+    },
+    {
+      "providerId": "demo.parity",
+      "id": "parity.total",
+      "reportId": "parity.packet",
+      "valuePath": "/total",
+      "valueType": "uint64",
+      "displayName": "Total",
+      "categoryPath": ["Parity"],
+      "tags": []
+    },
+    {
+      "providerId": "demo.parity",
+      "id": "parity.amount",
+      "reportId": "parity.packet",
+      "valuePath": "/amount",
+      "valueType": "decimal",
+      "displayName": "Amount",
+      "categoryPath": ["Parity"],
+      "tags": []
+    },
+    {
+      "providerId": "demo.parity",
+      "id": "parity.ratio",
+      "reportId": "parity.packet",
+      "valuePath": "/ratio",
+      "valueType": "float64",
+      "displayName": "Ratio",
+      "categoryPath": ["Parity"],
+      "tags": []
+    },
+    {
+      "providerId": "demo.parity",
+      "id": "parity.note",
+      "reportId": "parity.packet",
+      "valuePath": "/note",
+      "valueType": "string",
+      "displayName": "Note",
+      "categoryPath": ["Parity"],
+      "tags": []
+    },
+    {
+      "providerId": "demo.parity",
+      "id": "parity.moment",
+      "reportId": "parity.packet",
+      "valuePath": "/moment",
+      "valueType": "timestamp",
+      "displayName": "Moment",
+      "categoryPath": ["Parity"],
+      "tags": []
+    }
+  ],
+  "schemas": [
+    {
+      "schemaId": "parity.packet",
+      "version": 1,
+      "schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "$id": "urn:moav:schema:demo.parity:parity.packet:1",
+        "type": "object",
+        "required": ["counter", "total", "amount", "ratio", "moment"],
+        "additionalProperties": false,
+        "properties": {
+          "counter": { "type": "string" },
+          "total": { "type": "string" },
+          "amount": { "type": "string" },
+          "ratio": { "type": ["number", "null"] },
+          "note": { "type": "string" },
+          "moment": { "type": "string" }
+        }
+      }
+    }
+  ]
+}

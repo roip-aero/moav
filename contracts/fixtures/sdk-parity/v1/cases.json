@@ -1,0 +1,154 @@
+{
+  "fixtureVersion": 1,
+  "catalogRevision": "sdk-parity-r1",
+  "gatewaySessionId": "gw-fixture",
+  "admittedAt": "2026-01-01T10:00:10Z",
+  "reports": [
+    {
+      "name": "first",
+      "rejection": null,
+      "report": {
+        "providerId": "demo.parity",
+        "entityId": "rig-1",
+        "reportId": "parity.packet",
+        "schemaVersion": 1,
+        "sourceSessionId": "parity-session",
+        "observationId": "p-1",
+        "sourceTimestamp": "2026-01-01T10:00:00.0000001Z",
+        "data": {
+          "counter": "-9223372036854775808",
+          "total": "1",
+          "amount": "0.1",
+          "ratio": 0.5,
+          "note": "first note",
+          "moment": "2026-01-01T09:59:59.1234567Z"
+        }
+      }
+    },
+    {
+      "name": "second",
+      "rejection": null,
+      "report": {
+        "providerId": "demo.parity",
+        "entityId": "rig-1",
+        "reportId": "parity.packet",
+        "schemaVersion": 1,
+        "sourceSessionId": "parity-session",
+        "observationId": "p-2",
+        "sourceTimestamp": "2026-01-01T10:00:01Z",
+        "data": {
+          "counter": "9223372036854775807",
+          "total": "18446744073709551615",
+          "amount": "123456789012345678901234.000000000000000001",
+          "ratio": null,
+          "moment": "2026-01-01T10:00:00.9999999Z"
+        }
+      }
+    },
+    {
+      "name": "schema version mismatch",
+      "rejection": "SCHEMA_VERSION_MISMATCH",
+      "report": {
+        "providerId": "demo.parity",
+        "entityId": "rig-1",
+        "reportId": "parity.packet",
+        "schemaVersion": 2,
+        "data": { "counter": "1", "total": "1", "amount": "1", "ratio": 1, "moment": "2026-01-01T10:00:02Z" }
+      }
+    },
+    {
+      "name": "exact integer sent as a number",
+      "rejection": "SCHEMA_VIOLATION",
+      "report": {
+        "providerId": "demo.parity",
+        "entityId": "rig-1",
+        "reportId": "parity.packet",
+        "schemaVersion": 1,
+        "data": { "counter": 1, "total": "1", "amount": "1", "ratio": 1, "moment": "2026-01-01T10:00:02Z" }
+      }
+    },
+    {
+      "name": "uint64 out of range",
+      "rejection": "INVALID_VALUE",
+      "report": {
+        "providerId": "demo.parity",
+        "entityId": "rig-1",
+        "reportId": "parity.packet",
+        "schemaVersion": 1,
+        "data": { "counter": "1", "total": "18446744073709551616", "amount": "1", "ratio": 1, "moment": "2026-01-01T10:00:02Z" }
+      }
+    }
+  ],
+  "typedReads": [
+    { "name": "int64 maximum", "entityId": "rig-1", "signalId": "parity.counter", "requestedType": "int64", "schemaVersion": 1, "outcome": "value", "value": "9223372036854775807" },
+    { "name": "uint64 maximum", "entityId": "rig-1", "signalId": "parity.total", "requestedType": "uint64", "schemaVersion": 1, "outcome": "value", "value": "18446744073709551615" },
+    { "name": "exact decimal", "entityId": "rig-1", "signalId": "parity.amount", "requestedType": "decimal", "schemaVersion": 1, "outcome": "value", "value": "123456789012345678901234.000000000000000001" },
+    { "name": "seven fraction digits", "entityId": "rig-1", "signalId": "parity.moment", "requestedType": "timestamp", "schemaVersion": 1, "outcome": "value", "value": "2026-01-01T10:00:00.9999999Z" },
+    { "name": "explicit null", "entityId": "rig-1", "signalId": "parity.ratio", "requestedType": "float64", "schemaVersion": 1, "outcome": "null", "lastValid": 0.5 },
+    { "name": "absent", "entityId": "rig-1", "signalId": "parity.note", "requestedType": "string", "schemaVersion": 1, "outcome": "absent", "lastValid": "first note" },
+    { "name": "never received", "entityId": "rig-2", "signalId": "parity.counter", "requestedType": "int64", "schemaVersion": 1, "outcome": "unavailable" },
+    { "name": "narrower type", "entityId": "rig-1", "signalId": "parity.counter", "requestedType": "int32", "schemaVersion": 1, "outcome": "typeMismatch" },
+    { "name": "decimal as float", "entityId": "rig-1", "signalId": "parity.amount", "requestedType": "float64", "schemaVersion": 1, "outcome": "typeMismatch" },
+    { "name": "unverified schema version", "entityId": "rig-1", "signalId": "parity.counter", "requestedType": "int64", "schemaVersion": 2, "outcome": "schemaMismatch" }
+  ],
+  "cacheProvenance": [
+    { "name": "live", "connected": true, "restored": false, "recovered": false, "origin": "live", "stale": false },
+    { "name": "restored by the gateway", "connected": true, "restored": true, "recovered": false, "origin": "restored", "stale": false },
+    { "name": "recovered from history", "connected": true, "restored": false, "recovered": true, "origin": "recovered", "stale": false },
+    { "name": "cached after disconnect", "connected": false, "restored": false, "recovered": false, "origin": "live", "stale": true }
+  ],
+  "recovery": {
+    "description": "Take the checkpoint and snapshot after 'first' and 'second'. Then 'missed' arrives. Recovery reads (checkpoint, through] with through fixed by the first page, so 'beyondBound' is not included. Apply occurrences in order, skipping duplicate and outOfOrder ones.",
+    "pageLimit": 1,
+    "missed": [
+      {
+        "providerId": "demo.parity",
+        "entityId": "rig-1",
+        "reportId": "parity.packet",
+        "schemaVersion": 1,
+        "sourceSessionId": "parity-session",
+        "observationId": "p-3",
+        "sourceTimestamp": "2026-01-01T10:00:02Z",
+        "data": { "counter": "3", "total": "3", "amount": "3.000", "ratio": 0.25, "note": "during outage", "moment": "2026-01-01T10:00:02Z" }
+      },
+      {
+        "providerId": "demo.parity",
+        "entityId": "rig-1",
+        "reportId": "parity.packet",
+        "schemaVersion": 1,
+        "sourceSessionId": "parity-session",
+        "observationId": "p-4",
+        "sourceTimestamp": "2026-01-01T10:00:03Z",
+        "data": { "counter": "4", "total": "4", "amount": "4.0", "ratio": null, "moment": "2026-01-01T10:00:03Z" }
+      },
+      {
+        "providerId": "demo.parity",
+        "entityId": "rig-1",
+        "reportId": "parity.packet",
+        "schemaVersion": 1,
+        "sourceSessionId": "parity-session",
+        "observationId": "p-3",
+        "sourceTimestamp": "2026-01-01T10:00:02Z",
+        "data": { "counter": "3", "total": "3", "amount": "3.000", "ratio": 0.25, "note": "during outage", "moment": "2026-01-01T10:00:02Z" }
+      }
+    ],
+    "beyondBound": {
+      "providerId": "demo.parity",
+      "entityId": "rig-1",
+      "reportId": "parity.packet",
+      "schemaVersion": 1,
+      "sourceSessionId": "parity-session",
+      "observationId": "p-5",
+      "sourceTimestamp": "2026-01-01T10:00:04Z",
+      "data": { "counter": "5", "total": "5", "amount": "5", "ratio": 5, "note": "too late", "moment": "2026-01-01T10:00:04Z" }
+    },
+    "expectedSnapshot": [
+      { "entityId": "rig-1", "signalId": "parity.counter", "availability": "present", "value": "4", "lastValid": "4", "sourceTimestamp": "2026-01-01T10:00:03.0000000Z" },
+      { "entityId": "rig-1", "signalId": "parity.total", "availability": "present", "value": "4", "lastValid": "4", "sourceTimestamp": "2026-01-01T10:00:03.0000000Z" },
+      { "entityId": "rig-1", "signalId": "parity.amount", "availability": "present", "value": "4.0", "lastValid": "4.0", "sourceTimestamp": "2026-01-01T10:00:03.0000000Z" },
+      { "entityId": "rig-1", "signalId": "parity.ratio", "availability": "null", "value": null, "lastValid": 0.25, "sourceTimestamp": "2026-01-01T10:00:03.0000000Z" },
+      { "entityId": "rig-1", "signalId": "parity.note", "availability": "absent", "lastValid": "during outage", "sourceTimestamp": "2026-01-01T10:00:03.0000000Z" },
+      { "entityId": "rig-1", "signalId": "parity.moment", "availability": "present", "value": "2026-01-01T10:00:03Z", "lastValid": "2026-01-01T10:00:03Z", "sourceTimestamp": "2026-01-01T10:00:03.0000000Z" }
+    ]
+  }
+}

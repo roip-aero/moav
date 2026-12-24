@@ -1,4 +1,5 @@
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Options;
 
 namespace Moav.Client.Tests;
 
@@ -11,14 +12,21 @@ public sealed class GatewayProbe
     private readonly object runtime;
     private readonly object dispatcher;
 
+    private readonly object delivery;
+
     public GatewayProbe(IServiceProvider services)
     {
         var assembly = typeof(Program).Assembly;
+        var options = typeof(IOptions<>).MakeGenericType(assembly.GetType("Moav.Gateway.Hubs.DeliveryOptions", throwOnError: true)!);
+        delivery = Get(services.GetRequiredService(options), "Value");
         runtime = services.GetRequiredService(assembly.GetType("Moav.Gateway.Runtime.GatewayRuntime", throwOnError: true)!);
         dispatcher = services.GetRequiredService(assembly.GetType("Moav.Gateway.Hubs.SubscriptionDispatcher", throwOnError: true)!);
     }
 
     public string GatewaySessionId => (string)Get(runtime, "GatewaySessionId");
+
+    /// <summary>Changes the connection ceiling of the running gateway; 0 refuses every new connection.</summary>
+    public void SetConnectionCeiling(int value) => delivery.GetType().GetProperty("MaxConnections")!.SetValue(delivery, value);
 
     public int SubscriptionCount => (int)Get(Live, "SubscriptionCount");
 

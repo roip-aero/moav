@@ -9,6 +9,9 @@ public static class ErrorCodes
     /// <summary>The requested resource does not exist.</summary>
     public const string NotFound = "NOT_FOUND";
 
+    /// <summary>The requested catalog revision is not the active one, so its resources are not served.</summary>
+    public const string CatalogRevisionUnavailable = "CATALOG_REVISION_UNAVAILABLE";
+
     /// <summary>A stream key names an unknown provider, entity or signal.</summary>
     public const string UnknownStream = "UNKNOWN_STREAM";
 
@@ -20,6 +23,13 @@ public static class ErrorCodes
 
     /// <summary>A resource ceiling would be exceeded.</summary>
     public const string LimitExceeded = "LIMIT_EXCEEDED";
+
+    /// <summary>
+    /// The gateway already serves its maximum number of hub connections. Hub negotiation answers 429 with this code; a
+    /// connection that loses the race for the last slot is closed with a hub error starting with this code. Retry with
+    /// backoff or close an unused connection.
+    /// </summary>
+    public const string ConnectionLimitExceeded = "CONNECTION_LIMIT_EXCEEDED";
 
     /// <summary>The client and gateway API majors differ, or a required capability is unknown.</summary>
     public const string IncompatibleVersion = "INCOMPATIBLE_VERSION";

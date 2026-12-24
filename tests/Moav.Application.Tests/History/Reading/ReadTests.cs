@@ -188,6 +188,39 @@ public sealed class ReadTests : IDisposable
         var reports = new RawQuery<ReportStreamKey>(
             [.. query.Streams.Select(k => new ReportStreamKey(k.ProviderId, k.EntityId, "lab.packet"))],
             query.From, query.To, IncludePrevious: true);
+        await VerifyPagesAsync<StreamKey, SignalObservation>(query, store.QuerySignalsAsync, o => o.ObservationRef);
+        await VerifyPagesAsync<ReportStreamKey, ReportObservation>(reports, store.QueryReportsAsync, o => o.ObservationRef);
+
+        static async Task VerifyPagesAsync<TKey, T>(RawQuery<TKey> selection,
+            Func<RawQuery<TKey>, CancellationToken, Task<RawPage<TKey, T>>> read, Func<T, string> identity) where TKey : notnull
+        {
+            IEnumerable<HistoryItem<T>> Ordered(RawPage<TKey, T> page) =>
+                page.Series.SelectMany(s => s.Previous is null ? s.Items : s.Items.Insert(0, s.Previous))
+                    .OrderBy(i => i.Timestamp).ThenBy(i => identity(i.Observation), StringComparer.Ordinal);
+
+            var reference = Ordered(await read(selection, Token)).Select(i => identity(i.Observation)).ToArray();
+            Assert.Equal(["row-1", "row-2", "row-3", "row-5", "row-4", "row-7"], reference);
+            foreach (int size in new[] { 1, 2, 10000 })
+            {
+                var request = selection with { Limit = size };
+                var ids = new List<string>();
+                while (true)
+                {
+                    var page = await read(request, Token);
+                    Assert.Equal(1, page.MissingSourceCount);
+                    var rows = Ordered(page).ToArray();
+                    Assert.Equal(Math.Min(size, reference.Length - ids.Count), rows.Length);
+                    Assert.All(page.Series, s => Assert.All(s.Items, i => Assert.True(i.Timestamp >= selection.From)));
+                    ids.AddRange(rows.Select(i => identity(i.Observation)));
+                    Assert.Equal(ids.Count < reference.Length, page.Truncated);
+                    Assert.Equal(page.Truncated, page.Next != null);
+                    if (!page.Truncated) { break; }
+                    request = request with { Boundary = page.Boundary, After = page.Next };
+                }
+                Assert.Equal(reference, ids);
+            }
+        }
+
         var source = await store.QueryReportsAsync(reports, Token);
         Assert.Equal(1, source.MissingSourceCount);
         Assert.Equal(["row-1", "row-2", "row-3"], source.Series.Select(s => s.Previous!.Observation.ObservationRef));
@@ -205,6 +238,36 @@ public sealed class ReadTests : IDisposable
         Assert.Equal(["row-7", "row-6"], effective.Series[1].Items.Select(i => i.Observation.ObservationRef));
         Assert.True(effective.Series[1].Items[1].UsedReceiptFallback);
         Assert.Equal(Start.AddSeconds(6), effective.Series[1].Items[1].Timestamp);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Tied_children_resume_in_ordinal_order_on_every_clock(bool sqlite)
+    {
+        using var disk = sqlite ? new SqliteHistoryStore(PathName) : null;
+        IHistoryStore store = sqlite ? disk! : new MemoryHistory();
+        var catalog = Catalog("old");
+        await store.SaveCatalogAsync(catalog with { Signals = [catalog.Signals[0], catalog.Signals[0] with { Id = "lab.y" }] }, Token);
+        static AcceptedOccurrence Pair(int index)
+        {
+            var row = Row(index, 1);
+            return new(row.Report, [row.Signals[0] with { SignalId = "lab.y" }, row.Signals[0]]);
+        }
+        await store.WriteBatchAsync([Pair(1), Pair(2)], Token);
+        foreach (var clock in Enum.GetValues<HistoryClock>())
+        {
+            var query = new RawQuery<StreamKey>([new("lab.one", null, "lab.y"), new("lab.one", null, "lab.x")],
+                Start, Start.AddSeconds(3), clock, Limit: 1);
+            foreach (string expected in new[] { "row-1/lab.x", "row-1/lab.y", "row-2/lab.x", "row-2/lab.y" })
+            {
+                var page = await store.QuerySignalsAsync(query, Token);
+                var observation = Assert.Single(page.Series.SelectMany(s => s.Items)).Observation;
+                Assert.Equal(expected, observation.ObservationRef + "/" + observation.SignalId);
+                Assert.Equal(expected != "row-2/lab.y", page.Truncated);
+                query = query with { Boundary = page.Boundary, After = page.Next };
+            }
+        }
     }
 
     [Theory]

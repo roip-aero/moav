@@ -1,0 +1,6 @@
+### F1. Immediate gateway start-then-stop takes about 3.3 to 4.1 seconds
+`tests/Moav.Gateway.Tests/ScriptedProviderTests.cs` `Immediate_start_then_stop_completes_far_below_the_shutdown_deadline` fails intermittently: "Shutdown took 00:00:03.33" against its 3-second bound.
+- **Where it fails:** in the gate and on reruns, both at main ce0f34e and at 25e54f4 (before T-44). It happens 1 to 2 times in 3, while another task is running a CPU-heavy load test on the same machine.
+- **Likely cause:** M3 added SQLite history hosting to the gateway (HistoryRuntime, HistoryRecorder, history store open, migrations and checkpoint). The gateway's start or stop path probably waits on history work that an immediate stop should cancel or skip.
+- **Fix:** measure where the shutdown time goes (provider hosted service, history runtime, recorder drain, SQLite close and checkpoint). Make an immediate start-then-stop complete well under the bound, for example under 1 second without load. Do not just raise the bound or weaken the test. This is also the likely cause of the intermittent CI failure on the Linux jobs.
+- **Regression test:** add a deterministic one if possible, for example one that asserts the history runtime's stop does not wait for a drain timeout when nothing is pending.

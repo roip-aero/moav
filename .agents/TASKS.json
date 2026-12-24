@@ -2252,11 +2252,54 @@
         "powershell -NoProfile -ExecutionPolicy Bypass -File ./scripts/verify.ps1",
         "git diff --check"
       ]
+    },
+    {
+      "id": "T-51",
+      "key": "gateway-fast-shutdown",
+      "milestone": "M4",
+      "title": "Fix slow immediate gateway shutdown (history hosting)",
+      "owner": "codex",
+      "reviewer": "gemini",
+      "reviewer_fallback": "claude",
+      "depends_on": [
+        "T-44"
+      ],
+      "status": "pending",
+      "retries": 0,
+      "wave": 1,
+      "branch": "agent/T-51-gateway-fast-shutdown",
+      "worktree": "../wt-T-51",
+      "adr_refs": [
+        "docs/decisions/README.md"
+      ],
+      "files": [
+        "src/Moav.Gateway/Runtime/**",
+        "src/Moav.Gateway/Composition/**",
+        "src/Moav.Gateway/Program.cs",
+        "src/Moav.Application/History/Recording/**",
+        "src/Moav.Infrastructure.Sqlite/Storage/SqliteHistoryStore.cs",
+        "src/Moav.ServiceDefaults/**",
+        "tests/Moav.Gateway.Tests/ScriptedProviderTests.cs",
+        "tests/Moav.Gateway.Tests/History/Hosting/**",
+        "tests/Moav.Application.Tests/History/Recording/**"
+      ],
+      "acceptance_criteria": [
+        "Fix the finding in C:/Workspaces/moav/.agents/reviews/T-51-findings.md: find where immediate start-then-stop time goes and remove the unnecessary wait",
+        "Do not raise the 3-second bounds or weaken the shutdown tests",
+        "No regression: all verify commands pass (tests 3 times); build 0 warnings; dotnet format clean",
+        "Do not edit Moav.slnx or Directory.Packages.props"
+      ],
+      "verify": [
+        "dotnet build src/Moav.Gateway/Moav.Gateway.csproj -c Release",
+        "dotnet test --project tests/Moav.Gateway.Tests/Moav.Gateway.Tests.csproj -c Release",
+        "dotnet test --project tests/Moav.Application.Tests/Moav.Application.Tests.csproj -c Release"
+      ]
     }
   ],
   "open_items": [
     "CI: verify on ubuntu-latest + Node 24 failed once (exit 2, likely one .NET test) on the first run; logs need an authenticated gh",
-    "Codex limit: M3 gate-fix wave (T-41, T-42) interrupted at ~00:45 2026-12-24; resume scheduled 04:31 with .agents/context/resume-interrupted.txt"
+    "Codex limit: M3 gate-fix wave (T-41, T-42) interrupted at ~00:45 2026-12-24; resume scheduled 04:31 with .agents/context/resume-interrupted.txt",
+    "Gate at ce0f34e (T-44 merged) failed on the timing test Immediate_start_then_stop (shutdown 3.3-4.1s against a 3s bound); also fails before T-44; fix in T-51; main not pushed until the gate passes"
   ],
   "current_milestone": "M3",
   "roadmap_run": ".agents/ROADMAP-RUN.md",

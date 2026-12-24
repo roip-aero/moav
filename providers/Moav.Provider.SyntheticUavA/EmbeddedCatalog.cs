@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using Moav.Contracts.Catalog;
 using Moav.Contracts.Serialization;
 using Moav.Provider.Abstractions;
@@ -14,6 +15,9 @@ internal sealed class EmbeddedCatalog
     internal const string ResourceName = "Moav.Provider.SyntheticUavA.catalog.json";
     internal const string ExpectedProviderId = "demo.uav-a";
     internal const string ExpectedReportId = "a.overview";
+
+    private static readonly JsonSerializerOptions Strict =
+        new(MoavJson.Options) { UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow };
 
     private static readonly Lazy<EmbeddedCatalog> Loaded = new(Load, LazyThreadSafetyMode.ExecutionAndPublication);
 
@@ -53,8 +57,19 @@ internal sealed class EmbeddedCatalog
 
     private static EmbeddedCatalog Read(Stream stream)
     {
-        var catalog = JsonSerializer.Deserialize<ProviderCatalog>(stream, MoavJson.Options)
+        using var document = JsonDocument.Parse(stream);
+        var catalog = document.Deserialize<ProviderCatalog>(MoavJson.Options)
             ?? throw new InvalidOperationException("Synthetic catalog is empty.");
+        if (catalog.Operations is { Count: > 0 })
+        {
+            // A catalog with operations is read strictly, so scripts, destinations or presentation metadata are refused
+            // rather than silently ignored.
+            catalog = document.Deserialize<ProviderCatalog>(Strict)!;
+            if (catalog.Operations!.FirstOrDefault(o => o is null || !SyntheticOperations.IsAllowed(o.Id, o.Version)) is { } refused)
+            {
+                throw Invalid($"operation '{refused.Id}' version {refused.Version} is not an allowlisted synthetic operation");
+            }
+        }
 
         var source = catalog.Sources.Count == 1 && catalog.Sources[0].ProviderId == ExpectedProviderId
             ? catalog.Sources[0]

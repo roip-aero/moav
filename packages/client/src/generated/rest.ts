@@ -1098,6 +1098,8 @@ export interface components {
       readonly signals: readonly components['schemas']['SignalDescriptor'][];
       /** @description Immutable snapshot. */
       readonly schemas?: readonly components['schemas']['SchemaDescriptor'][];
+      /** @description Immutable snapshot. */
+      readonly operations?: readonly components['schemas']['OperationDescriptor'][];
     };
     /** @enum {unknown} */
     readonly Continuity: 'unknown' | 'partial' | 'complete';
@@ -1300,6 +1302,85 @@ export interface components {
     readonly ObservationFlags: readonly (
       'duplicate' | 'outOfOrder' | 'outsideExpectedRange' | 'sourceTimeUnavailable'
     )[];
+    /** @description Concurrency of an operation. */
+    readonly OperationConcurrency: {
+      /**
+       * Format: int32
+       * @description Executions allowed at once, from 1 to int OperationConcurrency.MaximumLimit.
+       * @default 1
+       */
+      readonly limit: number;
+      /** @description Optional group shared by operations of one source. Members declare the same limit. */
+      readonly group?: string;
+    };
+    /** @description An approved application operation. Data only: it carries no UI definition, script, destination or message template. */
+    readonly OperationDescriptor: {
+      /** @description Owning source. */
+      readonly providerId: string;
+      /** @description Stable namespaced operation ID. */
+      readonly id: string;
+      /**
+       * Format: int32
+       * @description Positive operation version a submission must name.
+       */
+      readonly version: number;
+      /** @description What the operation does. */
+      readonly description: string;
+      /** @description Semantic category. */
+      readonly category: string;
+      /** @description Schema of the submitted input. */
+      readonly inputSchema: components['schemas']['OperationSchemaReference'];
+      /** @description Schema of a successful result. A null result is valid only when this schema declares null. */
+      readonly outputSchema: components['schemas']['OperationSchemaReference'];
+      /** @description Target policy and allowed entity types. */
+      readonly target: components['schemas']['OperationTargetPolicy'];
+      /** @description Deadline bounds. */
+      readonly timeout: components['schemas']['OperationTimeout'];
+      /** @description The operation may report progress. */
+      readonly supportsProgress: boolean;
+      /** @description A running execution accepts cooperative cancellation. */
+      readonly cancellable: boolean;
+      /** @description Null means one execution at a time and no shared group. */
+      readonly concurrency?: components['schemas']['OperationConcurrency'];
+      /** @description Immutable snapshot. */
+      readonly capabilities: readonly string[];
+    };
+    /** @description Reference to an immutable SchemaDescriptor of the same catalog. */
+    readonly OperationSchemaReference: {
+      readonly schemaId: string;
+      /** Format: int32 */
+      readonly version: number;
+    };
+    /** @description Target policy of an operation. */
+    readonly OperationTargetPolicy: {
+      /** @description Whether an entity is addressed. */
+      readonly requirement: components['schemas']['OperationTargetRequirement'];
+      /** @description Immutable snapshot. */
+      readonly entityTypes: readonly string[];
+    };
+    /**
+     * @description Whether an operation addresses an entity.
+     * @enum {unknown}
+     */
+    readonly OperationTargetRequirement: 'none' | 'optional' | 'required';
+    /** @description Total deadline bounds, measured from acceptance. */
+    readonly OperationTimeout: {
+      /**
+       * Format: int32
+       * @description Shortest timeout a submission may request.
+       */
+      readonly minimumMs: number;
+      /**
+       * Format: int32
+       * @description Timeout applied when a submission requests none.
+       */
+      readonly defaultMs: number;
+      /**
+       * Format: int32
+       * @description Longest timeout a submission may request, at most int OperationTimeout.CeilingMs.
+       */
+      readonly maximumMs: number;
+    };
     /** @description A page of a searchable collection. */
     readonly PageOfEntityDescriptor: {
       readonly nextCursor?: string;

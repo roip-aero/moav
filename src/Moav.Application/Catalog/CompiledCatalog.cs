@@ -20,14 +20,17 @@ public sealed class CompiledCatalog
     private readonly FrozenDictionary<(string ProviderId, string SignalId), SignalPlan> signals;
     private readonly FrozenSet<(string ProviderId, string EntityId)> entities;
     private readonly FrozenSet<string> sources;
+    private readonly FrozenDictionary<(string ProviderId, string OperationId), OperationPlan> operations;
 
     internal CompiledCatalog(
         CatalogManifest manifest,
         IEnumerable<ReportPlan> reports,
         IEnumerable<(string ProviderId, string EntityId)> entities,
-        IEnumerable<string> sources)
+        IEnumerable<string> sources,
+        IEnumerable<OperationPlan> operations)
     {
         Manifest = manifest;
+        this.operations = operations.ToFrozenDictionary(o => (o.Descriptor.ProviderId, o.Descriptor.Id));
         var reportList = reports.ToList();
         this.reports = reportList.ToFrozenDictionary(r => (r.Descriptor.ProviderId, r.Descriptor.Id));
         signals = reportList.SelectMany(r => r.Signals).ToFrozenDictionary(s => (s.Descriptor.ProviderId, s.Descriptor.Id));
@@ -48,6 +51,39 @@ public sealed class CompiledCatalog
     /// <summary>Finds a signal of an origin.</summary>
     public bool TryGetSignal(string providerId, string signalId, out SignalPlan plan) =>
         signals.TryGetValue((providerId, signalId), out plan!);
+
+    /// <summary>Finds a registered operation of an origin.</summary>
+    public bool TryGetOperation(string providerId, string operationId, out OperationPlan plan) =>
+        operations.TryGetValue((providerId, operationId), out plan!);
+
+    /// <summary>
+    /// Checks a submission target against the operation's target policy and entity types. Returns null when allowed,
+    /// otherwise the reason.
+    /// </summary>
+    public string? CheckOperationTarget(OperationPlan operation, string? entityId)
+    {
+        ArgumentNullException.ThrowIfNull(operation);
+        var target = operation.Descriptor.Target;
+        if (entityId is null)
+        {
+            return target.Requirement == OperationTargetRequirement.Required ? "An entityId is required." : null;
+        }
+
+        if (target.Requirement == OperationTargetRequirement.None)
+        {
+            return "The operation does not address an entity.";
+        }
+
+        var entity = Manifest.Entities.FirstOrDefault(e => e.ProviderId == operation.Descriptor.ProviderId && e.Id == entityId);
+        if (entity is null)
+        {
+            return "The entity is not declared by the source.";
+        }
+
+        return target.EntityTypes.Count > 0 && !target.EntityTypes.Contains(entity.EntityType!)
+            ? "The entity type is not allowed."
+            : null;
+    }
 
     /// <summary>True when <paramref name="providerId"/> is a source declared by the catalog.</summary>
     public bool HasSource(string providerId) => sources.Contains(providerId);

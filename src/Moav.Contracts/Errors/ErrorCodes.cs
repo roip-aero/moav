@@ -30,6 +30,42 @@ public static class ErrorCodes
     /// <summary>No provider is configured or the provider is unavailable.</summary>
     public const string ProviderUnavailable = "PROVIDER_UNAVAILABLE";
 
+    /// <summary>The operation is not in the catalog.</summary>
+    public const string UnknownOperation = "UNKNOWN_OPERATION";
+
+    /// <summary>The submitted operation version is not the registered one.</summary>
+    public const string OperationVersionConflict = "OPERATION_VERSION_CONFLICT";
+
+    /// <summary>The idempotency key already identifies a submission with different content.</summary>
+    public const string IdempotencyKeyConflict = "IDEMPOTENCY_KEY_CONFLICT";
+
+    /// <summary>The operation input does not conform to its schema.</summary>
+    public const string InputSchemaInvalid = "INPUT_SCHEMA_INVALID";
+
+    /// <summary>The target violates the operation's target policy or entity types.</summary>
+    public const string TargetInvalid = "TARGET_INVALID";
+
+    /// <summary>The request ledger cannot accept or read work.</summary>
+    public const string LedgerUnavailable = "LEDGER_UNAVAILABLE";
+
+    /// <summary>The running request does not support cancellation.</summary>
+    public const string RequestNotCancellable = "REQUEST_NOT_CANCELLABLE";
+
+    /// <summary>Request outcome: the provider reported or threw a failure.</summary>
+    public const string ProviderFailure = "PROVIDER_FAILURE";
+
+    /// <summary>Request outcome: the successful output does not conform to its schema; the effect is uncertain.</summary>
+    public const string ProviderOutputInvalid = "PROVIDER_OUTPUT_INVALID";
+
+    /// <summary>Request outcome: the total deadline passed. Makes no claim that work stopped.</summary>
+    public const string DeadlineExceeded = "DEADLINE_EXCEEDED";
+
+    /// <summary>Request outcome: accepted work no longer matches the registered operation.</summary>
+    public const string IncompatibleOperation = "INCOMPATIBLE_OPERATION";
+
+    /// <summary>Request outcome: execution may have happened and its outcome cannot be established.</summary>
+    public const string OutcomeUnknown = "OUTCOME_UNKNOWN";
+
     /// <summary>Unexpected server error. Details are never exposed.</summary>
     public const string InternalError = "INTERNAL_ERROR";
 }

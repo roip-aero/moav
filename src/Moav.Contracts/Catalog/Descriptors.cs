@@ -122,7 +122,8 @@ public sealed record SchemaDescriptor(string SchemaId, int Version, JsonElement 
 /// <param name="Entities">Entities across all sources.</param>
 /// <param name="Reports">Report descriptors.</param>
 /// <param name="Signals">Signal descriptors.</param>
-/// <param name="Schemas">Schemas referenced by reports. Omitted from the manifest view.</param>
+/// <param name="Schemas">Schemas referenced by reports and operations. Omitted from the manifest view.</param>
+/// <param name="Operations">Approved operations. Omitted when the adapter offers none.</param>
 public sealed record CatalogManifest(
     string ApiVersion,
     string Revision,
@@ -131,7 +132,8 @@ public sealed record CatalogManifest(
     IReadOnlyList<EntityDescriptor> Entities,
     IReadOnlyList<ReportDescriptor> Reports,
     IReadOnlyList<SignalDescriptor> Signals,
-    IReadOnlyList<SchemaDescriptor>? Schemas)
+    IReadOnlyList<SchemaDescriptor>? Schemas,
+    IReadOnlyList<OperationDescriptor>? Operations = null)
 {
     /// <summary>Immutable snapshot.</summary>
     public IReadOnlyList<SourceDescriptor> Sources { get; init => field = Snapshot.List(value); } = Snapshot.List(Sources);
@@ -147,4 +149,7 @@ public sealed record CatalogManifest(
 
     /// <summary>Immutable snapshot.</summary>
     public IReadOnlyList<SchemaDescriptor>? Schemas { get; init => field = Snapshot.OptionalList(value); } = Snapshot.OptionalList(Schemas);
+
+    /// <summary>Immutable snapshot.</summary>
+    public IReadOnlyList<OperationDescriptor>? Operations { get; init => field = Snapshot.OptionalList(value); } = Snapshot.OptionalList(Operations);
 }

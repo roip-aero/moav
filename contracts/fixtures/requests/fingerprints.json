@@ -1,0 +1,55 @@
+{
+  "base": "{\"providerId\":\"demo.uav-a\",\"operationId\":\"a.generate-sample\",\"operationVersion\":1,\"entityId\":\"unit-a\",\"idempotencyKey\":\"k\",\"correlationId\":\"c-1\",\"input\":{\"count\":5,\"nested\":{\"a\":1,\"b\":[1,2]}}}",
+  "vectors": [
+    {
+      "name": "reordered members at every depth",
+      "equivalent": true,
+      "submission": "{\"input\":{\"nested\":{\"b\":[1,2],\"a\":1},\"count\":5},\"idempotencyKey\":\"k\",\"correlationId\":\"c-1\",\"entityId\":\"unit-a\",\"operationVersion\":1,\"operationId\":\"a.generate-sample\",\"providerId\":\"demo.uav-a\"}"
+    },
+    {
+      "name": "different filtering metadata",
+      "equivalent": true,
+      "submission": "{\"providerId\":\"demo.uav-a\",\"operationId\":\"a.generate-sample\",\"operationVersion\":1,\"entityId\":\"unit-a\",\"idempotencyKey\":\"k\",\"correlationId\":\"c-2\",\"applicationId\":\"other\",\"clientId\":\"other\",\"input\":{\"count\":5,\"nested\":{\"a\":1,\"b\":[1,2]}}}"
+    },
+    {
+      "name": "same number written differently",
+      "equivalent": true,
+      "submission": "{\"providerId\":\"demo.uav-a\",\"operationId\":\"a.generate-sample\",\"operationVersion\":1,\"entityId\":\"unit-a\",\"idempotencyKey\":\"k\",\"input\":{\"count\":5.0,\"nested\":{\"a\":10e-1,\"b\":[1,2]}}}"
+    },
+    {
+      "name": "changed array order",
+      "equivalent": false,
+      "submission": "{\"providerId\":\"demo.uav-a\",\"operationId\":\"a.generate-sample\",\"operationVersion\":1,\"entityId\":\"unit-a\",\"idempotencyKey\":\"k\",\"input\":{\"count\":5,\"nested\":{\"a\":1,\"b\":[2,1]}}}"
+    },
+    {
+      "name": "number differing beyond double precision",
+      "equivalent": false,
+      "submission": "{\"providerId\":\"demo.uav-a\",\"operationId\":\"a.generate-sample\",\"operationVersion\":1,\"entityId\":\"unit-a\",\"idempotencyKey\":\"k\",\"input\":{\"count\":5.000000000000000000001,\"nested\":{\"a\":1,\"b\":[1,2]}}}"
+    },
+    {
+      "name": "number replaced by string",
+      "equivalent": false,
+      "submission": "{\"providerId\":\"demo.uav-a\",\"operationId\":\"a.generate-sample\",\"operationVersion\":1,\"entityId\":\"unit-a\",\"idempotencyKey\":\"k\",\"input\":{\"count\":\"5\",\"nested\":{\"a\":1,\"b\":[1,2]}}}"
+    },
+    {
+      "name": "explicit null member added",
+      "equivalent": false,
+      "submission": "{\"providerId\":\"demo.uav-a\",\"operationId\":\"a.generate-sample\",\"operationVersion\":1,\"entityId\":\"unit-a\",\"idempotencyKey\":\"k\",\"input\":{\"count\":5,\"note\":null,\"nested\":{\"a\":1,\"b\":[1,2]}}}"
+    },
+    {
+      "name": "different target",
+      "equivalent": false,
+      "submission": "{\"providerId\":\"demo.uav-a\",\"operationId\":\"a.generate-sample\",\"operationVersion\":1,\"entityId\":\"unit-a2\",\"idempotencyKey\":\"k\",\"input\":{\"count\":5,\"nested\":{\"a\":1,\"b\":[1,2]}}}"
+    },
+    {
+      "name": "execution option added",
+      "equivalent": false,
+      "submission": "{\"providerId\":\"demo.uav-a\",\"operationId\":\"a.generate-sample\",\"operationVersion\":1,\"entityId\":\"unit-a\",\"idempotencyKey\":\"k\",\"timeoutMs\":30000,\"input\":{\"count\":5,\"nested\":{\"a\":1,\"b\":[1,2]}}}"
+    },
+    {
+      "name": "different operation version",
+      "equivalent": false,
+      "submission": "{\"providerId\":\"demo.uav-a\",\"operationId\":\"a.generate-sample\",\"operationVersion\":2,\"entityId\":\"unit-a\",\"idempotencyKey\":\"k\",\"input\":{\"count\":5,\"nested\":{\"a\":1,\"b\":[1,2]}}}"
+    }
+  ]
+}

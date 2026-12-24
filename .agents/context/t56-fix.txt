@@ -1,0 +1,8 @@
+Round 2 for T-56. Your implementation is in this worktree; do not revert it.
+The verify step fails: `tests/Moav.Gateway.Tests/Requests/Api/RequestSubmissionApiTests.cs:134` `HostWithoutRequestServicesReportsThemUnavailable` (from T-55) fails after your change.
+- **What it expects:** a host built with `RequestGatewayFactory(register: false)` answers submit, list and cancel with 503 LEDGER_UNAVAILABLE, and still lists operations.
+- **Decide which is right per the M5 spec and the ADRs:**
+  - **(a)** the requests ledger is unavailable, for example disabled, or failed to open while the gateway still runs live features. Then 503 LEDGER_UNAVAILABLE must still happen: keep the test's intent and adapt the factory so it really produces a host without the ledger.
+  - **(b)** the composed runtime now always registers request services. Then update the test so it disables or fails the ledger through configuration, and still asserts 503 for submit, list and cancel, plus a working operations list.
+- **Don't** delete the assertion of degraded-ledger behavior. You may edit that test file.
+Then run all verify commands; tests 3 times each.

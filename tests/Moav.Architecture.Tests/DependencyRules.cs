@@ -35,8 +35,25 @@ internal static class DependencyRules
     /// <summary>Top-level folders whose projects must be covered by a rule.</summary>
     public static readonly string[] Areas = ["src", "providers", "examples"];
 
+    public const string ProviderTesting = "src/Moav.Provider.Testing";
+
     /// <summary>Public package surfaces that must stay free of ASP.NET Core hosting and Aspire.</summary>
-    public static readonly string[] HostingFreeProjects = [Contracts, Client, ProviderAbstractions];
+    public static readonly string[] HostingFreeProjects = [Contracts, Client, ProviderAbstractions, ProviderTesting];
+
+    /// <summary>The NuGet packages (the only packable projects) and every package reference each may declare.</summary>
+    public static readonly IReadOnlyDictionary<string, string[]> PublicPackages = new Dictionary<string, string[]>
+    {
+        [Contracts] = [],
+        [ProviderAbstractions] = [],
+        [ProviderTesting] = [],
+        [Client] =
+        [
+            "Microsoft.AspNetCore.SignalR.Client",
+            "Microsoft.Extensions.DependencyInjection.Abstractions",
+            "Microsoft.Extensions.Logging.Abstractions",
+            "Microsoft.Extensions.Options",
+        ],
+    };
 
     public static readonly DependencyRule[] Rules =
     [
@@ -44,6 +61,8 @@ internal static class DependencyRules
         new(Contracts, []),
         new(Domain, [Contracts]),
         new(ProviderAbstractions, [Contracts]),
+        // Public conformance checks: provider and contract surfaces only.
+        new(ProviderTesting, [ProviderAbstractions, Contracts]),
         new(Application, [Domain, Contracts, ProviderAbstractions]),
         new(InfrastructureSqlite, [Application, Domain, Contracts]),
         // Shared hosting configuration: no domain definitions.

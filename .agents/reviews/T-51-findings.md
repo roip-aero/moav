@@ -1,6 +1,18 @@
-### F1. Immediate gateway start-then-stop takes about 3.3 to 4.1 seconds
-`tests/Moav.Gateway.Tests/ScriptedProviderTests.cs` `Immediate_start_then_stop_completes_far_below_the_shutdown_deadline` fails intermittently: "Shutdown took 00:00:03.33" against its 3-second bound.
-- **Where it fails:** in the gate and on reruns, both at main ce0f34e and at 25e54f4 (before T-44). It happens 1 to 2 times in 3, while another task is running a CPU-heavy load test on the same machine.
-- **Likely cause:** M3 added SQLite history hosting to the gateway (HistoryRuntime, HistoryRecorder, history store open, migrations and checkpoint). The gateway's start or stop path probably waits on history work that an immediate stop should cancel or skip.
-- **Fix:** measure where the shutdown time goes (provider hosted service, history runtime, recorder drain, SQLite close and checkpoint). Make an immediate start-then-stop complete well under the bound, for example under 1 second without load. Do not just raise the bound or weaken the test. This is also the likely cause of the intermittent CI failure on the Linux jobs.
-- **Regression test:** add a deterministic one if possible, for example one that asserts the history runtime's stop does not wait for a drain timeout when nothing is pending.
+APPROVED
+
+### Review Summary
+
+The implementation for task **T-51** ("Fix slow immediate gateway shutdown (history hosting)") successfully addresses the root cause of intermittent slow shutdowns during immediate start-then-stop cycles.
+
+#### Key Findings & Verification:
+1. **Root Cause Resolved:** Previously, `CatalogCompiler.Compile` ran synchronously inside `StartCoreAsync`, blocking the startup task. During an immediate shutdown, `StopCoreAsync` awaited `startup`, forcing shutdown to wait for catalog compilation to finish.
+2. **Elegant Asynchronous Unblocking:** 
+   - `ProviderHostedService` now wraps catalog compilation in `Task.Run` and awaits it via `.WaitAsync(cancellationToken)` using the startup cancellation token.
+   - When shutdown triggers `startupCts.Cancel()`, `WaitAsync` throws `OperationCanceledException`, allowing `StopCoreAsync` to bypass waiting for compilation to finish.
+   - A safe background continuation (`ContinueWith(...)` on faulted) prevents unobserved task exceptions from the detached compilation thread.
+3. **Test Coverage:** 
+   - Added `Shutdown_releases_provider_while_catalog_compilation_is_still_running` in `ScriptedProviderTests.cs` using an injected delayed compiler to deterministically verify that gateway shutdown releases the provider even while compilation is still in flight.
+   - Existing 3-second shutdown bounds and test assertions are preserved without weakening.
+4. **Constraints Respected:** 
+   - `Moav.slnx` and `Directory.Packages.props` were not modified.
+   - Clean, idiomatic C# code following Moav architecture and coding standards.

@@ -1,0 +1,2054 @@
+OpenAI Codex v0.179.0
+--------
+workdir: C:\Workspaces\wt-T-51
+model: gpt-6.3-astra
+provider: openai
+approval: on-request
+sandbox: workspace-write [workdir, /tmp, $TMPDIR] (network access enabled)
+reasoning effort: medium
+reasoning summaries: none
+session id: 01a2a604-7d4b-71f3-850f-dbf48371b1d9
+--------
+user
+Implement task T-51: Fix slow immediate gateway shutdown (history hosting).
+You are working in an isolated git worktree of the Moav repository on branch agent/T-51-gateway-fast-shutdown.
+Read C:/Workspaces/moav/.agents/GOAL.md and C:/Workspaces/moav/.agents/context/architecture.md (absolute paths in the main checkout; the "Orchestrator decisions" section is binding and newer than any copy in this worktree), and these ADR/spec references: docs/decisions/README.md.
+Files you own (do not touch anything else): src/Moav.Gateway/Runtime/**, src/Moav.Gateway/Composition/**, src/Moav.Gateway/Program.cs, src/Moav.Application/History/Recording/**, src/Moav.Infrastructure.Sqlite/Storage/SqliteHistoryStore.cs, src/Moav.ServiceDefaults/**, tests/Moav.Gateway.Tests/ScriptedProviderTests.cs, tests/Moav.Gateway.Tests/History/Hosting/**, tests/Moav.Application.Tests/History/Recording/**.
+NEVER edit Moav.slnx or Directory.Packages.props: build/test your projects by path (dotnet build <csproj>, dotnet test <csproj>); if you need a NuGet package not centrally declared, use VersionOverride on the PackageReference.
+Acceptance criteria:
+- Fix the finding in C:/Workspaces/moav/.agents/reviews/T-51-findings.md: find where immediate start-then-stop time goes and remove the unnecessary wait
+- Do not raise the 3-second bounds or weaken the shutdown tests
+- No regression: all verify commands pass (tests 3 times); build 0 warnings; dotnet format clean
+- Do not edit Moav.slnx or Directory.Packages.props
+If C:/Workspaces/moav/.agents/reviews/T-51-findings.md exists (absolute path, outside this worktree), fix every listed blocker in it first.
+Write tests first where the docs require it. Use only invented synthetic data.
+Before finishing run: dotnet build and dotnet test for your projects (-c Release, warnings are errors), dotnet format <csproj> --verify-no-changes, and for npm work: npm run lint, npm run format:check, npm test. Fix failures. Do NOT commit; leave changes in the working tree. End with a short summary of files changed and test results.
+
+codex
+I’m using the diagnosing-bugs skill to trace the shutdown delay. I’ll read the review and architecture decisions first, then reproduce the failure with the existing three-second bounds.
+exec
+"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command 'Get-Content .agents/skills/diagnosing-bugs/SKILL.md,C:/Workspaces/moav/.agents/reviews/T-51-findings.md; Get-Content C:/Workspaces/moav/.agents/GOAL.md,C:/Workspaces/moav/.agents/context/architecture.md,docs/decisions/README.md | Measure-Object -Line; git status -sb' in C:\Workspaces\wt-T-51
+ succeeded in 511ms:
+---
+name: diagnosing-bugs
+description: Diagnosis loop for hard bugs and performance regressions. Use when the user says "diagnose"/"debug this", or reports something broken/throwing/failing/slow.
+---
+
+# Diagnosing Bugs
+
+A discipline for hard bugs. Skip phases only when explicitly justified.
+
+When exploring the codebase, read `GLOSSARY.md` (if it exists) to get a clear mental model of the relevant modules, and check ADRs in the area you're touching.
+
+## Redact
+
+This skill has you show commands, outputs and captured artifacts. **Redact every secret first**: write `<REDACTED>` in its place. Build loops against env vars, so the credential stays in the environment rather than in what you show. Captured artifacts carry auth headers: quote only the lines that carry the signal.
+
+If the redacted output is not enough to diagnose the bug, say so and ask the user.
+
+## Phase 1: Build a feedback loop
+
+**This is the skill.** Everything else is mechanical. If you have a **tight** pass/fail signal for the bug (one that goes red on _this_ bug), you will find the cause; bisection, hypothesis-testing, and instrumentation all just consume it. If you don't have one, no amount of staring at code will save you.
+
+Spend disproportionate effort here. **Be aggressive. Be creative. Refuse to give up.**
+
+### Ways to construct one, in roughly this order
+
+1. **Failing test** at whatever seam reaches the bug: unit, integration, e2e.
+2. **Curl / HTTP script** against a running dev server.
+3. **CLI invocation** with a fixture input, diffing stdout against a known-good snapshot.
+4. **Headless browser script** (Playwright / Puppeteer) that drives the UI and asserts on DOM/console/network.
+5. **Replay a captured trace.** Save a real network request / payload / event log to disk; replay it through the code path in isolation.
+6. **Throwaway harness.** Spin up a minimal subset of the system (one service, mocked deps) that exercises the bug code path with a single function call.
+7. **Property / fuzz loop.** If the bug is "sometimes wrong output", run 1000 random inputs and look for the failure mode.
+8. **Bisection harness.** If the bug appeared between two known states (commit, dataset, version), automate "boot at state X, check, repeat" so you can `git bisect run` it.
+9. **Differential loop.** Run the same input through old-version vs new-version (or two configs) and diff outputs.
+10. **HITL bash script.** Last resort. If a human must click, drive _them_ with `scripts/hitl-loop.template.sh` so the loop is still structured. Captured output feeds back to you.
+
+Build the right feedback loop, and the bug is 90% fixed.
+
+### Tighten the loop
+
+Treat the loop as a product. Once you have _a_ loop, **tighten** it:
+
+- Can I make it faster? (Cache setup, skip unrelated init, narrow the test scope.)
+- Can I make the signal sharper? (Assert on the specific symptom, not "didn't crash".)
+- Can I make it more deterministic? (Pin time, seed RNG, isolate filesystem, freeze network.)
+
+A 30-second flaky loop is barely better than no loop; a 2-second deterministic one is tight, a debugging superpower.
+
+### Non-deterministic bugs
+
+The goal is not a clean repro but a **higher reproduction rate**. Loop the trigger 100Ã—, parallelise, add stress, narrow timing windows, inject sleeps. A 50%-flake bug is debuggable; 1% is not, so keep raising the rate until it's debuggable.
+
+### When you genuinely cannot build a loop
+
+Stop and say so explicitly. List what you tried. Ask the user for: (a) access to whatever environment reproduces it, (b) a redacted captured artifact (HAR file, log dump, core dump, screen recording with timestamps), or (c) permission to add temporary production instrumentation. Do **not** proceed to hypothesise without a loop.
+
+### Completion criterion: a tight loop that goes red
+
+Phase 1 is done when the loop is **tight** and **red-capable**: you can name **one command** (a script path, a test invocation, a curl) that you have **already run at least once** (show the invocation and its output, redacted), and that is:
+
+- [ ] **Red-capable**: it drives the actual bug code path and asserts the **user's exact symptom**, so it can go red on this bug and green once fixed. Not "runs without erroring"; it must be able to _catch this specific bug_.
+- [ ] **Deterministic**: same verdict every run (flaky bugs: a pinned, high reproduction rate, per above).
+- [ ] **Fast**: seconds, not minutes.
+- [ ] **Agent-runnable**: you can run it unattended; a human in the loop only via `scripts/hitl-loop.template.sh`.
+
+If you catch yourself reading code to build a theory before this command exists, **stop: jumping straight to a hypothesis is the exact failure this skill prevents.** No red-capable command, no Phase 2.
+
+## Phase 2: Reproduce + minimise
+
+Run the loop. Watch it go red as the bug appears.
+
+Confirm:
+
+- [ ] The loop produces the failure mode the **user** described, not a different failure that happens to be nearby. Wrong bug = wrong fix.
+- [ ] The failure is reproducible across multiple runs (or, for non-deterministic bugs, reproducible at a high enough rate to debug against).
+- [ ] You have captured the exact symptom (error message, wrong output, slow timing) so later phases can verify the fix actually addresses it.
+
+### Minimise
+
+Once it's red, shrink the repro to the **smallest scenario that still goes red**. Cut inputs, callers, config, data, and steps **one at a time**, re-running the loop after each cut, and keep only what's load-bearing for the failure.
+
+Why bother: a minimal repro shrinks the hypothesis space in Phase 3 (fewer moving parts left to suspect) and becomes the clean regression test in Phase 5.
+
+Done when **every remaining element is load-bearing**: removing any one of them makes the loop go green.
+
+Do not proceed until you have reproduced **and** minimised.
+
+## Phase 3: Hypothesise
+
+Generate **3â€“5 ranked hypotheses** before testing any of them. Single-hypothesis generation anchors on the first plausible idea.
+
+Each hypothesis must be **falsifiable**: state the prediction it makes.
+
+> Format: "If <X> is the cause, then <changing Y> will make the bug disappear / <changing Z> will make it worse."
+
+If you cannot state the prediction, the hypothesis is a vibe: discard or sharpen it.
+
+**Show the ranked list to the user before testing.** They often have domain knowledge that re-ranks instantly ("we just deployed a change to #3"), or know hypotheses they've already ruled out. Cheap checkpoint, big time saver. Don't block on it; proceed with your ranking if the user is AFK.
+
+## Phase 4: Instrument
+
+Each probe must map to a specific prediction from Phase 3. **Change one variable at a time.**
+
+Tool preference:
+
+1. **Debugger / REPL inspection** if the env supports it. One breakpoint beats ten logs.
+2. **Targeted logs** at the boundaries that distinguish hypotheses.
+3. Never "log everything and grep".
+
+**Tag every debug log** with a unique prefix, e.g. `[DEBUG-a4f2]`. Cleanup at the end becomes a single grep. Untagged logs survive; tagged logs die.
+
+**Perf branch.** For performance regressions, logs are usually wrong. Instead: establish a baseline measurement (timing harness, `performance.now()`, profiler, query plan), then bisect. Measure first, fix second.
+
+## Phase 5: Fix + regression test
+
+Write the regression test **before the fix**, but only if there is a **correct seam** for it.
+
+A correct seam is one where the test exercises the **real bug pattern** as it occurs at the call site. If the only available seam is too shallow (single-caller test when the bug needs multiple callers, unit test that can't replicate the chain that triggered the bug), a regression test there gives false confidence.
+
+**If no correct seam exists, that itself is the finding.** Note it. The codebase architecture is preventing the bug from being locked down. Flag this for the next phase.
+
+If a correct seam exists:
+
+1. Turn the minimised repro into a failing test at that seam.
+2. Watch it fail. If you forced the red by mutating code or a fixture, `diff` against a pristine copy to prove the mutation landed before you trust it.
+3. Apply the fix.
+4. Watch it pass.
+5. Re-run the Phase 1 feedback loop against the original (un-minimised) scenario.
+
+## Phase 6: Cleanup
+
+Required before declaring done:
+
+- [ ] Original repro no longer reproduces (re-run the Phase 1 loop)
+- [ ] Regression test passes (or absence of seam is documented)
+- [ ] All `[DEBUG-...]` instrumentation removed (`grep` the prefix)
+- [ ] Throwaway prototypes deleted (or moved to a clearly-marked debug location)
+- [ ] The hypothesis that turned out correct is stated in the commit / PR message, so the next debugger learns
+### F1. Immediate gateway start-then-stop takes about 3.3 to 4.1 seconds
+`tests/Moav.Gateway.Tests/ScriptedProviderTests.cs` `Immediate_start_then_stop_completes_far_below_the_shutdown_deadline` fails intermittently: "Shutdown took 00:00:03.33" against its 3-second bound.
+- **Where it fails:** in the gate and on reruns, both at main ce0f34e and at 25e54f4 (before T-44). It happens 1 to 2 times in 3, while another task is running a CPU-heavy load test on the same machine.
+- **Likely cause:** M3 added SQLite history hosting to the gateway (HistoryRuntime, HistoryRecorder, history store open, migrations and checkpoint). The gateway's start or stop path probably waits on history work that an immediate stop should cancel or skip.
+- **Fix:** measure where the shutdown time goes (provider hosted service, history runtime, recorder drain, SQLite close and checkpoint). Make an immediate start-then-stop complete well under the bound, for example under 1 second without load. Do not just raise the bound or weaken the test. This is also the likely cause of the intermittent CI failure on the Linux jobs.
+- **Regression test:** add a deterministic one if possible, for example one that asserts the history runtime's stop does not wait for a drain timeout when nothing is pending.
+
+## agent/T-51-gateway-fast-shutdown
+Lines Words Characters Property
+----- ----- ---------- --------
+  165                          
+
+
+
+exec
+"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command 'Get-Content -Encoding UTF8 C:/Workspaces/moav/.agents/GOAL.md,C:/Workspaces/moav/.agents/context/architecture.md,docs/decisions/README.md; Get-Content global.json; Test-Path GLOSSARY.md' in C:\Workspaces\wt-T-51
+ succeeded in 301ms:
+# Goal · Implement roadmap M0 (Foundation) and M1 (First working vertical slice)
+
+Source of truth: `docs/implementation/roadmap.md` (M0, M1), `docs/architecture/overview.md`,
+`docs/specification/*.md`, `docs/decisions/README.md` (ADR-001…ADR-015), `GLOSSARY.md`.
+Where this file and the docs disagree, the docs win.
+
+## Done means
+
+**M0 exit** · A clean checkout can restore, build deterministically, lint/format-check, start the
+Gateway natively and through the Aspire AppHost, inspect `/health/live` and `/health/ready`,
+observe a traced HTTP request, and shut down cleanly. Fast tests pass with no distributed
+infrastructure and no OTLP exporter configured.
+
+**M1 exit** · One generated observation from synthetic provider A reaches the C# SDK, the
+TypeScript SDK and the Vue visualization with matching providerId, entityId, timestamp and value.
+One provider only (`demo.uav-a`). The three-source demo is M7–M8 and out of scope here.
+
+## Scope
+
+M0
+1. `global.json` pinning the .NET 10 SDK, `Moav.slnx`, `Directory.Build.props` (nullable,
+   deterministic, analyzers, warnings as errors), `Directory.Packages.props` (central versions),
+   `.editorconfig`, root `package.json` npm workspace with one lockfile, strict TypeScript,
+   ESLint, Prettier.
+2. `src/Moav.ServiceDefaults`, `src/Moav.Gateway`, `src/Moav.AppHost`: liveness, readiness,
+   structured logging, metrics, tracing, safe HTTP defaults. Before a provider exists the gateway
+   exposes only host probes and clearly reports data services as unavailable.
+3. Fast repository verification script (`scripts/verify.*`), project dependency-direction checks,
+   documented prerequisites and exact commands. No empty future projects.
+
+M1
+1. Shared JSON fixture (`synthetic/` or `contracts/fixtures/`) for `a.overview`: two fictional A
+   entities, two numeric measurements, one boolean, one enum. Failing schema, stream-identity,
+   snapshot and cancellation tests first. Test doubles use manually controlled time (TimeProvider).
+2. Minimal immutable contracts (`Moav.Contracts`), provider ports (`Moav.Provider.Abstractions`),
+   deterministic source A (`providers/Moav.Provider.SyntheticUavA`). Validate the catalog and
+   prepare JSON Pointer extraction paths. Atomic rejection of an invalid report; independent
+   current state per entity.
+3. Bounded channel, single ordered processor, snapshot store (`Moav.Domain`/`Moav.Application`).
+   REST: `/api/v1/system/info`, `/api/v1/catalog`, `/api/v1/signals`, `/api/v1/current/signals/query`.
+   Thin SignalR hub `/hubs/v1/communication` (SubscribeSignals, Unsubscribe, Snapshot,
+   SnapshotComplete, SignalBatch). Test: an observation arriving during snapshot initialization is
+   neither lost nor applied twice.
+4. Minimal C# (`Moav.Client`) and TypeScript (`packages/client`, `@moav/client`) SDKs: discovery,
+   connect, subscribe, unsubscribe, dispose. Both run against a real local gateway with the same
+   fixtures. Zero leaked subscriptions.
+5. Vue 3 + Vite + TS app (`apps/demo`) consuming `@moav/client` through the workspace only.
+   Discover a numeric stream, show live values. Browser automation (Playwright) verifies a changed
+   descriptor is discoverable and disconnect is visible.
+6. Startup instructions, trace evidence, end-to-end smoke test. No history, operations, scenarios
+   or station controls.
+
+## Constraints
+
+- All data invented. No restricted ICDs, real logs, production addresses or network bridges (spec README "Scope and trust").
+- Gateway core, SDKs and consumers never branch on fixture names (`demo.uav-a`, `unit-a`, …).
+- Dependency direction per `docs/architecture/overview.md` "Proposed repository" table.
+- Keep every increment runnable. Update `docs/implementation/requirements.md` / roadmap exit notes with actual evidence and known limits.
+
+## Retry-cap policy (user decision, 2026-12-21)
+When a task reaches its 3-fix-round cap with blockers left, it gets ONE extra fix round. After that round, run Codex once more, then merge unless the review finds a crash or a data-correctness bug. Any other remaining findings go into the final report as follow-ups. This applies to T-05 (approved rounds 4–6), T-09 (round 4) and any later task that hits the cap (T-06, T-07, T-08, T-10, T-11).
+
+## Advisory Gemini review (user decision, 2026-12-21)
+Every Codex review also runs Gemini (`gemini-3.5-flash-lite`, because the default model returns 503 for high demand) in parallel. Its output goes to `.agents/reviews/<id>-gemini-advisory.md`. The orchestrator triages Gemini's findings, but only Codex's verdict decides a merge. Set `ADVISORY_GEMINI=0` to skip it.
+
+## Token budget (user decision, 2026-12-21)
+To save Claude tokens, Gemini (`gemini-3.5-flash-lite`, via `.agents/bin/gemini-impl.sh`) implements T-11 and handles the remaining mechanical fix work. Codex reviews all of it. Claude only orchestrates: it dispatches work, triages findings, merges, and makes short verification runs. Claude subagents already in flight (T-06/T-07, T-08, T-09) finish their current round; any further rounds on those tasks go to Gemini, falling back to Codex when Gemini can't converge.
+
+Update: Gemini free tier (250k input tokens/min) cannot sustain implementation sessions (T-06 r4 attempt hit 429 and made no changes). Implementation rounds therefore go to Codex (`codex-impl.sh <id> <instructions>`). The Codex reviewer then confirms its own findings are resolved, and Gemini gives the independent advisory review. Gemini remains the advisory reviewer.
+# Architecture context for M0 + M1
+
+## Target layout
+Projects and packages required for M0 and M1 milestones, enforcing strict dependency direction (`docs/architecture/overview.md`).
+
+- **src/Moav.Contracts**: Immutable public envelopes, IDs, and error models. References: None.
+- **src/Moav.ServiceDefaults**: Shared Aspire/OpenTelemetry hosting configuration. References: None.
+- **src/Moav.Domain**: M1 ordering, quality invariants, and snapshot models. References: `Moav.Contracts`.
+- **src/Moav.Provider.Abstractions**: M1 provider ports (`IMetadataProvider`, `IReportSource`, `IProviderLifecycle`). References: `Moav.Contracts`.
+- **src/Moav.Application**: M1 bounded channel, ordered processor, and in-memory snapshot store. References: `Moav.Domain`, `Moav.Contracts`, `Moav.Provider.Abstractions`.
+- **src/Moav.Gateway**: REST/SignalR entry point and composition root. References: `Moav.Contracts`, `Moav.ServiceDefaults`, `Moav.Domain`, `Moav.Application`, `Moav.Provider.Abstractions`.
+- **src/Moav.AppHost**: .NET Aspire orchestration. References: `Moav.Gateway`.
+- **providers/Moav.Provider.SyntheticUavA**: M1 deterministic source A implementation. References: `Moav.Provider.Abstractions`, `Moav.Contracts`.
+- **src/Moav.Client**: C# NuGet SDK. References: `Moav.Contracts`.
+- **packages/client**: TypeScript npm package (`@moav/client`). References: None.
+- **apps/demo**: Vue 3 reference application. References: `@moav/client` (via workspace).
+- **contracts/fixtures/ (or synthetic/)**: Shared JSON fixtures for `a.overview`.
+
+## ADR map
+Constraints for M0/M1 derived from `docs/decisions/README.md`.
+
+- **ADR-001**: Constrains M1. Single gateway process per deployment (`docs/architecture/overview.md`).
+- **ADR-002**: Constrains M1. Signal has one owning report and explicit `valuePath` (`docs/specification/contracts.md`).
+- **ADR-003**: Constrains M1. Use JSON Schema Draft 2020-12 for report validation (`docs/specification/contracts.md`).
+- **ADR-004**: Constrains M1. Uses exactly one provider (`demo.uav-a`) for the first slice.
+- **ADR-005**: Constrains M1. Bounded channels for backpressure/loss disclosure (`docs/specification/contracts.md`).
+- **ADR-006**: Constrains M1. Live publication may precede persistence (M1 is in-memory only).
+- **ADR-007**: Deferred to M3. M1 uses in-memory snapshot store.
+- **ADR-008**: Constrains M1. REST for queries/actions; SignalR for live events (`docs/specification/api.md`).
+- **ADR-009**: Deferred to M5. M1 excludes durable asynchronous requests.
+- **ADR-010**: Constrains M1. SDK behavioral parity between C# and TS (`docs/specification/sdk.md`).
+- **ADR-011**: Deferred to M6. M1 uses direct SDK-to-Gateway connection.
+- **ADR-012**: Constrains M0. Aspire/OpenTelemetry for service orchestration (`docs/specification/operations.md`).
+- **ADR-013**: Constrains M0/M1. Synthetic-only data, no authentication (`docs/specification/README.md`).
+- **ADR-014**: Deferred to M4. M1 focuses on simple delivery without complex recovery.
+- **ADR-015**: Constrains M1. Generic JSON data only; no provider-supplied UI (`docs/specification/operations.md`).
+
+## Contracts in scope
+Exact M1 types and methods required for the first vertical slice (`docs/specification/contracts.md`, `docs/specification/api.md`).
+
+- **IncomingReport**: `providerId`, `entityId?`, `schemaVersion`, `sourceSessionId?`, `observationId`, `sourceTimestamp`, `receivedTimestamp`, `data` (JSON object).
+- **Descriptors**: `providerId`, `id`, `reportId`, `valuePath` (JSON Pointer), `valueType`, `unit`, `categoryPath[]`.
+- **Signal Observation**: `parentRef`, `signalId`, `value`, `sourceTimestamp`, `receivedTimestamp`, `flags`.
+- **Stream Key**: `(providerId, entityId?, signalId|reportId)`.
+- **Quality/Freshness**: `validity` (valid, invalid), `availability` (present, null, absent), `freshness` (fresh, stale).
+- **REST Routes**: `GET /system/info`, `GET /catalog`, `POST /current/signals/query`.
+- **SignalR Methods**: `SubscribeSignals`, `Unsubscribe`.
+- **SignalR Events**: `Snapshot`, `SnapshotComplete`, `SignalBatch`.
+
+## Toolchain and commands
+Standard repo environment and verification for M0/M1 (`docs/architecture/overview.md`, `docs/implementation/roadmap.md`).
+
+- **Runtime**: .NET 10 SDK (pinned in `global.json`), Node LTS (Node 20 compatibility floor).
+- **Orchestration**: .NET Aspire AppHost.
+- **Workspaces**: npm workspaces with a single `package-lock.json`.
+- **Formatting/Lint**: `.editorconfig`, `Directory.Build.props` (Analyzers, WarningsAsErrors), ESLint, Prettier.
+- **Verification**: `dotnet build`, `dotnet test`, `npm test`, `scripts/verify.*` (fast verification script).
+
+## Test obligations
+M0/M1 verification requirements (`docs/implementation/roadmap.md`, `docs/specification/verification.md`).
+
+- **TDD-First**: Failing schema, stream-identity, and cancellation tests must precede implementation.
+- **Controlled Time**: All time-dependent logic (stale-after, source vs receipt) must use `TimeProvider` fakes.
+- **Snapshot Race**: Explicit test for observations arriving during snapshot initialization.
+- **SDK Parity**: Verify C# and TS SDKs against the same gateway fixture and check for zero leaked subscriptions.
+- **Playwright**: Browser automation must verify descriptor discovery and live value updates in the Vue app.
+- **E2E Smoke**: Full path (Source A -> Gateway -> SDK -> Vue) with matching values and timestamps.
+
+## Conflicts, ambiguities and risks
+- **Persistence Gap**: `docs/specification/contracts.md` requires "restored provenance," but SQLite is M3. **Resolution**: M1 uses a mock/null persistence layer; state is volatile.
+- **API Availability**: `api.md` lists `/system/info`, but M0 roadmap says "expose only host probes" before a provider exists. **Resolution**: M0 implements `/health/live` and `/health/ready`; M1 adds catalog/info once Provider A is wired.
+- **Schema Dialect**: `contracts.md` proposes JSON Schema Draft 2020-12. **Risk**: Cross-language validator parity (C# vs TS). **Resolution**: M1 uses a strictly tested subset of Draft 2020-12 as specified in `VAL-01`.
+- **Versioning**: Roadmap mentions "catalog revisions" and "API versions." **Ambiguity**: Is the catalog revision a hash or a GUID? **Resolution**: M1 uses the fixture ID `demo-r1` as the revision string.
+
+## Orchestrator decisions (Claude, binding for all tasks)
+
+- **Corrections to the map above.** `IncomingReport` carries no gateway fields: the gateway stamps `receivedTimestamp`, `observationRef`, `ingestionSequence` and `gatewaySessionId` on admission and never trusts provider values (contracts.md "Processing order" 1). Provider supplies `providerId`, optional `entityId`, `reportId`, `schemaVersion`, optional `sourceSessionId`, optional `observationId`, optional `sourceTimestamp`, `data`. Signal observations carry `observationRef` (parent), `signalId`, stream key, logical `value`, `availability`, `validity`, `flags`, `sourceTimestamp?`, `receivedTimestamp`, `effectiveTimestamp`, `ingestionSequence` (decimal string). `/system/info` is added in M1 (T-07), not M0.
+- **Shared-file ownership (agent workflow only).** `Moav.slnx` and `Directory.Packages.props` are created by T-01 and afterwards edited ONLY by the orchestrator at merge time. A task adding a project builds/tests it by path; the orchestrator adds it to `Moav.slnx` in the merge commit. If a task needs a NuGet package not in `Directory.Packages.props`, it uses `VersionOverride` on its `PackageReference`; the orchestrator centralizes it on merge. `package.json` (root) workspaces are `packages/*` and `apps/*`, so npm tasks never edit the root file. This is a rule for concurrent agent tasks, not a repository convention: `docs/development.md` documents the permanent human workflow (add projects to `Moav.slnx`, versions to `Directory.Packages.props`) and must NOT mention agent ownership.
+- **Toolchain.** .NET SDK 10.0.405 is installed and pinned (`rollForward: latestFeature`). TFM `net10.0`. Node 24 LTS for development. The Node 20 compatibility floor applies to published/consumed packages (`@moav/client` declares `engines.node >= 20` and must avoid APIs newer than Node 20.0); the private root dev workspace may require newer Node for its tooling (`>= 20.19`, required by ESLint 9 dependencies). Testing on Node 20 is a separate matrix job scheduled for M9 (roadmap verification cadence) and is recorded as a known limit until then. Test framework: xUnit v3 + `Microsoft.Extensions.TimeProvider.Testing` (FakeTimeProvider). Packages shipped with the .NET 10 runtime/ASP.NET Core (Microsoft.AspNetCore.*, Microsoft.Extensions.* from dotnet/runtime) stay on 10.0.x. Packages from dotnet/extensions (Http.Resilience, ServiceDiscovery, TimeProvider.Testing, Diagnostics.Testing) use their own 10.N line, which targets net10.0. JSON Schema validation uses Corvus.Json.Validator (Apache-2.0, Draft 2020-12); JsonSchema.Net is excluded because of its OSMF EULA licence.
+- **Verification commands** (all tasks must leave these green): `dotnet build Moav.slnx -c Release`, `dotnet test Moav.slnx -c Release`, `dotnet format Moav.slnx --verify-no-changes`, `npm run lint`, `npm run format:check`, `npm test` — wrapped by `scripts/verify.sh` / `scripts/verify.ps1`.
+- **Fixture revision.** The a.overview fixture catalog revision is `demo-a-r1` (single-provider M1 fixture). `demo-r1` in the contracts.md example belongs to the future combined catalog; do not align them.
+- **Fixture names.** Only provider, fixture and test code may mention `demo.uav-a`, `unit-a`, `a.overview`. Gateway core, SDKs and the Vue app must discover them.
+- **Hosting decisions from T-02.** `/health/ready` returns 503 (provider entry Unhealthy, "no provider configured") until a provider is composed; T-07 turns it healthy once the catalog validates and the provider starts. Default dev URL is `http://127.0.0.1:5080` (launch profile only; Aspire/Compose set `ASPNETCORE_URLS`). `AllowedHosts` is limited to loopback names; Compose must override it. Known limit: Aspire 17 marks `Aspire.AppHost.Sdk` and `AddProject<T>` obsolete; the AppHost suppresses ASPIRE012/CS0618 locally. Migrating to `Aspire.Hosting.Dotnet`/`AddDotnetProject` is a follow-up, not M0/M1 scope.
+- **Test runner.** `dotnet test` runs in Microsoft.Testing.Platform mode (`global.json`). Use `dotnet test --project <csproj>` for one project and `dotnet test --solution Moav.slnx` for all. Test projects (name ends in `.Tests`) get xunit.v3 automatically; use `TestContext.Current.CancellationToken` and `FakeTimeProvider`.
+- **JSON Schema runtime compilation.** Corvus.Json.Validator compiles validators with Roslyn at runtime. Every entry project that loads catalogs through `Moav.Application` (Gateway, its test projects, any host) MUST set `<PreserveCompilationContext>true</PreserveCompilationContext>`; otherwise schema preparation fails with "type or namespace 'System' could not be found". Schema preparation is serialized and happens once per schema at catalog load (~0.5 s each).
+
+### Decisions after the T-05/T-06/T-07 Codex reviews (2026-12-20, binding)
+- **StreamKey wire name.** The third component of a signal stream key is `signalId` on the wire (api.md), C# property `Id`. Fixture `expected/extractions.json` uses `signalId`.
+- **Subscription acknowledgement ordering.** After an accepted `SubscribeSignals`, the gateway first sends the `SubscriptionAck` event (HubNames.SubscriptionAck, same payload as the invocation result) to the caller, then `Snapshot`* and `SnapshotComplete` (when requested), then live `SignalBatch`es. The event stream therefore follows api.md exactly; the invocation result repeats the ack. SDKs drive state from the events and treat the invocation result as confirmation/rejection.
+- **Loss is never silent.** When a subscription's bounded queue loses observations (overflow, including during snapshot initialization), the gateway sends `DeliveryGap` (lost count, last delivered batchSequence, reason `queueOverflow`, closed=true) and closes the subscription; the client must resubscribe with a snapshot. Full in-place reinitialization is a later milestone.
+- **No provider configured = host probes only** (as in M0): REST /api/v1 and the hub are not mapped; /health/live 200, /health/ready 503.
+- **Receipt time is stamped at admission** (when the pump takes a report from the provider), carried with the report through the bounded channel; the single processor assigns ingestion sequence and observationRef in channel order (= admission order with one pump per provider).
+- **Report value validation.** A report whose declared signal values contradict the descriptor's logical type (integer ranges, finite numbers, enum membership, boolean/string kinds) or whose declared per-signal timestamp is present but not a valid UTC timestamp is rejected atomically, before the duplicate window is touched.
+- **Freshness** uses the receipt time of the last eligible measurement (availability present or null); absences do not refresh it.
+- **Delivery modes.** `Latest` routes only observations that changed current state; `OnChange` delivers when value, availability, validity or quality flags (excluding duplicate) change per stream; `EveryObservation` delivers every eligible occurrence.
+- **Report state** (latest eligible occurrence per origin/entity/report) is maintained alongside signal state; REST exposure is a later milestone.
+- **--validate-config** is part of T-07: validates options and prepares the configured catalog, exits 0/1, never starts ingestion.
+- **Batching:** split by 500 items and 256 KiB serialized size; the 50 ms delay counts from the oldest pending eligible observation.
+- **Synthetic provider sessions** are unique per start (start time + random suffix) and excluded from determinism comparisons.
+
+### Decision after the T-09 round-3 review: OpenAPI-generated TS REST types are deferred
+- `sdk.md` asks for TypeScript REST types generated from OpenAPI, but M1 has no OpenAPI document: the gateway does not publish one, and no M0/M1 task owns one. For M1, `@moav/client` keeps hand-written REST wire types, backed by the runtime validation in `validate.ts`.
+- Follow-up after M1: the gateway publishes an OpenAPI document (Microsoft.AspNetCore.OpenApi, with a checked-in `contracts/openapi/v1.json` and a drift test), and the TS SDK generates its REST wire types from it, with a drift-check script. Reviewers must not block M1 tasks on this.
+
+## Update (2026-12-23): OpenAPI deferral reversed
+
+T-22 implemented the deferred follow-up. The gateway now publishes `/openapi/v1.json`, generated at build time with Microsoft.AspNetCore.OpenApi. `packages/client/src/generated/rest.ts` is generated from it with openapi-typescript and replaces the hand-written REST types; runtime validation stays. `npm test` (`node scripts/openapi.mjs --check`) fails when the gateway document and the checked-in types diverge.
+# Architecture decision records
+
+Accepted V1 design decisions. The composition strategy in ADR-004 implements the final demonstration requirement and should be checked during the first integration test. These records describe design consequences, not completed code.
+
+| ID | Decision and reason | Consequence |
+| --- | --- | --- |
+| ADR-001 | Modular monolith with ports and adapters keeps deployment local | Single gateway writer and process per deployment |
+| ADR-002 | Reports preserve observation context. Stable signals support independent consumers | Each signal has one owning report and an explicit path |
+| ADR-003 | JSON Schema supports unknown payloads without consumer rebuilds | Validate dynamic boundaries and preserve old schemas |
+| ADR-004 | Fixed synthetic composition brings two UAVs and a station into one catalog | Keep one configured adapter and SDK connection. Preserve origin, fairness, independent failures and standalone startup. General multi-provider routing stays deferred |
+| ADR-005 | Bounded channels contain resource use | Backpressure controllable inputs and disclose uncontrollable loss |
+| ADR-006 | Independent live publication limits database-induced delay | Recent data may be uncommitted or lost |
+| ADR-007 | SQLite minimizes deployment requirements | Individual rows and indexes require an early measured feasibility gate |
+| ADR-008 | REST handles queries and actions, SignalR handles live events | Reconcile notifications from authoritative state |
+| ADR-009 | Durable asynchronous acceptance resolves ambiguous submission retries | Persist before 202 and avoid automatic reexecution |
+| ADR-010 | Framework-independent SDKs allow diverse consumers | Share wire fixtures and enforce behavioral parity |
+| ADR-011 | Support direct applications and application-owned BFFs | Domain logic, downstream sessions and long-term records belong to consumers |
+| ADR-012 | Aspire and OpenTelemetry standardize service development | Native and Compose paths remain independent of AppHost |
+| ADR-013 | Synthetic-only, trusted development deployments | No production inputs or network bridge. Shared clients have equal access |
+| ADR-014 | Recoverable delivery with explicit gaps keeps resources bounded | Durable positions, coverage and idempotent backfill, without lossless guarantees |
+| ADR-015 | Separate data validation from presentation | Generic JSON operation inputs and outputs. No provider UI or JSONForms |
+{
+  "sdk": {
+    "rollForward": "latestFeature",
+    "version": "10.0.405"
+  },
+  "test": {
+    "runner": "Microsoft.Testing.Platform"
+  }
+}
+True
+
+exec
+"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command 'dotnet test --project tests/Moav.Gateway.Tests/Moav.Gateway.Tests.csproj -c Release --filter-method "*.*Immediate_start_then_stop*" --output Detailed' in C:\Workspaces\wt-T-51
+ exited 1 in 6134ms:
+Build failed with exit code: 1.
+
+exec
+"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command "dotnet build tests/Moav.Gateway.Tests/Moav.Gateway.Tests.csproj -c Release -warnaserror | Select-Object -First 18; rg -C 14 Immediate_start tests/Moav.Gateway.Tests/ScriptedProviderTests.cs; rg -i 'history|gateway' GLOSSARY.md" in C:\Workspaces\wt-T-51
+ succeeded in 7095ms:
+  Determining projects to restore...
+
+Build FAILED.
+    0 Warning(s)
+    0 Error(s)
+
+Time Elapsed 00:00:05.83
+        factory.Provider.Emit(Fixtures.Report("valid-unit-a-1"));
+        Assert.Single((await recorder.NextAsync<SignalBatch>("g")).Observations);
+
+        // Three observations of one unit-a2 report for a queue of two.
+        factory.Provider.Emit(Fixtures.Report("valid-unit-a2-1"));
+
+        var gap = await recorder.NextAsync<DeliveryGap>("g");
+        Assert.Equal(1, gap.AfterBatchSequence);
+        Assert.Equal(3, gap.Lost);
+        Assert.True(gap.Closed);
+        await AssertClosedAsync(factory, connection, recorder, "g");
+    }
+
+    [Fact]
+    public async Task Immediate_start_then_stop_completes_far_below_the_shutdown_deadline()
+    {
+        for (var i = 0; i < 3; i++)
+        {
+            var provider = new ScriptedProvider(Fixtures.Catalog());
+            var factory = new ScriptedGatewayFactory(provider);
+            _ = factory.Server;
+            var stopwatch = Stopwatch.StartNew();
+            await factory.DisposeAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(15), Ct);
+            Assert.True(stopwatch.Elapsed < TimeSpan.FromSeconds(3), $"Shutdown took {stopwatch.Elapsed}.");
+        }
+    }
+
+    [Fact]
+    public async Task Stop_right_after_readiness_completes_far_below_the_shutdown_deadline()
+| Provider | Adapter exposing a catalog, report stream, lifecycle and health to the gateway |
+| Coverage | Evidence about continuity of gateway recording over a defined interval |
+
+exec
+"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command 'dotnet build tests/Moav.Gateway.Tests/Moav.Gateway.Tests.csproj -c Release -warnaserror -m:1 | Select-Object -First 22' in C:\Workspaces\wt-T-51
+ exited 1 in 22029ms:
+  Determining projects to restore...
+  Restored C:\Workspaces\wt-T-51\src\Moav.Contracts\Moav.Contracts.csproj (in 98 ms).
+  Restored C:\Workspaces\wt-T-51\src\Moav.Provider.Abstractions\Moav.Provider.Abstractions.csproj (in 105 ms).
+  Restored C:\Workspaces\wt-T-51\src\Moav.Domain\Moav.Domain.csproj (in 105 ms).
+  Restored C:\Workspaces\wt-T-51\providers\Moav.Provider.SyntheticUavA\Moav.Provider.SyntheticUavA.csproj (in 105 ms).
+  Restored C:\Workspaces\wt-T-51\src\Moav.ServiceDefaults\Moav.ServiceDefaults.csproj (in 253 ms).
+  Restored C:\Workspaces\wt-T-51\src\Moav.Gateway\Moav.Gateway.csproj (in 264 ms).
+  Restored C:\Workspaces\wt-T-51\src\Moav.Application\Moav.Application.csproj (in 271 ms).
+  Restored C:\Workspaces\wt-T-51\src\Moav.Infrastructure.Sqlite\Moav.Infrastructure.Sqlite.csproj (in 271 ms).
+  Restored C:\Workspaces\wt-T-51\tests\Moav.Gateway.Tests\Moav.Gateway.Tests.csproj (in 306 ms).
+  Moav.Contracts -> C:\Workspaces\wt-T-51\src\Moav.Contracts\bin\Release\net10.0\Moav.Contracts.dll
+  Moav.Domain -> C:\Workspaces\wt-T-51\src\Moav.Domain\bin\Release\net10.0\Moav.Domain.dll
+  Moav.Provider.Abstractions -> C:\Workspaces\wt-T-51\src\Moav.Provider.Abstractions\bin\Release\net10.0\Moav.Provider.Abstractions.dll
+  Moav.Application -> C:\Workspaces\wt-T-51\src\Moav.Application\bin\Release\net10.0\Moav.Application.dll
+  Moav.Infrastructure.Sqlite -> C:\Workspaces\wt-T-51\src\Moav.Infrastructure.Sqlite\bin\Release\net10.0\Moav.Infrastructure.Sqlite.dll
+  Moav.ServiceDefaults -> C:\Workspaces\wt-T-51\src\Moav.ServiceDefaults\bin\Release\net10.0\Moav.ServiceDefaults.dll
+  Moav.Provider.SyntheticUavA -> C:\Workspaces\wt-T-51\providers\Moav.Provider.SyntheticUavA\bin\Release\net10.0\Moav.Provider.SyntheticUavA.dll
+  Moav.Gateway -> C:\Workspaces\wt-T-51\src\Moav.Gateway\bin\Release\net10.0\Moav.Gateway.dll
+  Moav.Gateway.Tests -> C:\Workspaces\wt-T-51\tests\Moav.Gateway.Tests\bin\Release\net10.0\Moav.Gateway.Tests.dll
+
+Build succeeded.
+    0 Warning(s)
+
+exec
+"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command "rg --files src/Moav.Gateway/Runtime; rg -n 'ScriptedGatewayFactory|History' tests/Moav.Gateway.Tests/ScriptedProviderTests.cs; Test-Path node_modules" in C:\Workspaces\wt-T-51
+ succeeded in 310ms:
+src/Moav.Gateway/Runtime\ProviderHostedService.cs
+src/Moav.Gateway/Runtime\HistoryRuntime.cs
+src/Moav.Gateway/Runtime\GatewayRuntime.cs
+24:        await using var factory = new ScriptedGatewayFactory(new ScriptedProvider(Fixtures.Catalog()));
+64:        await using var factory = new ScriptedGatewayFactory(new ScriptedProvider(broken));
+84:        await using var factory = new ScriptedGatewayFactory(new ScriptedProvider(Fixtures.Catalog()), new() { ["Ingestion:SubscriptionQueueCapacity"] = "2" });
+110:        await using var factory = new ScriptedGatewayFactory(new ScriptedProvider(Fixtures.Catalog()), new() { ["Ingestion:SubscriptionQueueCapacity"] = "2" });
+138:            var factory = new ScriptedGatewayFactory(provider);
+161:    private static async Task AssertClosedAsync(ScriptedGatewayFactory factory, HubConnection connection, HubRecorder recorder, string subscriptionId)
+False
+
+exec
+"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command 'dotnet test --project tests/Moav.Gateway.Tests/Moav.Gateway.Tests.csproj -c Release --filter-method "*.*Immediate_start_then_stop*" --output Detailed --no-build' in C:\Workspaces\wt-T-51
+ exited 1 in 1113ms:
+C:\Workspaces\wt-T-51\tests\Moav.Gateway.Tests\bin\Release\net10.0\Moav.Gateway.Tests.dll (net10.0) Zero tests ran
+Exit code: 5
+  Standard output: Invalid configuration for provider 'xUnit.net v3 Microsoft.Testing.Platform command line options provider' (UID: 7e0a6fd0-3615-48b0-859c-6bb4f51c3095). Error: Validation failed for '--filter-method': Filter expression '*.*Immediate_start_then_stop*' is not valid: wildcards may only be at the beginning and/or end of a filter expression (Parameter 'query')
+
+Test run summary: Failed!
+  error: 1
+
+  total: 0
+  failed: 0
+  succeeded: 0
+  skipped: 0
+  duration: 243ms
+Test run completed with non-success exit code: 5 (see: https://aka.ms/testingplatform/exitcodes)
+
+Handshake failures:
+  C:\Workspaces\wt-T-51\tests\Moav.Gateway.Tests\bin\Release\net10.0\Moav.Gateway.Tests.dll (net10.0)
+Exit code: 5
+  Standard output: Invalid configuration for provider 'xUnit.net v3 Microsoft.Testing.Platform command line options provider' (UID: 7e0a6fd0-3615-48b0-859c-6bb4f51c3095). Error: Validation failed for '--filter-method': Filter expression '*.*Immediate_start_then_stop*' is not valid: wildcards may only be at the beginning and/or end of a filter expression (Parameter 'query')
+
+exec
+"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command 'dotnet test --project tests/Moav.Gateway.Tests/Moav.Gateway.Tests.csproj -c Release --filter-method "*Immediate_start_then_stop*" --output Detailed --no-build' in C:\Workspaces\wt-T-51
+exec
+"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command "Get-Content src/Moav.Gateway/Runtime/ProviderHostedService.cs; rg -n 'await|Stop|Start|Dispose|Task' src/Moav.Gateway/Runtime/HistoryRuntime.cs; rg -A30 'class ScriptedGatewayFactory' tests/Moav.Gateway.Tests" in C:\Workspaces\wt-T-51
+ succeeded in 342ms:
+using System.Diagnostics.Metrics;
+using Microsoft.Extensions.Options;
+using Moav.Application;
+using Moav.Application.Catalog;
+using Moav.Application.Ingestion;
+using Moav.Gateway.Composition;
+using Moav.Gateway.Hubs;
+using Moav.ServiceDefaults;
+
+namespace Moav.Gateway.Runtime;
+
+/// <summary>
+/// Composes the configured provider and runs the ingestion path (operations.md "Configuration and startup").
+/// </summary>
+/// <remarks>
+/// <para>Startup runs in the background so host startup never waits on a provider: initialize the provider, load and compile
+/// its catalog (a <see cref="CatalogValidationException"/> is fatal: readiness reports "catalog invalid" and ingestion never
+/// starts), create current state, the bounded channel and the ordered processor, start the processor and pump loops (the
+/// pump's reader attaches to the provider before it starts), start the provider, then mark ready.</para>
+/// <para>Shutdown, within the host deadline: mark stopping, stop the provider, let the pump drain what the provider already
+/// produced, complete the channel, let the processor drain it, release the provider and close every subscription.</para>
+/// </remarks>
+internal sealed partial class ProviderHostedService(
+    GatewayRuntime runtime,
+    HistoryRuntime history,
+    SubscriptionDispatcher dispatcher,
+    IOptions<ProviderOptions> providerOptions,
+    IProviderFactory providerFactory,
+    IOptions<IngestionOptions> ingestionOptions,
+    TimeProvider time,
+    IMeterFactory meterFactory,
+    IHostApplicationLifetime lifetime,
+    ILogger<ProviderHostedService> logger) : IHostedService, IDisposable
+{
+    /// <summary>Longest wait for the pump to drain a stopped provider before it is cancelled.</summary>
+    internal static readonly TimeSpan PumpDrainTimeout = TimeSpan.FromSeconds(5);
+
+    private readonly CancellationTokenSource startupCts = new();
+    private readonly CancellationTokenSource pumpCts = new();
+    private readonly CancellationTokenSource processorCts = new();
+    private Task startup = Task.CompletedTask;
+    private Task pump = Task.CompletedTask;
+    private Task processor = Task.CompletedTask;
+    private ComposedProvider? provider;
+    private IngestionChannel? channel;
+    private IngestionMetrics? ingestionMetrics;
+    private readonly Lock stopGate = new();
+    private Task? stopTask;
+    private CancellationTokenRegistration stoppingRegistration;
+    private bool disposed;
+    private volatile bool providerStarted;
+    private volatile bool stopping;
+
+    public Task StartAsync(CancellationToken cancellationToken)
+    {
+        // Hub connections and delivery loops are closed as soon as stopping begins, before the server waits for them.
+        stoppingRegistration = lifetime.ApplicationStopping.Register(static state => ((SubscriptionDispatcher)state!).BeginShutdown(), dispatcher);
+        if (!runtime.IsConfigured)
+        {
+            LogNoProvider(logger);
+            return Task.CompletedTask;
+        }
+
+        // Never block host startup on the provider; readiness reports progress instead.
+        startup = Task.Run(() => StartCoreAsync(startupCts.Token), CancellationToken.None);
+        return Task.CompletedTask;
+    }
+
+    /// <summary>
+    /// Stops ingestion once. Idempotent: a host that stops twice (for example <c>WebApplicationFactory</c> with Kestrel)
+    /// waits for the first stop, bounded by its own token, and a stop after <see cref="Dispose"/> does nothing.
+    /// </summary>
+    public async Task StopAsync(CancellationToken cancellationToken)
+    {
+        Task task;
+        bool first;
+        lock (stopGate)
+        {
+            first = stopTask is null;
+            stopTask ??= disposed ? Task.CompletedTask : StopCoreAsync(cancellationToken);
+            task = stopTask;
+        }
+
+        if (first)
+        {
+            await task.ConfigureAwait(false);
+        }
+        else
+        {
+            await WaitBoundedAsync(task, cancellationToken).ConfigureAwait(false);
+        }
+    }
+
+    public void Dispose()
+    {
+        lock (stopGate)
+        {
+            if (disposed)
+            {
+                return;
+            }
+
+            disposed = true;
+
+            // A stop still in flight keeps using its token sources; it is the host's last call, so they are left to the GC.
+            if (stopTask is { IsCompleted: false })
+            {
+                return;
+            }
+        }
+
+        stoppingRegistration.Dispose();
+        startupCts.Dispose();
+        pumpCts.Dispose();
+        processorCts.Dispose();
+    }
+
+    private async Task StopCoreAsync(CancellationToken hostToken)
+    {
+        using var deadline = new CancellationTokenSource(ServiceDefaultsExtensions.DefaultShutdownTimeout, time);
+        using var shutdown = CancellationTokenSource.CreateLinkedTokenSource(hostToken, deadline.Token);
+        var cancellationToken = shutdown.Token;
+        if (!runtime.IsConfigured)
+        {
+            await dispatcher.CloseAllAsync(cancellationToken).ConfigureAwait(false);
+            return;
+        }
+
+        stopping = true;
+        runtime.MarkStopping();
+        await startupCts.CancelAsync().ConfigureAwait(false);
+        await WaitBoundedAsync(startup, cancellationToken).ConfigureAwait(false);
+
+        var released = false;
+        if (provider is { } composed)
+        {
+            // Isolate even the synchronous part of provider calls. A provider may ignore cancellation.
+            var stop = Task.Run(() => StopProviderAsync(composed, cancellationToken), CancellationToken.None);
+            await WaitBoundedAsync(stop, cancellationToken).ConfigureAwait(false);
+
+            // The pump completes once the provider's stopped session has been drained. A provider that never started
+            // never ends its stream, so cancel the pump instead of waiting for it; a pump that does not finish draining
+            // within PumpDrainTimeout is cancelled too, so shutdown never waits for the host deadline.
+            if (!providerStarted || !await WaitBoundedAsync(pump, PumpDrainTimeout, cancellationToken).ConfigureAwait(false))
+            {
+                await pumpCts.CancelAsync().ConfigureAwait(false);
+                await WaitBoundedAsync(pump, cancellationToken).ConfigureAwait(false);
+            }
+
+            channel?.Writer.TryComplete();
+            if (!await WaitBoundedAsync(processor, cancellationToken).ConfigureAwait(false))
+            {
+                LogDrainIncomplete(logger, channel?.Depth ?? 0);
+                await processorCts.CancelAsync().ConfigureAwait(false);
+            }
+
+            await history.StopAsync(cancellationToken).ConfigureAwait(false);
+
+            // Preserve stop-before-release even when the host has stopped waiting.
+            var release = Task.Run(async () =>
+            {
+                await stop.ConfigureAwait(false);
+                return await ReleaseProviderAsync(composed, cancellationToken).ConfigureAwait(false);
+            }, CancellationToken.None);
+            released = await WaitBoundedAsync(release, cancellationToken).ConfigureAwait(false)
+                && await release.ConfigureAwait(false);
+            if (!released && cancellationToken.IsCancellationRequested)
+            {
+                LogReleaseIncomplete(logger, channel?.Depth ?? 0);
+            }
+        }
+
+        await dispatcher.CloseAllAsync(cancellationToken).ConfigureAwait(false);
+        ingestionMetrics?.Dispose();
+        runtime.MarkStopped(released);
+        LogStopped(logger, runtime.Data?.Processor.Counters.Accepted ?? 0);
+    }
+
+    private static async Task<bool> WaitBoundedAsync(Task task, TimeSpan timeout, CancellationToken cancellationToken)
+    {
+        using var bounded = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        bounded.CancelAfter(timeout);
+        return await WaitBoundedAsync(task, bounded.Token).ConfigureAwait(false);
+    }
+
+    private static async Task<bool> WaitBoundedAsync(Task task, CancellationToken cancellationToken)
+    {
+        try
+        {
+            await task.WaitAsync(cancellationToken).ConfigureAwait(false);
+            return true;
+        }
+        catch (OperationCanceledException)
+        {
+            return task.IsCompleted;
+        }
+    }
+
+    private async Task StartCoreAsync(CancellationToken cancellationToken)
+    {
+        try
+        {
+            var ingestion = ingestionOptions.Value;
+            var composed = providerFactory.Create(providerOptions.Value, time)
+                ?? throw new InvalidOperationException("No provider is configured.");
+            provider = composed;
+
+            await composed.Lifecycle.InitializeAsync(cancellationToken).ConfigureAwait(false);
+            var providerCatalog = await composed.Metadata.LoadCatalogAsync(cancellationToken).ConfigureAwait(false);
+
+            CompiledCatalog catalog;
+            try
+            {
+                catalog = CatalogCompiler.Compile(providerCatalog, runtime.AdapterInstanceId!, ingestion.MaxDepth);
+            }
+            catch (CatalogValidationException ex)
+            {
+                foreach (var error in ex.Errors)
+                {
+                    LogCatalogError(logger, error);
+                }
+
+                runtime.MarkCatalogInvalid();
+                return;
+            }
+
+            cancellationToken.ThrowIfCancellationRequested();
+            var live = await history.StartAsync(catalog, ingestion, cancellationToken).ConfigureAwait(false);
+            cancellationToken.ThrowIfCancellationRequested();
+            var ingestionChannel = new IngestionChannel(ingestion);
+            channel = ingestionChannel;
+            ingestionMetrics = new IngestionMetrics(meterFactory, () => ingestionChannel.Depth);
+            var ordered = new IngestionProcessor(
+                catalog,
+                live,
+                time,
+                ingestion,
+                new IngestionDiagnostics(ingestion.DiagnosticCapacity),
+                runtime.GatewaySessionId,
+                ingestionMetrics, recorder: history.Recorder);
+            runtime.Publish(new RuntimeData(catalog, live, ordered));
+
+            // Both loops are invoked directly so their synchronous parts run now: the pump's reader is attached to the
+            // provider's report source before the provider starts, so a stop can always end the pump's stream.
+            processor = RunLoopAsync("processor", history.ProcessAsync(ordered, ingestionChannel, processorCts.Token));
+            pump = RunLoopAsync("pump", ReportPump.RunAsync(composed.Reports, ingestionChannel.Writer, time, pumpCts.Token, composed.ConfirmedGeneration, history.Recorder));
+
+            await composed.Lifecycle.StartAsync(cancellationToken).ConfigureAwait(false);
+            providerStarted = true;
+            runtime.MarkReady($"catalog {catalog.Revision} validated; provider started");
+            LogReady(logger, runtime.AdapterInstanceId!, catalog.Revision, runtime.GatewaySessionId);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            // Shutdown began during startup.
+        }
+        catch (Exception ex)
+        {
+            LogStartupFailed(logger, ex);
+            runtime.MarkFaulted("provider startup failed");
+        }
+    }
+
+    private async Task RunLoopAsync(string name, Task loop)
+    {
+        try
+        {
+            await loop.ConfigureAwait(false);
+            if (!stopping)
+            {
+                LogLoopEnded(logger, name);
+                runtime.MarkFaulted($"ingestion {name} ended unexpectedly");
+            }
+        }
+        catch (OperationCanceledException) when (stopping)
+        {
+            // Cancelled by shutdown.
+        }
+        catch (Exception ex)
+        {
+            LogLoopFailed(logger, name, ex);
+            runtime.MarkFaulted($"ingestion {name} failed");
+
+            // A failed processor can no longer drain the channel; stop the pump rather than block it forever.
+            await pumpCts.CancelAsync().ConfigureAwait(false);
+        }
+    }
+
+    private async Task StopProviderAsync(ComposedProvider composed, CancellationToken cancellationToken)
+    {
+        try
+        {
+            await composed.Lifecycle.StopAsync(cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            LogProviderStopFailed(logger, ex);
+        }
+    }
+
+    private async Task<bool> ReleaseProviderAsync(ComposedProvider composed, CancellationToken cancellationToken)
+    {
+        try
+        {
+            await composed.Lifecycle.ReleaseAsync(cancellationToken).ConfigureAwait(false);
+            return true;
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            LogProviderReleaseFailed(logger, ex);
+            try
+            {
+                await composed.Lifecycle.DisposeAsync().ConfigureAwait(false);
+            }
+            catch (Exception failure) when (failure is not OutOfMemoryException)
+            {
+                LogProviderReleaseFailed(logger, failure);
+            }
+
+            return false;
+        }
+    }
+
+    [LoggerMessage(Level = LogLevel.Information, Message = "No provider configured; serving host probes only")]
+    private static partial void LogNoProvider(ILogger logger);
+
+    [LoggerMessage(Level = LogLevel.Information, Message = "Provider {AdapterInstanceId} ready with catalog {CatalogRevision}; gateway session {GatewaySessionId}")]
+    private static partial void LogReady(ILogger logger, string adapterInstanceId, string catalogRevision, string gatewaySessionId);
+
+    [LoggerMessage(Level = LogLevel.Critical, Message = "Catalog validation error: {Error}")]
+    private static partial void LogCatalogError(ILogger logger, string error);
+
+    [LoggerMessage(Level = LogLevel.Critical, Message = "Provider startup failed")]
+    private static partial void LogStartupFailed(ILogger logger, Exception exception);
+
+    [LoggerMessage(Level = LogLevel.Error, Message = "Ingestion {Loop} ended unexpectedly")]
+    private static partial void LogLoopEnded(ILogger logger, string loop);
+
+    [LoggerMessage(Level = LogLevel.Error, Message = "Ingestion {Loop} failed")]
+    private static partial void LogLoopFailed(ILogger logger, string loop, Exception exception);
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "Provider stop failed")]
+    private static partial void LogProviderStopFailed(ILogger logger, Exception exception);
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "Provider release failed")]
+    private static partial void LogProviderReleaseFailed(ILogger logger, Exception exception);
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "Shutdown deadline reached before provider release with {Remaining} reports queued")]
+    private static partial void LogReleaseIncomplete(ILogger logger, int remaining);
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "Shutdown deadline reached with {Remaining} reports still queued")]
+    private static partial void LogDrainIncomplete(ILogger logger, int remaining);
+
+    [LoggerMessage(Level = LogLevel.Information, Message = "Ingestion stopped after {Accepted} accepted reports")]
+    private static partial void LogStopped(ILogger logger, long accepted);
+}
+15:/// <summary>Starts only after catalog compilation. Provider shutdown owns the drain boundary.</summary>
+20:    private Task maintenance = Task.CompletedTask;
+26:    public async Task<LiveState> StartAsync(CompiledCatalog catalog, IngestionOptions ingestion, CancellationToken token)
+37:            restored = await CurrentStateRestoration.RestoreAsync(store, catalog, time, ingestion,
+39:            await store.SaveCatalogAsync(catalog.Manifest, token).ConfigureAwait(false);
+40:            await MarkAsync(RecorderEvent.Started, token).ConfigureAwait(false);
+45:            maintenance = Task.Run(() => MaintainAsync(worker, stopToken), CancellationToken.None);
+74:    public async Task ProcessAsync(IngestionProcessor processor, IngestionChannel channel, CancellationToken token)
+78:            await processor.RunAsync(channel.Reader, token).ConfigureAwait(false);
+83:        await foreach (var admission in channel.Reader.ReadAllAsync(token).ConfigureAwait(false))
+98:    private Task MarkAsync(RecorderEvent kind, CancellationToken token) =>
+101:    private async Task MaintainAsync(HistoryMaintenance worker, CancellationToken token)
+106:            while (await timer.WaitForNextTickAsync(token).ConfigureAwait(false))
+110:                    await worker.CheckAsync(token).ConfigureAwait(false);
+111:                    await Recorder!.CheckpointAsync(runtime.GatewaySessionId, RecorderEvent.Checkpoint, token).ConfigureAwait(false);
+125:    public async Task StopAsync(CancellationToken token)
+127:        await stopping.CancelAsync().ConfigureAwait(false);
+134:            await recorder.CompleteAsync(token).ConfigureAwait(false);
+135:            await maintenance.WaitAsync(token).ConfigureAwait(false);
+138:                await Task.Run(() => recorder.CheckpointAsync(runtime.GatewaySessionId, RecorderEvent.Stopped, token), token).WaitAsync(token).ConfigureAwait(false);
+149:            LogStopped(logger, status.Committed, status.Lost, status.Unresolved);
+150:            await recorder.DisposeAsync().ConfigureAwait(false);
+154:    public void Dispose() => stopping.Dispose();
+160:    private static partial void LogStopped(ILogger logger, long committed, long lost, long unresolved);
+tests/Moav.Gateway.Tests\ScriptedProvider.cs:internal sealed class ScriptedGatewayFactory(ScriptedProvider provider, Dictionary<string, string?>? overrides = null)
+tests/Moav.Gateway.Tests\ScriptedProvider.cs-    : ProviderGatewayFactory(overrides ?? [])
+tests/Moav.Gateway.Tests\ScriptedProvider.cs-{
+tests/Moav.Gateway.Tests\ScriptedProvider.cs-    public TimeProvider Clock { get; init; } = TimeProvider.System;
+tests/Moav.Gateway.Tests\ScriptedProvider.cs-
+tests/Moav.Gateway.Tests\ScriptedProvider.cs-    public ScriptedProvider Provider { get; } = provider;
+tests/Moav.Gateway.Tests\ScriptedProvider.cs-
+tests/Moav.Gateway.Tests\ScriptedProvider.cs-    protected override void ConfigureWebHost(IWebHostBuilder builder)
+tests/Moav.Gateway.Tests\ScriptedProvider.cs-    {
+tests/Moav.Gateway.Tests\ScriptedProvider.cs-        base.ConfigureWebHost(builder);
+tests/Moav.Gateway.Tests\ScriptedProvider.cs-        builder.ConfigureTestServices(services => services.AddSingleton(Clock).AddSingleton<IProviderFactory>(new ScriptedProviderFactory(Provider)));
+tests/Moav.Gateway.Tests\ScriptedProvider.cs-    }
+tests/Moav.Gateway.Tests\ScriptedProvider.cs-}
+
+exec
+"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command "Get-Process *Moav* | Select-Object Name,CPU; rg -n 'Compile|lock' src/Moav.Application/Catalog; Get-Content tests/Moav.Gateway.Tests/ScriptedProvider.cs -First 75" in C:\Workspaces\wt-T-51
+ succeeded in 409ms:
+
+src/Moav.Application/Catalog\SchemaPatterns.cs:15:    /// <summary>Compiles <paramref name="pattern"/>; on failure returns false with the reason.</summary>
+src/Moav.Application/Catalog\SchemaPatterns.cs:16:    public static bool TryCompile(string pattern, out Regex? regex, out string? error)
+src/Moav.Application/Catalog\CompiledCatalog.cs:17:public sealed class CompiledCatalog
+src/Moav.Application/Catalog\CompiledCatalog.cs:24:    internal CompiledCatalog(
+src/Moav.Application/Catalog\CatalogCompiler.cs:42:public static class CatalogCompiler
+src/Moav.Application/Catalog\CatalogCompiler.cs:44:    /// <summary>Compiles <paramref name="catalog"/> or throws <see cref="CatalogValidationException"/> listing every problem.</summary>
+src/Moav.Application/Catalog\CatalogCompiler.cs:45:    public static CompiledCatalog Compile(ProviderCatalog catalog, string adapterInstanceId, int maxSchemaDepth = 32, CatalogManifest? previous = null)
+src/Moav.Application/Catalog\CatalogCompiler.cs:238:        return new CompiledCatalog(manifest, plans, entities, sources);
+src/Moav.Application/Catalog\ReportSchema.cs:65:            lock (PrepareLock)
+src/Moav.Application/Catalog\SchemaPathChecker.cs:375:                    if (!SchemaPatterns.TryCompile(entry.Name, out var regex, out var unsupported))
+src/Moav.Application/Catalog\SchemaComplexity.cs:218:                    .Where(p => !SchemaPatterns.TryCompile(p.Key[2..], out var regex, out _) || SchemaPatterns.IsMatch(regex!, name) != false)
+src/Moav.Application/Catalog\SchemaComplexity.cs:435:                if (!SchemaPatterns.TryCompile(pattern, out _, out var error))
+Name                      CPU
+----                      ---
+Moav.AppHost        32.421875
+Moav.Gateway       107.796875
+Moav.Gateway.Tests       0.25
+Moav.Gateway.Tests           
+using System.Runtime.CompilerServices;
+using System.Text.Json;
+using System.Threading.Channels;
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.TestHost;
+using Microsoft.Extensions.DependencyInjection;
+using Moav.Contracts.Serialization;
+using Moav.Gateway.Composition;
+using Moav.Provider.Abstractions;
+
+namespace Moav.Gateway.Tests;
+
+/// <summary>Shared a.overview contract fixtures copied to the test output.</summary>
+internal static class Fixtures
+{
+    public static readonly string Root = Path.Combine(AppContext.BaseDirectory, "fixtures", "a-overview");
+
+    public static ProviderCatalog Catalog() =>
+        JsonSerializer.Deserialize<ProviderCatalog>(File.ReadAllText(Path.Combine(Root, "catalog.json")), MoavJson.Options)!;
+
+    public static string ReportText(string name) => File.ReadAllText(Path.Combine(Root, "reports", name + ".json"));
+
+    public static IncomingReport Report(string name) => JsonSerializer.Deserialize<IncomingReport>(ReportText(name), MoavJson.Options)!;
+
+    public static JsonDocument Extractions() => JsonDocument.Parse(File.ReadAllText(Path.Combine(Root, "expected", "extractions.json")));
+}
+
+/// <summary>A provider whose catalog and reports are supplied by the test. Reports are emitted explicitly.</summary>
+internal sealed class ScriptedProvider(ProviderCatalog catalog) : IMetadataProvider, IReportSource, IProviderLifecycle
+{
+    private readonly Channel<IncomingReport> reports = Channel.CreateUnbounded<IncomingReport>(new UnboundedChannelOptions { SingleReader = true });
+
+    public Func<string, Task> OnShutdown { get; init; } = _ => Task.CompletedTask;
+
+    public bool Initialized { get; private set; }
+
+    public bool Started { get; private set; }
+
+    public bool Released { get; private set; }
+
+    public void Emit(IncomingReport report) => Assert.True(reports.Writer.TryWrite(report));
+
+    public ValueTask<ProviderCatalog> LoadCatalogAsync(CancellationToken cancellationToken) => ValueTask.FromResult(catalog);
+
+    public async IAsyncEnumerable<IncomingReport> ReadAsync([EnumeratorCancellation] CancellationToken cancellationToken)
+    {
+        await foreach (var report in reports.Reader.ReadAllAsync(cancellationToken))
+        {
+            yield return report;
+        }
+    }
+
+    public Task InitializeAsync(CancellationToken cancellationToken)
+    {
+        Initialized = true;
+        return Task.CompletedTask;
+    }
+
+    public Task StartAsync(CancellationToken cancellationToken)
+    {
+        Started = true;
+        return Task.CompletedTask;
+    }
+
+    public Task StopAsync(CancellationToken cancellationToken)
+    {
+        reports.Writer.TryComplete();
+        return OnShutdown("stop");
+    }
+
+    public async Task ReleaseAsync(CancellationToken cancellationToken)
+    {
+        await OnShutdown("release");
+        Released = true;
+        reports.Writer.TryComplete();
+
+
+
+codex
+My leading hypothesis is that shutdown waits for synchronous catalog compilation. If so, the delay will occur before history starts. Second, an idle recorder might wait during drain or checkpoint. Third, the host might spend the time disposing services after ingestion stops. I’ll time those boundaries separately.
+exec
+"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command 'tests/Moav.Gateway.Tests/bin/Release/net10.0/Moav.Gateway.Tests.exe --filter-method "*Immediate_start_then_stop*" --output Detailed' in C:\Workspaces\wt-T-51
+ exited 1 in 356ms:
+error: unknown option: --filter-method
+
+exec
+"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command 'tests/Moav.Gateway.Tests/bin/Release/net10.0/Moav.Gateway.Tests.exe -method "*Immediate_start_then_stop*"; Get-Content src/Moav.Gateway/Runtime/HistoryRuntime.cs | Select-Object -Skip 124 -First 28' in C:\Workspaces\wt-T-51
+ succeeded in 3715ms:
+xUnit.net v3 In-Process Runner v4.0.4+bc682a7565 (64-bit .NET 10.0.16)
+  Discovering: Moav.Gateway.Tests
+  Discovered:  Moav.Gateway.Tests
+  Starting:    Moav.Gateway.Tests
+info: Microsoft.Hosting.Lifetime[0]
+      Application started. Press Ctrl+C to shut down.
+info: Microsoft.Hosting.Lifetime[0]
+      Hosting environment: Production
+info: Microsoft.Hosting.Lifetime[0]
+      Content root path: C:\Workspaces\wt-T-51\src\Moav.Gateway
+info: Microsoft.Hosting.Lifetime[0]
+      Application is shutting down...
+info: Moav.Gateway.Runtime.ProviderHostedService[112729106]
+      Ingestion stopped after 0 accepted reports
+info: Moav.Gateway.Runtime.ProviderHostedService[841691176]
+      Provider synthetic-uav-a ready with catalog demo-a-r1; gateway session gw-d36ef230f583
+info: Microsoft.Hosting.Lifetime[0]
+      Application started. Press Ctrl+C to shut down.
+info: Microsoft.Hosting.Lifetime[0]
+      Hosting environment: Production
+info: Microsoft.Hosting.Lifetime[0]
+      Content root path: C:\Workspaces\wt-T-51\src\Moav.Gateway
+info: Microsoft.Hosting.Lifetime[0]
+      Application is shutting down...
+info: Moav.Gateway.Runtime.ProviderHostedService[112729106]
+      Ingestion stopped after 0 accepted reports
+info: Moav.Gateway.Runtime.ProviderHostedService[841691176]
+      Provider synthetic-uav-a ready with catalog demo-a-r1; gateway session gw-ca30c8c98150
+info: Microsoft.Hosting.Lifetime[0]
+      Application started. Press Ctrl+C to shut down.
+info: Microsoft.Hosting.Lifetime[0]
+      Hosting environment: Production
+info: Microsoft.Hosting.Lifetime[0]
+      Content root path: C:\Workspaces\wt-T-51\src\Moav.Gateway
+info: Microsoft.Hosting.Lifetime[0]
+      Application is shutting down...
+info: Moav.Gateway.Runtime.ProviderHostedService[112729106]
+      Ingestion stopped after 0 accepted reports
+  Finished:    Moav.Gateway.Tests (ID = '72a48aa066781bf05ecfd3ef237190c8e558f7f4af35b9ca1014261453cdbf82')
+=== TEST EXECUTION SUMMARY ===
+   Moav.Gateway.Tests  Total: 1, Errors: 0, Failed: 0, Skipped: 0, Not Run: 0, Time: 2.969s
+    public async Task StopAsync(CancellationToken token)
+    {
+        await stopping.CancelAsync().ConfigureAwait(false);
+        if (Recorder is not { } recorder)
+        {
+            return;
+        }
+        try
+        {
+            await recorder.CompleteAsync(token).ConfigureAwait(false);
+            await maintenance.WaitAsync(token).ConfigureAwait(false);
+            if (!recorder.Status.Uncertain)
+            {
+                await Task.Run(() => recorder.CheckpointAsync(runtime.GatewaySessionId, RecorderEvent.Stopped, token), token).WaitAsync(token).ConfigureAwait(false);
+            }
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            failed = true;
+            LogFailure(logger, ex);
+        }
+        finally
+        {
+            var status = recorder.Status;
+            LogStopped(logger, status.Committed, status.Lost, status.Unresolved);
+            await recorder.DisposeAsync().ConfigureAwait(false);
+        }
+    }
+
+exec
+"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command "rg -A15 'record ProviderCatalog' src; Get-Content tests/Moav.Gateway.Tests/ScriptedProviderTests.cs -First 22; rg -n 'History|class ProviderGatewayFactory' tests/Moav.Gateway.Tests/*Factory*; Get-Content src/Moav.Gateway/Runtime/HistoryRuntime.cs -First 40; git status --short" in C:\Workspaces\wt-T-51
+ succeeded in 631ms:
+src\Moav.Provider.Abstractions\ProviderCatalog.cs:public sealed record ProviderCatalog(
+src\Moav.Provider.Abstractions\ProviderCatalog.cs-    string Revision,
+src\Moav.Provider.Abstractions\ProviderCatalog.cs-    IReadOnlyList<SourceDescriptor> Sources,
+src\Moav.Provider.Abstractions\ProviderCatalog.cs-    IReadOnlyList<EntityDescriptor> Entities,
+src\Moav.Provider.Abstractions\ProviderCatalog.cs-    IReadOnlyList<ReportDescriptor> Reports,
+src\Moav.Provider.Abstractions\ProviderCatalog.cs-    IReadOnlyList<SignalDescriptor> Signals,
+src\Moav.Provider.Abstractions\ProviderCatalog.cs-    IReadOnlyList<SchemaDescriptor> Schemas)
+src\Moav.Provider.Abstractions\ProviderCatalog.cs-{
+src\Moav.Provider.Abstractions\ProviderCatalog.cs-    /// <summary>Immutable snapshot.</summary>
+src\Moav.Provider.Abstractions\ProviderCatalog.cs-    public IReadOnlyList<SourceDescriptor> Sources { get; init => field = Snapshot.List(value); } = Snapshot.List(Sources);
+src\Moav.Provider.Abstractions\ProviderCatalog.cs-
+src\Moav.Provider.Abstractions\ProviderCatalog.cs-    /// <summary>Immutable snapshot.</summary>
+src\Moav.Provider.Abstractions\ProviderCatalog.cs-    public IReadOnlyList<EntityDescriptor> Entities { get; init => field = Snapshot.List(value); } = Snapshot.List(Entities);
+src\Moav.Provider.Abstractions\ProviderCatalog.cs-
+src\Moav.Provider.Abstractions\ProviderCatalog.cs-    /// <summary>Immutable snapshot.</summary>
+src\Moav.Provider.Abstractions\ProviderCatalog.cs-    public IReadOnlyList<ReportDescriptor> Reports { get; init => field = Snapshot.List(value); } = Snapshot.List(Reports);
+using System.Diagnostics;
+using System.Net;
+using System.Text.Json;
+using Microsoft.AspNetCore.SignalR.Client;
+using Moav.Contracts.Identity;
+using Moav.Contracts.Observations;
+using Moav.Contracts.Serialization;
+using Moav.Contracts.Subscriptions;
+using Moav.Provider.Abstractions;
+
+namespace Moav.Gateway.Tests;
+
+/// <summary>Gateway behaviour driven by a scripted provider: exact inputs, independent expectations, deterministic loss.</summary>
+public sealed class ScriptedProviderTests
+{
+    private const string ProviderA = "demo.uav-a";
+    private static readonly string[] Signals = ["a.level", "a.reading-x", "a.available", "a.phase"];
+
+    private static CancellationToken Ct => TestContext.Current.CancellationToken;
+
+    [Fact]
+    public async Task Hub_observations_equal_the_fixture_extractions_of_the_provider_report()
+rg: tests/Moav.Gateway.Tests/*Factory*: IO error for operation on tests/Moav.Gateway.Tests/*Factory*: The filename, directory name, or volume label syntax is incorrect. (os error 123)
+using Microsoft.Extensions.Options;
+using Moav.Application;
+using Moav.Application.Catalog;
+using Moav.Application.History.Contracts;
+using Moav.Application.History.Maintenance;
+using Moav.Application.History.Models;
+using Moav.Application.History.Recording;
+using Moav.Application.History.Restoration;
+using Moav.Application.Ingestion;
+using Moav.Application.Live;
+using Moav.Gateway.Composition;
+
+namespace Moav.Gateway.Runtime;
+
+/// <summary>Starts only after catalog compilation. Provider shutdown owns the drain boundary.</summary>
+internal sealed partial class HistoryRuntime(IServiceProvider services, IOptions<HistoryOptions> settings,
+    TimeProvider time, GatewayRuntime runtime, ILogger<HistoryRuntime> logger) : IDisposable
+{
+    private readonly CancellationTokenSource stopping = new();
+    private Task maintenance = Task.CompletedTask;
+    private IHistoryStore? store;
+    private volatile bool failed;
+    public HistoryRecorder? Recorder { get; private set; }
+    public bool Degraded => failed || Recorder?.Status is { Failures: > 0 } or { Lost: > 0 } or { Uncertain: true };
+
+    public async Task<LiveState> StartAsync(CompiledCatalog catalog, IngestionOptions ingestion, CancellationToken token)
+    {
+        var options = settings.Value;
+        LiveState? restored = null;
+        if (!options.Enabled)
+        {
+            return new LiveState(catalog, time, ingestion);
+        }
+        try
+        {
+            store = services.GetRequiredService<IHistoryStore>();
+            restored = await CurrentStateRestoration.RestoreAsync(store, catalog, time, ingestion,
+                runtime.GatewaySessionId, token).ConfigureAwait(false);
+            await store.SaveCatalogAsync(catalog.Manifest, token).ConfigureAwait(false);
+            await MarkAsync(RecorderEvent.Started, token).ConfigureAwait(false);
+
+exec
+"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command '$p='"'src/Moav.Gateway/Runtime/ProviderHostedService.cs'
+"'$s=Get-Content $p -Raw
+$s=$s -replace '"'(?m)"'^( +)(catalog = CatalogCompiler.Compile.*)$'"', '"'$1Console.WriteLine("[DEBUG-51] 0 begin " + Environment.TickCount64);$&$1Console.WriteLine("[DEBUG-51] 0 end " + Environment.TickCount64);'"'
+"'$s=$s -replace '"'(?m)"'^( +)(await WaitBoundedAsync'"\\(startup,.*)"'$'"', '"'$1Console.WriteLine("[DEBUG-51] 1 begin " + Environment.TickCount64);$&$1Console.WriteLine("[DEBUG-51] 1 end " + Environment.TickCount64);'"'
+"'$s=$s -replace '"'(?m)"'^( +)(await history.StopAsync.*)$'"', '"'$1Console.WriteLine("[DEBUG-51] 2 begin " + Environment.TickCount64);$&$1Console.WriteLine("[DEBUG-51] 2 end " + Environment.TickCount64);'"'
+"'$s=$s -replace '"'(?m)"'^( +)(LogStopped'"\\(logger.*)"'$'"', '"'$1Console.WriteLine("[DEBUG-51] 3 begin " + Environment.TickCount64);$&$1Console.WriteLine("[DEBUG-51] 3 end " + Environment.TickCount64);'"'
+[IO.File]::WriteAllText((Resolve-Path "'$p),$s)
+dotnet build tests/Moav.Gateway.Tests/Moav.Gateway.Tests.csproj -c Release -warnaserror -m:1 --no-restore -v:q
+if ($LASTEXITCODE -eq 0) { tests/Moav.Gateway.Tests/bin/Release/net10.0/Moav.Gateway.Tests.exe -method "*Immediate_start_then_stop*" | Select-String '"'DEBUG|Shutdown took' }" in C:\Workspaces\wt-T-51
+ succeeded in 8819ms:
+
+Build succeeded.
+    0 Warning(s)
+    0 Error(s)
+
+Time Elapsed 00:00:04.53
+
+[DEBUG-51] 0 begin 732701953
+[DEBUG-51] 1 begin 732702015
+[DEBUG-51] 0 end 732704609
+[DEBUG-51] 1 end 732704609
+[DEBUG-51] 2 begin 732704609
+[DEBUG-51] 2 end 732704609
+[DEBUG-51] 3 begin 732704625
+[DEBUG-51] 3 end 732704625
+[DEBUG-51] 0 begin 732704656
+[DEBUG-51] 0 end 732704656
+[DEBUG-51] 1 begin 732704687
+[DEBUG-51] 1 end 732704687
+[DEBUG-51] 2 begin 732704687
+[DEBUG-51] 2 end 732704687
+[DEBUG-51] 3 begin 732704687
+[DEBUG-51] 3 end 732704687
+[DEBUG-51] 0 begin 732704687
+[DEBUG-51] 0 end 732704687
+[DEBUG-51] 1 begin 732704718
+[DEBUG-51] 1 end 732704718
+[DEBUG-51] 2 begin 732704718
+[DEBUG-51] 2 end 732704718
+[DEBUG-51] 3 begin 732704718
+[DEBUG-51] 3 end 732704718
+
+
+
+exec
+"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command "rg -n 'DEBUG' src/Moav.Gateway/Runtime/ProviderHostedService.cs; rg 'InternalsVisibleTo|ProviderHostedService' src/Moav.Gateway tests/Moav.Gateway.Tests; Get-Content src/Moav.Application/Catalog/ReportSchema.cs | Select-Object -Skip 49 -First 42; Get-Process Moav.Gateway.Tests -ErrorAction SilentlyContinue" in C:\Workspaces\wt-T-51
+ succeeded in 4141ms:
+132:        Console.WriteLine("[DEBUG-51] 1 begin " + Environment.TickCount64);        await WaitBoundedAsync(startup, cancellationToken).ConfigureAwait(false);        Console.WriteLine("[DEBUG-51] 1 end " + Environment.TickCount64);
+157:            Console.WriteLine("[DEBUG-51] 2 begin " + Environment.TickCount64);            await history.StopAsync(cancellationToken).ConfigureAwait(false);            Console.WriteLine("[DEBUG-51] 2 end " + Environment.TickCount64);
+176:        Console.WriteLine("[DEBUG-51] 3 begin " + Environment.TickCount64);        LogStopped(logger, runtime.Data?.Processor.Counters.Accepted ?? 0);        Console.WriteLine("[DEBUG-51] 3 end " + Environment.TickCount64);
+214:                Console.WriteLine("[DEBUG-51] 0 begin " + Environment.TickCount64);                catalog = CatalogCompiler.Compile(providerCatalog, runtime.AdapterInstanceId!, ingestion.MaxDepth);                Console.WriteLine("[DEBUG-51] 0 end " + Environment.TickCount64);
+src/Moav.Gateway\Runtime\ProviderHostedService.cs:internal sealed partial class ProviderHostedService(
+src/Moav.Gateway\Runtime\ProviderHostedService.cs:    ILogger<ProviderHostedService> logger) : IHostedService, IDisposable
+tests/Moav.Gateway.Tests\ShutdownTests.cs:        var hosted = factory.Services.GetServices<IHostedService>().OfType<ProviderHostedService>().Single();
+tests/Moav.Gateway.Tests\ShutdownTests.cs:        var hosted = factory.Services.GetServices<IHostedService>().OfType<ProviderHostedService>().Single();
+tests/Moav.Gateway.Tests\ShutdownTests.cs:        using var hosted = ActivatorUtilities.CreateInstance<ProviderHostedService>(services);
+tests/Moav.Gateway.Tests\ShutdownTests.cs:                if (category == typeof(ProviderHostedService).FullName)
+src/Moav.Gateway\Runtime\GatewayRuntime.cs:/// current state, and the lifecycle status that drives readiness. Mutated only by <see cref="ProviderHostedService"/>.
+src/Moav.Gateway\Moav.Gateway.csproj:    <InternalsVisibleTo Include="Moav.Gateway.Tests" />
+src/Moav.Gateway\Composition\GatewayComposition.cs:        services.AddHostedService<ProviderHostedService>();
+        if (errors.Count > start)
+        {
+            return null;
+        }
+
+        // Reference cycles and exponential fan-out are rejected before the schema is compiled or ever evaluated.
+        if (SchemaComplexity.Check(document) is { } complexity)
+        {
+            errors.Add($"Schema '{schemaId}' v{version} is rejected: {complexity}.");
+            return null;
+        }
+
+        try
+        {
+            CorvusSchema prepared;
+            lock (PrepareLock)
+            {
+                // Corvus caches prepared validators by URI; the content hash keeps a changed schema with the same
+                // identity from reusing a stale validator within one process.
+                var text = document.GetRawText();
+                var hash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(text)));
+                prepared = CorvusSchema.FromText(text, $"urn:moav:catalog-schema:{schemaId}:{version}:{hash}");
+            }
+
+            return new ReportSchema(schemaId, version, prepared, document);
+        }
+#pragma warning disable CA1031 // Any failure to compile a provider-supplied schema is a catalog error, reported with its message.
+        catch (Exception ex)
+#pragma warning restore CA1031
+        {
+            errors.Add($"Schema '{schemaId}' v{version} could not be prepared: {ex.Message}");
+            return null;
+        }
+    }
+
+    /// <summary>Validates <paramref name="data"/>. Returns null when valid, otherwise a bounded description of the first violation.</summary>
+    public string? Validate(JsonElement data)
+    {
+        var result = schema.Validate(data, ValidationLevel.Detailed);
+        if (result.IsValid)
+        {
+            return null;
+
+Handles  NPM(K)    PM(K)      WS(K)     CPU(s)     Id  SI ProcessName                                                  
+-------  ------    -----      -----     ------     --  -- -----------                                                  
+    297     109    12552      42576       0.25 142228   1 Moav.Gateway.Tests                                           
+      0     109     2120         44            145452   1 Moav.Gateway.Tests                                           
+
+
+
+exec
+"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command '$p='"'src/Moav.Gateway/Runtime/ProviderHostedService.cs'
+"'$s=Get-Content $p -Raw
+$s=$s -replace '"'Console.WriteLine\\(\"\\[DEBUG-51\\] \\d begin \" \\+ Environment.TickCount64\\); +','' -replace ' +Console.WriteLine\\(\"\\[DEBUG-51\\] \\d end \" \\+ Environment.TickCount64\\);',''
+[IO.File]::WriteAllText((Resolve-Path "'$p),$s)
+git diff --stat; Get-Content tests/Moav.Gateway.Tests/ShutdownTests.cs | Select-Object -First 85' in C:\Workspaces\wt-T-51
+ succeeded in 564ms:
+using System.Collections.Concurrent;
+using System.Diagnostics;
+using Microsoft.AspNetCore.Http.Connections;
+using Microsoft.AspNetCore.SignalR.Client;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Logging;
+using Moav.Contracts.Identity;
+using Moav.Contracts.Serialization;
+using Moav.Contracts.Subscriptions;
+using Moav.Gateway.Runtime;
+
+namespace Moav.Gateway.Tests;
+
+/// <summary>Shutdown on a real Kestrel server: prompt with open hub clients, and a stop that may run more than once.</summary>
+public sealed class ShutdownTests
+{
+    private static readonly StreamKey LevelA = new("demo.uav-a", "unit-a", "a.level");
+
+    private static CancellationToken Ct => TestContext.Current.CancellationToken;
+
+    [Theory]
+    [InlineData("stop")]
+    [InlineData("release")]
+    [InlineData("dispose")]
+    public async Task Shutdown_deadline_bounds_uncooperative_provider(string blockedPhase)
+    {
+        var clock = new Microsoft.Extensions.Time.Testing.FakeTimeProvider();
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var resume = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var provider = new ScriptedProvider(Fixtures.Catalog())
+        {
+            OnShutdown = phase =>
+            {
+                if (phase == "release" && blockedPhase == "dispose")
+                {
+                    throw new IOException("Synthetic release failure");
+                }
+
+                if (phase == blockedPhase)
+                {
+                    entered.SetResult();
+                    return resume.Task;
+                }
+
+                return Task.CompletedTask;
+            },
+        };
+        await using var factory = new ScriptedGatewayFactory(provider) { Clock = clock };
+        await factory.WaitUntilReadyAsync();
+        var hosted = factory.Services.GetServices<IHostedService>().OfType<ProviderHostedService>().Single();
+        var stop = hosted.StopAsync(Ct);
+        try
+        {
+            await entered.Task.WaitAsync(ProviderGatewayFactory.HangGuard, Ct);
+            clock.Advance(TimeSpan.FromSeconds(14));
+            Assert.False(stop.IsCompleted);
+            clock.Advance(TimeSpan.FromSeconds(1));
+            await stop.WaitAsync(TimeSpan.FromSeconds(2), Ct);
+            Assert.Equal(RuntimeStatus.Stopped, factory.Runtime.Status.Status);
+            Assert.False(factory.Runtime.ProviderReleased);
+        }
+        finally
+        {
+            resume.TrySetResult();
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Shutdown_with_an_open_subscribed_hub_client_finishes_promptly(bool automaticReconnect)
+    {
+        var factory = new ProviderGatewayFactory();
+        HubConnection? connection = null;
+        try
+        {
+            factory.UseKestrel(0);
+            factory.StartServer();
+            await factory.WaitUntilReadyAsync();
+            var builder = new HubConnectionBuilder()
+                .WithUrl(new Uri(factory.ClientOptions.BaseAddress, HubNames.Route), o => o.Transports = HttpTransportType.WebSockets)
+                .AddJsonProtocol(o => MoavJson.Configure(o.PayloadSerializerOptions));
+            if (automaticReconnect)
+            {
+
+exec
+"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command 'dotnet test --project tests/Moav.Gateway.Tests/Moav.Gateway.Tests.csproj -c Release --filter-method "*Immediate_start_then_stop*" --output Detailed --no-build' in C:\Workspaces\wt-T-51
+codex
+The cold run spent 2.59 seconds waiting for catalog compilation and under one timer tick in history shutdown. History hadn’t opened SQLite yet. I’ll add a test that holds compilation open and checks that shutdown still releases the provider within three seconds.
+ succeeded in 4581ms:
+Running tests from C:\Workspaces\wt-T-51\tests\Moav.Gateway.Tests\bin\Release\net10.0\Moav.Gateway.Tests.dll (net10.0|x64)
+passed Moav.Gateway.Tests.ScriptedProviderTests.Immediate_start_then_stop_completes_far_below_the_shutdown_deadline (2s 716ms)
+  from C:\Workspaces\wt-T-51\tests\Moav.Gateway.Tests\bin\Release\net10.0\Moav.Gateway.Tests.dll (net10.0|x64)
+C:\Workspaces\wt-T-51\tests\Moav.Gateway.Tests\bin\Release\net10.0\Moav.Gateway.Tests.dll (net10.0|x64) passed (3s 480ms)
+
+Test run summary: Passed!
+  total: 1
+  failed: 0
+  succeeded: 1
+  skipped: 0
+  duration: 3s 765ms
+
+apply patch
+patch: completed
+C:\Workspaces\wt-T-51\tests\Moav.Gateway.Tests\ScriptedProviderTests.cs
+diff --git a/tests/Moav.Gateway.Tests/ScriptedProviderTests.cs b/tests/Moav.Gateway.Tests/ScriptedProviderTests.cs
+index 26427247f66a27aa407ae7264f35bc67028bd3d5..da571383f6375bf9fdcd597a1ce588008d53e6a9
+--- a/tests/Moav.Gateway.Tests/ScriptedProviderTests.cs
++++ b/tests/Moav.Gateway.Tests/ScriptedProviderTests.cs
+@@ -2,6 +2,9 @@
+ using System.Net;
+ using System.Text.Json;
+ using Microsoft.AspNetCore.SignalR.Client;
++using Microsoft.AspNetCore.TestHost;
++using Microsoft.Extensions.DependencyInjection;
++using Moav.Application.Catalog;
+ using Moav.Contracts.Identity;
+ using Moav.Contracts.Observations;
+ using Moav.Contracts.Serialization;
+@@ -130,6 +133,37 @@
+     }
+ 
+     [Fact]
++    public async Task Shutdown_releases_provider_while_catalog_compilation_is_still_running()
++    {
++        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
++        var finished = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
++        using var resume = new ManualResetEventSlim();
++        var provider = new ScriptedProvider(Fixtures.Catalog());
++        await using var factory = new ScriptedGatewayFactory(provider);
++        await using var host = factory.WithWebHostBuilder(builder => builder.ConfigureTestServices(services =>
++            services.AddSingleton<Func<ProviderCatalog, string, int, CompiledCatalog>>((_, _, _) =>
++            {
++                entered.SetResult();
++                resume.Wait(Ct);
++                finished.SetResult();
++                throw new InvalidOperationException("Synthetic late compiler failure");
++            })));
++        _ = host.Server;
++        await entered.Task.WaitAsync(ProviderGatewayFactory.HangGuard, Ct);
++        try
++        {
++            await host.DisposeAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(3), Ct);
++            Assert.True(provider.Released);
++            Assert.False(provider.Started);
++        }
++        finally
++        {
++            resume.Set();
++            await finished.Task.WaitAsync(ProviderGatewayFactory.HangGuard, Ct);
++        }
++    }
++
++    [Fact]
+     public async Task Immediate_start_then_stop_completes_far_below_the_shutdown_deadline()
+     {
+         for (var i = 0; i < 3; i++)
+
+apply patch
+patch: completed
+C:\Workspaces\wt-T-51\src\Moav.Gateway\Runtime\ProviderHostedService.cs
+diff --git a/src/Moav.Gateway/Runtime/ProviderHostedService.cs b/src/Moav.Gateway/Runtime/ProviderHostedService.cs
+index eae634c61c3711f6cdd6fdc82237671625c1af29..256b18b84ab74067dd7d7dafc0cbdd0ce6fba899
+--- a/src/Moav.Gateway/Runtime/ProviderHostedService.cs
++++ b/src/Moav.Gateway/Runtime/ProviderHostedService.cs
+@@ -5,6 +5,7 @@
+ using Moav.Application.Ingestion;
+ using Moav.Gateway.Composition;
+ using Moav.Gateway.Hubs;
++using Moav.Provider.Abstractions;
+ using Moav.ServiceDefaults;
+ 
+ namespace Moav.Gateway.Runtime;
+@@ -30,7 +31,8 @@
+     TimeProvider time,
+     IMeterFactory meterFactory,
+     IHostApplicationLifetime lifetime,
+-    ILogger<ProviderHostedService> logger) : IHostedService, IDisposable
++    ILogger<ProviderHostedService> logger,
++    Func<ProviderCatalog, string, int, CompiledCatalog>? compileCatalog = null) : IHostedService, IDisposable
+ {
+     /// <summary>Longest wait for the pump to drain a stopped provider before it is cancelled.</summary>
+     internal static readonly TimeSpan PumpDrainTimeout = TimeSpan.FromSeconds(5);
+@@ -211,7 +213,9 @@
+             CompiledCatalog catalog;
+             try
+             {
+-                catalog = CatalogCompiler.Compile(providerCatalog, runtime.AdapterInstanceId!, ingestion.MaxDepth);
++                catalog = compileCatalog is null
++                    ? CatalogCompiler.Compile(providerCatalog, runtime.AdapterInstanceId!, ingestion.MaxDepth)
++                    : compileCatalog(providerCatalog, runtime.AdapterInstanceId!, ingestion.MaxDepth);
+             }
+             catch (CatalogValidationException ex)
+             {
+diff --git a/tests/Moav.Gateway.Tests/ScriptedProviderTests.cs b/tests/Moav.Gateway.Tests/ScriptedProviderTests.cs
+index 26427247f66a27aa407ae7264f35bc67028bd3d5..da571383f6375bf9fdcd597a1ce588008d53e6a9
+--- a/tests/Moav.Gateway.Tests/ScriptedProviderTests.cs
++++ b/tests/Moav.Gateway.Tests/ScriptedProviderTests.cs
+@@ -2,6 +2,9 @@
+ using System.Net;
+ using System.Text.Json;
+ using Microsoft.AspNetCore.SignalR.Client;
++using Microsoft.AspNetCore.TestHost;
++using Microsoft.Extensions.DependencyInjection;
++using Moav.Application.Catalog;
+ using Moav.Contracts.Identity;
+ using Moav.Contracts.Observations;
+ using Moav.Contracts.Serialization;
+@@ -130,6 +133,37 @@
+     }
+ 
+     [Fact]
++    public async Task Shutdown_releases_provider_while_catalog_compilation_is_still_running()
++    {
++        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
++        var finished = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
++        using var resume = new ManualResetEventSlim();
++        var provider = new ScriptedProvider(Fixtures.Catalog());
++        await using var factory = new ScriptedGatewayFactory(provider);
++        await using var host = factory.WithWebHostBuilder(builder => builder.ConfigureTestServices(services =>
++            services.AddSingleton<Func<ProviderCatalog, string, int, CompiledCatalog>>((_, _, _) =>
++            {
++                entered.SetResult();
++                resume.Wait(Ct);
++                finished.SetResult();
++                throw new InvalidOperationException("Synthetic late compiler failure");
++            })));
++        _ = host.Server;
++        await entered.Task.WaitAsync(ProviderGatewayFactory.HangGuard, Ct);
++        try
++        {
++            await host.DisposeAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(3), Ct);
++            Assert.True(provider.Released);
++            Assert.False(provider.Started);
++        }
++        finally
++        {
++            resume.Set();
++            await finished.Task.WaitAsync(ProviderGatewayFactory.HangGuard, Ct);
++        }
++    }
++
++    [Fact]
+     public async Task Immediate_start_then_stop_completes_far_below_the_shutdown_deadline()
+     {
+         for (var i = 0; i < 3; i++)
+
+exec
+"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command 'dotnet build tests/Moav.Gateway.Tests/Moav.Gateway.Tests.csproj -c Release -warnaserror -m:1 --no-restore -v:q
+if ($LASTEXITCODE -eq 0) { tests/Moav.Gateway.Tests/bin/Release/net10.0/Moav.Gateway.Tests.exe -method "*Shutdown_releases_provider*" }' in C:\Workspaces\wt-T-51
+ exited 1 in 17164ms:
+C:\Program Files\dotnet\sdk\10.0.405\Microsoft.Common.CurrentVersion.targets(5455,5): error MSB3026: Could not copy "C:\Workspaces\wt-T-51\tests\Moav.Gateway.Tests\obj\Release\net10.0\apphost.exe" to "bin\Release\net10.0\Moav.Gateway.Tests.exe". Beginning retry 1 in 1000ms. The process cannot access the file 'C:\Workspaces\wt-T-51\tests\Moav.Gateway.Tests\bin\Release\net10.0\Moav.Gateway.Tests.exe' because it is being used by another process.  [C:\Workspaces\wt-T-51\tests\Moav.Gateway.Tests\Moav.Gateway.Tests.csproj]
+C:\Program Files\dotnet\sdk\10.0.405\Microsoft.Common.CurrentVersion.targets(5455,5): error MSB3026: Could not copy "C:\Workspaces\wt-T-51\tests\Moav.Gateway.Tests\obj\Release\net10.0\apphost.exe" to "bin\Release\net10.0\Moav.Gateway.Tests.exe". Beginning retry 2 in 1000ms. The process cannot access the file 'C:\Workspaces\wt-T-51\tests\Moav.Gateway.Tests\bin\Release\net10.0\Moav.Gateway.Tests.exe' because it is being used by another process.  [C:\Workspaces\wt-T-51\tests\Moav.Gateway.Tests\Moav.Gateway.Tests.csproj]
+C:\Program Files\dotnet\sdk\10.0.405\Microsoft.Common.CurrentVersion.targets(5455,5): error MSB3026: Could not copy "C:\Workspaces\wt-T-51\tests\Moav.Gateway.Tests\obj\Release\net10.0\apphost.exe" to "bin\Release\net10.0\Moav.Gateway.Tests.exe". Beginning retry 3 in 1000ms. The process cannot access the file 'C:\Workspaces\wt-T-51\tests\Moav.Gateway.Tests\bin\Release\net10.0\Moav.Gateway.Tests.exe' because it is being used by another process.  [C:\Workspaces\wt-T-51\tests\Moav.Gateway.Tests\Moav.Gateway.Tests.csproj]
+C:\Program Files\dotnet\sdk\10.0.405\Microsoft.Common.CurrentVersion.targets(5455,5): error MSB3026: Could not copy "C:\Workspaces\wt-T-51\tests\Moav.Gateway.Tests\obj\Release\net10.0\apphost.exe" to "bin\Release\net10.0\Moav.Gateway.Tests.exe". Beginning retry 4 in 1000ms. The process cannot access the file 'C:\Workspaces\wt-T-51\tests\Moav.Gateway.Tests\bin\Release\net10.0\Moav.Gateway.Tests.exe' because it is being used by another process.  [C:\Workspaces\wt-T-51\tests\Moav.Gateway.Tests\Moav.Gateway.Tests.csproj]
+C:\Program Files\dotnet\sdk\10.0.405\Microsoft.Common.CurrentVersion.targets(5455,5): error MSB3026: Could not copy "C:\Workspaces\wt-T-51\tests\Moav.Gateway.Tests\obj\Release\net10.0\apphost.exe" to "bin\Release\net10.0\Moav.Gateway.Tests.exe". Beginning retry 5 in 1000ms. The process cannot access the file 'C:\Workspaces\wt-T-51\tests\Moav.Gateway.Tests\bin\Release\net10.0\Moav.Gateway.Tests.exe' because it is being used by another process.  [C:\Workspaces\wt-T-51\tests\Moav.Gateway.Tests\Moav.Gateway.Tests.csproj]
+C:\Program Files\dotnet\sdk\10.0.405\Microsoft.Common.CurrentVersion.targets(5455,5): error MSB3026: Could not copy "C:\Workspaces\wt-T-51\tests\Moav.Gateway.Tests\obj\Release\net10.0\apphost.exe" to "bin\Release\net10.0\Moav.Gateway.Tests.exe". Beginning retry 6 in 1000ms. The process cannot access the file 'C:\Workspaces\wt-T-51\tests\Moav.Gateway.Tests\bin\Release\net10.0\Moav.Gateway.Tests.exe' because it is being used by another process.  [C:\Workspaces\wt-T-51\tests\Moav.Gateway.Tests\Moav.Gateway.Tests.csproj]
+C:\Program Files\dotnet\sdk\10.0.405\Microsoft.Common.CurrentVersion.targets(5455,5): error MSB3026: Could not copy "C:\Workspaces\wt-T-51\tests\Moav.Gateway.Tests\obj\Release\net10.0\apphost.exe" to "bin\Release\net10.0\Moav.Gateway.Tests.exe". Beginning retry 7 in 1000ms. The process cannot access the file 'C:\Workspaces\wt-T-51\tests\Moav.Gateway.Tests\bin\Release\net10.0\Moav.Gateway.Tests.exe' because it is being used by another process.  [C:\Workspaces\wt-T-51\tests\Moav.Gateway.Tests\Moav.Gateway.Tests.csproj]
+C:\Program Files\dotnet\sdk\10.0.405\Microsoft.Common.CurrentVersion.targets(5455,5): error MSB3026: Could not copy "C:\Workspaces\wt-T-51\tests\Moav.Gateway.Tests\obj\Release\net10.0\apphost.exe" to "bin\Release\net10.0\Moav.Gateway.Tests.exe". Beginning retry 8 in 1000ms. The process cannot access the file 'C:\Workspaces\wt-T-51\tests\Moav.Gateway.Tests\bin\Release\net10.0\Moav.Gateway.Tests.exe' because it is being used by another process.  [C:\Workspaces\wt-T-51\tests\Moav.Gateway.Tests\Moav.Gateway.Tests.csproj]
+C:\Program Files\dotnet\sdk\10.0.405\Microsoft.Common.CurrentVersion.targets(5455,5): error MSB3026: Could not copy "C:\Workspaces\wt-T-51\tests\Moav.Gateway.Tests\obj\Release\net10.0\apphost.exe" to "bin\Release\net10.0\Moav.Gateway.Tests.exe". Beginning retry 9 in 1000ms. The process cannot access the file 'C:\Workspaces\wt-T-51\tests\Moav.Gateway.Tests\bin\Release\net10.0\Moav.Gateway.Tests.exe' because it is being used by another process.  [C:\Workspaces\wt-T-51\tests\Moav.Gateway.Tests\Moav.Gateway.Tests.csproj]
+C:\Program Files\dotnet\sdk\10.0.405\Microsoft.Common.CurrentVersion.targets(5455,5): error MSB3026: Could not copy "C:\Workspaces\wt-T-51\tests\Moav.Gateway.Tests\obj\Release\net10.0\apphost.exe" to "bin\Release\net10.0\Moav.Gateway.Tests.exe". Beginning retry 10 in 1000ms. The process cannot access the file 'C:\Workspaces\wt-T-51\tests\Moav.Gateway.Tests\bin\Release\net10.0\Moav.Gateway.Tests.exe' because it is being used by another process.  [C:\Workspaces\wt-T-51\tests\Moav.Gateway.Tests\Moav.Gateway.Tests.csproj]
+C:\Program Files\dotnet\sdk\10.0.405\Microsoft.Common.CurrentVersion.targets(5455,5): error MSB3027: Could not copy "C:\Workspaces\wt-T-51\tests\Moav.Gateway.Tests\obj\Release\net10.0\apphost.exe" to "bin\Release\net10.0\Moav.Gateway.Tests.exe". Exceeded retry count of 10. Failed.  [C:\Workspaces\wt-T-51\tests\Moav.Gateway.Tests\Moav.Gateway.Tests.csproj]
+C:\Program Files\dotnet\sdk\10.0.405\Microsoft.Common.CurrentVersion.targets(5455,5): error MSB3021: Unable to copy file "C:\Workspaces\wt-T-51\tests\Moav.Gateway.Tests\obj\Release\net10.0\apphost.exe" to "bin\Release\net10.0\Moav.Gateway.Tests.exe". The process cannot access the file 'C:\Workspaces\wt-T-51\tests\Moav.Gateway.Tests\bin\Release\net10.0\Moav.Gateway.Tests.exe' because it is being used by another process. [C:\Workspaces\wt-T-51\tests\Moav.Gateway.Tests\Moav.Gateway.Tests.csproj]
+
+Build FAILED.
+
+C:\Program Files\dotnet\sdk\10.0.405\Microsoft.Common.CurrentVersion.targets(5455,5): error MSB3026: Could not copy "C:\Workspaces\wt-T-51\tests\Moav.Gateway.Tests\obj\Release\net10.0\apphost.exe" to "bin\Release\net10.0\Moav.Gateway.Tests.exe". Beginning retry 1 in 1000ms. The process cannot access the file 'C:\Workspaces\wt-T-51\tests\Moav.Gateway.Tests\bin\Release\net10.0\Moav.Gateway.Tests.exe' because it is being used by another process.  [C:\Workspaces\wt-T-51\tests\Moav.Gateway.Tests\Moav.Gateway.Tests.csproj]
+C:\Program Files\dotnet\sdk\10.0.405\Microsoft.Common.CurrentVersion.targets(5455,5): error MSB3026: Could not copy "C:\Workspaces\wt-T-51\tests\Moav.Gateway.Tests\obj\Release\net10.0\apphost.exe" to "bin\Release\net10.0\Moav.Gateway.Tests.exe". Beginning retry 2 in 1000ms. The process cannot access the file 'C:\Workspaces\wt-T-51\tests\Moav.Gateway.Tests\bin\Release\net10.0\Moav.Gateway.Tests.exe' because it is being used by another process.  [C:\Workspaces\wt-T-51\tests\Moav.Gateway.Tests\Moav.Gateway.Tests.csproj]
+C:\Program Files\dotnet\sdk\10.0.405\Microsoft.Common.CurrentVersion.targets(5455,5): error MSB3026: Could not copy "C:\Workspaces\wt-T-51\tests\Moav.Gateway.Tests\obj\Release\net10.0\apphost.exe" to "bin\Release\net10.0\Moav.Gateway.Tests.exe". Beginning retry 3 in 1000ms. The process cannot access the file 'C:\Workspaces\wt-T-51\tests\Moav.Gateway.Tests\bin\Release\net10.0\Moav.Gateway.Tests.exe' because it is being used by another process.  [C:\Workspaces\wt-T-51\tests\Moav.Gateway.Tests\Moav.Gateway.Tests.csproj]
+C:\Program Files\dotnet\sdk\10.0.405\Microsoft.Common.CurrentVersion.targets(5455,5): error MSB3026: Could not copy "C:\Workspaces\wt-T-51\tests\Moav.Gateway.Tests\obj\Release\net10.0\apphost.exe" to "bin\Release\net10.0\Moav.Gateway.Tests.exe". Beginning retry 4 in 1000ms. The process cannot access the file 'C:\Workspaces\wt-T-51\tests\Moav.Gateway.Tests\bin\Release\net10.0\Moav.Gateway.Tests.exe' because it is being used by another process.  [C:\Workspaces\wt-T-51\tests\Moav.Gateway.Tests\Moav.Gateway.Tests.csproj]
+C:\Program Files\dotnet\sdk\10.0.405\Microsoft.Common.CurrentVersion.targets(5455,5): error MSB3026: Could not copy "C:\Workspaces\wt-T-51\tests\Moav.Gateway.Tests\obj\Release\net10.0\apphost.exe" to "bin\Release\net10.0\Moav.Gateway.Tests.exe". Beginning retry 5 in 1000ms. The process cannot access the file 'C:\Workspaces\wt-T-51\tests\Moav.Gateway.Tests\bin\Release\net10.0\Moav.Gateway.Tests.exe' because it is being used by another process.  [C:\Workspaces\wt-T-51\tests\Moav.Gateway.Tests\Moav.Gateway.Tests.csproj]
+C:\Program Files\dotnet\sdk\10.0.405\Microsoft.Common.CurrentVersion.targets(5455,5): error MSB3026: Could not copy "C:\Workspaces\wt-T-51\tests\Moav.Gateway.Tests\obj\Release\net10.0\apphost.exe" to "bin\Release\net10.0\Moav.Gateway.Tests.exe". Beginning retry 6 in 1000ms. The process cannot access the file 'C:\Workspaces\wt-T-51\tests\Moav.Gateway.Tests\bin\Release\net10.0\Moav.Gateway.Tests.exe' because it is being used by another process.  [C:\Workspaces\wt-T-51\tests\Moav.Gateway.Tests\Moav.Gateway.Tests.csproj]
+C:\Program Files\dotnet\sdk\10.0.405\Microsoft.Common.CurrentVersion.targets(5455,5): error MSB3026: Could not copy "C:\Workspaces\wt-T-51\tests\Moav.Gateway.Tests\obj\Release\net10.0\apphost.exe" to "bin\Release\net10.0\Moav.Gateway.Tests.exe". Beginning retry 7 in 1000ms. The process cannot access the file 'C:\Workspaces\wt-T-51\tests\Moav.Gateway.Tests\bin\Release\net10.0\Moav.Gateway.Tests.exe' because it is being used by another process.  [C:\Workspaces\wt-T-51\tests\Moav.Gateway.Tests\Moav.Gateway.Tests.csproj]
+C:\Program Files\dotnet\sdk\10.0.405\Microsoft.Common.CurrentVersion.targets(5455,5): error MSB3026: Could not copy "C:\Workspaces\wt-T-51\tests\Moav.Gateway.Tests\obj\Release\net10.0\apphost.exe" to "bin\Release\net10.0\Moav.Gateway.Tests.exe". Beginning retry 8 in 1000ms. The process cannot access the file 'C:\Workspaces\wt-T-51\tests\Moav.Gateway.Tests\bin\Release\net10.0\Moav.Gateway.Tests.exe' because it is being used by another process.  [C:\Workspaces\wt-T-51\tests\Moav.Gateway.Tests\Moav.Gateway.Tests.csproj]
+C:\Program Files\dotnet\sdk\10.0.405\Microsoft.Common.CurrentVersion.targets(5455,5): error MSB3026: Could not copy "C:\Workspaces\wt-T-51\tests\Moav.Gateway.Tests\obj\Release\net10.0\apphost.exe" to "bin\Release\net10.0\Moav.Gateway.Tests.exe". Beginning retry 9 in 1000ms. The process cannot access the file 'C:\Workspaces\wt-T-51\tests\Moav.Gateway.Tests\bin\Release\net10.0\Moav.Gateway.Tests.exe' because it is being used by another process.  [C:\Workspaces\wt-T-51\tests\Moav.Gateway.Tests\Moav.Gateway.Tests.csproj]
+C:\Program Files\dotnet\sdk\10.0.405\Microsoft.Common.CurrentVersion.targets(5455,5): error MSB3026: Could not copy "C:\Workspaces\wt-T-51\tests\Moav.Gateway.Tests\obj\Release\net10.0\apphost.exe" to "bin\Release\net10.0\Moav.Gateway.Tests.exe". Beginning retry 10 in 1000ms. The process cannot access the file 'C:\Workspaces\wt-T-51\tests\Moav.Gateway.Tests\bin\Release\net10.0\Moav.Gateway.Tests.exe' because it is being used by another process.  [C:\Workspaces\wt-T-51\tests\Moav.Gateway.Tests\Moav.Gateway.Tests.csproj]
+C:\Program Files\dotnet\sdk\10.0.405\Microsoft.Common.CurrentVersion.targets(5455,5): error MSB3027: Could not copy "C:\Workspaces\wt-T-51\tests\Moav.Gateway.Tests\obj\Release\net10.0\apphost.exe" to "bin\Release\net10.0\Moav.Gateway.Tests.exe". Exceeded retry count of 10. Failed.  [C:\Workspaces\wt-T-51\tests\Moav.Gateway.Tests\Moav.Gateway.Tests.csproj]
+C:\Program Files\dotnet\sdk\10.0.405\Microsoft.Common.CurrentVersion.targets(5455,5): error MSB3021: Unable to copy file "C:\Workspaces\wt-T-51\tests\Moav.Gateway.Tests\obj\Release\net10.0\apphost.exe" to "bin\Release\net10.0\Moav.Gateway.Tests.exe". The process cannot access the file 'C:\Workspaces\wt-T-51\tests\Moav.Gateway.Tests\bin\Release\net10.0\Moav.Gateway.Tests.exe' because it is being used by another process. [C:\Workspaces\wt-T-51\tests\Moav.Gateway.Tests\Moav.Gateway.Tests.csproj]
+    0 Warning(s)
+    12 Error(s)
+
+Time Elapsed 00:00:16.60
+
+exec
+"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command "Get-Process Moav.Gateway.Tests | Select-Object Id,Path; Get-Process -Id 142228 | Where-Object Path -like 'C:\\Workspaces\\wt-T-51\\*' | Stop-Process; dotnet build tests/Moav.Gateway.Tests/Moav.Gateway.Tests.csproj -c Release -warnaserror -m:1 --no-restore -v:q
+if ("'$LASTEXITCODE -eq 0) { tests/Moav.Gateway.Tests/bin/Release/net10.0/Moav.Gateway.Tests.exe -method "*Shutdown_releases_provider*" }' in C:\Workspaces\wt-T-51
+ exited 1 in 132974ms:
+C:\Workspaces\wt-T-51\tests\Moav.Gateway.Tests\bin\Release\net10.0\Moav.Gateway.Tests.dll (net10.0) Zero tests ran
+Exit code: -1
+  Error output: Unhandled exception. System.UnauthorizedAccessException: Access to the path is denied.
+     at System.IO.Pipes.NamedPipeClientStream.TryConnect(Int32 timeout)
+     at System.IO.Pipes.NamedPipeClientStream.ConnectInternal(Int32 timeout, CancellationToken cancellationToken, Int32 startTime)
+     at System.Threading.ExecutionContext.RunFromThreadPoolDispatchLoop(Thread threadPoolThread, ExecutionContext executionContext, ContextCallback callback, Object state)
+  --- End of stack trace from previous location ---
+     at System.Threading.ExecutionContext.RunFromThreadPoolDispatchLoop(Thread threadPoolThread, ExecutionContext executionContext, ContextCallback callback, Object state)
+     at System.Threading.Tasks.Task.ExecuteWithThreadLocal(Task& currentTaskSlot, Thread threadPoolThread)
+  --- End of stack trace from previous location ---
+     at Microsoft.Testing.Platform.IPC.NamedPipeClient.ConnectAsync(CancellationToken cancellationToken)
+     at Microsoft.Testing.Platform.DotnetTestConnection.AfterCommonServiceSetupAsync()
+     at Microsoft.Testing.Platform.Hosts.TestHostBuilder.BuildHostAsync(BuildContext context)
+     at Microsoft.Testing.Platform.Hosts.TestHostBuilder.BuildAsync(ApplicationLoggingState loggingState, TestApplicationOptions testApplicationOptions, IUnhandledExceptionsHandler unhandledExceptionsHandler, DateTimeOffset createBuilderStart)
+     at Microsoft.Testing.Platform.Builder.TestApplicationBuilder.BuildAsync()
+     at Xunit.MicrosoftTestingPlatform.TestPlatformTestFramework.RunAsync(String[] args, Action`2 extensionRegistration) in /_/src/common/MicrosoftTestingPlatform/TestPlatformTestFramework.cs:line 395
+     at Xunit.AutoGenerated._sx5Ze6VBj.XunitAutoGeneratedEntryPoint.Main(String[] args) in C:\Workspaces\wt-T-51\tests\Moav.Gateway.Tests\obj\Release\net10.0\XunitAutoGeneratedEntryPoint.cs:line 15
+
+Test run summary: Failed!
+  error: 1
+
+  total: 0
+  failed: 0
+  succeeded: 0
+  skipped: 0
+  duration: 2m 12s 067ms
+Test run completed with non-success exit code: -1 (see: https://aka.ms/testingplatform/exitcodes)
+
+Handshake failures:
+  C:\Workspaces\wt-T-51\tests\Moav.Gateway.Tests\bin\Release\net10.0\Moav.Gateway.Tests.dll (net10.0)
+Exit code: -1
+  Error output: Unhandled exception. System.UnauthorizedAccessException: Access to the path is denied.
+     at System.IO.Pipes.NamedPipeClientStream.TryConnect(Int32 timeout)
+     at System.IO.Pipes.NamedPipeClientStream.ConnectInternal(Int32 timeout, CancellationToken cancellationToken, Int32 startTime)
+     at System.Threading.ExecutionContext.RunFromThreadPoolDispatchLoop(Thread threadPoolThread, ExecutionContext executionContext, ContextCallback callback, Object state)
+  --- End of stack trace from previous location ---
+     at System.Threading.ExecutionContext.RunFromThreadPoolDispatchLoop(Thread threadPoolThread, ExecutionContext executionContext, ContextCallback callback, Object state)
+     at System.Threading.Tasks.Task.ExecuteWithThreadLocal(Task& currentTaskSlot, Thread threadPoolThread)
+  --- End of stack trace from previous location ---
+     at Microsoft.Testing.Platform.IPC.NamedPipeClient.ConnectAsync(CancellationToken cancellationToken)
+     at Microsoft.Testing.Platform.DotnetTestConnection.AfterCommonServiceSetupAsync()
+     at Microsoft.Testing.Platform.Hosts.TestHostBuilder.BuildHostAsync(BuildContext context)
+     at Microsoft.Testing.Platform.Hosts.TestHostBuilder.BuildAsync(ApplicationLoggingState loggingState, TestApplicationOptions testApplicationOptions, IUnhandledExceptionsHandler unhandledExceptionsHandler, DateTimeOffset createBuilderStart)
+     at Microsoft.Testing.Platform.Builder.TestApplicationBuilder.BuildAsync()
+     at Xunit.MicrosoftTestingPlatform.TestPlatformTestFramework.RunAsync(String[] args, Action`2 extensionRegistration) in /_/src/common/MicrosoftTestingPlatform/TestPlatformTestFramework.cs:line 395
+     at Xunit.AutoGenerated._sx5Ze6VBj.XunitAutoGeneratedEntryPoint.Main(String[] args) in C:\Workspaces\wt-T-51\tests\Moav.Gateway.Tests\obj\Release\net10.0\XunitAutoGeneratedEntryPoint.cs:line 15
+
+ exited 1 in 6337ms:
+
+
+Build succeeded.
+    0 Warning(s)
+    0 Error(s)
+
+Time Elapsed 00:00:01.65
+xUnit.net v3 In-Process Runner v4.0.4+bc682a7565 (64-bit .NET 10.0.16)
+  Discovering: Moav.Gateway.Tests
+  Discovered:  Moav.Gateway.Tests
+  Starting:    Moav.Gateway.Tests
+info: Microsoft.Hosting.Lifetime[0]
+      Application started. Press Ctrl+C to shut down.
+info: Microsoft.Hosting.Lifetime[0]
+      Hosting environment: Production
+info: Microsoft.Hosting.Lifetime[0]
+      Content root path: C:\Workspaces\wt-T-51\src\Moav.Gateway
+info: Microsoft.Hosting.Lifetime[0]
+      Application is shutting down...
+crit: Moav.Gateway.Runtime.ProviderHostedService[261474633]
+      Provider startup failed
+      System.InvalidOperationException: Synthetic late compiler failure
+         at Moav.Gateway.Tests.ScriptedProviderTests.<>c__DisplayClass8_0.<Shutdown_releases_provider_while_catalog_compilation_is_still_running>b__2(ProviderCatalog _, String _, Int32 _) in C:\Workspaces\wt-T-51\tests\Moav.Gateway.Tests\ScriptedProviderTests.cs:line 149
+         at Moav.Gateway.Runtime.ProviderHostedService.StartCoreAsync(CancellationToken cancellationToken) in C:\Workspaces\wt-T-51\src\Moav.Gateway\Runtime\ProviderHostedService.cs:line 216
+    Moav.Gateway.Tests.ScriptedProviderTests.Shutdown_releases_provider_while_catalog_compilation_is_still_running [FAIL]
+      System.AggregateException : An error occurred while writing to logger(s). (Cannot open log for source '.NET Runtime'. You may not have write access.)
+      ---- System.InvalidOperationException : Cannot open log for source '.NET Runtime'. You may not have write access.
+      -------- System.ComponentModel.Win32Exception : Access is denied.
+      Stack Trace:
+           at Microsoft.Extensions.Logging.Logger.ThrowLoggingError(List`1 exceptions)
+           at Microsoft.Extensions.Logging.Logger.Log[TState](LogLevel logLevel, EventId eventId, TState state, Exception exception, Func`3 formatter)
+        src\Moav.Gateway\obj\Release\net10.0\Microsoft.Gen.Logging\Microsoft.Gen.Logging.LoggingGenerator\Logging.g.cs(381,0): at Moav.Gateway.Runtime.ProviderHostedService.LogStartupFailed(ILogger logger, Exception exception)
+        src\Moav.Gateway\Runtime\ProviderHostedService.cs(263,0): at Moav.Gateway.Runtime.ProviderHostedService.StartCoreAsync(CancellationToken cancellationToken)
+        src\Moav.Gateway\Runtime\ProviderHostedService.cs(192,0): at Moav.Gateway.Runtime.ProviderHostedService.WaitBoundedAsync(Task task, CancellationToken cancellationToken)
+        src\Moav.Gateway\Runtime\ProviderHostedService.cs(134,0): at Moav.Gateway.Runtime.ProviderHostedService.StopCoreAsync(CancellationToken hostToken)
+        src\Moav.Gateway\Runtime\ProviderHostedService.cs(192,0): at Moav.Gateway.Runtime.ProviderHostedService.WaitBoundedAsync(Task task, CancellationToken cancellationToken)
+        src\Moav.Gateway\Runtime\ProviderHostedService.cs(92,0): at Moav.Gateway.Runtime.ProviderHostedService.StopAsync(CancellationToken cancellationToken)
+           at Microsoft.Extensions.Hosting.Internal.Host.ForeachService[T](IEnumerable`1 services, CancellationToken token, Boolean concurrent, Boolean abortOnFirstException, List`1 exceptions, Func`3 operation)
+           at Microsoft.Extensions.Hosting.Internal.Host.StopAsync(CancellationToken cancellationToken)
+           at Microsoft.AspNetCore.Mvc.Testing.WebApplicationFactory`1.DisposeAsync()
+           at Microsoft.AspNetCore.Mvc.Testing.WebApplicationFactory`1.DisposeAsync()
+        tests\Moav.Gateway.Tests\ScriptedProviderTests.cs(162,0): at Moav.Gateway.Tests.ScriptedProviderTests.Shutdown_releases_provider_while_catalog_compilation_is_still_running()
+        --- End of stack trace from previous location ---
+        ----- Inner Stack Trace -----
+           at System.Diagnostics.EventLogInternal.OpenForWrite(String currentMachineName)
+           at System.Diagnostics.EventLogInternal.InternalWriteEvent(UInt32 eventID, UInt16 category, EventLogEntryType type, String[] strings, Byte[] rawData, String currentMachineName)
+           at System.Diagnostics.EventLogInternal.WriteEvent(EventInstance instance, Byte[] data, Object[] values)
+           at Microsoft.Extensions.Logging.EventLog.WindowsEventLog.WriteEntry(String message, EventLogEntryType type, Int32 eventID, Int16 category)
+           at Microsoft.Extensions.Logging.EventLog.EventLogLogger.WriteMessage(String message, EventLogEntryType eventLogEntryType, Int32 eventId)
+           at Microsoft.Extensions.Logging.Logger.<Log>g__LoggerLog|14_0[TState](LogLevel logLevel, EventId eventId, ILogger logger, Exception exception, Func`3 formatter, List`1& exceptions, TState& state)
+        ----- Inner Stack Trace -----
+        
+  Finished:    Moav.Gateway.Tests (ID = '72a48aa066781bf05ecfd3ef237190c8e558f7f4af35b9ca1014261453cdbf82')
+=== TEST EXECUTION SUMMARY ===
+   Moav.Gateway.Tests  Total: 1, Errors: 0, Failed: 1, Skipped: 0, Not Run: 0, Time: 3.606s
+    Id Path                                                                                     
+    -- ----                                                                                     
+142228 C:\Workspaces\wt-T-51\tests\Moav.Gateway.Tests\bin\Release\net10.0\Moav.Gateway.Tests.exe
+145452                                                                                          
+
+
+
+apply patch
+patch: completed
+C:\Workspaces\wt-T-51\src\Moav.Gateway\Runtime\ProviderHostedService.cs
+diff --git a/src/Moav.Gateway/Runtime/ProviderHostedService.cs b/src/Moav.Gateway/Runtime/ProviderHostedService.cs
+index eae634c61c3711f6cdd6fdc82237671625c1af29..5609c4c2835ddcfc1c40bdfb32cfcb0079de1403
+--- a/src/Moav.Gateway/Runtime/ProviderHostedService.cs
++++ b/src/Moav.Gateway/Runtime/ProviderHostedService.cs
+@@ -5,6 +5,7 @@
+ using Moav.Application.Ingestion;
+ using Moav.Gateway.Composition;
+ using Moav.Gateway.Hubs;
++using Moav.Provider.Abstractions;
+ using Moav.ServiceDefaults;
+ 
+ namespace Moav.Gateway.Runtime;
+@@ -30,11 +31,15 @@
+     TimeProvider time,
+     IMeterFactory meterFactory,
+     IHostApplicationLifetime lifetime,
+-    ILogger<ProviderHostedService> logger) : IHostedService, IDisposable
++    ILogger<ProviderHostedService> logger,
++    Func<ProviderCatalog, string, int, CompiledCatalog>? compileCatalog = null) : IHostedService, IDisposable
+ {
+     /// <summary>Longest wait for the pump to drain a stopped provider before it is cancelled.</summary>
+     internal static readonly TimeSpan PumpDrainTimeout = TimeSpan.FromSeconds(5);
+ 
++    private readonly Func<ProviderCatalog, string, int, CompiledCatalog> compile = compileCatalog
++        ?? ((catalog, adapter, depth) => CatalogCompiler.Compile(catalog, adapter, depth));
++
+     private readonly CancellationTokenSource startupCts = new();
+     private readonly CancellationTokenSource pumpCts = new();
+     private readonly CancellationTokenSource processorCts = new();
+@@ -208,10 +213,23 @@
+             await composed.Lifecycle.InitializeAsync(cancellationToken).ConfigureAwait(false);
+             var providerCatalog = await composed.Metadata.LoadCatalogAsync(cancellationToken).ConfigureAwait(false);
+ 
++            // Schema compilation is synchronous and cannot be cancelled. Only the immutable
++            // catalog and compiler inputs may outlive shutdown, never the startup sequence.
++            var compiler = compile;
++            var adapter = runtime.AdapterInstanceId!;
++            var depth = ingestion.MaxDepth;
++            var compilation = Task.Run(() => compiler(providerCatalog, adapter, depth), cancellationToken);
+             CompiledCatalog catalog;
+             try
+             {
+-                catalog = CatalogCompiler.Compile(providerCatalog, runtime.AdapterInstanceId!, ingestion.MaxDepth);
++                catalog = await compilation.WaitAsync(cancellationToken).ConfigureAwait(false);
++            }
++            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
++            {
++                // Observe a late failure without touching disposed host services.
++                _ = compilation.ContinueWith(static task => _ = task.Exception, CancellationToken.None,
++                    TaskContinuationOptions.OnlyOnFaulted, TaskScheduler.Default);
++                throw;
+             }
+             catch (CatalogValidationException ex)
+             {
+diff --git a/tests/Moav.Gateway.Tests/ScriptedProviderTests.cs b/tests/Moav.Gateway.Tests/ScriptedProviderTests.cs
+index 26427247f66a27aa407ae7264f35bc67028bd3d5..da571383f6375bf9fdcd597a1ce588008d53e6a9
+--- a/tests/Moav.Gateway.Tests/ScriptedProviderTests.cs
++++ b/tests/Moav.Gateway.Tests/ScriptedProviderTests.cs
+@@ -2,6 +2,9 @@
+ using System.Net;
+ using System.Text.Json;
+ using Microsoft.AspNetCore.SignalR.Client;
++using Microsoft.AspNetCore.TestHost;
++using Microsoft.Extensions.DependencyInjection;
++using Moav.Application.Catalog;
+ using Moav.Contracts.Identity;
+ using Moav.Contracts.Observations;
+ using Moav.Contracts.Serialization;
+@@ -130,6 +133,37 @@
+     }
+ 
+     [Fact]
++    public async Task Shutdown_releases_provider_while_catalog_compilation_is_still_running()
++    {
++        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
++        var finished = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
++        using var resume = new ManualResetEventSlim();
++        var provider = new ScriptedProvider(Fixtures.Catalog());
++        await using var factory = new ScriptedGatewayFactory(provider);
++        await using var host = factory.WithWebHostBuilder(builder => builder.ConfigureTestServices(services =>
++            services.AddSingleton<Func<ProviderCatalog, string, int, CompiledCatalog>>((_, _, _) =>
++            {
++                entered.SetResult();
++                resume.Wait(Ct);
++                finished.SetResult();
++                throw new InvalidOperationException("Synthetic late compiler failure");
++            })));
++        _ = host.Server;
++        await entered.Task.WaitAsync(ProviderGatewayFactory.HangGuard, Ct);
++        try
++        {
++            await host.DisposeAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(3), Ct);
++            Assert.True(provider.Released);
++            Assert.False(provider.Started);
++        }
++        finally
++        {
++            resume.Set();
++            await finished.Task.WaitAsync(ProviderGatewayFactory.HangGuard, Ct);
++        }
++    }
++
++    [Fact]
+     public async Task Immediate_start_then_stop_completes_far_below_the_shutdown_deadline()
+     {
+         for (var i = 0; i < 3; i++)
+
+exec
+"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command 'dotnet build tests/Moav.Gateway.Tests/Moav.Gateway.Tests.csproj -c Release -warnaserror -m:1 --no-restore -v:q
+if ($LASTEXITCODE -eq 0) { tests/Moav.Gateway.Tests/bin/Release/net10.0/Moav.Gateway.Tests.exe -method "*Shutdown_releases_provider*" }
+tests/Moav.Gateway.Tests/bin/Release/net10.0/Moav.Gateway.Tests.exe -method "*Immediate_start_then_stop*" | Select-Object -Last 1' in C:\Workspaces\wt-T-51
+ succeeded in 9330ms:
+
+Build succeeded.
+    0 Warning(s)
+    0 Error(s)
+
+Time Elapsed 00:00:06.66
+xUnit.net v3 In-Process Runner v4.0.4+bc682a7565 (64-bit .NET 10.0.16)
+  Discovering: Moav.Gateway.Tests
+  Discovered:  Moav.Gateway.Tests
+  Starting:    Moav.Gateway.Tests
+info: Microsoft.Hosting.Lifetime[0]
+      Application started. Press Ctrl+C to shut down.
+info: Microsoft.Hosting.Lifetime[0]
+      Hosting environment: Production
+info: Microsoft.Hosting.Lifetime[0]
+      Content root path: C:\Workspaces\wt-T-51\src\Moav.Gateway
+info: Microsoft.Hosting.Lifetime[0]
+      Application is shutting down...
+info: Moav.Gateway.Runtime.ProviderHostedService[112729106]
+      Ingestion stopped after 0 accepted reports
+  Finished:    Moav.Gateway.Tests (ID = '72a48aa066781bf05ecfd3ef237190c8e558f7f4af35b9ca1014261453cdbf82')
+=== TEST EXECUTION SUMMARY ===
+   Moav.Gateway.Tests  Total: 1, Errors: 0, Failed: 0, Skipped: 0, Not Run: 0, Time: 0.654s
+   Moav.Gateway.Tests  Total: 1, Errors: 0, Failed: 0, Skipped: 0, Not Run: 0, Time: 0.707s
+
+exec
+"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command '$project='"'tests/Moav.Gateway.Tests/Moav.Gateway.Tests.csproj'
+foreach ("'$i in 1..3) { dotnet test --project $project -c Release --no-build -p:TreatWarningsAsErrors=true; if ($LASTEXITCODE) {exit $LASTEXITCODE} }' in C:\Workspaces\wt-T-51
+codex
+The blocked-compiler test failed before the fix and passed in 0.65 seconds afterward. The original immediate-stop test completed all three iterations in 0.71 seconds. I’ll run the full Gateway suite three times and verify both projects’ builds and formatting.
+exec
+"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command 'git diff --check; git diff --stat; foreach ($project in '"'src/Moav.Gateway/Moav.Gateway.csproj','tests/Moav.Gateway.Tests/Moav.Gateway.Tests.csproj') {dotnet build "'$project -c Release -warnaserror -m:1 -v:q; if ($LASTEXITCODE) {exit $LASTEXITCODE}; dotnet format $project --verify-no-changes --no-restore; if ($LASTEXITCODE) {exit $LASTEXITCODE} }' in C:\Workspaces\wt-T-51
+ exited 1 in 4149ms:
+ src/Moav.Gateway/Runtime/ProviderHostedService.cs | 22 +++++++++++++--
+ tests/Moav.Gateway.Tests/ScriptedProviderTests.cs | 34 +++++++++++++++++++++++
+ 2 files changed, 54 insertions(+), 2 deletions(-)
+
+Build succeeded.
+    0 Warning(s)
+    0 Error(s)
+
+Time Elapsed 00:00:02.12
+Unhandled exception: System.Exception: The build host was started but we were unable to connect to it's pipe. The process exited with -1. Process output:
+info: BuildHost Runtime Version: .NET 11.0.0-rc.3.26522.148
+
+ ---> System.UnauthorizedAccessException: Access to the path is denied.
+   at System.IO.Pipes.NamedPipeClientStream.TryConnect(Int32 timeout)
+   at System.IO.Pipes.NamedPipeClientStream.ConnectInternal(Int32 timeout, CancellationToken cancellationToken, Int32 startTime)
+   at System.Threading.ExecutionContext.RunFromThreadPoolDispatchLoop(Thread threadPoolThread, ExecutionContext executionContext, ContextCallback callback, Object state)
+--- End of stack trace from previous location ---
+   at System.Threading.ExecutionContext.RunFromThreadPoolDispatchLoop(Thread threadPoolThread, ExecutionContext executionContext, ContextCallback callback, Object state)
+   at System.Threading.Tasks.Task.ExecuteWithThreadLocal(Task& currentTaskSlot, Thread threadPoolThread)
+--- End of stack trace from previous location ---
+   at Microsoft.CodeAnalysis.MSBuild.BuildHostProcessManager.BuildHostProcess.ConnectAsync(String pipeName)
+   at Microsoft.CodeAnalysis.MSBuild.BuildHostProcessManager.<GetBuildHostAsync>g__NoLock_GetBuildHostAsync|17_0(BuildHostProcessKind buildHostKind, String projectOrSolutionFilePath, String dotnetPath, CancellationToken cancellationToken)
+   --- End of inner exception stack trace ---
+   at Microsoft.CodeAnalysis.MSBuild.BuildHostProcessManager.<GetBuildHostAsync>g__NoLock_GetBuildHostAsync|17_0(BuildHostProcessKind buildHostKind, String projectOrSolutionFilePath, String dotnetPath, CancellationToken cancellationToken)
+   at Microsoft.CodeAnalysis.MSBuild.BuildHostProcessManager.GetBuildHostAsync(BuildHostProcessKind buildHostKind, String projectOrSolutionFilePath, String dotnetPath, CancellationToken cancellationToken)
+   at Microsoft.CodeAnalysis.MSBuild.BuildHostProcessManager.GetBuildHostWithFallbackAsync(BuildHostProcessKind buildHostKind, String projectOrSolutionFilePath, CancellationToken cancellationToken)
+   at Microsoft.CodeAnalysis.MSBuild.BuildHostProjectFileInfoProvider.LoadProjectFileInfosAsync(String projectPath, DiagnosticReportingOptions reportingOptions, CancellationToken cancellationToken)
+   at Microsoft.CodeAnalysis.MSBuild.MSBuildProjectLoader.Worker.LoadProjectInfosFromPathAsync(String projectPath, DiagnosticReportingOptions reportingOptions, CancellationToken cancellationToken)
+   at Microsoft.CodeAnalysis.MSBuild.MSBuildProjectLoader.Worker.LoadAsync(CancellationToken cancellationToken)
+   at Microsoft.CodeAnalysis.MSBuild.MSBuildProjectLoader.LoadInfoAsync(ImmutableArray`1 projectPaths, ProjectMap projectMap, IProgress`1 progress, ILogger msbuildLogger, DiagnosticReportingOptions requestedProjectOptions, DiagnosticReportingOptions discoveredProjectOptions, Boolean preferMetadataForReferencesOfDiscoveredProjects, CancellationToken cancellationToken)
+   at Microsoft.CodeAnalysis.MSBuild.MSBuildProjectLoader.LoadInfoAsync(ImmutableArray`1 projectPaths, ProjectMap projectMap, IProgress`1 progress, ILogger msbuildLogger, DiagnosticReportingOptions requestedProjectOptions, DiagnosticReportingOptions discoveredProjectOptions, Boolean preferMetadataForReferencesOfDiscoveredProjects, CancellationToken cancellationToken)
+   at Microsoft.CodeAnalysis.MSBuild.MSBuildWorkspace.OpenProjectAsync(String projectFilePath, ILogger msbuildLogger, IProgress`1 progress, CancellationToken cancellationToken)
+   at Microsoft.CodeAnalysis.Tools.Workspaces.MSBuildWorkspaceLoader.LoadAsync(String solutionOrProjectPath, WorkspaceType workspaceType, String binaryLogPath, Boolean logWorkspaceWarnings, ILogger logger, CancellationToken cancellationToken)
+   at Microsoft.CodeAnalysis.Tools.CodeFormatter.OpenMSBuildWorkspaceAsync(String solutionOrProjectPath, WorkspaceType workspaceType, Boolean noRestore, Boolean requiresSemantics, String binaryLogPath, Boolean logWorkspaceWarnings, ILogger logger, CancellationToken cancellationToken)
+   at Microsoft.CodeAnalysis.Tools.CodeFormatter.FormatWorkspaceAsync(FormatOptions formatOptions, ILogger logger, CancellationToken cancellationToken, String binaryLogPath)
+   at Microsoft.CodeAnalysis.Tools.FormatCommandCommon.FormatAsync(FormatOptions formatOptions, ILogger`1 logger, CancellationToken cancellationToken)
+   at Microsoft.CodeAnalysis.Tools.Commands.RootFormatCommand.FormatCommandDefaultHandler.InvokeAsync(ParseResult parseResult, CancellationToken cancellationToken)
+   at System.CommandLine.Invocation.InvocationPipeline.InvokeAsync(ParseResult parseResult, CancellationToken cancellationToken)
+
+exec
+"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command 'foreach ($project in '"'src/Moav.Gateway/Moav.Gateway.csproj','tests/Moav.Gateway.Tests/Moav.Gateway.Tests.csproj') {dotnet format "'$project --verify-no-changes --no-restore; if ($LASTEXITCODE) {exit $LASTEXITCODE}; Write-Output "$project clean"}' in C:\Workspaces\wt-T-51
+ succeeded in 32250ms:
+Running tests from C:\Workspaces\wt-T-51\tests\Moav.Gateway.Tests\bin\Release\net10.0\Moav.Gateway.Tests.dll (net10.0|x64)
+C:\Workspaces\wt-T-51\tests\Moav.Gateway.Tests\bin\Release\net10.0\Moav.Gateway.Tests.dll (net10.0|x64) passed (9s 651ms)
+
+Test run summary: Passed!
+  total: 149
+  failed: 0
+  succeeded: 149
+  skipped: 0
+  duration: 9s 922ms
+Running tests from C:\Workspaces\wt-T-51\tests\Moav.Gateway.Tests\bin\Release\net10.0\Moav.Gateway.Tests.dll (net10.0|x64)
+C:\Workspaces\wt-T-51\tests\Moav.Gateway.Tests\bin\Release\net10.0\Moav.Gateway.Tests.dll (net10.0|x64) passed (9s 740ms)
+
+Test run summary: Passed!
+  total: 149
+  failed: 0
+  succeeded: 149
+  skipped: 0
+  duration: 10s 053ms
+Running tests from C:\Workspaces\wt-T-51\tests\Moav.Gateway.Tests\bin\Release\net10.0\Moav.Gateway.Tests.dll (net10.0|x64)
+C:\Workspaces\wt-T-51\tests\Moav.Gateway.Tests\bin\Release\net10.0\Moav.Gateway.Tests.dll (net10.0|x64) passed (9s 848ms)
+
+Test run summary: Passed!
+  total: 149
+  failed: 0
+  succeeded: 149
+  skipped: 0
+  duration: 10s 144ms
+
+exec
+"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command 'git diff; git status --short' in C:\Workspaces\wt-T-51
+ succeeded in 513ms:
+diff --git a/src/Moav.Gateway/Runtime/ProviderHostedService.cs b/src/Moav.Gateway/Runtime/ProviderHostedService.cs
+index eae634c..5609c4c 100644
+--- a/src/Moav.Gateway/Runtime/ProviderHostedService.cs
++++ b/src/Moav.Gateway/Runtime/ProviderHostedService.cs
+@@ -5,6 +5,7 @@ using Moav.Application.Catalog;
+ using Moav.Application.Ingestion;
+ using Moav.Gateway.Composition;
+ using Moav.Gateway.Hubs;
++using Moav.Provider.Abstractions;
+ using Moav.ServiceDefaults;
+ 
+ namespace Moav.Gateway.Runtime;
+@@ -30,11 +31,15 @@ internal sealed partial class ProviderHostedService(
+     TimeProvider time,
+     IMeterFactory meterFactory,
+     IHostApplicationLifetime lifetime,
+-    ILogger<ProviderHostedService> logger) : IHostedService, IDisposable
++    ILogger<ProviderHostedService> logger,
++    Func<ProviderCatalog, string, int, CompiledCatalog>? compileCatalog = null) : IHostedService, IDisposable
+ {
+     /// <summary>Longest wait for the pump to drain a stopped provider before it is cancelled.</summary>
+     internal static readonly TimeSpan PumpDrainTimeout = TimeSpan.FromSeconds(5);
+ 
++    private readonly Func<ProviderCatalog, string, int, CompiledCatalog> compile = compileCatalog
++        ?? ((catalog, adapter, depth) => CatalogCompiler.Compile(catalog, adapter, depth));
++
+     private readonly CancellationTokenSource startupCts = new();
+     private readonly CancellationTokenSource pumpCts = new();
+     private readonly CancellationTokenSource processorCts = new();
+@@ -208,10 +213,23 @@ internal sealed partial class ProviderHostedService(
+             await composed.Lifecycle.InitializeAsync(cancellationToken).ConfigureAwait(false);
+             var providerCatalog = await composed.Metadata.LoadCatalogAsync(cancellationToken).ConfigureAwait(false);
+ 
++            // Schema compilation is synchronous and cannot be cancelled. Only the immutable
++            // catalog and compiler inputs may outlive shutdown, never the startup sequence.
++            var compiler = compile;
++            var adapter = runtime.AdapterInstanceId!;
++            var depth = ingestion.MaxDepth;
++            var compilation = Task.Run(() => compiler(providerCatalog, adapter, depth), cancellationToken);
+             CompiledCatalog catalog;
+             try
+             {
+-                catalog = CatalogCompiler.Compile(providerCatalog, runtime.AdapterInstanceId!, ingestion.MaxDepth);
++                catalog = await compilation.WaitAsync(cancellationToken).ConfigureAwait(false);
++            }
++            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
++            {
++                // Observe a late failure without touching disposed host services.
++                _ = compilation.ContinueWith(static task => _ = task.Exception, CancellationToken.None,
++                    TaskContinuationOptions.OnlyOnFaulted, TaskScheduler.Default);
++                throw;
+             }
+             catch (CatalogValidationException ex)
+             {
+diff --git a/tests/Moav.Gateway.Tests/ScriptedProviderTests.cs b/tests/Moav.Gateway.Tests/ScriptedProviderTests.cs
+index 2642724..da57138 100644
+--- a/tests/Moav.Gateway.Tests/ScriptedProviderTests.cs
++++ b/tests/Moav.Gateway.Tests/ScriptedProviderTests.cs
+@@ -2,6 +2,9 @@ using System.Diagnostics;
+ using System.Net;
+ using System.Text.Json;
+ using Microsoft.AspNetCore.SignalR.Client;
++using Microsoft.AspNetCore.TestHost;
++using Microsoft.Extensions.DependencyInjection;
++using Moav.Application.Catalog;
+ using Moav.Contracts.Identity;
+ using Moav.Contracts.Observations;
+ using Moav.Contracts.Serialization;
+@@ -129,6 +132,37 @@ public sealed class ScriptedProviderTests
+         await AssertClosedAsync(factory, connection, recorder, "g");
+     }
+ 
++    [Fact]
++    public async Task Shutdown_releases_provider_while_catalog_compilation_is_still_running()
++    {
++        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
++        var finished = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
++        using var resume = new ManualResetEventSlim();
++        var provider = new ScriptedProvider(Fixtures.Catalog());
++        await using var factory = new ScriptedGatewayFactory(provider);
++        await using var host = factory.WithWebHostBuilder(builder => builder.ConfigureTestServices(services =>
++            services.AddSingleton<Func<ProviderCatalog, string, int, CompiledCatalog>>((_, _, _) =>
++            {
++                entered.SetResult();
++                resume.Wait(Ct);
++                finished.SetResult();
++                throw new InvalidOperationException("Synthetic late compiler failure");
++            })));
++        _ = host.Server;
++        await entered.Task.WaitAsync(ProviderGatewayFactory.HangGuard, Ct);
++        try
++        {
++            await host.DisposeAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(3), Ct);
++            Assert.True(provider.Released);
++            Assert.False(provider.Started);
++        }
++        finally
++        {
++            resume.Set();
++            await finished.Task.WaitAsync(ProviderGatewayFactory.HangGuard, Ct);
++        }
++    }
++
+     [Fact]
+     public async Task Immediate_start_then_stop_completes_far_below_the_shutdown_deadline()
+     {
+ M src/Moav.Gateway/Runtime/ProviderHostedService.cs
+ M tests/Moav.Gateway.Tests/ScriptedProviderTests.cs
+
+ succeeded in 19041ms:
+src/Moav.Gateway/Moav.Gateway.csproj clean
+tests/Moav.Gateway.Tests/Moav.Gateway.Tests.csproj clean
+
+exec
+"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command 'dotnet build tests/Moav.Gateway.Tests/Moav.Gateway.Tests.csproj -c Release -warnaserror -m:1 --no-restore -v:q; git diff --check' in C:\Workspaces\wt-T-51
+ succeeded in 2804ms:
+
+Build succeeded.
+    0 Warning(s)
+    0 Error(s)
+
+Time Elapsed 00:00:01.85
+
+codex
+Implemented T-51. The delay came from synchronous catalog compilation, which consumed 2.59 seconds during cold shutdown.
+
+- `ProviderHostedService.cs` now stops waiting for compilation when shutdown begins.
+- `ScriptedProviderTests.cs` adds a deterministic regression test for shutdown during blocked compilation.
+
+The original three-second bounds remain unchanged. The immediate-stop test completed in **0.71 seconds**.
+
+Verification passed:
+- Release builds with zero warnings.
+- All 149 Gateway tests passed three consecutive times.
+- Formatting checks passed for both projects.
+
+Only the two listed files changed. Changes remain uncommitted.
+tokens used
+34,912
+Implemented T-51. The delay came from synchronous catalog compilation, which consumed 2.59 seconds during cold shutdown.
+
+- `ProviderHostedService.cs` now stops waiting for compilation when shutdown begins.
+- `ScriptedProviderTests.cs` adds a deterministic regression test for shutdown during blocked compilation.
+
+The original three-second bounds remain unchanged. The immediate-stop test completed in **0.71 seconds**.
+
+Verification passed:
+- Release builds with zero warnings.
+- All 149 Gateway tests passed three consecutive times.
+- Formatting checks passed for both projects.
+
+Only the two listed files changed. Changes remain uncommitted.

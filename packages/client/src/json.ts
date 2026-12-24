@@ -388,13 +388,13 @@ function isDigit(c: string | undefined): boolean {
 }
 
 /** Sign, significant digits (no leading/trailing zeros) and decimal exponent of the last digit. */
-interface Decimal {
+export interface Decimal {
   readonly negative: boolean;
   readonly digits: string;
   readonly exponent: number;
 }
 
-function canonicalDecimal(text: string): Decimal {
+export function canonicalDecimal(text: string): Decimal {
   const match = /^(-?)(\d+)(?:\.(\d+))?(?:[eE]([+-]?\d+))?$/.exec(text);
   if (!match) {
     return { negative: false, digits: 'NaN', exponent: 0 };

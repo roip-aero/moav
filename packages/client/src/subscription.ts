@@ -1,5 +1,7 @@
 import type { SubscribeSignalsOptions, SubscribeReportsOptions } from './client.js';
-import type { ReportBatch, ReportObservation, CurrentReportState, HistoryPosition } from './types.js';
+import type { ObservationCache } from './cache.js';
+import type { SubscriptionGuard, TypedReportObservation, TypedSignalObservation } from './typed.js';
+import type { ReportBatch, ReportKey, ReportObservation, CurrentReportState, HistoryPosition } from './types.js';
 import { identity as selectionKey } from './history-validation.js';
 import { Reader } from './validate.js';
 import { raceAbort } from './abort.js';
@@ -93,7 +95,24 @@ export type ErrorCallback = (error: Error) => void;
  */
 export type SignalSubscription = Subscription<SignalBatch, CurrentSignalState, SubscribeSignalsOptions>;
 export type ReportSubscription = Subscription<ReportBatch, CurrentReportState, SubscribeReportsOptions>;
-interface Subscription<B, S, O> extends AsyncIterable<B> {
+
+/** A signal subscription whose values passed a typed contract before delivery. */
+export type TypedSignalSubscription<T> = Subscription<
+  Omit<SignalBatch, 'observations'> & { readonly observations: readonly TypedSignalObservation<T>[] },
+  Omit<CurrentSignalState, 'latest' | 'lastValid'> & {
+    readonly latest?: TypedSignalObservation<T>;
+    readonly lastValid?: TypedSignalObservation<T>;
+  },
+  SubscribeSignalsOptions
+>;
+/** A report subscription whose payloads passed schema and typed validation before delivery. */
+export type TypedReportSubscription<T> = Subscription<
+  Omit<ReportBatch, 'observations'> & { readonly observations: readonly TypedReportObservation<T>[] },
+  ReportKey & { readonly latest?: TypedReportObservation<T> },
+  SubscribeReportsOptions
+>;
+
+export interface Subscription<B, S, O> extends AsyncIterable<B> {
   update(
     options: Omit<O, 'subscriptionId' | 'recovery' | 'overflowPolicy' | 'bufferCapacity'>,
   ): Promise<SubscriptionAck>;
@@ -261,6 +280,8 @@ export class SubscriptionHandle {
     update: (h: SubscriptionHandle, o: Selection) => Promise<SubscriptionAck>;
     /** Value-representation check; defaults to structural validation only. */
     inspect?: ObservationInspector | undefined;
+    cache?: ObservationCache | undefined;
+    guard?: SubscriptionGuard | undefined;
   }) {
     if (!Number.isInteger(options.bufferCapacity) || options.bufferCapacity < 1) {
       throw new RangeError('bufferCapacity must be a positive integer.');
@@ -279,6 +300,9 @@ export class SubscriptionHandle {
     this.#streams = new Set(this.selection.streams.map(selectionKey));
     this.#expectedSnapshot = this.#streams;
     this.#inspect = options.inspect ?? (() => false);
+    this.guard = options.guard;
+    this.#cache = options.cache;
+    this.#cache?.own(this, this.selection.streams);
     this.#newSnapshot();
     this.closed = new Promise<SubscriptionCloseInfo>((resolve) => {
       this.#resolveClosed = resolve;
@@ -298,6 +322,8 @@ export class SubscriptionHandle {
     }
   }
   readonly reports: boolean;
+  readonly guard: SubscriptionGuard | undefined;
+  readonly #cache: ObservationCache | undefined;
   readonly update: (o: Selection) => Promise<SubscriptionAck>;
   selection: Selection;
   replacing: Selection | undefined;
@@ -327,14 +353,14 @@ export class SubscriptionHandle {
     this.#preAck.length = 0;
     this.#snapshotStates.clear();
   }
-  resume(wire: string, session: string, includeSnapshot: boolean) {
+  resume(wire: string, session: string, includeSnapshot: boolean, backfill: boolean) {
     this.snapshotCheckpoint = undefined;
     this.controller = new AbortController();
     this.wireId = wire;
     this.#expectedSession = session;
     this.#ack = undefined;
     this.#state = 'recovering';
-    this.#backfill = typeof this.selection.recovery === 'object' && !includeSnapshot;
+    this.#backfill = backfill;
     this.#reset(includeSnapshot);
   }
   resetForSnapshot(wire: string) {
@@ -386,6 +412,12 @@ export class SubscriptionHandle {
     return { ...batch, observations } as LiveBatch;
   }
   recovered(observations: readonly SignalObservation[] | readonly ReportObservation[], position: HistoryPosition) {
+    let accepted = false;
+    this.#guard(() => {
+      for (const observation of observations) this.guard?.accept(observation);
+      accepted = true;
+    });
+    if (!accepted) return;
     const ack = this.ack;
     const batch = this.#unique({
       gatewaySessionId: ack.gatewaySessionId,
@@ -412,8 +444,10 @@ export class SubscriptionHandle {
         );
     }
     if (this.#backfill) this.snapshotCheckpoint = undefined;
+    const backfilled = this.#backfill;
     this.#backfill = false;
     if (!this.isTerminal) {
+      if (backfilled) this.#cache?.confirm(this);
       this.interruptedAt = 0;
       this.recoveries++;
       if (this.#snapshotDone) this.#state = 'live';
@@ -573,6 +607,7 @@ export class SubscriptionHandle {
         this.selection = this.replacing;
         this.replacing = undefined;
         this.#streams = new Set(this.selection.streams.map(selectionKey));
+        this.#cache?.own(this, this.selection.streams);
         this.#reset(this.selection.includeSnapshot ?? true, previous);
         this.#ack = undefined;
         this.#activate(next);
@@ -804,6 +839,7 @@ export class SubscriptionHandle {
     if ('signalId' in observation && !this.#inspect(observation, context, path)) {
       this.#unverified++;
     }
+    this.guard?.accept(observation);
   }
 
   /** Runs a check; a protocol violation inside an acknowledged envelope faults the handle (and releases it). */
@@ -827,11 +863,18 @@ export class SubscriptionHandle {
     if (this.#snapshotStates.size !== this.#expectedSnapshot.size)
       throw new MoavProtocolError('SnapshotComplete', '$', 'missing stream state');
     this.#snapshotDone = true;
-    // A complete snapshot ends the outage, including one that replaced a failed backfill.
-    this.interruptedAt = 0;
-    if (this.snapshotCheckpoint) {
-      this.checkpoint = this.snapshotCheckpoint;
-      this.snapshotCheckpoint = undefined;
+    // A complete snapshot ends the outage, including one that replaced a failed backfill. During a backfill it does
+    // not: the scan still needs the outage start and its own checkpoint.
+    if (!this.#backfill) {
+      this.interruptedAt = 0;
+      if (this.snapshotCheckpoint) {
+        this.checkpoint = this.snapshotCheckpoint;
+        this.snapshotCheckpoint = undefined;
+      }
+    }
+    for (const state of this.#snapshotStates.values()) {
+      if (state.latest) this.#cache?.write(this, [state.latest], false);
+      else this.#cache?.forget(this, state, this.ack.gatewaySessionId, BigInt(complete.boundarySequence));
     }
     this.#resolveSnapshot([...this.#snapshotStates.values()]);
     this.#snapshotStates.clear();
@@ -849,6 +892,9 @@ export class SubscriptionHandle {
         this.#flushingSnapshot = false;
         this.#finishPendingEnd();
       });
+    } else if (this.#backfill) {
+      // Live batches that raced the snapshot join the overlap buffer.
+      for (let batch = this.#pendingLive.shift(); batch; batch = this.#pendingLive.shift()) this.#deliverLive(batch);
     }
   }
 
@@ -914,6 +960,7 @@ export class SubscriptionHandle {
       return;
     }
     this.#ended = true;
+    this.#cache?.release(this);
     this.controller.abort();
     this.#overlap = [];
     this.#seen.clear();
@@ -1103,6 +1150,7 @@ export class SubscriptionHandle {
 
   #deliver(batch: LiveBatch): void {
     // Decide buffering before any callback runs: a callback that removes itself must not cause a replay.
+    this.#cache?.write(this, batch.observations, batch.recovered === true);
     const index = this.#nextIndex++;
     const toIterator = this.#iterator !== undefined || this.#callbacks.size === 0;
     const toCallbacks = this.#callbacks.size > 0;

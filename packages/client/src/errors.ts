@@ -135,6 +135,22 @@ export class MoavProtocolError extends MoavError {
   }
 }
 
+/**
+ * A payload or descriptor did not satisfy a typed consumer's contract or its JSON Schema. The data is never exposed.
+ */
+export class MoavValidationError extends MoavError {
+  /** What was being read, e.g. `typed report`. */
+  readonly context: string;
+  /** JSON Pointer of the offending payload location, empty for the whole payload or a descriptor. */
+  readonly path: string;
+
+  constructor(context: string, path: string, problem: string, options?: { cause?: unknown }) {
+    super(`Validation of ${context} failed${path ? ` at ${path}` : ''}: ${problem}.`, options);
+    this.context = context;
+    this.path = path;
+  }
+}
+
 /** The client or handle was disposed. */
 export class MoavDisposedError extends MoavError {
   constructor(what = 'CommunicationClient') {

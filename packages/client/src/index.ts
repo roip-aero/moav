@@ -24,7 +24,22 @@ export type {
   PageOptions,
   SubscribeSignalsOptions,
   SubscribeReportsOptions,
+  SchemaOptions,
+  DescriptorOptions,
 } from './client.js';
+export type { CacheOptions, CacheOrigin, CachedObservation, SubscribedCache } from './cache.js';
+export type { StreamSelector } from './catalog.js';
+export { compileSchema } from './json-schema.js';
+export type { SchemaCheck, SchemaViolation } from './json-schema.js';
+export type {
+  SchemaMismatch,
+  TypedContract,
+  TypedReportObservation,
+  TypedReportRead,
+  TypedSignalContract,
+  TypedSignalObservation,
+  TypedSignalRead,
+} from './typed.js';
 export {
   MoavApiError,
   MoavCompatibilityError,
@@ -35,6 +50,7 @@ export {
   MoavError,
   MoavProtocolError,
   MoavSubscriptionError,
+  MoavValidationError,
 } from './errors.js';
 export {
   asConnectionLimit,
@@ -77,11 +93,16 @@ export type {
   OverflowPolicy,
   SignalSubscription,
   ReportSubscription,
+  Subscription,
+  TypedSignalSubscription,
+  TypedReportSubscription,
   SubscriptionCloseInfo,
   SubscriptionState,
 } from './subscription.js';
 export {
   validateCatalog,
+  validateCurrentReports,
+  validateSchemaDescriptor,
   validateCurrentSignals,
   validateCurrentSignalState,
   validateDeliveryGap,

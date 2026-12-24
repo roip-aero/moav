@@ -3,6 +3,7 @@ using System.Text.Json;
 using Microsoft.AspNetCore.SignalR;
 using Microsoft.AspNetCore.SignalR.Client;
 using Moav.Contracts.Errors;
+using Moav.Contracts.History;
 using Moav.Contracts.Identity;
 using Moav.Contracts.Observations;
 using Moav.Contracts.Serialization;
@@ -21,6 +22,54 @@ public sealed class HubTests(ProviderGatewayFactory factory) : IClassFixture<Pro
     public async ValueTask InitializeAsync() => await factory.WaitUntilReadyAsync();
 
     public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+
+    [Fact]
+    public async Task Reports_keep_their_connection_identity_and_snapshot_only_additions()
+    {
+        await using var connection = factory.CreateHubConnection();
+        var events = new HubRecorder(connection, reports: true);
+        await connection.StartAsync(Ct);
+        var key = new ReportKey(ProviderA, "unit-a", "a.overview");
+        var ack = await connection.InvokeAsync<ReportSubscriptionAck>(HubNames.SubscribeReports, new SubscribeReportsRequest("r", [key]), Ct);
+        Assert.Equal(factory.Runtime.GatewaySessionId, ack.GatewaySessionId);
+        Assert.Equal(new EffectiveDelivery(DeliveryMode.EveryObservation, null, QualityPolicy.AllObservations, true), ack.Effective);
+        Assert.Equal(1, ack.Revision);
+        Assert.Equivalent(ack, await events.NextAsync<ReportSubscriptionAck>("r"));
+        Assert.Equal("unit-a", Assert.Single((await events.NextAsync<ReportSnapshotChunk>("r")).States).EntityId);
+        var complete = await events.NextAsync<SnapshotComplete>("r");
+        Assert.Equal(ack.Generation, complete.Generation);
+        var rejected = await connection.InvokeAsync<ReportSubscriptionAck>(HubNames.UpdateReportSubscription,
+            new UpdateReportSubscriptionRequest("r", [key with { ReportId = "unknown" }]), Ct);
+        Assert.False(rejected.Accepted);
+        Assert.Single(rejected.Rejections);
+        Assert.Equal(1, (await events.NextAsync<ReportBatch>("r")).SubscriptionRevision);
+
+        var updated = await connection.InvokeAsync<ReportSubscriptionAck>(HubNames.UpdateReportSubscription,
+            new UpdateReportSubscriptionRequest("r", [key, key with { EntityId = "unit-a2" }], DeliveryMode.Latest, 1), Ct);
+        Assert.Equal(ack.Generation, updated.Generation);
+        Assert.Equal(ack.GatewaySessionId, updated.GatewaySessionId);
+        Assert.Equal(2, updated.Revision);
+        Assert.Equal(10, updated.Effective!.IntervalMs);
+        object next;
+        while ((next = await events.NextAnyAsync("r")) is ReportBatch old)
+        {
+            Assert.Equal(1, old.SubscriptionRevision);
+        }
+        if (next is DeliveryGap gap)
+        {
+            Assert.Equal(1, gap.SubscriptionRevision);
+            Assert.True(gap.Lost > 0);
+            Assert.True(gap.Closed);
+            next = await events.NextAnyAsync("r");
+        }
+        Assert.Equivalent(updated, Assert.IsType<ReportSubscriptionAck>(next));
+        Assert.Equal("unit-a2", Assert.Single((await events.NextAsync<ReportSnapshotChunk>("r")).States).EntityId);
+        Assert.Equal(2, (await events.NextAsync<SnapshotComplete>("r")).SubscriptionRevision);
+        var batch = await events.NextAsync<ReportBatch>("r");
+        Assert.Equal(2, batch.SubscriptionRevision);
+        Assert.Equal(updated.Generation, batch.Generation);
+        Assert.Equal(updated.GatewaySessionId, batch.GatewaySessionId);
+    }
 
     [Fact]
     public async Task An_observation_from_provider_a_reaches_a_subscriber_with_the_values_rest_reports()
@@ -236,6 +285,15 @@ public sealed class HubTests(ProviderGatewayFactory factory) : IClassFixture<Pro
 
         Assert.True(a.Accepted && b.Accepted);
         Assert.NotEqual(a.Generation, b.Generation);
+        var key = new ReportKey(ProviderA, "unit-a", "a.overview");
+        var request = new SubscribeReportsRequest("g", [key], IncludeSnapshot: false);
+        var duplicate = await Assert.ThrowsAsync<HubException>(() => first.InvokeAsync<ReportSubscriptionAck>(HubNames.SubscribeReports, request, Ct));
+        Assert.Contains(ErrorCodes.DuplicateSubscription, duplicate.Message, StringComparison.Ordinal);
+        Assert.True(await first.InvokeAsync<bool>(HubNames.Unsubscribe, "g", Ct));
+        var report = await first.InvokeAsync<ReportSubscriptionAck>(HubNames.SubscribeReports, request, Ct);
+        Assert.Equal(a.Generation, report.Generation);
+        Assert.Equal(a.GatewaySessionId, report.GatewaySessionId);
+        Assert.True(await second.InvokeAsync<bool>(HubNames.Unsubscribe, "g", Ct));
         Assert.All([a.Generation, b.Generation], generation => Assert.True(generation > 0));
     }
 

@@ -89,6 +89,9 @@ internal static class GatewayComposition
         });
         services.AddSingleton<HistoryRuntime>();
         services.AddSingleton<GatewayMetrics>();
+        services.AddOptions<DeliveryOptions>().BindConfiguration(IngestionOptions.SectionName)
+            .Validate(options => options.MaxConnections > 0, "Ingestion:MaxConnections must be positive.")
+            .ValidateOnStart();
         services.AddSingleton<SubscriptionDispatcher>();
         services.AddHostedService<ProviderHostedService>();
 
@@ -126,6 +129,6 @@ internal static class GatewayComposition
         const long PerStream = 1024;
         const long Floor = 32 * 1024;
         const long Cap = 4 * 1024 * 1024;
-        return Math.Clamp(Envelope + (ingestion.MaxSignalStreamsPerSubscription * PerStream), Floor, Cap);
+        return Math.Clamp(Envelope + (Math.Max(ingestion.MaxSignalStreamsPerSubscription, ingestion.MaxReportStreamsPerSubscription) * PerStream), Floor, Cap);
     }
 }

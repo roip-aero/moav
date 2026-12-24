@@ -1,8 +1,13 @@
 using System.Diagnostics;
+using System.Text.Json;
 using Microsoft.AspNetCore.SignalR;
 using Microsoft.AspNetCore.SignalR.Client;
+using Microsoft.Extensions.Time.Testing;
+using Moav.Application.Ingestion;
 using Moav.Contracts.Errors;
+using Moav.Contracts.History;
 using Moav.Contracts.Identity;
+using Moav.Contracts.Serialization;
 using Moav.Contracts.Subscriptions;
 using Moav.Gateway.Hubs;
 using Moav.Provider.Abstractions;
@@ -20,6 +25,181 @@ public sealed class DispatcherRaceTests
     private static readonly string[] AllSignalsA = ["a.level", "a.reading-x", "a.available", "a.phase"];
 
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
+
+    [Theory]
+    [InlineData(500)]
+    [InlineData(2000)]
+    public async Task Independent_connection_quotas_charge_only_the_current_revision(int limit)
+    {
+        var settings = new Dictionary<string, string?>();
+        if (limit != 500)
+        {
+            settings["Ingestion:MaxSignalStreamsPerSubscription"] = "2000";
+        }
+        await using var factory = new ScriptedGatewayFactory(new ScriptedProvider(Fixtures.Catalog()), settings);
+        await factory.WaitUntilReadyAsync();
+        var dispatcher = factory.Dispatcher;
+        dispatcher.Connect("quota", () => { });
+        var client = new BlockingClient("unused");
+        var keys = AllSignalsA.Select(id => new StreamKey(ProviderA, "unit-a", id)).ToArray();
+        var report = new ReportKey(ProviderA, "unit-a", "a.overview");
+        for (int i = 0; i < limit / keys.Length; i++)
+        {
+            Assert.True((await dispatcher.SubscribeAsync("quota", new($"s{i}", keys, IncludeSnapshot: false), client, Ct)).Accepted);
+        }
+        for (int i = 0; i < 50; i++)
+        {
+            Assert.True((await dispatcher.SubscribeReportsAsync("quota", new($"r{i}", [report], IncludeSnapshot: false), client, Ct)).Accepted);
+        }
+        Assert.Equal(2, (await dispatcher.UpdateSignalsAsync("quota", new("s0", keys), client, Ct)).Revision);
+        Assert.Equal(2, (await dispatcher.UpdateReportsAsync("quota", new("r0", [report]), client, Ct)).Revision);
+        var signals = await Assert.ThrowsAsync<HubException>(() => dispatcher.SubscribeAsync("quota", new("extra", [LevelA]), client, Ct));
+        var reports = await Assert.ThrowsAsync<HubException>(() => dispatcher.SubscribeReportsAsync("quota", new("extra", [report]), client, Ct));
+        Assert.Contains(ErrorCodes.LimitExceeded, signals.Message, StringComparison.Ordinal);
+        Assert.Contains(ErrorCodes.LimitExceeded, reports.Message, StringComparison.Ordinal);
+        Assert.True(dispatcher.Unsubscribe("quota", "r0"));
+        Assert.True(dispatcher.Unsubscribe("quota", "s0"));
+        Assert.True((await dispatcher.SubscribeReportsAsync("quota", new("extra", [report]), client, Ct)).Accepted);
+        Assert.True((await dispatcher.SubscribeAsync("quota", new("more", keys), client, Ct)).Accepted);
+        await dispatcher.DisconnectAsync("quota");
+        Assert.Equal(0, factory.Runtime.Data!.Live.InterestedStreamCount);
+        Assert.Equal(0, factory.Runtime.Data.Live.SubscriptionCount);
+        await Eventually.TrueAsync(() => dispatcher.ActiveDeliveryLoops == 0, "quota loops released");
+    }
+
+    [Fact]
+    public async Task Maximum_report_is_delivered_alone_and_one_extra_byte_is_rejected()
+    {
+        var catalog = Fixtures.Catalog();
+        var schema = Assert.Single(catalog.Schemas);
+        var body = schema.Schema.GetRawText().Replace("\"additionalProperties\": false", "\"additionalProperties\": true", StringComparison.Ordinal);
+        using var document = JsonDocument.Parse(body);
+        catalog = catalog with { Schemas = [schema with { Schema = document.RootElement }] };
+        await using var factory = new ScriptedGatewayFactory(new ScriptedProvider(catalog));
+        await factory.WaitUntilReadyAsync();
+        await using var connection = factory.CreateHubConnection();
+        var events = new HubRecorder(connection, reports: true);
+        await connection.StartAsync(Ct);
+        var report = Fixtures.Report("valid-unit-a-1");
+        var key = new ReportKey(ProviderA, "unit-a", report.ReportId);
+        await connection.InvokeAsync<ReportSubscriptionAck>(HubNames.SubscribeReports, new SubscribeReportsRequest("large", [key], IncludeSnapshot: false), Ct);
+        await events.NextAsync<ReportSubscriptionAck>("large");
+        const int limit = 256 * 1024;
+        IncomingReport Sized(int bytes)
+        {
+            var data = JsonSerializer.Deserialize<Dictionary<string, JsonElement>>(report.Data)!;
+            data["padding"] = JsonSerializer.SerializeToElement("");
+            data["padding"] = JsonSerializer.SerializeToElement(new string('x', bytes - JsonSerializer.SerializeToUtf8Bytes(data).Length));
+            return new IncomingReport(ProviderA, "unit-a", report.ReportId, report.SchemaVersion, JsonSerializer.SerializeToElement(data), report.SourceTimestamp);
+        }
+
+        var processor = factory.Runtime.Data!.Processor;
+        Assert.Equal(IngestionCodes.PayloadTooLarge, processor.Process(Sized(limit + 1)).RejectionCode);
+        var accepted = processor.Process(Sized(limit));
+        Assert.True(accepted.Accepted, accepted.RejectionCode);
+        Assert.True(processor.Process(report).Accepted);
+        var batch = await events.NextAsync<ReportBatch>("large");
+        Assert.Equal(limit, Assert.Single(batch.Observations).Data.GetRawText().Length);
+        Assert.InRange(JsonSerializer.SerializeToUtf8Bytes(batch, MoavJson.Options).Length, limit + 1, limit + 4096);
+        Assert.Equal(2, (await events.NextAsync<ReportBatch>("large")).BatchSequence);
+    }
+
+    [Fact]
+    public async Task Connection_ceiling_releases_a_slot_on_disconnect()
+    {
+        await using var factory = new ScriptedGatewayFactory(new ScriptedProvider(Fixtures.Catalog()));
+        await factory.WaitUntilReadyAsync();
+        var dispatcher = factory.Dispatcher;
+        var aborted = false;
+        for (var i = 0; i < 30; i++)
+        {
+            dispatcher.Connect($"client-{i}", () => aborted = true);
+        }
+        Assert.False(aborted);
+        dispatcher.Connect("overflow", () => aborted = true);
+        Assert.True(aborted);
+        Assert.Equal(30, dispatcher.ConnectionCount);
+        await dispatcher.DisconnectAsync("client-0");
+        dispatcher.Connect("replacement", () => Assert.Fail("free slot rejected"));
+        Assert.Equal(30, dispatcher.ConnectionCount);
+        await dispatcher.DisconnectAsync("replacement");
+        for (var i = 1; i < 30; i++)
+        {
+            await dispatcher.DisconnectAsync($"client-{i}");
+        }
+    }
+
+    [Fact]
+    public async Task Blocked_old_revision_cannot_follow_the_replacement_ack()
+    {
+        await using var factory = new ScriptedGatewayFactory(new ScriptedProvider(Fixtures.Catalog()));
+        await factory.WaitUntilReadyAsync();
+        await using var connection = factory.CreateHubConnection();
+        var events = new HubRecorder(connection);
+        await connection.StartAsync(Ct);
+        var blocked = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var resume = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        factory.Dispatcher.SendHookForTests = (name, _) => name == HubNames.SignalBatch && blocked.TrySetResult() ? resume.Task : Task.CompletedTask;
+        var first = await SubscribeAsync(connection, new("rev", [LevelA], DeliveryMode.EveryObservation, IncludeSnapshot: false));
+        await events.NextAsync<SubscriptionAck>("rev");
+        var report = Fixtures.Report("valid-unit-a-1");
+        factory.Provider.Emit(report);
+        await blocked.Task.WaitAsync(ProviderGatewayFactory.HangGuard, Ct);
+        var update = await connection.InvokeAsync<SubscriptionAck>(HubNames.UpdateSignalSubscription,
+            new UpdateSignalSubscriptionRequest("rev", [LevelA, LevelA with { EntityId = "unit-a2" }]), Ct);
+        resume.SetResult();
+        Assert.Equal(first.Generation, update.Generation);
+        Assert.Equal(2, update.Revision);
+        var gap = await events.NextAsync<DeliveryGap>("rev");
+        Assert.Equal(new DeliveryGap(first.GatewaySessionId, first.Generation, "rev", 1, 0, 1, "revisionReplaced", true), gap);
+        Assert.Equivalent(update, await events.NextAsync<SubscriptionAck>("rev"));
+        Assert.Equal("unit-a2", Assert.Single((await events.NextAsync<SnapshotChunk>("rev")).States).EntityId);
+        Assert.Equal(2, (await events.NextAsync<SnapshotComplete>("rev")).SubscriptionRevision);
+        factory.Provider.Emit(Later(report, "fresh"));
+        Assert.Equal(2, (await events.NextAsync<SignalBatch>("rev")).SubscriptionRevision);
+    }
+
+    [Fact]
+    public async Task Sustained_block_disconnects_only_the_slow_peer()
+    {
+        var clock = new FakeTimeProvider();
+        await using var factory = new ScriptedGatewayFactory(new ScriptedProvider(Fixtures.Catalog())) { Clock = clock };
+        await factory.WaitUntilReadyAsync();
+        await using var slow = factory.CreateHubConnection();
+        await using var fast = factory.CreateHubConnection();
+        var events = new HubRecorder(fast);
+        var slowEvents = new HubRecorder(slow);
+        await slow.StartAsync(Ct);
+        await fast.StartAsync(Ct);
+        var blocked = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var resume = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        factory.Dispatcher.SendHookForTests = (name, id) => name == HubNames.SignalBatch && id == "slow" && blocked.TrySetResult() ? resume.Task : Task.CompletedTask;
+        try
+        {
+            var slowAck = await SubscribeAsync(slow, new("slow", [LevelA], DeliveryMode.EveryObservation, IncludeSnapshot: false));
+            await SubscribeAsync(fast, new("fast", [LevelA], DeliveryMode.EveryObservation, IncludeSnapshot: false));
+            await slowEvents.NextAsync<SubscriptionAck>("slow");
+            await events.NextAsync<SubscriptionAck>("fast");
+            var report = Fixtures.Report("valid-unit-a-1");
+            factory.Provider.Emit(report);
+            await Eventually.TrueAsync(() => factory.Runtime.Data!.Processor.Counters.Accepted == 1, "first commit");
+            clock.Advance(TimeSpan.FromMilliseconds(50));
+            await blocked.Task.WaitAsync(ProviderGatewayFactory.HangGuard, Ct);
+            Assert.Equal(1, (await events.NextAsync<SignalBatch>("fast")).BatchSequence);
+            clock.Advance(TimeSpan.FromSeconds(11));
+            Assert.Equal(new DeliveryGap(slowAck.GatewaySessionId, slowAck.Generation, "slow", 1, 0, 1, "slowConsumer", true),
+                await slowEvents.NextAsync<DeliveryGap>("slow"));
+            await Eventually.TrueAsync(() => slow.State == HubConnectionState.Disconnected && factory.Dispatcher.ActiveDeliveryLoops == 1, "slow consumer disconnect");
+            factory.Provider.Emit(Later(report, "second"));
+            await Eventually.TrueAsync(() => factory.Runtime.Data!.Processor.Counters.Accepted == 2, "second commit");
+            clock.Advance(TimeSpan.FromMilliseconds(50));
+            Assert.Equal(2, (await events.NextAsync<SignalBatch>("fast")).BatchSequence);
+        }
+        finally
+        {
+            resume.TrySetResult();
+        }
+    }
 
     [Fact]
     public async Task Faulted_provider_rejects_new_subscriptions_even_with_cached_data()
@@ -343,10 +523,13 @@ public sealed class DispatcherRaceTests
         releaseSnapshot.SetResult();
         Assert.True((await subscribe).Accepted);
 
-        Assert.IsType<SubscriptionAck>(await recorder.NextAnyAsync("big"));
+        var first = Assert.IsType<SubscriptionAck>(await recorder.NextAnyAsync("big"));
         Assert.IsType<SnapshotChunk>(await recorder.NextAnyAsync("big"));
         Assert.IsType<SnapshotComplete>(await recorder.NextAnyAsync("big"));
         var gap = Assert.IsType<DeliveryGap>(await recorder.NextAnyAsync("big"));
+        Assert.Equal(first.GatewaySessionId, gap.GatewaySessionId);
+        Assert.Equal(first.Generation, gap.Generation);
+        Assert.Equal(first.Revision, gap.SubscriptionRevision);
         Assert.Equal(0, gap.AfterBatchSequence);
         Assert.Equal(reports * AllSignalsA.Length, gap.Lost);   // 4 dropped + 500 drained + 100 still queued at the seal
         Assert.Equal(SubscriptionDispatcher.QueueOverflowReason, gap.Reason);
@@ -359,6 +542,11 @@ public sealed class DispatcherRaceTests
         await Eventually.TrueAsync(() => live.SubscriptionCount == 0 && factory.Dispatcher.ActiveDeliveryLoops == 0, "the subscription to close");
         await Task.Delay(TimeSpan.FromMilliseconds(100), Ct);
         Assert.False(recorder.HasPending("big"));
+        var fresh = await SubscribeAsync(connection, new("big", [LevelA]));
+        Assert.Equal(gap.Generation, fresh.Generation);
+        await recorder.NextAsync<SubscriptionAck>("big");
+        Assert.NotNull(Assert.Single((await recorder.NextAsync<SnapshotChunk>("big")).States).Latest);
+        await recorder.NextAsync<SnapshotComplete>("big");
     }
 
     [Fact]

@@ -26,7 +26,7 @@ namespace Moav.Client;
 
 /// <summary>
 /// Default <see cref="ICommunicationClient"/>. Construct directly or register with
-/// <see cref="MoavClientServiceCollectionExtensions.AddMoavClient"/>. An injected <see cref="HttpClient"/> is used for REST and is
+/// <see cref="MoavClientServiceCollectionExtensions.AddMoavClient(IServiceCollection, Action{CommunicationClientOptions})"/>. An injected <see cref="HttpClient"/> is used for REST and is
 /// never disposed by the client; without one the client creates and disposes its own. The hub connection always uses its own
 /// transport. There is no static mutable state.
 /// </summary>
@@ -290,10 +290,15 @@ public sealed partial class CommunicationClient : ICommunicationClient, IDisposa
                 }
 
                 remaining[key] = count - 1;
-                if (!Observations.IsValidStateObservation(state.Latest, key, result.GatewaySessionId)
-                    || !Observations.IsValidStateObservation(state.LastValid, key, result.GatewaySessionId))
+                if (!ObservationValidator.BelongsTo(state.Latest, key, result.GatewaySessionId)
+                    || !ObservationValidator.BelongsTo(state.LastValid, key, result.GatewaySessionId))
                 {
                     throw new MoavConnectionException($"Invalid observation for signal '{state.SignalId}'.");
+                }
+
+                if (state.Latest is { } latest && !Observations.IsValid(latest) || state.LastValid is { } valid && !Observations.IsValid(valid))
+                {
+                    throw new MoavValidationException($"The value of signal '{state.SignalId}' does not represent its declared type.");
                 }
             }
 
@@ -598,7 +603,7 @@ public sealed partial class CommunicationClient : ICommunicationClient, IDisposa
         return source;
     }
 
-    private async Task<ISignalSubscription> SubscribeCoreAsync(SubscribeSignalsRequest request, int? capacity, SubscriptionOverflowPolicy? policy, CancellationToken cancellationToken, bool reports = false, RecoveryOptions? recovery = null)
+    private async Task<ISignalSubscription> SubscribeCoreAsync(SubscribeSignalsRequest request, int? capacity, SubscriptionOverflowPolicy? policy, CancellationToken cancellationToken, bool reports = false, RecoveryOptions? recovery = null, Action<object>? sink = null)
     {
         ThrowIfDisposed();
         cancellationToken.ThrowIfCancellationRequested();
@@ -644,7 +649,7 @@ public sealed partial class CommunicationClient : ICommunicationClient, IDisposa
         while (true)
         {
             (connection, var connectionEpoch) = await AcquireConnectionAsync(bounded.Token, cancellationToken).ConfigureAwait(false);
-            subscription = new SignalSubscription(this, connection, connectionEpoch, request, bufferCapacity, overflowPolicy) { Reports = reports, Recovery = recovery ?? new() };
+            subscription = new SignalSubscription(this, connection, connectionEpoch, request, bufferCapacity, overflowPolicy) { Reports = reports, Recovery = recovery ?? new(), Sink = sink };
             subscription.BeginInvocation();
             await ReserveAsync(subscription, bounded.Token, cancellationToken).ConfigureAwait(false);
 

@@ -644,6 +644,8 @@ internal sealed partial class SignalSubscription : ISignalSubscription, IReportS
         snapshotStates.Clear();
         boundary = complete.BoundarySequence;
         Volatile.Write(ref snapshot, result);
+        // Before the handle turns live, so a sink never reports live state it has not received.
+        Sink?.Invoke(result);
         snapshotReady.TrySetResult(result);
         return SetStatus(scanning ? SubscriptionStatus.Recovering : SubscriptionStatus.Live);
     }

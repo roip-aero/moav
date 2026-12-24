@@ -13,14 +13,27 @@ public static class MoavClientServiceCollectionExtensions
     /// HttpClient and is disposed with the service provider. Hosted start-up (connecting at application start) is left to the
     /// application.
     /// </summary>
-    public static IServiceCollection AddMoavClient(this IServiceCollection services, Action<CommunicationClientOptions> configure)
+    public static IServiceCollection AddMoavClient(this IServiceCollection services, Action<CommunicationClientOptions> configure) =>
+        Add(services, configure, null);
+
+    /// <summary>
+    /// As <see cref="AddMoavClient(IServiceCollection, Action{CommunicationClientOptions})"/>, with a REST transport supplied by
+    /// the application (for example from IHttpClientFactory). The client never disposes it.
+    /// </summary>
+    public static IServiceCollection AddMoavClient(this IServiceCollection services, Action<CommunicationClientOptions> configure, Func<IServiceProvider, HttpClient> httpClient)
+    {
+        ArgumentNullException.ThrowIfNull(httpClient);
+        return Add(services, configure, httpClient);
+    }
+
+    private static IServiceCollection Add(IServiceCollection services, Action<CommunicationClientOptions> configure, Func<IServiceProvider, HttpClient>? httpClient)
     {
         ArgumentNullException.ThrowIfNull(services);
         ArgumentNullException.ThrowIfNull(configure);
         services.AddOptions<CommunicationClientOptions>().Configure(configure);
         services.TryAddSingleton<ICommunicationClient>(provider => new CommunicationClient(
             provider.GetRequiredService<IOptions<CommunicationClientOptions>>().Value,
-            httpClient: null,
+            httpClient?.Invoke(provider),
             provider.GetService<ILogger<CommunicationClient>>()));
         return services;
     }

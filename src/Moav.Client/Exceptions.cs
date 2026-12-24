@@ -91,11 +91,41 @@ public sealed class MoavCompatibilityException : MoavException
         ClientApiVersion = clientApiVersion;
     }
 
+    /// <summary>
+    /// Creates an exception for a contract incompatibility other than the API version: a schema identity or version, a
+    /// signal type, or a schema keyword this client cannot validate. <see cref="ServerApiVersion"/> is null.
+    /// </summary>
+    public MoavCompatibilityException(string message)
+        : base(message) => ClientApiVersion = Contracts.System.ApiVersions.Current;
+
     /// <summary>API version advertised by the gateway.</summary>
     public string? ServerApiVersion { get; }
 
     /// <summary>API version implemented by this SDK.</summary>
     public string ClientApiVersion { get; }
+}
+
+/// <summary>
+/// A payload from the gateway failed validation: a value that does not represent its declared type, or a report that
+/// violates its schema. The payload was not handed to the caller.
+/// </summary>
+public sealed class MoavValidationException : MoavException
+{
+    /// <summary>Creates an exception.</summary>
+    public MoavValidationException(string message, Exception? innerException = null)
+        : base(message, innerException)
+    {
+    }
+}
+
+/// <summary>A client-side resource ceiling was reached, for example the schema validation budget.</summary>
+public sealed class MoavResourceException : MoavException
+{
+    /// <summary>Creates an exception.</summary>
+    public MoavResourceException(string message, Exception? innerException = null)
+        : base(message, innerException)
+    {
+    }
 }
 
 /// <summary>

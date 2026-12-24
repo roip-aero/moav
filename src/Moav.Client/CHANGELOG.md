@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Packaging
+
+- The NuGet package now includes a README.
+
 ### Subscription changes
 
 - **Interface change for implementers**. Add a read-only `long Discontinuities` property to custom

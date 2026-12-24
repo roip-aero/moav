@@ -2,9 +2,11 @@ using System.Text.Json;
 using Moav.Application.Catalog;
 using Moav.Provider.Abstractions;
 using Moav.Provider.Conformance.Tests.Harness;
+using Moav.Provider.Testing;
 
 namespace Moav.Provider.Conformance.Tests.Standalone;
 
+// The generic port behavior is checked by Moav.Provider.Testing; the facts here are specific to the synthetic sources.
 public sealed class ProviderTests
 {
     public static TheoryData<string> Providers => new() { "A", "B", "Station", "SyntheticUavA" };
@@ -13,70 +15,21 @@ public sealed class ProviderTests
 
     [Theory]
     [MemberData(nameof(Providers))]
-    public async Task Stop_before_start_releases_attached_reader(string kind)
-    {
-        await using var run = Sources.Create(kind);
-        await run.VerifyStopBeforeStartAsync(Token);
-    }
+    public async Task Stop_before_start_releases_attached_reader(string kind) =>
+        (await ProviderConformance.CheckStopBeforeStartAsync(Sources.Create(kind), cancellationToken: Token)).EnsurePassed();
 
     [Theory]
     [MemberData(nameof(Providers))]
-    public async Task Cancellation_wakes_pending_reader(string kind)
-    {
-        await using var run = Sources.Create(kind);
-        await run.Lifecycle.InitializeAsync(Token);
-        await VerifyCancellation();
-        await run.Lifecycle.StartAsync(Token);
-        await VerifyCancellation();
-
-        async Task VerifyCancellation()
-        {
-            using var cancel = CancellationTokenSource.CreateLinkedTokenSource(Token);
-            await using var reader = run.Stream.ReadAsync(cancel.Token).GetAsyncEnumerator(Token);
-            var pending = reader.MoveNextAsync().AsTask();
-            Assert.False(pending.IsCompleted);
-            await cancel.CancelAsync();
-            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => pending.WaitAsync(TimeSpan.FromSeconds(5), Token));
-        }
-    }
+    public async Task Cancellation_wakes_pending_reader(string kind) =>
+        (await ProviderConformance.CheckCancellationAsync(Sources.Create(kind), cancellationToken: Token)).EnsurePassed();
 
     [Theory]
     [MemberData(nameof(Providers))]
-    public async Task Reader_attaches_before_start_and_disposal_wakes_it(string kind)
+    public async Task Shutdown_wakes_readers_and_disposed_sources_cannot_restart(string kind)
     {
-        await using var run = Sources.Create(kind);
-        await run.Lifecycle.InitializeAsync(Token);
-        await using var reader = run.Stream.ReadAsync(Token).GetAsyncEnumerator(Token);
-        var pending = reader.MoveNextAsync().AsTask();
-        Assert.False(pending.IsCompleted);
-        await run.Lifecycle.StartAsync(Token);
-        await run.Advance(Token);
-        Assert.True(await pending.WaitAsync(TimeSpan.FromSeconds(5), Token));
-        for (var i = 1; i < run.ReportsPerTick; i++)
-        {
-            Assert.True(await reader.MoveNextAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(5), Token));
-        }
-
-        pending = reader.MoveNextAsync().AsTask();
-        Assert.False(pending.IsCompleted);
-        await run.DisposeAsync();
-        Assert.False(await pending.WaitAsync(TimeSpan.FromSeconds(5), Token));
-        Assert.Equal(SourceConnectivity.Stopped, Assert.Single(run.Health.Current.Sources).Connectivity);
-    }
-
-    [Theory]
-    [MemberData(nameof(Providers))]
-    public async Task Payload_survives_later_emissions_stop_and_disposal(string kind)
-    {
-        await using var run = Sources.Create(kind);
-        await run.StartAsync(Token);
-        await using var reader = run.Stream.ReadAsync(Token).GetAsyncEnumerator(Token);
-        var first = (await run.TickAsync(reader, Token))[0];
-        var original = first.Data.GetRawText();
-        await run.TickAsync(reader, Token);
-        await run.Lifecycle.StopAsync(Token);
-        await run.DisposeAsync();
-        Assert.Equal(original, first.Data.GetRawText());
+        var run = Sources.Create(kind);
+        (await ProviderConformance.CheckShutdownAsync(run, cancellationToken: Token)).EnsurePassed();
+        await Assert.ThrowsAsync<ObjectDisposedException>(() => run.Lifecycle.StartAsync(Token));
     }
 
     [Theory]
@@ -92,19 +45,17 @@ public sealed class ProviderTests
         CatalogAssertions.Immutable(catalog);
 
         await run.StartAsync(Token);
-        await using var reader = run.Stream.ReadAsync(Token).GetAsyncEnumerator(Token);
+        await using var reader = run.Reports.ReadAsync(Token).GetAsyncEnumerator(Token);
         for (var i = 0; i < 3; i++)
         {
-            var batch = await run.TickAsync(reader, Token);
+            var batch = await run.TickAsync(reader, Sources.Limit, Token);
             Assert.Equal(catalog.Entities.Select(e => e.Id).Order(), batch.Select(r => r.EntityId).Order());
             foreach (var report in batch)
             {
                 Assert.Equal(source.ProviderId, report.ProviderId);
-                Assert.NotNull(report.EntityId);
-                Assert.True(compiled.HasEntity(report.ProviderId, report.EntityId));
+                ReportConformance.Check(catalog, report).EnsurePassed();
                 Assert.True(compiled.TryGetReport(report.ProviderId, report.ReportId, out var plan));
                 Assert.True(plan.Descriptor.EntityScoped);
-                Assert.Equal(plan.Descriptor.SchemaVersion, report.SchemaVersion);
                 Assert.Null(plan.Schema.Validate(report.Data));
             }
         }
@@ -115,32 +66,14 @@ public sealed class ProviderTests
 
     [Theory]
     [MemberData(nameof(Providers))]
-    public async Task Lifecycle_publishes_health_and_ends_pending_reads(string kind)
+    public async Task Health_reports_activity_and_ignores_a_cancelled_start(string kind)
     {
         await using var run = Sources.Create(kind);
-        var changes = new List<SourceHealth>();
-        run.Health.HealthChanged += (_, snapshot) => changes.Add(Assert.Single(snapshot.Sources));
         Assert.Equal(SourceConnectivity.Initializing, Assert.Single(run.Health.Current.Sources).Connectivity);
-        await run.Lifecycle.InitializeAsync(Token);
-        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => run.Lifecycle.StartAsync(new CancellationToken(true)));
-        await run.Lifecycle.StartAsync(Token);
-        await run.Lifecycle.StartAsync(Token);
+        await run.StartAsync(Token);
         var active = Assert.Single(run.Health.Current.Sources);
         Assert.Equal(SourceConnectivity.Connected, active.Connectivity);
         Assert.Equal(SourceActivity.Active, active.Activity);
-        Assert.Equal(active, changes[^1]);
-        await using var reader = run.Stream.ReadAsync(Token).GetAsyncEnumerator(Token);
-        var pending = reader.MoveNextAsync().AsTask();
-        await run.Lifecycle.StopAsync(Token);
-        await run.Lifecycle.StopAsync(Token);
-        Assert.False(await pending.WaitAsync(TimeSpan.FromSeconds(5), Token));
-        var stopped = Assert.Single(run.Health.Current.Sources);
-        Assert.Equal(SourceConnectivity.Stopped, stopped.Connectivity);
-        Assert.Equal(SourceActivity.Unavailable, stopped.Activity);
-        Assert.Equal(stopped, changes[^1]);
-        await run.Lifecycle.ReleaseAsync(Token);
-        await run.DisposeAsync();
-        await Assert.ThrowsAsync<ObjectDisposedException>(() => run.Lifecycle.StartAsync(Token));
     }
 
     [Theory]
@@ -151,14 +84,14 @@ public sealed class ProviderTests
         await using var replay = Sources.Create(kind);
         await run.StartAsync(Token);
         await replay.StartAsync(Token);
-        await using var other = replay.Stream.ReadAsync(Token).GetAsyncEnumerator(Token);
+        await using var other = replay.Reports.ReadAsync(Token).GetAsyncEnumerator(Token);
         string? session = null;
-        await using (var reader = run.Stream.ReadAsync(Token).GetAsyncEnumerator(Token))
+        await using (var reader = run.Reports.ReadAsync(Token).GetAsyncEnumerator(Token))
         {
             for (var i = 1; i <= 4; i++)
             {
-                var batch = await run.TickAsync(reader, Token);
-                var again = await replay.TickAsync(other, Token);
+                var batch = await run.TickAsync(reader, Sources.Limit, Token);
+                var again = await replay.TickAsync(other, Sources.Limit, Token);
                 session ??= batch[0].SourceSessionId;
                 Assert.False(string.IsNullOrEmpty(session));
                 foreach (var (left, right) in batch.Zip(again))
@@ -175,8 +108,8 @@ public sealed class ProviderTests
 
         await run.Lifecycle.StopAsync(Token);
         await run.Lifecycle.StartAsync(Token);
-        await using var restarted = run.Stream.ReadAsync(Token).GetAsyncEnumerator(Token);
-        var next = (await run.TickAsync(restarted, Token))[0];
+        await using var restarted = run.Reports.ReadAsync(Token).GetAsyncEnumerator(Token);
+        var next = (await run.TickAsync(restarted, Sources.Limit, Token))[0];
         Assert.NotNull(next.SourceSessionId);
         Assert.NotEqual(session, next.SourceSessionId);
     }

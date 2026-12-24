@@ -2,18 +2,51 @@ using System.Text.Json;
 using Moav.Application.Catalog;
 using Moav.Provider.Abstractions;
 using Moav.Provider.Conformance.Tests.Harness;
+using Moav.Provider.Conformance.Tests.Testing;
+using Moav.Provider.Testing;
 
 namespace Moav.Provider.Conformance.Tests.Composition;
 
 public sealed partial class CompositionTests
 {
-    private static ProviderRun Combined(Trio trio) =>
-        new(trio.Demo, trio.Demo, trio.Demo, trio.Demo, async token =>
+    private static ProviderUnderTest Combined(Trio trio) =>
+        new(trio.Demo, trio.Demo, trio.Demo, trio.Demo)
         {
-            await trio.A.StepAsync(token);
-            await trio.B.StepAsync(token);
-            await trio.Station.StepAsync(token);
-        }, 3);
+            Advance = async token =>
+            {
+                await trio.A.StepAsync(token);
+                await trio.B.StepAsync(token);
+                await trio.Station.StepAsync(token);
+            },
+            ReportsPerTick = 3,
+        };
+
+    [Fact]
+    public async Task Combined_provider_passes_every_conformance_check()
+    {
+        var trios = new List<Trio>();
+        ProviderUnderTest Create()
+        {
+            trios.Add(new Trio());
+            return Combined(trios[^1]);
+        }
+
+        try
+        {
+            var options = new ProviderConformanceOptions { SchemaValidator = SchemaValidators.For(Create()) };
+
+            var result = await ProviderConformance.CheckAsync(Create, options, Token);
+
+            Assert.Empty(result.Diagnostics);
+        }
+        finally
+        {
+            foreach (var trio in trios)
+            {
+                await trio.DisposeAsync();
+            }
+        }
+    }
 
     [Fact]
     public async Task Interruption_and_activity_are_local_to_B()
@@ -23,8 +56,8 @@ public sealed partial class CompositionTests
         var changes = new List<ProviderHealthSnapshot>();
         run.Health.HealthChanged += (_, change) => changes.Add(change);
         await run.StartAsync(Token);
-        await using var reader = run.Stream.ReadAsync(Token).GetAsyncEnumerator(Token);
-        var before = (await run.TickAsync(reader, Token)).ToDictionary(r => r.ProviderId);
+        await using var reader = run.Reports.ReadAsync(Token).GetAsyncEnumerator(Token);
+        var before = (await run.TickAsync(reader, Sources.Limit, Token)).ToDictionary(r => r.ProviderId);
         var healthy = run.Health.Current;
         Assert.False(trio.Demo.IsDegraded);
         trio.B.Interrupt();
@@ -37,7 +70,7 @@ public sealed partial class CompositionTests
         Assert.Equal(["demo.station", "demo.uav-a"], during.Select(r => r.ProviderId).Order());
         trio.B.Resume();
         Assert.False(trio.Demo.IsDegraded);
-        var after = await run.TickAsync(reader, Token);
+        var after = await run.TickAsync(reader, Sources.Limit, Token);
         Assert.Equal(before.Keys.Order(), after.Select(r => r.ProviderId).Order());
         foreach (var report in during.Concat(after))
         {
@@ -98,16 +131,8 @@ public sealed partial class CompositionTests
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => run.Lifecycle.StopAsync(new CancellationToken(true)));
         await run.Lifecycle.StartAsync(Token);
         Assert.Equal(3, trio.Demo.ActiveWorkers);
-        await using var reader = run.Stream.ReadAsync(Token).GetAsyncEnumerator(Token);
-        await run.TickAsync(reader, Token);
-    }
-
-    [Fact]
-    public async Task Stop_before_start_releases_attached_reader()
-    {
-        await using var trio = new Trio();
-        await using var run = Combined(trio);
-        await run.VerifyStopBeforeStartAsync(Token);
+        await using var reader = run.Reports.ReadAsync(Token).GetAsyncEnumerator(Token);
+        await run.TickAsync(reader, Sources.Limit, Token);
     }
 
     [Fact]
@@ -118,7 +143,7 @@ public sealed partial class CompositionTests
         await run.Lifecycle.InitializeAsync(Token);
         await CancelRead();
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => run.Lifecycle.StartAsync(new CancellationToken(true)));
-        await using var reader = run.Stream.ReadAsync(Token).GetAsyncEnumerator(Token);
+        await using var reader = run.Reports.ReadAsync(Token).GetAsyncEnumerator(Token);
         var pending = reader.MoveNextAsync().AsTask();
         Assert.False(pending.IsCompleted);
         await run.Lifecycle.StartAsync(Token);
@@ -127,7 +152,7 @@ public sealed partial class CompositionTests
         Assert.True(await pending.WaitAsync(Limit, Token));
         await reader.DisposeAsync();
         await CancelRead();
-        await using var idle = run.Stream.ReadAsync(Token).GetAsyncEnumerator(Token);
+        await using var idle = run.Reports.ReadAsync(Token).GetAsyncEnumerator(Token);
         pending = idle.MoveNextAsync().AsTask();
         await run.DisposeAsync();
         Assert.False(await pending.WaitAsync(Limit, Token));
@@ -138,7 +163,7 @@ public sealed partial class CompositionTests
         async Task CancelRead()
         {
             using var cancel = CancellationTokenSource.CreateLinkedTokenSource(Token);
-            await using var waiting = run.Stream.ReadAsync(cancel.Token).GetAsyncEnumerator(Token);
+            await using var waiting = run.Reports.ReadAsync(cancel.Token).GetAsyncEnumerator(Token);
             var read = waiting.MoveNextAsync().AsTask();
             Assert.False(read.IsCompleted);
             await cancel.CancelAsync();
@@ -160,11 +185,11 @@ public sealed partial class CompositionTests
         var compiled = CatalogCompiler.Compile(catalog, "test.adapter");
         await run.StartAsync(Token);
         await replay.StartAsync(Token);
-        await using var reader = run.Stream.ReadAsync(Token).GetAsyncEnumerator(Token);
-        await using var second = replay.Stream.ReadAsync(Token).GetAsyncEnumerator(Token);
-        var first = await run.TickAsync(reader, Token);
+        await using var reader = run.Reports.ReadAsync(Token).GetAsyncEnumerator(Token);
+        await using var second = replay.Reports.ReadAsync(Token).GetAsyncEnumerator(Token);
+        var first = await run.TickAsync(reader, Sources.Limit, Token);
         var original = first[0].Data.GetRawText();
-        var again = (await replay.TickAsync(second, Token)).ToDictionary(r => r.ProviderId);
+        var again = (await replay.TickAsync(second, Sources.Limit, Token)).ToDictionary(r => r.ProviderId);
         Assert.Equal(catalog.Sources.Select(s => s.ProviderId).Order(), first.Select(r => r.ProviderId).Order());
         foreach (var report in first)
         {
@@ -184,8 +209,8 @@ public sealed partial class CompositionTests
         await run.Lifecycle.StopAsync(Token);
         Assert.False(await pending.WaitAsync(Limit, Token));
         await run.Lifecycle.StartAsync(Token);
-        await using var restarted = run.Stream.ReadAsync(Token).GetAsyncEnumerator(Token);
-        foreach (var next in await run.TickAsync(restarted, Token))
+        await using var restarted = run.Reports.ReadAsync(Token).GetAsyncEnumerator(Token);
+        foreach (var next in await run.TickAsync(restarted, Sources.Limit, Token))
         {
             Assert.NotNull(next.SourceSessionId);
             Assert.NotEqual(first.Single(r => r.ProviderId == next.ProviderId).SourceSessionId, next.SourceSessionId);

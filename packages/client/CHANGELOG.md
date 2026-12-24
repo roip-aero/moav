@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+### T-68
+
+- The package now ships this changelog. It no longer ships declaration maps (`.d.ts.map`), which pointed at sources
+  outside the package. JavaScript source maps still embed their sources.
+
 ### T-17
 
 - `onConnectionStateChange(listener)` returns a function that removes the listener. Subscription diagnostics include

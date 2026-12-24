@@ -1,3 +1,4 @@
+using System.Text.Json;
 using System.Xml.Linq;
 
 namespace Moav.Architecture.Tests;
@@ -50,6 +51,68 @@ internal static class ProjectFileChecker
                 yield return
                     $"{project} must not reference {targetProject} ('{include}'). " +
                     $"Allowed references: {allowedList}. Rules: {RuleSource}.";
+            }
+        }
+    }
+
+    /// <summary>
+    /// Public packages declare only listed package references, nothing else is packable, and examples use no Moav
+    /// package other than the public ones.
+    /// </summary>
+    public static IEnumerable<string> PackageViolations(string relativePath, string xml)
+    {
+        var project = Identify(relativePath);
+        var document = XDocument.Parse(xml);
+        var packages = Items(document, "PackageReference").ToArray();
+        if (DependencyRules.PublicPackages.TryGetValue(project, out var allowed))
+        {
+            foreach (var package in packages.Except(allowed, StringComparer.OrdinalIgnoreCase))
+            {
+                yield return $"{project} is a public package and must not reference package {package}. Rules: {RuleSource}.";
+            }
+
+            yield break;
+        }
+
+        if (document.Descendants().Any(e => e.Name.LocalName == "IsPackable" &&
+            string.Equals(e.Value.Trim(), "true", StringComparison.OrdinalIgnoreCase)))
+        {
+            yield return $"{project} must not be packable. Rules: {RuleSource}.";
+        }
+
+        if (DependencyRules.Matches(DependencyRules.Examples, project))
+        {
+            var published = DependencyRules.PublicPackages.Keys.Select(key => key.Split('/')[1]).ToArray();
+            foreach (var package in packages.Where(name =>
+                name.StartsWith("Moav.", StringComparison.OrdinalIgnoreCase) &&
+                !published.Contains(name, StringComparer.OrdinalIgnoreCase)))
+            {
+                yield return $"{project} is an example and must not reference non-public package {package}.";
+            }
+        }
+    }
+
+    /// <summary>TypeScript examples use the published client, never another workspace package or a source path.</summary>
+    public static IEnumerable<string> NpmExampleViolations(string path, string json)
+    {
+        using var document = JsonDocument.Parse(json);
+        foreach (var section in new[] { "dependencies", "devDependencies", "peerDependencies", "optionalDependencies" })
+        {
+            if (!document.RootElement.TryGetProperty(section, out var dependencies))
+            {
+                continue;
+            }
+
+            foreach (var dependency in dependencies.EnumerateObject())
+            {
+                var spec = dependency.Value.GetString() ?? string.Empty;
+                if ((dependency.Name.StartsWith("@moav/", StringComparison.Ordinal) && dependency.Name != "@moav/client") ||
+                    spec.StartsWith("file:", StringComparison.Ordinal) ||
+                    spec.StartsWith("link:", StringComparison.Ordinal) ||
+                    spec.StartsWith("workspace:", StringComparison.Ordinal))
+                {
+                    yield return $"{path} must not depend on {dependency.Name} ({spec}).";
+                }
             }
         }
     }

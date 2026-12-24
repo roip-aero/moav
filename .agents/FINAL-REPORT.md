@@ -128,3 +128,13 @@ M3 covered SQLite history: storage, recording, raw reads, retention and coverage
 - **Feasibility evidence:** `docs/implementation/evidence/m3/` holds compact summaries. Raw load output goes to the ignored `artifacts/history-load/`. The recorder capacity default was raised to 2,048, the capacity at which the target load passes.
 - **Related fix:** T-51 removed a 2.6 s catalog-compilation wait from gateway shutdown, the likely cause of the intermittent Linux CI failure.
 - **Gate on main:** 1,082 .NET tests with 0 warnings, 526 `@moav/client` and 59 `@moav/demo` tests, Playwright 2/2, smoke test matched.
+
+## M4 complete (2026-12-24)
+
+M4 covered history pagination, report routing and replacement, aggregation, SignalR report delivery, streaming export, C# and TypeScript SDK history APIs, and reconnect recovery:
+
+- **Implementation:** T-43 to T-50 (Codex for T-43 to T-49; Claude Sonnet for T-50).
+- **Related fixes:** T-51 (slow shutdown) and T-60 (aggregate cancellation).
+- **Milestone gate:** Codex returned NOT READY, with 1 critical, 11 high, 8 medium and 1 low finding (`.agents/reviews/M4-gate-review.md`). These were fixed in T-61 to T-63 (Codex, each cut off by the usage limit), then checked by Claude (`.agents/reviews/M4-fix-check.md`). Claude found 18 fixed and 3 partial; the 3 partial ones were fixed in T-64 and T-65 (Claude). H11, the missing exit evidence, was resolved by T-50.
+- **New process:** Claude now implements while Codex is at its usage limit, under a budget guard (ROADMAP-RUN.md).
+- **Gate on main:** 1,293 .NET tests with 0 warnings, 562 `@moav/client` tests (1 parity driver skipped by design) and 59 `@moav/demo` tests, Playwright 2/2, smoke test matched.

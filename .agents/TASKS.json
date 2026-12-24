@@ -2217,11 +2217,14 @@
       "reviewer_fallback": "claude",
       "depends_on": [
         "T-48",
-        "T-49"
+        "T-49",
+        "T-61",
+        "T-62",
+        "T-63"
       ],
       "status": "pending",
       "retries": 0,
-      "wave": 5,
+      "wave": 6,
       "branch": "agent/T-50-m4-exit-evidence",
       "worktree": "../wt-T-50",
       "adr_refs": [
@@ -2247,7 +2250,8 @@
         "COV-01 and REC-01, history.md#coverage-and-recovery and api.md#recovery. Record a processed checkpoint, restart against the same database and verify strict-after recovery through a pinned boundary across compatible revisions. Repeat with retention expiry and a new database lineage. Verify explicit failure and snapshot recovery, known gaps as partial, unprovable crash windows as unknown and independently reported source activity.",
         "DOC-01 and STO-02, roadmap.md#verification-cadence and history.md#retention-and-export. Record the applicable M3 feasibility evidence or explicitly identify any unresolved prerequisite. Document exact verification commands, observed suite counts, expected versus actual parity results, cleanup behavior, cursor lifetime, numeric rounding and export completion limitations in docs/implementation/m4-evidence.md.",
         "DOC-01, HIS-01, HIS-02, STO-02, API-01, SUB-01, REC-01 and COV-01, roadmap.md#remaining-milestones and requirements.md#requirements. Add M4 exit notes to docs/implementation/roadmap.md and update docs/implementation/requirements.md status cells and measured .NET and Vitest suite totals, including failures and skips. Preserve earlier historical counts, link executable evidence and identify remaining M6–M9 obligations. Mark only verified behavior passed.",
-        "Do not edit Moav.slnx or Directory.Packages.props: list needed projects/packages in the summary (the orchestrator adds them)"
+        "Do not edit Moav.slnx or Directory.Packages.props: list needed projects/packages in the summary (the orchestrator adds them)",
+        "Resolves M4 gate finding H11 (.agents/reviews/M4-gate-review.md): the integrated exit evidence"
       ],
       "verify": [
         "dotnet build src/Moav.Gateway/Moav.Gateway.csproj -c Release",
@@ -2729,6 +2733,123 @@
         "dotnet build src/Moav.Gateway/Moav.Gateway.csproj -c Release",
         "dotnet test --project tests/Moav.Gateway.Tests/Moav.Gateway.Tests.csproj -c Release",
         "dotnet test --project tests/Moav.Application.Tests/Moav.Application.Tests.csproj -c Release"
+      ]
+    },
+    {
+      "id": "T-61",
+      "key": "m4-gate-ts-sdk",
+      "milestone": "M4",
+      "title": "M4 gate fixes: TypeScript SDK recovery, replacement and history validation",
+      "owner": "codex",
+      "reviewer": "gemini",
+      "reviewer_fallback": "claude",
+      "depends_on": [
+        "T-48",
+        "T-49"
+      ],
+      "status": "pending",
+      "retries": 0,
+      "wave": 5,
+      "branch": "agent/T-61-m4-gate-ts-sdk",
+      "worktree": "../wt-T-61",
+      "adr_refs": [
+        ".agents/reviews/M4-gate-review.md",
+        "docs/decisions/README.md"
+      ],
+      "files": [
+        "packages/client/src/**",
+        "packages/client/test/**"
+      ],
+      "acceptance_criteria": [
+        "Fix every finding in C:/Workspaces/moav/.agents/reviews/T-61-findings.md, each with a deterministic regression test that fails before the fix",
+        "No regression: all verify commands pass (tests 3 times); build 0 warnings; formatters and linters clean",
+        "Do not edit Moav.slnx or Directory.Packages.props",
+        "Do not edit packages/client/src/generated/rest.ts (owned by T-63)"
+      ],
+      "verify": [
+        "npm run build --workspace @moav/client",
+        "npm test --workspace @moav/client",
+        "npm run lint",
+        "npm run format:check"
+      ]
+    },
+    {
+      "id": "T-62",
+      "key": "m4-gate-cs-sdk",
+      "milestone": "M4",
+      "title": "M4 gate fixes: C# SDK reconnect, deduplication, report recovery and export validation",
+      "owner": "codex",
+      "reviewer": "gemini",
+      "reviewer_fallback": "claude",
+      "depends_on": [
+        "T-48",
+        "T-49"
+      ],
+      "status": "pending",
+      "retries": 0,
+      "wave": 5,
+      "branch": "agent/T-62-m4-gate-cs-sdk",
+      "worktree": "../wt-T-62",
+      "adr_refs": [
+        ".agents/reviews/M4-gate-review.md",
+        "docs/decisions/README.md"
+      ],
+      "files": [
+        "src/Moav.Client/**",
+        "tests/Moav.Client.Tests/**"
+      ],
+      "acceptance_criteria": [
+        "Fix every finding in C:/Workspaces/moav/.agents/reviews/T-62-findings.md, each with a deterministic regression test that fails before the fix",
+        "No regression: all verify commands pass (tests 3 times); build 0 warnings; formatters and linters clean",
+        "Do not edit Moav.slnx or Directory.Packages.props"
+      ],
+      "verify": [
+        "dotnet build src/Moav.Client/Moav.Client.csproj -c Release",
+        "dotnet test --project tests/Moav.Client.Tests/Moav.Client.Tests.csproj -c Release"
+      ]
+    },
+    {
+      "id": "T-63",
+      "key": "m4-gate-gateway",
+      "milestone": "M4",
+      "title": "M4 gate fixes: bounded aggregation, coverage for backfill, sealed replacement, pagination, export scoping",
+      "owner": "codex",
+      "reviewer": "gemini",
+      "reviewer_fallback": "claude",
+      "depends_on": [
+        "T-48",
+        "T-49"
+      ],
+      "status": "pending",
+      "retries": 0,
+      "wave": 5,
+      "branch": "agent/T-63-m4-gate-gateway",
+      "worktree": "../wt-T-63",
+      "adr_refs": [
+        ".agents/reviews/M4-gate-review.md",
+        "docs/decisions/README.md"
+      ],
+      "files": [
+        "src/Moav.Application/History/**",
+        "src/Moav.Application/Live/**",
+        "src/Moav.Gateway/**",
+        "src/Moav.Infrastructure.Sqlite/**",
+        "src/Moav.Contracts/History/**",
+        "tests/Moav.Application.Tests/**",
+        "tests/Moav.Gateway.Tests/**",
+        "contracts/fixtures/history*/**",
+        "packages/client/src/generated/rest.ts"
+      ],
+      "acceptance_criteria": [
+        "Fix every finding in C:/Workspaces/moav/.agents/reviews/T-63-findings.md, each with a deterministic regression test that fails before the fix",
+        "No regression: all verify commands pass (tests 3 times); build 0 warnings; formatters and linters clean",
+        "Do not edit Moav.slnx or Directory.Packages.props"
+      ],
+      "verify": [
+        "dotnet build src/Moav.Gateway/Moav.Gateway.csproj -c Release",
+        "dotnet test --project tests/Moav.Application.Tests/Moav.Application.Tests.csproj -c Release",
+        "dotnet test --project tests/Moav.Gateway.Tests/Moav.Gateway.Tests.csproj -c Release",
+        "dotnet test --project tests/Moav.Provider.Conformance.Tests/Moav.Provider.Conformance.Tests.csproj -c Release"
       ]
     }
   ],

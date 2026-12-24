@@ -1695,7 +1695,7 @@
         "T-42"
       ],
       "status": "needs_fix",
-      "retries": 0,
+      "retries": 1,
       "wave": 7,
       "branch": "agent/T-40-m3-feasibility-exit",
       "worktree": "../wt-T-40",
@@ -1713,7 +1713,13 @@
         "docs/implementation/evidence/m3/**",
         "docs/implementation/roadmap.md",
         "docs/implementation/requirements.md",
-        "docs/development.md"
+        "docs/development.md",
+        "src/Moav.Gateway/Composition/HistoryOptions.cs",
+        "src/Moav.Gateway/appsettings*.json",
+        "src/Moav.Application/IngestionOptions.cs",
+        "src/Moav.Application/History/Recording/HistoryRecorder.cs",
+        "tests/Moav.Gateway.Tests/History/**",
+        ".gitignore"
       ],
       "needs_projects": [
         "scripts/history-load/Moav.HistoryLoad.csproj"
@@ -1732,7 +1738,7 @@
       "verify": [
         "dotnet build scripts/history-load/Moav.HistoryLoad.csproj -c Release",
         "dotnet run --project scripts/history-load/Moav.HistoryLoad.csproj -c Release --no-build -- --mode correctness --seed 53",
-        "dotnet run --project scripts/history-load/Moav.HistoryLoad.csproj -c Release --no-build -- --mode sustained --seed 53 --duration-seconds 900 --output docs/implementation/evidence/m3/sustained.json",
+        "dotnet run --project scripts/history-load/Moav.HistoryLoad.csproj -c Release --no-build -- --mode sustained --seed 53 --duration-seconds 900 --output artifacts/history-load/sustained.json",
         "dotnet test --project tests/Moav.Application.Tests/Moav.Application.Tests.csproj -c Release",
         "dotnet test --project tests/Moav.Gateway.Tests/Moav.Gateway.Tests.csproj -c Release",
         "dotnet test --project tests/Moav.Architecture.Tests/Moav.Architecture.Tests.csproj -c Release",
@@ -2297,8 +2303,7 @@
     }
   ],
   "open_items": [
-    "CI: verify on ubuntu-latest + Node 24 failed once (exit 2, likely one .NET test) on the first run; logs need an authenticated gh",
-    "Codex limit: T-40 (and possibly T-46) interrupted at ~05:30 2026-12-24; resume scheduled 09:34 (T-40 with .agents/context/t40-resume.txt)"
+    "CI: verify on ubuntu-latest + Node 24 failed once (exit 2, likely one .NET test) on the first run; logs need an authenticated gh"
   ],
   "current_milestone": "M3",
   "roadmap_run": ".agents/ROADMAP-RUN.md",

@@ -447,7 +447,7 @@ public sealed class SubscriptionHandleTests : IAsyncLifetime
         return handle;
     }
 
-    private static HttpClient RecoveryHttp()
+    private static HttpClient RecoveryHttp(Action<HttpRequestMessage>? observe = null)
     {
         var now = DateTimeOffset.UnixEpoch;
         ReceiptRange range = new(now.AddMinutes(-1), now);
@@ -457,8 +457,12 @@ public sealed class SubscriptionHandleTests : IAsyncLifetime
         ReportObservation report = new(Level.ProviderId, Level.EntityId, signal.ReportId, "r", 1, null, null,
             Session, 11, signal.ObservationRef, null, now, JsonSerializer.SerializeToElement(new { level = 1 }), Validity.Valid, 0);
         RecoveryResult result = new(end, [new(end, report, [signal])], false);
-        return new(new FakeHandler((request, _) => FakeHandler.Json(System.Net.HttpStatusCode.OK,
-            request.Method == HttpMethod.Get ? JsonSerializer.Serialize(coverage, MoavJson.Options) : JsonSerializer.Serialize(result, MoavJson.Options))));
+        return new(new FakeHandler((request, _) =>
+        {
+            observe?.Invoke(request);
+            return FakeHandler.Json(System.Net.HttpStatusCode.OK, request.Method == HttpMethod.Get
+                ? JsonSerializer.Serialize(coverage, MoavJson.Options) : JsonSerializer.Serialize(result, MoavJson.Options));
+        }));
     }
 
     private static async Task RestoreAsync(SignalSubscription handle)
@@ -469,6 +473,71 @@ public sealed class SubscriptionHandleTests : IAsyncLifetime
         handle.OnSnapshot(Chunk(2, 11));
         handle.OnSnapshotComplete(Complete(2, 11));
         await handle.BackfillAsync(new FakeTimeProvider(DateTimeOffset.UnixEpoch), TimeSpan.FromSeconds(10), Ct);
+    }
+
+    [Fact]
+    public async Task OutageLongerThanTheWindowIsIncomplete()
+    {
+        var clock = new FakeTimeProvider(DateTimeOffset.UnixEpoch);
+        using var http = RecoveryHttp();
+        await using var sdk = new CommunicationClient(new() { BaseAddress = new Uri("http://gateway.test/"), TimeProvider = clock }, http);
+        var handle = HistoricalHandle(sdk);
+        Assert.True(handle.Interrupt(new IOException()));
+        clock.Advance(TimeSpan.FromMinutes(2));
+        Assert.True(handle.Resume(1, "transport"));
+        handle.Accept(Ack(2));
+        handle.OnSnapshot(Chunk(2, 11));
+        handle.OnSnapshotComplete(Complete(2, 11));
+
+        await handle.BackfillAsync(clock, TimeSpan.FromSeconds(10), Ct);
+
+        Assert.Equal("Recovery window exceeded", handle.LastRecovery!.Reason);
+        Assert.Empty(await DrainAsync(handle));
+    }
+
+    [Fact]
+    public async Task RecoveryRangeStartsAtTheLastDeliveredReceiptWhenTheClientClockIsAhead()
+    {
+        var clock = new FakeTimeProvider(DateTimeOffset.UnixEpoch.AddSeconds(5));
+        string? query = null;
+        using var http = RecoveryHttp(request =>
+        {
+            if (request.Method == HttpMethod.Get) { query ??= Uri.UnescapeDataString(request.RequestUri!.Query); }
+        });
+        await using var sdk = new CommunicationClient(new() { BaseAddress = new Uri("http://gateway.test/"), TimeProvider = clock }, http);
+        var handle = HistoricalHandle(sdk);
+        handle.OnBatch(Batch(1, 1));
+        Assert.True(handle.Interrupt(new IOException()));
+        Assert.True(handle.Resume(1, "transport"));
+        handle.Accept(Ack(2));
+        handle.OnSnapshot(Chunk(2, 11));
+        handle.OnSnapshotComplete(Complete(2, 11));
+
+        await handle.BackfillAsync(clock, TimeSpan.FromSeconds(10), Ct);
+
+        Assert.Contains("from=1970-01-01T00:00:00.0000000", query, StringComparison.Ordinal);
+        handle.Terminate(SubscriptionStatus.Closed, null);
+    }
+
+    [Fact]
+    public async Task CommitsOlderThanAnEvictedIdentityDoNotMakeRecoveryIncomplete()
+    {
+        var clock = new FakeTimeProvider(DateTimeOffset.UnixEpoch);
+        using var http = RecoveryHttp();
+        await using var sdk = new CommunicationClient(new() { BaseAddress = new Uri("http://gateway.test/"), TimeProvider = clock }, http);
+        var handle = HistoricalHandle(sdk);
+        var sample = Observation(Level) with { ReceivedTimestamp = DateTimeOffset.UnixEpoch.AddSeconds(1) };
+        for (var i = 1; i <= 1025; i++)
+        {
+            // obs-1 is evicted, and the identity evicted was received after the history commit.
+            handle.OnBatch(Batch(1, i) with { Observations = [sample with { ObservationRef = $"live-{i}", IngestionSequence = i + 10 }] });
+            Assert.Equal(i, (await handle.ReadAllAsync(Ct).FirstAsync(Ct)).BatchSequence);
+        }
+
+        await RestoreAsync(handle);
+
+        Assert.True(handle.LastRecovery!.Complete, handle.LastRecovery.Reason);
+        Assert.Empty(await DrainAsync(handle));
     }
 
     [Fact]

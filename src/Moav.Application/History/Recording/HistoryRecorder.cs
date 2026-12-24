@@ -35,7 +35,9 @@ public sealed class HistoryRecorder : IAsyncDisposable
     private DateTimeOffset? uncertainFrom;
     private Task cancellation = Task.CompletedTask;
     private bool finished;
-    private long admissions;
+    // Receipt times of admissions the processor has not resolved yet.
+    private readonly SortedDictionary<DateTimeOffset, int> admissions = [];
+    private DateTimeOffset checkpointed = DateTimeOffset.MinValue;
     private readonly IHistoryWriter writer;
     private readonly TimeProvider time;
     private readonly RecordingOptions options;
@@ -153,33 +155,77 @@ public sealed class HistoryRecorder : IAsyncDisposable
     {
         lock (gate)
         {
-            admissions++;
-            return time.GetUtcNow();
+            var received = time.GetUtcNow();
+            admissions[received] = admissions.GetValueOrDefault(received) + 1;
+            return received;
         }
     }
 
-    public void AdmissionProcessed()
+    public void AdmissionProcessed(DateTimeOffset received)
     {
         lock (gate)
         {
-            admissions--;
+            Release(received);
         }
     }
 
-    public Task CheckpointAsync(string session, RecorderEvent kind, CancellationToken token)
+    // Called under gate.
+    private void Release(DateTimeOffset received)
+    {
+        if (admissions.TryGetValue(received, out var count))
+        {
+            if (count == 1)
+            {
+                admissions.Remove(received);
+            }
+            else
+            {
+                admissions[received] = count - 1;
+            }
+        }
+    }
+
+    /// <summary>Advance coverage as far as the oldest receipt that is not yet durable: admitted, queued,
+    /// being written, awaiting loss evidence or uncertain. A clean stop requires that none is outstanding.</summary>
+    public async Task CheckpointAsync(string session, RecorderEvent kind, CancellationToken token)
     {
         DateTimeOffset through;
         lock (gate)
         {
-            if (coverage is null || admissions != 0 || savingEvidence.HasValue || gaps.Count != 0 ||
-                status.Uncertain || aborted)
+            if (coverage is null || aborted || kind == RecorderEvent.Stopped &&
+                (admissions.Count != 0 || savingEvidence.HasValue || gaps.Count != 0 || status.Uncertain))
             {
-                return Task.CompletedTask;
+                return;
             }
             // Half-open coverage may advance as far as the first uncommitted receipt.
-            through = writingSince ?? (queue.TryPeek(out var head) ? head.Item.Report.ReceivedTimestamp : time.GetUtcNow());
+            through = time.GetUtcNow();
+            Bound(writingSince);
+            Bound(queue.TryPeek(out var head) ? head.Item.Report.ReceivedTimestamp : null);
+            Bound(admissions.Count == 0 ? null : admissions.Keys.First());
+            Bound(savingEvidence);
+            Bound(gaps.Count == 0 ? null : gaps.Min(g => g.Interval.From));
+            Bound(uncertainFrom);
+            if (kind == RecorderEvent.Checkpoint && through <= checkpointed)
+            {
+                return;
+            }
         }
-        return coverage.RecordLifecycleAsync(new(session, kind, through), token);
+        await coverage.RecordLifecycleAsync(new(session, kind, through), token).ConfigureAwait(false);
+        lock (gate)
+        {
+            if (through > checkpointed)
+            {
+                checkpointed = through;
+            }
+        }
+
+        void Bound(DateTimeOffset? receipt)
+        {
+            if (receipt < through)
+            {
+                through = receipt.Value;
+            }
+        }
     }
 
     public bool IsPending(string reference)
@@ -224,6 +270,8 @@ public sealed class HistoryRecorder : IAsyncDisposable
         lock (gate)
         {
             status = status with { IngestionLost = status.IngestionLost + 1 };
+            // An evicted report never reaches the processor.
+            Release(received);
             if (closing)
             {
                 MarkUncertain(received);

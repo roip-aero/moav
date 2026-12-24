@@ -183,6 +183,39 @@ public sealed class HistoryHostingTests
     }
 
     [Fact]
+    public async Task AvailabilityAheadOfGatewayTimeStillCheckpoints()
+    {
+        var token = TestContext.Current.CancellationToken;
+        var directory = Directory.CreateTempSubdirectory();
+        try
+        {
+            var clock = new FakeTimeProvider();
+            await using var host = new ScriptedGatewayFactory(new(Fixtures.Catalog()), new()
+            {
+                ["History:Enabled"] = "true",
+                ["History:Path"] = Path.Combine(directory.FullName, "ahead.sqlite")
+            })
+            { Clock = clock };
+            await host.WaitUntilReadyAsync();
+            using var client = host.CreateClient();
+            var start = clock.GetUtcNow();
+            clock.Advance(TimeSpan.FromSeconds(10));
+            var route = FormattableString.Invariant(
+                $"/api/v1/history/availability?from={start.UtcDateTime:O}&to={start.UtcDateTime.AddSeconds(15):O}");
+
+            var ahead = await client.GetFromJsonAsync<JsonObject>(new Uri(route, UriKind.Relative), token);
+
+            Assert.Equal("unknown", ahead!["receiptCoverage"]!["status"]!.ToString());
+            var store = host.Services.GetRequiredService<IHistoryStore>();
+            Assert.Equal(CoverageStatus.Complete, (await store.GetCoverageAsync(new(start, clock.GetUtcNow()), token)).Status);
+        }
+        finally
+        {
+            directory.Delete(true);
+        }
+    }
+
+    [Fact]
     public async Task BusyDatabaseRetriesAfterCompetingWriterReleasesLock()
     {
         var directory = Directory.CreateTempSubdirectory();

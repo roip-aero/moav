@@ -53,6 +53,7 @@ public sealed partial class CommunicationClient : ICommunicationClient, IDisposa
 
     private readonly CommunicationClientOptions options;
     private readonly TimeProvider time;
+    internal TimeProvider Clock => time;
     private readonly HttpClient http;
     private readonly bool ownsHttp;
     private readonly ILogger logger;

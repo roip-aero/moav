@@ -11,6 +11,8 @@ internal sealed partial class SignalSubscription
     private readonly HashSet<(string Parent, string? Signal)> seen = [];
     private readonly Queue<((string Parent, string? Signal) Identity, DateTimeOffset Receipt)> recent = [];
     private DateTimeOffset? evictedThrough;
+    private DateTimeOffset? newestReceipt;
+    private DateTimeOffset? interruptedAt;
     private int buffered;
     private long dropsAtLastRecovery;
     private int IdentityLimit => Math.Max(1024, Recovery.BufferCapacity);
@@ -64,6 +66,10 @@ internal sealed partial class SignalSubscription
     private void Remember(string parent, string? signal, DateTimeOffset receipt)
     {
         seen.Add((parent, signal));
+        if (newestReceipt == null || receipt > newestReceipt)
+        {
+            newestReceipt = receipt;
+        }
         recent.Enqueue(((parent, signal), receipt));
         if (!scanning)
         {
@@ -116,6 +122,17 @@ internal sealed partial class SignalSubscription
             _ => (flags & (ObservationFlags.Duplicate | ObservationFlags.OutOfOrder)) == 0 && validity == Validity.Valid && availability == Availability.Present
         };
 
+    // Called under sync. True when the subscription selects something in it that it has not published.
+    private bool Unpublished(HistoryOccurrence occurrence)
+    {
+        var report = occurrence.Report;
+        return Reports
+            ? selected.Contains(new(report.ProviderId, report.EntityId, report.ReportId)) && Eligible(report.Flags, report.Validity) &&
+                !seen.Contains((report.ObservationRef, null))
+            : occurrence.Signals.Any(o => selected.Contains(new(o.ProviderId, o.EntityId, o.SignalId)) &&
+                Eligible(o.Flags, o.Validity, o.Availability) && !seen.Contains((o.ObservationRef, o.SignalId)));
+    }
+
     private bool PublishOccurrence(HistoryOccurrence occurrence)
     {
         var report = occurrence.Report;
@@ -135,26 +152,50 @@ internal sealed partial class SignalSubscription
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(token, deadline.Token);
         var ct = linked.Token;
         var end = time.GetUtcNow();
-        var start = end - Recovery.Duration!.Value;
+        var window = Recovery.Duration!.Value;
+        DateTimeOffset interrupted;
+        DateTimeOffset start;
+        lock (sync)
+        {
+            interrupted = interruptedAt is { } at && at < end ? at : end.AddMilliseconds(-1);
+            // The newest delivered receipt is gateway time, so it still bounds the outage when our clock is ahead.
+            start = newestReceipt is { } newest && newest < interrupted ? newest : interrupted;
+        }
+        var exceeded = end - interrupted > window;
+        if (start < end - window)
+        {
+            start = end - window;
+        }
+        // A long-lived subscription's checkpoint precedes commits it already delivered live. Skip the old ones.
+        var oldest = exceeded ? start : interrupted - window;
         var checkpoint = LastRecovery is { } previous ? previous.Checkpoint : Recovery.Checkpoint;
         var initialDrops = DroppedBatches;
-        string? reason = null;
+        string? reason = exceeded ? "Recovery window exceeded" : null;
         bool invalid = false;
         bool stopped = false;
         HistoryPosition? baseline = null;
 
-        async Task<HistoryAvailability> CheckAsync(bool final)
+        // Coverage of the pinned range is the only completeness evidence. Unknown without gaps means the recorder
+        // has not reached the end of the range yet; the recovery deadline bounds the wait.
+        async Task<HistoryAvailability> CheckAsync()
         {
-            var metadata = await owner.GetHistoryAvailabilityAsync(start.UtcDateTime.ToString("O"), end.UtcDateTime.ToString("O"), ct).ConfigureAwait(false);
-            baseline = metadata.CommittedPosition;
-            // A pending recorder checkpoint can become provable on the bounded recheck of this same interval.
-            var coverage = metadata.ReceiptCoverage;
-            if (metadata.Degraded || coverage.Gaps.Count != 0 || coverage.Status == Continuity.Partial ||
-                final && coverage.Status != Continuity.Complete)
+            for (var pause = 50; ; pause = Math.Min(pause * 2, 1000))
             {
-                reason ??= "Incomplete recording coverage";
+                var metadata = await owner.GetHistoryAvailabilityAsync(start.UtcDateTime.ToString("O"), end.UtcDateTime.ToString("O"), ct).ConfigureAwait(false);
+                baseline = metadata.CommittedPosition;
+                var coverage = metadata.ReceiptCoverage;
+                if (coverage.Gaps.Count != 0 || coverage.Status == Continuity.Partial)
+                {
+                    reason ??= "Incomplete recording coverage";
+                    return metadata;
+                }
+                // A missing or foreign checkpoint fails in the scan; waiting cannot repair it.
+                if (coverage.Status == Continuity.Complete || checkpoint?.Lineage != metadata.CommittedPosition.Lineage)
+                {
+                    return metadata;
+                }
+                await Task.Delay(TimeSpan.FromMilliseconds(pause), time, ct).ConfigureAwait(false);
             }
-            return metadata;
         }
 
         async Task ScanAsync(HistoryPosition through)
@@ -188,21 +229,20 @@ internal sealed partial class SignalSubscription
                         {
                             return;
                         }
-                        if (item.Report.ReceivedTimestamp < start)
+                        // Delivery follows receipt order: anything older than an evicted identity was delivered.
+                        if (item.Report.ReceivedTimestamp >= oldest && !(item.Report.ReceivedTimestamp < evictedThrough) && Unpublished(item))
                         {
-                            reason ??= "Recovery window exceeded";
-                        }
-                        // Live events carry no durable position. Within the evicted receipt range
-                        // even a missing identity may already have been delivered, including timestamp ties.
-                        else if (item.Report.ReceivedTimestamp <= evictedThrough)
-                        {
-                            reason ??= "Deduplication window exceeded";
-                        }
-                        else if (!PublishOccurrence(item))
-                        {
-                            stopped = true;
-                            loss = "Delivery buffer overflow";
-                            return;
+                            // Live events carry no durable position, so a timestamp tie is ambiguous.
+                            if (item.Report.ReceivedTimestamp == evictedThrough)
+                            {
+                                reason ??= "Deduplication window exceeded";
+                            }
+                            else if (!PublishOccurrence(item))
+                            {
+                                stopped = true;
+                                loss = "Delivery buffer overflow";
+                                return;
+                            }
                         }
                         checkpoint = item.Position;
                     }
@@ -220,7 +260,7 @@ internal sealed partial class SignalSubscription
 
         try
         {
-            var first = await CheckAsync(final: false).ConfigureAwait(false);
+            var first = await CheckAsync().ConfigureAwait(false);
             await ScanAsync(first.CommittedPosition).ConfigureAwait(false);
             if (!invalid && !stopped)
             {
@@ -228,12 +268,8 @@ internal sealed partial class SignalSubscription
                 {
                     await Task.Delay(TimeSpan.FromMilliseconds(Math.Min(first.RecordingLagMs, 1000)), time, ct).ConfigureAwait(false);
                 }
-                var recheck = await CheckAsync(final: true).ConfigureAwait(false);
-                await ScanAsync(recheck.CommittedPosition).ConfigureAwait(false);
-                if (recheck.RecordingLagMs > 0)
-                {
-                    reason ??= "Persistence lag";
-                }
+                var second = await CheckAsync().ConfigureAwait(false);
+                await ScanAsync(second.CommittedPosition).ConfigureAwait(false);
             }
         }
         catch (MoavApiException ex) when (ex.Code is HistoryErrors.ForeignCheckpoint or HistoryErrors.ExpiredCheckpoint or HistoryErrors.InvalidCheckpoint)
@@ -243,7 +279,7 @@ internal sealed partial class SignalSubscription
         }
         catch (Exception ex) when (!token.IsCancellationRequested && ex is MoavException or OperationCanceledException)
         {
-            reason = ex.Message;
+            reason ??= deadline.IsCancellationRequested ? "Recovery timed out" : ex.Message;
         }
 
         lock (sync)
@@ -270,6 +306,7 @@ internal sealed partial class SignalSubscription
                 reason ??= "Delivery buffer overflow";
             }
             loss = null;
+            interruptedAt = null;
             Volatile.Write(ref outcome, new(invalid ? baseline : checkpoint, reason == null, invalid, reason));
             SetStatus(SubscriptionStatus.Live);
         }

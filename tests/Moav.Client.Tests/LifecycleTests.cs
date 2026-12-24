@@ -677,11 +677,17 @@ public sealed class LifecycleTests : IAsyncLifetime
     [InlineData("overflow")]
     [InlineData("old")]
     [InlineData("full")]
+    [InlineData("pending")]
+    [InlineData("lagging")]
     public async Task ReconnectScansCommittedOccurrencesAndDisclosesLoss(string scenario)
     {
         using var handler = new ReplayHandler { Scenario = scenario };
         using var http = new HttpClient(handler);
-        await using var client = new CommunicationClient(gateway.Options(), http);
+        // Persistently unknown coverage ends at the recovery deadline, which is the request timeout.
+        await using var client = new CommunicationClient(gateway.Options(o =>
+        {
+            if (scenario == "unknown") { o.RequestTimeout = TimeSpan.FromSeconds(3); }
+        }), http);
         await client.ConnectAsync(Ct);
         var handle = await client.SubscribeSignalsAsync([LevelA, new(ProviderA, "unit-a", "a.phase")], new SignalSubscriptionOptions
         {
@@ -694,8 +700,11 @@ public sealed class LifecycleTests : IAsyncLifetime
         gateway.AbortHubConnections();
         await Eventually.TrueAsync(() => handle.LastRecovery != null, "recovery result");
         Assert.True(handle.Snapshot!.Generation > generation);
-        Assert.Equal(scenario is "complete" or "confirmed", handle.LastRecovery!.Complete);
-        if (scenario is "complete" or "confirmed")
+        Assert.Equal(scenario is "complete" or "confirmed" or "old" or "pending" or "lagging", handle.LastRecovery!.Complete);
+        // A commit older than the window was delivered before the outage: it is skipped, not replayed or reported.
+        if (scenario == "old") { Assert.Equal("end", handle.LastRecovery.Checkpoint!.Token); }
+        if (scenario == "unknown") { Assert.Equal("Recovery timed out", handle.LastRecovery.Reason); }
+        if (scenario is "complete" or "confirmed" or "pending" or "lagging")
         {
             Assert.Equal("end", handle.LastRecovery.Checkpoint!.Token);
             Assert.Equal(3, handler.Scans);
@@ -778,8 +787,18 @@ public sealed class LifecycleTests : IAsyncLifetime
                 var n = ++checks;
                 var now = DateTimeOffset.UtcNow;
                 ReceiptRange range = new(now.AddMinutes(-1), now);
-                var status = Scenario switch { "partial" => Continuity.Partial, "confirmed" when n == 2 => Continuity.Unknown, "unknown" => Continuity.Unknown, _ => Continuity.Complete };
-                return Json(new HistoryAvailability(new(Scenario == "foreign" && n > 1 ? "changed" : "store", n == 1 ? "start" : n == 2 ? "middle" : "end"), n == 2 ? 5 : 0, false, range, new(range, status, [], [range])));
+                // Call 1 captures the baseline at subscription; recovery starts with call 2.
+                var status = Scenario switch
+                {
+                    "partial" => Continuity.Partial,
+                    "confirmed" when n == 3 => Continuity.Unknown,
+                    "pending" when n is > 1 and < 6 => Continuity.Unknown,
+                    "unknown" when n > 1 => Continuity.Unknown,
+                    _ => Continuity.Complete
+                };
+                var token = n == 1 ? "start" : n == 2 || Scenario == "pending" && n <= 6 ? "middle" : "end";
+                var lag = Scenario == "lagging" ? 5 : n == 2 ? 5 : 0;
+                return Json(new HistoryAvailability(new(Scenario == "foreign" && n > 1 ? "changed" : "store", token), lag, Scenario == "lagging", range, new(range, status, [], [range])));
             }
             if (path.EndsWith("/recovery/query", StringComparison.Ordinal))
             {

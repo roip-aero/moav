@@ -25,7 +25,8 @@ for id in "${PASS[@]}"; do
   if [ "$v" = APPROVED ]; then out=$(bash .agents/bin/merge-task.sh $id 2>&1); echo "$out" | grep -qE "^MERGED" && { echo "STATUS $id MERGED"; MERGED=1; } || { echo "STATUS $id MERGE_FAIL"; echo "$out" | tail -5; }
   else $T set $id status '"needs_fix"' >/dev/null; echo "STATUS $id BLOCKERS ($(grep -oE 'diff [0-9]+ lines' $R/$id-review-run.out))"; fi
 done
-# New projects -> Moav.slnx (orchestrator-owned).
+# Projects that no longer exist leave Moav.slnx; new projects join it (orchestrator-owned).
+for c in $(grep -oE "Project Path=\"[^\"]+\"" Moav.slnx | cut -d\" -f2); do [ -f "$c" ] || { sed -i "\#Path=\"$c\"#d" Moav.slnx; echo "  removed $c from Moav.slnx"; }; done
 for c in $(git ls-files '*.csproj'); do grep -q "Path=\"$c\"" Moav.slnx || { f=$( [[ $c == tests/* ]] && echo /tests/ || { [[ $c == providers/* ]] && echo /providers/ || echo /src/; } ); sed -i "s#  <Folder Name=\"$f\">#&\n    <Project Path=\"$c\" />#" Moav.slnx; echo "  added $c to Moav.slnx"; }; done
 git add Moav.slnx .agents >/dev/null 2>&1; git commit -q -m "Orchestrator: wave ${IDS[*]} results
 

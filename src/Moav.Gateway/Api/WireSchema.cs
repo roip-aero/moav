@@ -83,16 +83,19 @@ internal static class WireSchema
                     properties.Remove("buckets");
                 }
             }
-            else if (definition == typeof(HistoryQuery<>) || type == typeof(RecoveryQuery))
+            else if (definition == typeof(HistoryQuery<>) || type == typeof(RecoveryQuery) || type == typeof(ExportRequest))
             {
                 // openapi-typescript treats fields with defaults as required on input.
-                properties["limit"] = new OpenApiSchema
+                if (type != typeof(ExportRequest))
                 {
-                    Type = JsonSchemaType.Integer,
-                    Minimum = "1",
-                    Maximum = "10000",
-                    Description = "Defaults to 10000."
-                };
+                    properties["limit"] = new OpenApiSchema
+                    {
+                        Type = JsonSchemaType.Integer,
+                        Minimum = "1",
+                        Maximum = "10000",
+                        Description = "Defaults to 10000."
+                    };
+                }
                 if (definition == typeof(HistoryQuery<>))
                 {
                     if (type.GenericTypeArguments[0] == typeof(ReportKey))
@@ -111,6 +114,9 @@ internal static class WireSchema
                         };
                     }
                     properties["includePrevious"] = new OpenApiSchema { Type = JsonSchemaType.Boolean, Description = "Defaults to false." };
+                }
+                if (definition == typeof(HistoryQuery<>) || type == typeof(ExportRequest))
+                {
                     foreach (var name in new[] { "from", "to" })
                     {
                         properties[name] = new OpenApiSchema { Type = JsonSchemaType.String, Format = "date-time", Pattern = @"(Z|\+00:00)$" };

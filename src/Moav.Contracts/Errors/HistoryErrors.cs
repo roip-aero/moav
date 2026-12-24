@@ -2,6 +2,7 @@ namespace Moav.Contracts.Errors;
 
 public static class HistoryErrors
 {
+    public const string ExportLimit = "HISTORY_EXPORT_LIMIT";
     public const string QueryLimit = "HISTORY_QUERY_LIMIT";
     public const string InvalidCursor = "CURSOR_INVALID";
     public const string ExpiredCursor = "CURSOR_EXPIRED";

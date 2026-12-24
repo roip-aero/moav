@@ -87,7 +87,7 @@ internal sealed partial class HistoryRuntime(IServiceProvider services, IOptions
             try
             {
                 processor.Process(admission);
-                recorder.AdmissionProcessed();
+                recorder.AdmissionProcessed(admission.ReceivedAt);
             }
             finally
             {

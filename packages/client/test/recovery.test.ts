@@ -40,11 +40,16 @@ async function setup(scenario: string) {
               : scenario === 'reset'
                 ? { ...through, lineage: 'new' }
                 : through,
-          recordingLagMs: ++checks === 2 && scenario !== 'busy' ? 10 : 0,
-          degraded: false,
+          recordingLagMs: scenario === 'lagging' || (++checks === 1 && scenario === 'retained') ? 10 : 0,
+          degraded: scenario === 'lagging',
           receiptCoverage: {
             requested: scenario === 'stale' ? { ...requested, to: '2026-01-01T10:00:00.050Z' } : requested,
-            status: scenario === 'partial' ? 'partial' : 'complete',
+            status:
+              scenario === 'partial'
+                ? 'partial'
+                : scenario === 'unknown' || (scenario === 'pending' && checks < 4)
+                  ? 'unknown'
+                  : 'complete',
             covered: [requested],
             gaps: [],
           },
@@ -119,6 +124,8 @@ async function setup(scenario: string) {
     reconnect,
     snapshots,
     checks: () => checks,
+    ranges: () => fake.requests.map((r) => String(r.url)).filter((url) => url.includes('history/availability')),
+    emit: (live: SignalBatch) => hub.emit('SignalBatch', live),
     complete: (withState = true) => {
       if (withState)
         hub.emit('Snapshot', {
@@ -152,7 +159,7 @@ it('rechecks lag across runtime restart and merges live overlap by parent and si
   expect(h.state).toBe('recovering');
   expect(seen.map((b) => b.observations.length)).toEqual([2]);
   await vi.advanceTimersByTimeAsync(60);
-  expect(checks()).toBe(3);
+  expect(checks()).toBe(2);
   expect(h.state).toBe('live');
   expect(seen[0]).toMatchObject({ recovered: true, position: through });
   expect(seen.flatMap((b) => b.observations.map((o) => o.observationRef))).toEqual(['ref-1', 'ref-1', 'ref-2']);
@@ -219,7 +226,7 @@ it('cancels a lagging scan when the handle is disposed and never restores it aga
   await h.dispose();
   await vi.advanceTimersByTimeAsync(2000);
   await reconnect();
-  expect(checks()).toBe(2);
+  expect(checks()).toBe(1);
   expect(snapshots).toEqual([false]);
   expect(h.bufferedBatches).toBe(0);
   expect(client.activeSubscriptionCount).toBe(0);
@@ -275,14 +282,75 @@ it('hands off after two fixed boundaries while unrelated commits continue', asyn
   expect(h.checkpoint).toEqual({ ...after, token: '2' });
   expect(h.bufferedBatches).toBe(2);
 });
-it.each(['old', 'stale'])('rejects %s history before advancing the checkpoint', async (scenario) => {
-  const { client, reconnect, snapshots } = await setup(scenario);
+it('rejects coverage that does not reach the pinned end before advancing the checkpoint', async () => {
+  const { client, reconnect, snapshots } = await setup('stale');
   const h = await client.subscribeSignals({ streams: [KEY], includeSnapshot: false, recovery });
   await reconnect();
   await vi.advanceTimersByTimeAsync(100);
   expect(h.recoveryError).toMatchObject({ code: 'INCOMPLETE_RECOVERY' });
   expect(h.checkpoint).toEqual(after);
   expect(snapshots).toEqual([false, true]);
+});
+
+it('skips a commit older than the window without failing recovery', async () => {
+  const { client, reconnect, snapshots } = await setup('old');
+  const h = await client.subscribeSignals({ streams: [KEY], includeSnapshot: false, recovery });
+  const seen: SignalBatch[] = [];
+  h.onBatch((b) => seen.push(b));
+  await reconnect();
+  expect(h.recoveryError).toBeUndefined();
+  expect(h.state).toBe('live');
+  expect(h.checkpoint).toEqual(through);
+  expect(seen.some((b) => b.recovered)).toBe(false);
+  expect(snapshots).toEqual([false]);
+});
+
+it('retries unknown coverage of the same pinned range until it is complete', async () => {
+  const { client, reconnect, checks, snapshots, ranges } = await setup('pending');
+  const h = await client.subscribeSignals({ streams: [KEY], includeSnapshot: false, recovery });
+  await reconnect();
+  expect(h.state).toBe('recovering');
+  await vi.advanceTimersByTimeAsync(400);
+  expect(h.recoveryError).toBeUndefined();
+  expect(h.state).toBe('live');
+  expect(checks()).toBe(5);
+  expect(new Set(ranges()).size).toBe(1);
+  expect(snapshots).toEqual([false]);
+});
+
+it('gives up on persistently unknown coverage only at the recovery deadline', async () => {
+  const { client, reconnect, checks, snapshots } = await setup('unknown');
+  const h = await client.subscribeSignals({ streams: [KEY], includeSnapshot: false, recovery });
+  await reconnect();
+  await vi.advanceTimersByTimeAsync(800);
+  expect(h.state).toBe('recovering');
+  await vi.advanceTimersByTimeAsync(300);
+  expect(h.recoveryError).toMatchObject({ code: 'INCOMPLETE_RECOVERY', message: 'Recovery timed out' });
+  expect(checks()).toBeGreaterThan(2);
+  expect(snapshots).toEqual([false, true]);
+});
+
+it('completes on covered history despite permanent lag and a degraded recorder', async () => {
+  const { client, reconnect, snapshots } = await setup('lagging');
+  const h = await client.subscribeSignals({ streams: [KEY], includeSnapshot: false, recovery });
+  await reconnect();
+  await vi.advanceTimersByTimeAsync(100);
+  expect(h.recoveryError).toBeUndefined();
+  expect(h.state).toBe('live');
+  expect(snapshots).toEqual([false]);
+});
+
+it('starts the range at the last delivered gateway receipt when the client clock is ahead', async () => {
+  const { client, reconnect, emit, ranges } = await setup('retained');
+  vi.setSystemTime(new Date(Date.parse(requested.from) + 5000));
+  const h = await client.subscribeSignals({
+    streams: [KEY],
+    includeSnapshot: false,
+    recovery: { ...recovery, durationMs: 60000 },
+  });
+  emit(batch(h.subscriptionId, 1, 1));
+  await reconnect();
+  expect(new URL(ranges()[0] ?? '').searchParams.get('from')).toBe('2026-01-01T10:00:00.010Z');
 });
 
 it('rejects an incomplete replacement lineage snapshot before installing its checkpoint', async () => {

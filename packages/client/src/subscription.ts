@@ -308,6 +308,8 @@ export class SubscriptionHandle {
   recoveryError: Error | undefined;
   recoveries = 0;
   interruptedAt = 0;
+  /** Gateway receipt time of the newest observation delivered under historical backfill. */
+  newestReceipt: number | undefined;
   controller = new AbortController();
   #backfill = false;
   #overlap: LiveBatch[] = [];
@@ -338,6 +340,7 @@ export class SubscriptionHandle {
   resetForSnapshot(wire: string) {
     this.#overlap = [];
     this.#seen.clear();
+    this.newestReceipt = undefined;
     this.wireId = wire;
     this.#ack = undefined;
     this.#backfill = false;
@@ -376,6 +379,8 @@ export class SubscriptionHandle {
       if (this.#seen.size >= 100000)
         throw new MoavSubscriptionError('BUFFER_OVERFLOW', 'Recovery identity buffer exhausted', this.subscriptionId);
       this.#seen.set(key, now);
+      const received = Date.parse(o.receivedTimestamp);
+      if (received > (this.newestReceipt ?? 0)) this.newestReceipt = received;
       return true;
     });
     return { ...batch, observations } as LiveBatch;
@@ -822,6 +827,8 @@ export class SubscriptionHandle {
     if (this.#snapshotStates.size !== this.#expectedSnapshot.size)
       throw new MoavProtocolError('SnapshotComplete', '$', 'missing stream state');
     this.#snapshotDone = true;
+    // A complete snapshot ends the outage, including one that replaced a failed backfill.
+    this.interruptedAt = 0;
     if (this.snapshotCheckpoint) {
       this.checkpoint = this.snapshotCheckpoint;
       this.snapshotCheckpoint = undefined;

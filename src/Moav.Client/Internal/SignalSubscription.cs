@@ -422,6 +422,7 @@ internal sealed partial class SignalSubscription : ISignalSubscription, IReportS
 
             Volatile.Write(ref registered, 0);
             Failure = cause;
+            interruptedAt ??= owner.Clock.GetUtcNow();
             SetStatus(SubscriptionStatus.Interrupted);
             early.Clear();
         }

@@ -86,7 +86,8 @@ internal static partial class HistoryEndpoints
         {
             return InvalidInterval(context);
         }
-        if (from != null && end <= time.GetUtcNow())
+        // The checkpoint never passes uncommitted receipts, so a client clock ahead of ours is safe.
+        if (from != null)
         {
             await context.RequestServices.GetRequiredService<HistoryRuntime>().CheckpointAsync(token).ConfigureAwait(false);
         }

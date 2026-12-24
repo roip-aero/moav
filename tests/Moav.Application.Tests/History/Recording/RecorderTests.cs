@@ -233,8 +233,79 @@ public class RecorderTests
         Assert.Equal(4, writer.Rows[1].SyntheticSessionGeneration);
     }
 
+    [Fact]
+    public async Task Checkpoint_advances_to_the_oldest_admission_still_being_processed()
+    {
+        await using var recorder = new HistoryRecorder(writer, fixture.Time, new());
+        var first = recorder.Admit();
+        fixture.Time.Advance(TimeSpan.FromSeconds(1));
+        var second = recorder.Admit();
+        fixture.Time.Advance(TimeSpan.FromSeconds(1));
+
+        await recorder.CheckpointAsync("gw", RecorderEvent.Checkpoint, Token);
+        recorder.AdmissionProcessed(first);
+        await recorder.CheckpointAsync("gw", RecorderEvent.Checkpoint, Token);
+        // No new evidence, so no further marker.
+        await recorder.CheckpointAsync("gw", RecorderEvent.Checkpoint, Token);
+        // A clean stop still requires every admission to be resolved.
+        await recorder.CheckpointAsync("gw", RecorderEvent.Stopped, Token);
+
+        Assert.Equal([first, second], writer.Markers.Select(m => m.ReceiptTime));
+    }
+
+    [Fact]
+    public async Task Admission_evicted_before_processing_does_not_stall_checkpoints()
+    {
+        await using var recorder = new HistoryRecorder(writer, fixture.Time, new());
+        var channel = IngestionChannel.Uncontrollable(new() { ChannelCapacity = 1 }, recorder);
+        var evicted = recorder.Admit();
+        fixture.Time.Advance(TimeSpan.FromSeconds(1));
+        var kept = recorder.Admit();
+        var report = TestFixture.Make("unit-a", 1, TestFixture.Start);
+        Assert.True(channel.Writer.TryWrite(new(report, evicted)));
+        Assert.True(channel.Writer.TryWrite(new(report, kept)));
+        recorder.AdmissionProcessed(kept);
+        fixture.Time.Advance(TimeSpan.FromSeconds(1));
+        var now = fixture.Time.GetUtcNow();
+
+        // Coverage stops at the loss until its evidence is stored.
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(Token);
+        timeout.CancelAfter(TimeSpan.FromSeconds(10));
+        while (writer.Markers.LastOrDefault()?.ReceiptTime != now)
+        {
+            timeout.Token.ThrowIfCancellationRequested();
+            await recorder.CheckpointAsync("gw", RecorderEvent.Checkpoint, Token);
+            await Task.Yield();
+        }
+        Assert.Equal(evicted, Assert.Single(writer.Gaps).Interval.From);
+    }
+
+    [Fact]
+    public async Task Checkpoint_certifies_receipts_before_a_later_write_failure()
+    {
+        writer.FailuresRemaining = 1;
+        writer.Release.SetResult();
+        await using var recorder = new HistoryRecorder(writer, fixture.Time, new(BatchSize: 1) { MaxAttempts = 1 });
+        fixture.Time.Advance(TimeSpan.FromSeconds(1));
+        var failed = fixture.Time.GetUtcNow();
+        Processor(recorder).Process(new AdmittedReport(TestFixture.Make("unit-a", 1, TestFixture.Start), failed));
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(Token);
+        timeout.CancelAfter(TimeSpan.FromSeconds(10));
+        while (!recorder.Status.Uncertain)
+        {
+            timeout.Token.ThrowIfCancellationRequested();
+            await Task.Yield();
+        }
+        fixture.Time.Advance(TimeSpan.FromSeconds(1));
+
+        await recorder.CheckpointAsync("gw", RecorderEvent.Checkpoint, Token);
+
+        Assert.Equal(failed, Assert.Single(writer.Markers).ReceiptTime);
+    }
+
     private sealed class Writer : IHistoryWriter, IHistoryCoverage
     {
+        public readonly List<RecorderMarker> Markers = [];
         public int FailuresRemaining;
         public bool IgnoreCancellation;
         public readonly TaskCompletionSource Entered = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -248,7 +319,11 @@ public class RecorderTests
         }
 
         public Task<HistoryCoverage> GetCoverageAsync(ReceiptInterval interval, CancellationToken cancellationToken) => throw new NotSupportedException();
-        public Task RecordLifecycleAsync(RecorderMarker marker, CancellationToken cancellationToken) => throw new NotSupportedException();
+        public Task RecordLifecycleAsync(RecorderMarker marker, CancellationToken cancellationToken)
+        {
+            Markers.Add(marker);
+            return Task.CompletedTask;
+        }
 
         public readonly List<AcceptedOccurrence> Rows = [];
 

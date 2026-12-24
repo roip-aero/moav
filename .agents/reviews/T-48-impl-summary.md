@@ -1,20 +1,20 @@
-Implemented T-48 in `src/Moav.Client/` and `tests/Moav.Client.Tests/`. Changes remain uncommitted.
+**T-48 is complete.** The F1 timing failure is fixed by pinning history queries to three committed sample timestamps. The filtered test passed 20 consecutive runs.
 
-| Acceptance criterion | Implementation |
+| Acceptance criterion | Result |
 |---|---|
-| HIS-01, HIS-02, STO-02, API-01 | Cancellable history queries, aggregation, transitions, availability, parent lookup, checkpoint reads and streamed CSV/ZIP exports. Verified against Kestrel without a hub connection and shared fixtures. |
-| SUB-01 | Report handles, shared SignalR connection, atomic replacements, snapshot ordering, obsolete-event filtering and gap detection. |
-| REC-01 | Independent reconnect restoration with compatibility, session and catalog verification. Removed selections fail explicitly, disposed handles stay closed, and LiveOnly skips snapshots. |
-| REC-01, COV-01 | Duration-bounded backfill, fixed recovery boundaries, occurrence checkpoints, overlap deduplication, provenance, lag rechecks and incomplete-recovery reporting. |
-| REC-01, resource ceilings | Four concurrent history permits, cooperative waiting, cancellation, disposal and registration cleanup. |
+| HIS-01, HIS-02, STO-02, API-01 | Cancellable history APIs, pagination, aggregates, transitions, parent lookup, recovery and streamed CSV/ZIP exports verified without a hub connection. |
+| SUB-01 | Signal and report handles share one connection, support atomic updates and detect delivery gaps. |
+| REC-01 | Independent reconnect restoration preserves unaffected handles, identifies removed selections and respects disposal and LiveOnly. |
+| REC-01, COV-01 | Bounded historical backfill, checkpoint advancement, deduplication, provenance, lag rechecks and incomplete-recovery reporting covered. |
+| Resource ceilings | Four concurrent history calls, cooperative waiting, cancellation, stream disposal and registration cleanup verified. |
 
-**Verification passed**
+**Verification**
 
-- Release builds for both projects with warnings as errors.
-- **279 tests passed**, zero failures or skips.
-- `dotnet format --verify-no-changes` for both projects.
-- `git diff --check`.
+- Filtered regression test — **20/20 passed**.
+- Full Release suite — **282/282 passed in each of three consecutive runs**.
+- Both Release builds — zero warnings and errors.
+- Both project formatting checks and `git diff --check` passed.
 
-Restart, lineage and coverage failure scenarios use controlled synthetic REST responses alongside Kestrel. Recovered batches use batch sequence zero and retain their original observation provenance.
+The previous session left `HistoryTests.cs` empty, so I reconstructed its coverage and added explicit parent-error and interrupted-export tests. Restart and lineage scenarios use controlled synthetic REST responses alongside Kestrel.
 
-No new projects or NuGet packages are required. `Moav.slnx` and `Directory.Packages.props` remain untouched. No npm work was involved.
+All changes remain uncommitted within `src/Moav.Client/` and `tests/Moav.Client.Tests/`. No new projects or packages are required. Shared project files remain untouched. No npm work was involved.

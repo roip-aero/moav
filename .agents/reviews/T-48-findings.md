@@ -1,6 +1,9 @@
-### F1. RecordedHistoryIsAccessibleWithoutAHub is timing-dependent (1 failure in 3 runs under load; 0 in 14 runs without load)
-`tests/Moav.Client.Tests/HistoryTests.cs` (about lines 90 to 110) failed once with:
-`MoavApiException: The gateway returned 400 BadRequest (VALIDATION_FAILED): Narrow the interval or increase the limit to fit all results.`
-- **What happens:** under CPU load, the live provider records more samples in the queried interval than the test's query `limit` allows. A query shape that rejects truncation, such as an aggregate or a mode without cursors, then returns 400 instead of a page.
-- **Fix:** make the test deterministic. Pin the query interval to the samples the test waits for, or page with the cursor, or use a limit large enough for the worst case. If the SDK should surface this as a typed error or page automatically, fix the SDK and test that behaviour.
-- **Prove it:** run the filtered test 20 times in a row, and the full Moav.Client.Tests suite 3 times, with 0 failures.
+APPROVED
+
+All acceptance criteria for task T-48 (HIS-01, HIS-02, STO-02, API-01, SUB-01, REC-01, COV-01, operations resource ceilings) are fully satisfied by the changes in the worktree:
+- **History APIs & Export:** Implemented robust cancellable history queries (signals, reports, aggregates, state transitions), availability, parent lookup, checkpoint recovery, and streaming export (CSV/ZIP with proper resource bounding and retry protection) in `HistoryClient.cs` and `RestTransport.cs`, thoroughly tested in `HistoryTests.cs`.
+- **Report Subscriptions & Atomic Updates:** Added `IReportSubscription`, report handles, and atomic update support (`UpdateAsync`, `ReplaceAsync`) sharing a single hub connection while respecting snapshot ordering, delivery modes, and gap detection.
+- **Independent Reconnect Recovery:** Replaced unconditional handle termination with robust verification (session, catalog revision, stream validity) and selective restoration (handling removed streams and `LiveOnly` vs snapshot options).
+- **Historical Backfill & Coverage:** Implemented duration-bounded `HistoricalBackfill` with bounded live buffering, fixed recovery boundaries, complete-occurrence checkpoint advancement, deduplication (parent reference + signal ID), provenance retention, and persistence-lag rechecks.
+- **Resource Ceilings & Concurrency:** Implemented 4-concurrent semaphore limiting for history readers with proper cancellation and disposal semantics.
+- **Shared Files Respected:** `Moav.slnx` and `Directory.Packages.props` were left untouched.

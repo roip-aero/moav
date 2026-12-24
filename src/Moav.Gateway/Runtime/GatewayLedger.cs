@@ -97,6 +97,6 @@ internal sealed partial class GatewayLedger(IOptions<RequestOptions> options, IL
         }
     }
 
-    [LoggerMessage(Level = LogLevel.Error, Message = "Request ledger unavailable ({Failure}); request admission is closed")]
+    [LoggerMessage(Level = LogLevel.Error, Message = "Request ledger degraded: operation failed ({Failure}), request admission is closed")]
     private static partial void LogUnavailable(ILogger logger, string failure);
 }

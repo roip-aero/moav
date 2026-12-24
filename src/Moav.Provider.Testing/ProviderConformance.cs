@@ -10,6 +10,9 @@ public sealed record ProviderConformanceOptions
     /// <summary>Longest wait for any single provider call or read.</summary>
     public TimeSpan Timeout { get; init; } = TimeSpan.FromSeconds(10);
 
+    /// <summary>Clock for the deadline shared by all reads while draining a stream.</summary>
+    public TimeProvider DrainTimeProvider { get; init; } = TimeProvider.System;
+
     /// <summary>Ticks whose reports are checked against the catalog.</summary>
     public int Ticks { get; init; } = 3;
 
@@ -416,13 +419,16 @@ public static class ProviderConformance
         {
             try
             {
-                var deadline = Task.Delay(run.Options.Timeout, run.Token);
+                var deadline = Task.Delay(run.Options.Timeout, run.Options.DrainTimeProvider, run.Token);
                 while (true)
                 {
+                    run.Token.ThrowIfCancellationRequested();
                     pending ??= Next();
-                    if (await Task.WhenAny(pending, deadline).ConfigureAwait(false) != pending)
+                    await Task.WhenAny(pending, deadline).ConfigureAwait(false);
+                    run.Token.ThrowIfCancellationRequested();
+                    // Both tasks can already be complete for a synchronous producer.
+                    if (deadline.IsCompleted)
                     {
-                        run.Token.ThrowIfCancellationRequested();
                         throw run.Abort(code, member, message);
                     }
 

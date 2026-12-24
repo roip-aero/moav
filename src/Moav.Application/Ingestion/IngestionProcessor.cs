@@ -41,6 +41,8 @@ public sealed class IngestionProcessor
     private readonly IngestionMetrics? metrics;
     private readonly HistoryRecorder? recorder;
     private readonly DuplicateWindow duplicates;
+    private readonly Action<string>? rejectionWarning;
+    private long? lastWarning;
     private long sequence;
     private long accepted;
     private long rejected;
@@ -57,7 +59,8 @@ public sealed class IngestionProcessor
         IngestionDiagnostics diagnostics,
         string gatewaySessionId,
         IngestionMetrics? metrics = null,
-        HistoryRecorder? recorder = null)
+        HistoryRecorder? recorder = null,
+        Action<string>? rejectionWarning = null)
     {
         this.catalog = catalog ?? throw new ArgumentNullException(nameof(catalog));
         this.live = live ?? throw new ArgumentNullException(nameof(live));
@@ -68,6 +71,7 @@ public sealed class IngestionProcessor
         GatewaySessionId = gatewaySessionId;
         this.metrics = metrics;
         this.recorder = recorder;
+        this.rejectionWarning = rejectionWarning;
         duplicates = new DuplicateWindow(options.DuplicateWindow);
     }
 
@@ -384,6 +388,16 @@ public sealed class IngestionProcessor
         Interlocked.Increment(ref rejected);
         metrics?.Rejected(MetricLabel(report.ProviderId), code);
         diagnostics.Record(new IngestionDiagnostic(at, code, report.ProviderId, report.ReportId, report.EntityId, report.ObservationId, detail));
+        if (rejectionWarning is not null)
+        {
+            var now = time.GetTimestamp();
+            if (lastWarning is null || time.GetElapsedTime(lastWarning.Value, now) >= TimeSpan.FromMinutes(1))
+            {
+                lastWarning = now;
+                rejectionWarning(code);
+            }
+        }
+
         return new ProcessResult(false, null, [], code);
     }
 

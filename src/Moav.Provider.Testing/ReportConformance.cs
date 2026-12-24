@@ -52,6 +52,10 @@ public static partial class ReportConformance
                 Add("report.entity.required", "An entity-scoped report names no entity.");
             }
         }
+        else if (!definition.EntityScoped)
+        {
+            Add("report.entity.unexpected", "A source-scoped report must not name an entity.");
+        }
         else if (!catalog.Entities.Any(e => e.ProviderId == report.ProviderId && e.Id == report.EntityId))
         {
             Add("report.entity.unknown", $"Entity '{report.EntityId}' is not declared by '{report.ProviderId}'.");

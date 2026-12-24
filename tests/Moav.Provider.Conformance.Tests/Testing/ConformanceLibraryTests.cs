@@ -1,5 +1,6 @@
 using System.Runtime.CompilerServices;
 using System.Text.Json;
+using Microsoft.Extensions.Time.Testing;
 using Moav.Application.Catalog;
 using Moav.Contracts.Catalog;
 using Moav.Provider.Abstractions;
@@ -20,8 +21,10 @@ public sealed class ConformanceLibraryTests
         DuplicateResource,
         UnknownReport,
         WrongSchemaVersion,
+        UnexpectedEntity,
         UnknownEntity,
         WrongValueType,
+        SynchronousFlood,
         IgnoresCancellation,
         StopLeavesReaderPending,
         StartFails,
@@ -49,6 +52,7 @@ public sealed class ConformanceLibraryTests
     [InlineData(Defect.DuplicateResource, "catalog.resource.duplicate")]
     [InlineData(Defect.UnknownReport, "report.definition.unknown")]
     [InlineData(Defect.WrongSchemaVersion, "report.schemaVersion.mismatch")]
+    [InlineData(Defect.UnexpectedEntity, "report.entity.unexpected")]
     [InlineData(Defect.UnknownEntity, "report.entity.unknown")]
     [InlineData(Defect.WrongValueType, "report.value.type")]
     [InlineData(Defect.IgnoresCancellation, "cancellation.read.ignored")]
@@ -66,6 +70,15 @@ public sealed class ConformanceLibraryTests
         var thrown = Assert.Throws<ConformanceException>(first.EnsurePassed);
         Assert.Contains(code, thrown.Message, StringComparison.Ordinal);
         Assert.Equal(first.Diagnostics, thrown.Diagnostics);
+    }
+
+    [Fact]
+    public async Task Synchronous_reports_after_stop_cannot_starve_the_drain_deadline()
+    {
+        var clock = new FakeTimeProvider();
+        var options = Quick with { DrainTimeProvider = clock };
+        var result = await ProviderConformance.CheckShutdownAsync(Broken(Defect.SynchronousFlood, clock), options, Token);
+        Assert.Contains(result.Diagnostics, d => d.Code == "lifecycle.stop.readPending");
     }
 
     [Fact]
@@ -123,14 +136,14 @@ public sealed class ConformanceLibraryTests
         Assert.Equal(valid ? [] : ["report.value.type"], diagnostics.Diagnostics.Select(d => d.Code));
     }
 
-    private static ProviderUnderTest Broken(Defect defect)
+    private static ProviderUnderTest Broken(Defect defect, FakeTimeProvider? clock = null)
     {
         var inner = Sources.Create("A");
-        var broken = new BrokenProvider(inner, defect);
+        var broken = new BrokenProvider(inner, defect, clock);
         return new(broken, broken, broken, broken) { Advance = inner.Advance, ReportsPerTick = inner.ReportsPerTick };
     }
 
-    private sealed class BrokenProvider(ProviderUnderTest inner, Defect defect) :
+    private sealed class BrokenProvider(ProviderUnderTest inner, Defect defect, FakeTimeProvider? clock) :
         IMetadataProvider, IReportSource, IProviderLifecycle, IProviderHealth
     {
         public ProviderHealthSnapshot Current => inner.Health.Current;
@@ -152,6 +165,10 @@ public sealed class ConformanceLibraryTests
             var catalog = await inner.Metadata.LoadCatalogAsync(cancellationToken);
             return defect switch
             {
+                Defect.UnexpectedEntity => catalog with
+                {
+                    Reports = [.. catalog.Reports.Select(report => report with { EntityScoped = false })],
+                },
                 Defect.DanglingSignal => catalog with { Signals = [catalog.Signals[0] with { ReportId = "a.missing" }] },
                 Defect.DuplicateResource => catalog with { Signals = [catalog.Signals[0], catalog.Signals[0]] },
                 _ => catalog,
@@ -161,8 +178,10 @@ public sealed class ConformanceLibraryTests
         public async IAsyncEnumerable<IncomingReport> ReadAsync([EnumeratorCancellation] CancellationToken cancellationToken)
         {
             var token = defect == Defect.IgnoresCancellation ? CancellationToken.None : cancellationToken;
+            IncomingReport? last = null;
             await foreach (var report in inner.Reports.ReadAsync(token))
             {
+                last = report;
                 yield return defect switch
                 {
                     Defect.UnknownReport => Copy(report, reportId: "a.unknown"),
@@ -171,6 +190,16 @@ public sealed class ConformanceLibraryTests
                     Defect.WrongValueType => Copy(report, data: JsonSerializer.SerializeToElement(new { available = "yes" })),
                     _ => report,
                 };
+            }
+
+            if (defect == Defect.SynchronousFlood && last is not null)
+            {
+                // Bound the faulty provider so a regression fails instead of hanging the suite.
+                for (var i = 0; i < 100; i++)
+                {
+                    clock!.Advance(TimeSpan.FromSeconds(1));
+                    yield return last;
+                }
             }
         }
 

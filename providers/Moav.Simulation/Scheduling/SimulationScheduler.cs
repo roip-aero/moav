@@ -159,18 +159,18 @@ public sealed class SimulationScheduler
         }
     }
 
-    /// <summary>Releases the next <paramref name="count"/> events at once. Returns false unless paused.</summary>
+    /// <summary>Releases the next <paramref name="count"/> events at once. Returns false while running or if the whole request cannot fit.</summary>
     public bool Step(int count)
     {
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(count);
         lock (gate)
         {
-            if (!paused)
+            if (!paused || count > MaximumPendingSteps - pendingSteps)
             {
                 return false;
             }
 
-            pendingSteps = (int)Math.Min((long)pendingSteps + count, MaximumPendingSteps);
+            pendingSteps += count;
             Signal();
             return true;
         }

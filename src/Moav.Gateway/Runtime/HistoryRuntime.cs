@@ -22,6 +22,7 @@ internal sealed partial class HistoryRuntime(IServiceProvider services, IOptions
     private IHistoryStore? store;
     private volatile bool failed;
     public HistoryRecorder? Recorder { get; private set; }
+    public bool Initialized => !settings.Value.Enabled || Recorder is not null;
     public bool Degraded => failed || Recorder?.Status is { Failures: > 0 } or { Lost: > 0 } or { Uncertain: true };
 
     public async Task<LiveState> StartAsync(CompiledCatalog catalog, IngestionOptions ingestion, CancellationToken token)
@@ -48,7 +49,7 @@ internal sealed partial class HistoryRuntime(IServiceProvider services, IOptions
         catch (Exception ex) when (ex is not (OperationCanceledException or OutOfMemoryException))
         {
             failed = true;
-            LogFailure(logger, ex);
+            LogFailure(logger, ex, "initialization");
         }
         return restored ?? new LiveState(catalog, time, ingestion);
     }
@@ -131,7 +132,7 @@ internal sealed partial class HistoryRuntime(IServiceProvider services, IOptions
                 catch (Exception ex) when (ex is not (OperationCanceledException or OutOfMemoryException))
                 {
                     failed = true;
-                    LogFailure(logger, ex);
+                    LogFailure(logger, ex, "maintenance");
                 }
             }
         }
@@ -159,7 +160,7 @@ internal sealed partial class HistoryRuntime(IServiceProvider services, IOptions
         catch (Exception ex) when (ex is not OutOfMemoryException)
         {
             failed = true;
-            LogFailure(logger, ex);
+            LogFailure(logger, ex, "shutdown");
         }
         finally
         {
@@ -175,8 +176,8 @@ internal sealed partial class HistoryRuntime(IServiceProvider services, IOptions
         stopping.Dispose();
     }
 
-    [LoggerMessage(Level = LogLevel.Warning, Message = "History degraded")]
-    private static partial void LogFailure(ILogger logger, Exception exception);
+    [LoggerMessage(Level = LogLevel.Warning, Message = "History degraded: {Stage} failed")]
+    private static partial void LogFailure(ILogger logger, Exception exception, string stage);
 
     [LoggerMessage(Level = LogLevel.Information, Message = "Recording stopped with {Committed} committed, {Lost} lost and {Unresolved} unresolved")]
     private static partial void LogStopped(ILogger logger, long committed, long lost, long unresolved);

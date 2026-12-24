@@ -7,21 +7,38 @@ namespace Moav.Gateway.Health;
 /// Readiness of the configured provider: healthy only once the catalog validated and the provider started. Startup progress,
 /// an invalid catalog, background failures and shutdown all report unhealthy with a short reason.
 /// </summary>
-internal sealed class ProviderReadinessCheck(GatewayRuntime runtime, HistoryRuntime history, GatewayLedger ledger) : IHealthCheck
+internal sealed class ProviderReadinessCheck(GatewayRuntime runtime, HistoryRuntime history, RequestRuntime requests, GatewayLedger ledger) : IHealthCheck
 {
     public Task<HealthCheckResult> CheckHealthAsync(HealthCheckContext context, CancellationToken cancellationToken = default)
     {
         var (status, detail) = runtime.Status;
-        if (status == RuntimeStatus.Ready && history.Degraded)
+        if (status != RuntimeStatus.Ready)
         {
-            return Task.FromResult(HealthCheckResult.Degraded("Live ready, history degraded"));
+            return Task.FromResult(HealthCheckResult.Unhealthy(detail));
         }
-        if (status == RuntimeStatus.Ready && !ledger.Available)
+
+        // Optional stores can fail independently, including during the same startup.
+        List<string> reasons = [];
+        if (!history.Initialized)
         {
-            return Task.FromResult(HealthCheckResult.Degraded("Live ready, requests unavailable"));
+            reasons.Add("History degraded: initialization failed");
         }
-        return Task.FromResult(status == RuntimeStatus.Ready
+        else if (history.Degraded)
+        {
+            reasons.Add("History degraded: recording loss, uncertainty or maintenance failure");
+        }
+
+        if (!requests.Initialized)
+        {
+            reasons.Add("Request ledger degraded: initialization pending, retrying");
+        }
+        else if (!ledger.Available)
+        {
+            reasons.Add("Request ledger degraded: last operation failed");
+        }
+
+        return Task.FromResult(reasons.Count == 0
             ? HealthCheckResult.Healthy(detail)
-            : HealthCheckResult.Unhealthy(detail));
+            : HealthCheckResult.Degraded(string.Join(". ", reasons)));
     }
 }

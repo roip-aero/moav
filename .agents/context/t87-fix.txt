@@ -1,0 +1,15 @@
+Round 2 for T-87. Your implementation is in this worktree; do not revert it.
+Four Gateway tests fail after your H2 readiness change. Three of them time out after 60 s waiting for readiness:
+- `HistoryHostingTests.UnavailableStorageLeavesLiveQueriesReady`
+- `HistoryApiTests.InactiveStorageReturnsProblem(enabled: "true")`
+- `RequestSubmissionApiTests.HostWithAnUnusableLedgerReportsRequestsUnavailable`
+
+The fourth, `DispatcherRaceTests.Sustained_block_disconnects_only_the_slow_peer`, timed out at 10 s and may be load-related. Recheck it after the fix.
+
+These existing tests encode an earlier, deliberate decision: history and the request ledger are separate, optional databases, and live features keep working, ready, when either is unavailable (feature endpoints return HISTORY_UNAVAILABLE or LEDGER_UNAVAILABLE).
+
+Reconcile H2 with that decision, using the spec (`docs/`: operations.md and the health and readiness sections) and the ADRs:
+- A database the spec marks optional must not make `/health/ready` fail. Readiness stays ready and must report the degraded component, with its status and reason, in the health response and in the logs. That is what H2 is really about: no more silent readiness.
+- Only components the spec marks required may make readiness fail.
+
+Update the tests only where they contradict the spec, and keep the HISTORY_UNAVAILABLE and LEDGER_UNAVAILABLE behaviour. Run the Gateway tests 3 times.

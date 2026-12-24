@@ -12,6 +12,7 @@ internal static class GatewayApi
         CatalogEndpoints.Map(api);
         CurrentSignalsEndpoints.Map(api);
         HistoryEndpoints.Map(api);
+        RequestEndpoints.Map(api);
         return endpoints;
     }
 }

@@ -76,6 +76,14 @@ internal static class CatalogEndpoints
                 return Task.CompletedTask;
             })
             .Produces<EntityDescriptor>().ProducesProblem(400).ProducesProblem(503).ProducesProblem(404);
+        api.MapGet("/operations", (HttpContext context, GatewayRuntime runtime, string? providerId, string? search, int? limit, string? cursor) =>
+            List(context, runtime, catalog => catalog.Operations ?? [], d => d.ProviderId,
+                d => [d.Id, d.Description, d.Category, .. d.Capabilities], providerId, search, limit, cursor))
+            .Produces<Page<OperationDescriptor>>().ProducesProblem(400).ProducesProblem(503);
+        api.MapGet("/operations/{id}", (HttpContext context, GatewayRuntime runtime, string id, string? providerId) =>
+            Get(context, runtime, "Operation", catalog => catalog.Operations ?? [], operation => operation.ProviderId,
+                operation => operation.Id, id, providerId))
+            .Produces<OperationDescriptor>().ProducesProblem(400).ProducesProblem(503).ProducesProblem(404);
     }
 
     private static IResult GetCatalog(HttpContext context, GatewayRuntime runtime, string? view)

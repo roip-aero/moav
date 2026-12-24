@@ -474,6 +474,130 @@ export interface paths {
     readonly patch?: never;
     readonly trace?: never;
   };
+  readonly '/api/v1/operations': {
+    readonly parameters: {
+      readonly query?: never;
+      readonly header?: never;
+      readonly path?: never;
+      readonly cookie?: never;
+    };
+    readonly get: {
+      readonly parameters: {
+        readonly query?: {
+          readonly providerId?: string;
+          readonly search?: string;
+          readonly limit?: number;
+          readonly cursor?: string;
+        };
+        readonly header?: never;
+        readonly path?: never;
+        readonly cookie?: never;
+      };
+      readonly requestBody?: never;
+      readonly responses: {
+        /** @description OK */
+        readonly 200: {
+          headers: {
+            readonly [name: string]: unknown;
+          };
+          content: {
+            readonly 'application/json': components['schemas']['PageOfOperationDescriptor'];
+          };
+        };
+        /** @description Bad Request */
+        readonly 400: {
+          headers: {
+            readonly [name: string]: unknown;
+          };
+          content: {
+            readonly 'application/problem+json': components['schemas']['ProblemDetails'];
+          };
+        };
+        /** @description Service Unavailable */
+        readonly 503: {
+          headers: {
+            readonly [name: string]: unknown;
+          };
+          content: {
+            readonly 'application/problem+json': components['schemas']['ProblemDetails'];
+          };
+        };
+      };
+    };
+    readonly put?: never;
+    readonly post?: never;
+    readonly delete?: never;
+    readonly options?: never;
+    readonly head?: never;
+    readonly patch?: never;
+    readonly trace?: never;
+  };
+  readonly '/api/v1/operations/{id}': {
+    readonly parameters: {
+      readonly query?: never;
+      readonly header?: never;
+      readonly path?: never;
+      readonly cookie?: never;
+    };
+    readonly get: {
+      readonly parameters: {
+        readonly query?: {
+          readonly providerId?: string;
+        };
+        readonly header?: never;
+        readonly path: {
+          readonly id: string;
+        };
+        readonly cookie?: never;
+      };
+      readonly requestBody?: never;
+      readonly responses: {
+        /** @description OK */
+        readonly 200: {
+          headers: {
+            readonly [name: string]: unknown;
+          };
+          content: {
+            readonly 'application/json': components['schemas']['OperationDescriptor'];
+          };
+        };
+        /** @description Bad Request */
+        readonly 400: {
+          headers: {
+            readonly [name: string]: unknown;
+          };
+          content: {
+            readonly 'application/problem+json': components['schemas']['ProblemDetails'];
+          };
+        };
+        /** @description Not Found */
+        readonly 404: {
+          headers: {
+            readonly [name: string]: unknown;
+          };
+          content: {
+            readonly 'application/problem+json': components['schemas']['ProblemDetails'];
+          };
+        };
+        /** @description Service Unavailable */
+        readonly 503: {
+          headers: {
+            readonly [name: string]: unknown;
+          };
+          content: {
+            readonly 'application/problem+json': components['schemas']['ProblemDetails'];
+          };
+        };
+      };
+    };
+    readonly put?: never;
+    readonly post?: never;
+    readonly delete?: never;
+    readonly options?: never;
+    readonly head?: never;
+    readonly patch?: never;
+    readonly trace?: never;
+  };
   readonly '/api/v1/current/signals/query': {
     readonly parameters: {
       readonly query?: never;
@@ -534,6 +658,351 @@ export interface paths {
         };
       };
     };
+    readonly delete?: never;
+    readonly options?: never;
+    readonly head?: never;
+    readonly patch?: never;
+    readonly trace?: never;
+  };
+  readonly '/api/v1/requests': {
+    readonly parameters: {
+      readonly query?: never;
+      readonly header?: never;
+      readonly path?: never;
+      readonly cookie?: never;
+    };
+    readonly get: {
+      readonly parameters: {
+        readonly query?: {
+          readonly applicationId?: string;
+          readonly clientId?: string;
+          readonly correlationId?: string;
+          readonly from?: string;
+          readonly to?: string;
+          readonly providerId?: string;
+          readonly operationId?: string;
+          readonly status?:
+            | 'accepted'
+            | 'running'
+            | 'cancellationRequested'
+            | 'succeeded'
+            | 'failed'
+            | 'cancelled'
+            | 'timedOut'
+            | 'indeterminate';
+          readonly limit?: number;
+          readonly cursor?: string;
+        };
+        readonly header?: never;
+        readonly path?: never;
+        readonly cookie?: never;
+      };
+      readonly requestBody?: never;
+      readonly responses: {
+        /** @description OK */
+        readonly 200: {
+          headers: {
+            readonly [name: string]: unknown;
+          };
+          content: {
+            readonly 'application/json': components['schemas']['PageOfRequestSummary'];
+          };
+        };
+        /** @description Bad Request */
+        readonly 400: {
+          headers: {
+            readonly [name: string]: unknown;
+          };
+          content: {
+            readonly 'application/problem+json': components['schemas']['ProblemDetails'];
+          };
+        };
+        /** @description Service Unavailable */
+        readonly 503: {
+          headers: {
+            readonly [name: string]: unknown;
+          };
+          content: {
+            readonly 'application/problem+json': components['schemas']['ProblemDetails'];
+          };
+        };
+      };
+    };
+    readonly put?: never;
+    readonly post: {
+      readonly parameters: {
+        readonly query?: never;
+        readonly header?: never;
+        readonly path?: never;
+        readonly cookie?: never;
+      };
+      readonly requestBody: {
+        readonly content: {
+          readonly 'application/json': components['schemas']['SubmitRequest'];
+        };
+      };
+      readonly responses: {
+        /** @description Accepted */
+        readonly 202: {
+          headers: {
+            readonly Location?: string;
+            readonly [name: string]: unknown;
+          };
+          content: {
+            readonly 'application/json': components['schemas']['RequestAccepted'];
+          };
+        };
+        /** @description Bad Request */
+        readonly 400: {
+          headers: {
+            readonly [name: string]: unknown;
+          };
+          content: {
+            readonly 'application/problem+json': components['schemas']['ProblemDetails'];
+          };
+        };
+        /** @description Not Found */
+        readonly 404: {
+          headers: {
+            readonly [name: string]: unknown;
+          };
+          content: {
+            readonly 'application/problem+json': components['schemas']['ProblemDetails'];
+          };
+        };
+        /** @description Conflict */
+        readonly 409: {
+          headers: {
+            readonly [name: string]: unknown;
+          };
+          content: {
+            readonly 'application/problem+json': components['schemas']['ProblemDetails'];
+          };
+        };
+        /** @description Unsupported Media Type */
+        readonly 415: {
+          headers: {
+            readonly [name: string]: unknown;
+          };
+          content: {
+            readonly 'application/problem+json': components['schemas']['ProblemDetails'];
+          };
+        };
+        /** @description Unprocessable Entity */
+        readonly 422: {
+          headers: {
+            readonly [name: string]: unknown;
+          };
+          content: {
+            readonly 'application/problem+json': components['schemas']['ProblemDetails'];
+          };
+        };
+        /** @description Too Many Requests */
+        readonly 429: {
+          headers: {
+            readonly [name: string]: unknown;
+          };
+          content: {
+            readonly 'application/problem+json': components['schemas']['ProblemDetails'];
+          };
+        };
+        /** @description Service Unavailable */
+        readonly 503: {
+          headers: {
+            readonly [name: string]: unknown;
+          };
+          content: {
+            readonly 'application/problem+json': components['schemas']['ProblemDetails'];
+          };
+        };
+      };
+    };
+    readonly delete?: never;
+    readonly options?: never;
+    readonly head?: never;
+    readonly patch?: never;
+    readonly trace?: never;
+  };
+  readonly '/api/v1/requests/{requestId}/cancel': {
+    readonly parameters: {
+      readonly query?: never;
+      readonly header?: never;
+      readonly path?: never;
+      readonly cookie?: never;
+    };
+    readonly get?: never;
+    readonly put?: never;
+    readonly post: {
+      readonly parameters: {
+        readonly query?: never;
+        readonly header?: never;
+        readonly path: {
+          readonly requestId: string;
+        };
+        readonly cookie?: never;
+      };
+      readonly requestBody?: never;
+      readonly responses: {
+        /** @description OK */
+        readonly 200: {
+          headers: {
+            readonly [name: string]: unknown;
+          };
+          content: {
+            readonly 'application/json': components['schemas']['RequestDetail'];
+          };
+        };
+        /** @description Not Found */
+        readonly 404: {
+          headers: {
+            readonly [name: string]: unknown;
+          };
+          content: {
+            readonly 'application/problem+json': components['schemas']['ProblemDetails'];
+          };
+        };
+        /** @description Conflict */
+        readonly 409: {
+          headers: {
+            readonly [name: string]: unknown;
+          };
+          content: {
+            readonly 'application/problem+json': components['schemas']['ProblemDetails'];
+          };
+        };
+        /** @description Service Unavailable */
+        readonly 503: {
+          headers: {
+            readonly [name: string]: unknown;
+          };
+          content: {
+            readonly 'application/problem+json': components['schemas']['ProblemDetails'];
+          };
+        };
+      };
+    };
+    readonly delete?: never;
+    readonly options?: never;
+    readonly head?: never;
+    readonly patch?: never;
+    readonly trace?: never;
+  };
+  readonly '/api/v1/requests/{requestId}': {
+    readonly parameters: {
+      readonly query?: never;
+      readonly header?: never;
+      readonly path?: never;
+      readonly cookie?: never;
+    };
+    readonly get: {
+      readonly parameters: {
+        readonly query?: never;
+        readonly header?: never;
+        readonly path: {
+          readonly requestId: string;
+        };
+        readonly cookie?: never;
+      };
+      readonly requestBody?: never;
+      readonly responses: {
+        /** @description OK */
+        readonly 200: {
+          headers: {
+            readonly [name: string]: unknown;
+          };
+          content: {
+            readonly 'application/json': components['schemas']['RequestDetail'];
+          };
+        };
+        /** @description Not Found */
+        readonly 404: {
+          headers: {
+            readonly [name: string]: unknown;
+          };
+          content: {
+            readonly 'application/problem+json': components['schemas']['ProblemDetails'];
+          };
+        };
+        /** @description Service Unavailable */
+        readonly 503: {
+          headers: {
+            readonly [name: string]: unknown;
+          };
+          content: {
+            readonly 'application/problem+json': components['schemas']['ProblemDetails'];
+          };
+        };
+      };
+    };
+    readonly put?: never;
+    readonly post?: never;
+    readonly delete?: never;
+    readonly options?: never;
+    readonly head?: never;
+    readonly patch?: never;
+    readonly trace?: never;
+  };
+  readonly '/api/v1/requests/{requestId}/events': {
+    readonly parameters: {
+      readonly query?: never;
+      readonly header?: never;
+      readonly path?: never;
+      readonly cookie?: never;
+    };
+    readonly get: {
+      readonly parameters: {
+        readonly query?: {
+          readonly limit?: number;
+          readonly cursor?: string;
+        };
+        readonly header?: never;
+        readonly path: {
+          readonly requestId: string;
+        };
+        readonly cookie?: never;
+      };
+      readonly requestBody?: never;
+      readonly responses: {
+        /** @description OK */
+        readonly 200: {
+          headers: {
+            readonly [name: string]: unknown;
+          };
+          content: {
+            readonly 'application/json': components['schemas']['PageOfRequestEvent'];
+          };
+        };
+        /** @description Bad Request */
+        readonly 400: {
+          headers: {
+            readonly [name: string]: unknown;
+          };
+          content: {
+            readonly 'application/problem+json': components['schemas']['ProblemDetails'];
+          };
+        };
+        /** @description Not Found */
+        readonly 404: {
+          headers: {
+            readonly [name: string]: unknown;
+          };
+          content: {
+            readonly 'application/problem+json': components['schemas']['ProblemDetails'];
+          };
+        };
+        /** @description Service Unavailable */
+        readonly 503: {
+          headers: {
+            readonly [name: string]: unknown;
+          };
+          content: {
+            readonly 'application/problem+json': components['schemas']['ProblemDetails'];
+          };
+        };
+      };
+    };
+    readonly put?: never;
+    readonly post?: never;
     readonly delete?: never;
     readonly options?: never;
     readonly head?: never;
@@ -1390,12 +1859,36 @@ export interface components {
       readonly items: readonly components['schemas']['EntityDescriptor'][];
     };
     /** @description A page of a searchable collection. */
+    readonly PageOfOperationDescriptor: {
+      readonly nextCursor?: string;
+      readonly hasMore: boolean;
+      readonly revision?: string;
+      /** @description Immutable snapshot. */
+      readonly items: readonly components['schemas']['OperationDescriptor'][];
+    };
+    /** @description A page of a searchable collection. */
     readonly PageOfReportDescriptor: {
       readonly nextCursor?: string;
       readonly hasMore: boolean;
       readonly revision?: string;
       /** @description Immutable snapshot. */
       readonly items: readonly components['schemas']['ReportDescriptor'][];
+    };
+    /** @description A page of a searchable collection. */
+    readonly PageOfRequestEvent: {
+      readonly nextCursor?: string;
+      readonly hasMore: boolean;
+      readonly revision?: string;
+      /** @description Immutable snapshot. */
+      readonly items: readonly components['schemas']['RequestEvent'][];
+    };
+    /** @description A page of a searchable collection. */
+    readonly PageOfRequestSummary: {
+      readonly nextCursor?: string;
+      readonly hasMore: boolean;
+      readonly revision?: string;
+      /** @description Immutable snapshot. */
+      readonly items: readonly components['schemas']['RequestSummary'][];
     };
     /** @description A page of a searchable collection. */
     readonly PageOfSignalDescriptor: {
@@ -1414,6 +1907,7 @@ export interface components {
       readonly instance?: string;
       readonly code?: string;
       readonly traceId?: string;
+      readonly correlationId?: string;
       readonly errors?: unknown;
     } & {
       readonly [key: string]: unknown;
@@ -1560,6 +2054,118 @@ export interface components {
       /** @description Immutable snapshot. */
       readonly data: components['schemas']['JsonElement'];
     };
+    /**
+     * @description Body of the `202 Accepted` response, sent with a `Location` header. An equivalent resubmission receives the same
+     *     identity with its current status and bool RequestAccepted.Replayed true. Acceptance never implies completion.
+     */
+    readonly RequestAccepted: {
+      readonly requestId: string;
+      readonly status: components['schemas']['RequestStatus'];
+      readonly revision: string;
+      readonly replayed: boolean;
+    };
+    /** @description Authoritative detail: `GET /requests/{requestId}` and the response to `POST /requests/{requestId}/cancel`. */
+    readonly RequestDetail: {
+      readonly requestId: string;
+      readonly providerId: string;
+      readonly operationId: string;
+      /** Format: int32 */
+      readonly operationVersion: number;
+      readonly status: components['schemas']['RequestStatus'];
+      readonly revision: string;
+      /** Format: date-time */
+      readonly acceptedAt: string;
+      /** Format: date-time */
+      readonly deadline: string;
+      /** Format: date-time */
+      readonly updatedAt: string;
+      readonly entityId?: string;
+      readonly correlationId?: string;
+      readonly applicationId?: string;
+      readonly clientId?: string;
+      readonly progress?: components['schemas']['RequestProgress'];
+      /** Format: date-time */
+      readonly cancellationRequestedAt?: string;
+      readonly outcome?: components['schemas']['RequestOutcome'];
+      /** @description Immutable snapshot. */
+      readonly input: components['schemas']['JsonElement'];
+    };
+    /** @description A bounded structured failure. */
+    readonly RequestError: {
+      /** @description Stable code from ErrorCodes or a provider-specific code. */
+      readonly code: string;
+      /** @description Bounded explanation without stack traces. */
+      readonly message: string;
+    };
+    /** @description One committed revision: an item of `GET /requests/{requestId}/events`. The first event has revision 1. */
+    readonly RequestEvent: {
+      readonly requestId: string;
+      readonly revision: string;
+      readonly status: components['schemas']['RequestStatus'];
+      /** Format: date-time */
+      readonly timestamp: string;
+      readonly hasResult: boolean;
+      readonly progress?: components['schemas']['RequestProgress'];
+      readonly error?: components['schemas']['RequestError'];
+    };
+    /** @description The immutable outcome of a terminal request. */
+    readonly RequestOutcome: {
+      /**
+       * Format: date-time
+       * @description Time of the terminal transition.
+       */
+      readonly completedAt: string;
+      /** @description The underlying effect may or may not have happened. */
+      readonly effectUncertain: boolean;
+      /** @description Failure detail. */
+      readonly error?: components['schemas']['RequestError'];
+      /** @description Immutable snapshot. */
+      readonly result?: unknown;
+    };
+    /** @description Optional progress of a running request. */
+    readonly RequestProgress: {
+      /**
+       * Format: int32
+       * @description Completion from 0 to 100.
+       */
+      readonly percent?: number;
+      /** @description Short stage name. */
+      readonly stage?: string;
+      /** @description Bounded human-readable message. */
+      readonly message?: string;
+    };
+    /**
+     * @description Lifecycle states (requests.md "Transitions").
+     * @enum {unknown}
+     */
+    readonly RequestStatus:
+      | 'accepted'
+      | 'running'
+      | 'cancellationRequested'
+      | 'succeeded'
+      | 'failed'
+      | 'cancelled'
+      | 'timedOut'
+      | 'indeterminate';
+    /** @description An item of `GET /requests`. Input and result bodies are read from the detail. */
+    readonly RequestSummary: {
+      readonly requestId: string;
+      readonly providerId: string;
+      readonly operationId: string;
+      /** Format: int32 */
+      readonly operationVersion: number;
+      readonly status: components['schemas']['RequestStatus'];
+      readonly revision: string;
+      /** Format: date-time */
+      readonly acceptedAt: string;
+      /** Format: date-time */
+      readonly updatedAt: string;
+      readonly hasResult: boolean;
+      readonly entityId?: string;
+      readonly correlationId?: string;
+      readonly applicationId?: string;
+      readonly clientId?: string;
+    };
     /** @description Original admission coordinates of state restored at the new runtime's sequence-zero boundary. */
     readonly RestoredFrom: {
       readonly gatewaySessionId: string;
@@ -1694,6 +2300,35 @@ export interface components {
       readonly entityId?: string;
       /** @description Signal ID (wire name `signalId`). */
       readonly signalId: string;
+    };
+    /** @description Body of `POST /api/v1/requests`. */
+    readonly SubmitRequest: {
+      /** @description Originating source. */
+      readonly providerId: string;
+      /** @description Operation to execute. */
+      readonly operationId: string;
+      /**
+       * Format: int32
+       * @description Registered operation version.
+       */
+      readonly operationVersion: number;
+      /** @description Required, at most 256 characters. Reuse it for every retry of one submission. */
+      readonly idempotencyKey: string;
+      /** @description Target entity, per the operation's target policy. */
+      readonly entityId?: string;
+      /** @description Caller correlation, used for filtering only. */
+      readonly correlationId?: string;
+      /** @description Submitting application, used for filtering only. */
+      readonly applicationId?: string;
+      /** @description Submitting client, used for filtering only. */
+      readonly clientId?: string;
+      /**
+       * Format: int32
+       * @description Total deadline from acceptance. Null uses the operation default.
+       */
+      readonly timeoutMs?: number;
+      /** @description Immutable snapshot. */
+      readonly input: components['schemas']['JsonElement'];
     };
     /** @description Response of `GET /api/v1/system/info`. */
     readonly SystemInfo: {

@@ -11,7 +11,8 @@ internal static class ApiProblems
     /// <summary>Trace identifier of the current request: the W3C activity ID when tracing, else the request identifier.</summary>
     public static string TraceId(HttpContext context) => Activity.Current?.Id ?? context.TraceIdentifier;
 
-    public static IResult Create(HttpContext context, int status, string code, string title, string? detail = null, object? errors = null)
+    public static IResult Create(HttpContext context, int status, string code, string title, string? detail = null, object? errors = null,
+        string? correlationId = null)
     {
         ArgumentNullException.ThrowIfNull(context);
         var extensions = new Dictionary<string, object?>(StringComparer.Ordinal)
@@ -22,6 +23,11 @@ internal static class ApiProblems
         if (errors is not null)
         {
             extensions[ProblemExtensions.Errors] = errors;
+        }
+
+        if (correlationId is not null)
+        {
+            extensions[ProblemExtensions.CorrelationId] = correlationId;
         }
 
         return TypedResults.Problem(detail, statusCode: status, title: title, extensions: extensions);

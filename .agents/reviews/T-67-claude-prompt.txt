@@ -1,7 +1,7 @@
 Implement task T-67: Complete SDK-facing current report and schema reads and verify anonymous resource ceilings.
 You are working in an isolated git worktree of the Moav repository on branch agent/T-67-m6-gateway-contracts.
 Read C:/Workspaces/moav/.agents/GOAL.md and C:/Workspaces/moav/.agents/context/architecture.md (absolute paths in the main checkout; the "Orchestrator decisions" section is binding and newer than any copy in this worktree), and these ADR/spec references: docs/decisions/README.md, .agents/context/architecture.md, .agents/context/roadmap-map.md#milestone-m6.
-Files you own (do not touch anything else): src/Moav.Contracts/Observations/**, src/Moav.Contracts/Catalog/**, src/Moav.Contracts/Errors/**, src/Moav.Application/Live/**, src/Moav.Application/IngestionOptions.cs, src/Moav.Gateway/Api/**, src/Moav.Gateway/Hubs/**, src/Moav.Gateway/Composition/**, src/Moav.Gateway/appsettings.json, tests/Moav.Gateway.Tests/**, tests/Moav.Contracts.Tests/Observations/**, contracts/fixtures/sdk-parity/**, packages/client/src/generated/rest.ts.
+Files you own (do not touch anything else): src/Moav.Contracts/Observations/**, src/Moav.Contracts/Catalog/**, src/Moav.Contracts/Errors/**, src/Moav.Application/Live/**, src/Moav.Application/IngestionOptions.cs, src/Moav.Gateway/Api/**, src/Moav.Gateway/Hubs/**, src/Moav.Gateway/Composition/**, src/Moav.Gateway/appsettings.json, tests/Moav.Gateway.Tests/**, tests/Moav.Contracts.Tests/Observations/**, contracts/fixtures/sdk-parity/**, packages/client/src/generated/rest.ts, src/Moav.Client/**, tests/Moav.Client.Tests/**, packages/client/src/**, packages/client/test/**.
 NEVER edit Moav.slnx or Directory.Packages.props: build/test your projects by path (dotnet build <csproj>, dotnet test <csproj>); if you need a NuGet package not centrally declared, use VersionOverride on the PackageReference.
 Acceptance criteria:
 - SDK-01, API-01 — docs/specification/sdk.md §SDK and consumer contracts, Catalog and Signals and Reports rows, and docs/specification/api.md §REST under /api/v1. Implement POST /current/reports/query and GET /schemas/{schemaId}/versions/{version} using existing catalog and current-state services. Test explicit provider and entity selection, unavailable state, malformed selections, unknown versions and incompatible catalog revisions.
@@ -13,5 +13,11 @@ Acceptance criteria:
 If C:/Workspaces/moav/.agents/reviews/T-67-findings.md exists (absolute path, outside this worktree), fix every listed blocker in it first.
 Write tests first where the docs require it. Use only invented synthetic data.
 Before finishing run: dotnet build and dotnet test for your projects (-c Release, warnings are errors), dotnet format <csproj> --verify-no-changes, and for npm work: npm run lint, npm run format:check, npm test. Fix failures. Do NOT commit; leave changes in the working tree. End with a short summary of files changed and test results.
+
+ADDITIONAL INSTRUCTIONS (this round):
+Round 2 for T-67. Your implementation is in this worktree; do not revert it.
+- The verify command `git diff --exit-code -- packages/client/src/generated/rest.ts` was removed. It compared your uncommitted regeneration with HEAD, so it could never pass. The OpenAPI drift check inside `npm test` covers this.
+- **Fix the gap you reported:** the 31st anonymous connection is just dropped. `operations.md` requires actionable limit errors, so reject it with a documented limit error code before or at the handshake, as the spec and ADRs allow. Then update both SDKs' reconnect handling, so that this error is surfaced as a typed, non-retryable or backoff error, never as a tight reconnect loop. Add tests in Gateway.Tests, Client.Tests and packages/client/test.
+- **Add the TypeScript test you could not write:** under packages/client/test, check that the TypeScript client reads the new current-report and schema fixtures. You may now edit packages/client/test/** and src/Moav.Client/** for this.
 
 Work only inside C:/Workspaces/wt-T-67. Do not commit, push, or change git branches. End with a concise summary per acceptance criterion.

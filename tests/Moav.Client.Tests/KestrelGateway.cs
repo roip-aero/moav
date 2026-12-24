@@ -32,6 +32,8 @@ public sealed class KestrelGateway : WebApplicationFactory<Program>, IAsyncLifet
 
     internal KestrelGateway(HubSeams faults) : this() => this.faults = faults;
 
+    internal string? HistoryPath { get; init; }
+
     internal int? SubscriptionQueueCapacity { get; init; }
 
     /// <summary>Root address of the listening gateway, e.g. <c>http://127.0.0.1:54321/</c>.</summary>
@@ -82,6 +84,16 @@ public sealed class KestrelGateway : WebApplicationFactory<Program>, IAsyncLifet
         ArgumentNullException.ThrowIfNull(builder);
         builder.UseSetting("OTEL_EXPORTER_OTLP_ENDPOINT", string.Empty);
         builder.UseEnvironment("Production");
+        if (HistoryPath != null)
+        {
+            builder.ConfigureAppConfiguration((_, configuration) => configuration.AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                ["History"] = null,
+                ["History:Enabled"] = "true",
+                ["History:Path"] = HistoryPath,
+                ["History:BatchSize"] = "1"
+            }));
+        }
         if (SubscriptionQueueCapacity is { } capacity)
         {
             builder.UseSetting("Ingestion:SubscriptionQueueCapacity", capacity.ToString(CultureInfo.InvariantCulture));

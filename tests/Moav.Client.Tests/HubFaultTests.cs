@@ -184,7 +184,7 @@ public sealed class HubFaultTests : IAsyncLifetime
     }
 
     [Fact]
-    public async Task Verification_finishes_old_handles_even_when_loss_processing_is_delayed()
+    public async Task Verification_restores_old_handles_even_when_loss_processing_is_delayed()
     {
         await using var client = gateway.CreateSdkClient();
         await client.ConnectAsync(Ct);
@@ -203,11 +203,9 @@ public sealed class HubFaultTests : IAsyncLifetime
         {
             await paused.Task.WaitAsync(KestrelGateway.HangGuard, Ct);
             await client.ConnectAsync(Ct).WaitAsync(KestrelGateway.HangGuard, Ct);
-            Assert.Equal(SubscriptionStatus.Faulted, original.Status);
-            await Assert.ThrowsAsync<MoavConnectionException>(() => original.Completion);
-            Assert.Equal(0, client.ActiveSubscriptionCount);
-            await using var replacement = await client.SubscribeSignalsAsync([LevelA], options, Ct);
-            Assert.Equal(SubscriptionStatus.Live, replacement.Status);
+            await Eventually.TrueAsync(() => original.Status == SubscriptionStatus.Live && Probe.SubscriptionCount == 1, "restored registration");
+            Assert.False(original.Completion.IsCompleted);
+            Assert.Equal(1, client.ActiveSubscriptionCount);
         }
         finally
         {

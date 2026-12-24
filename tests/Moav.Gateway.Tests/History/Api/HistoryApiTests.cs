@@ -53,7 +53,150 @@ public sealed class HistoryApiTests
 
     private static readonly DateTimeOffset Start = DateTimeOffset.UnixEpoch;
 
-    private static AcceptedOccurrence Sample(int index)
+    [Fact]
+    public async Task BucketsRetainOriginalParentsAndCoverage()
+    {
+        using var directory = new TempHistoryDirectory();
+        await using var host = Open(Path.Combine(directory.Path, "aggregate.sqlite"));
+        await host.WaitUntilReadyAsync();
+        var store = host.Services.GetRequiredService<IHistoryStore>();
+        await store.SaveCatalogAsync(Catalog("r1"), Token);
+        await store.SaveCatalogAsync(Catalog("r2"), Token);
+        string[] values = ["2", "10", "4"];
+        var end = await store.WriteBatchAsync([.. values.Select((n, i) =>
+            Occurrence(Sample(i + 1).Report with
+            {
+                CatalogRevision = i == 1 ? "r2" : "r1",
+                Flags = i == 1 ? ObservationFlags.OutsideExpectedRange : ObservationFlags.None,
+                ReceivedTimestamp = i == 1 ? Start.AddSeconds(5) : Start.AddSeconds(i + 1),
+                Data = JsonSerializer.SerializeToElement(new { n })
+            }))], Token);
+        using var client = host.CreateClient();
+        var query = JsonNode.Parse("""
+            {"streams":[{"providerId":"test.one","entityId":"a","signalId":"test.number"}],
+             "from":"1970-01-01T00:00:01Z","to":"1970-01-01T00:00:05Z","mode":"numericBuckets","bucketWidthMs":3000}
+            """)!;
+        var result = await PostAsync(client, "signals", query);
+        Assert.Equal(end.Token, result["metadata"]!["committedPosition"]!["token"]!.ToString());
+        Assert.NotNull(result["metadata"]!["receiptCoverage"]);
+        var buckets = result["items"]![0]!["buckets"]!;
+        var first = buckets[0]!;
+        Assert.Equal("5.3333333333333333333333333333", first["average"]!.ToString());
+        Assert.Equal(3, first["validCount"]!.GetValue<int>());
+        foreach (var (field, index, value) in new[] { ("first", 1, "2"), ("minimum", 1, "2"), ("maximum", 2, "10"), ("last", 3, "4") })
+        {
+            var point = first[field]!;
+            Assert.Equal(Start.AddSeconds(index), point["timestamp"]!.GetValue<DateTimeOffset>());
+            var observation = point["observation"]!;
+            Assert.Equal(value, observation["value"]!.ToString());
+            var parent = await GetAsync(client, "reports/" + observation["observationRef"]);
+            Assert.Equal(value, parent["item"]!["report"]!["data"]!["n"]!.ToString());
+            Assert.Equal(index == 2 ? "r2" : "r1", parent["item"]!["report"]!["catalogRevision"]!.ToString());
+            Assert.NotNull(parent["definition"]);
+            Assert.NotNull(parent["schema"]);
+        }
+        Assert.Equal(Start.AddSeconds(5), buckets[1]!["to"]!.GetValue<DateTimeOffset>());
+        Assert.Equal(0, buckets[1]!["totalCount"]!.GetValue<int>());
+        Assert.Null(buckets[1]!["first"]);
+        Assert.Null(buckets[1]!["average"]);
+        query["limit"] = 2;
+        Assert.True(JsonNode.DeepEquals(result, await PostAsync(client, "signals", query)));
+        foreach (var (name, selection) in new (string, JsonNode)[] { ("excludedFlags", new JsonArray("outsideExpectedRange")), ("timeBasis", "received") })
+        {
+            var filtered = query.DeepClone();
+            filtered[name] = selection;
+            var reduced = (await PostAsync(client, "signals", filtered))["items"]![0]!["buckets"]![0]!;
+            Assert.Equal("4", reduced["maximum"]!["observation"]!["value"]!.ToString());
+            Assert.Equal("3", reduced["average"]!.ToString());
+        }
+        await store.WriteBatchAsync([Occurrence(Sample(4).Report with { Flags = ObservationFlags.Duplicate })], Token);
+        var duplicate = (await PostAsync(client, "signals", query))["items"]![0]!["buckets"]![1]!;
+        Assert.Equal(1, duplicate["qualityCounts"]!["duplicate"]!.GetValue<int>());
+        Assert.Equal(0, duplicate["validCount"]!.GetValue<int>());
+        query["qualityPolicy"] = "excludeDuplicates";
+        Assert.Equal(0, (await PostAsync(client, "signals", query))["items"]![0]!["buckets"]![1]!["totalCount"]!.GetValue<int>());
+        foreach (var (field, value) in new (string, JsonNode)[] { ("bucketWidthMs", 0), ("mode", "raw"), ("cursor", "opaque") })
+        {
+            var invalid = query.DeepClone();
+            invalid[field] = value;
+            var problem = await PostAsync(client, "signals", invalid, HttpStatusCode.BadRequest);
+            Assert.NotNull(problem["errors"]![field == "mode" ? "bucketWidthMs" : field]);
+        }
+        query["mode"] = "stateTransitions";
+        query.AsObject().Remove("bucketWidthMs");
+        Assert.NotNull((await PostAsync(client, "signals", query, HttpStatusCode.BadRequest))["errors"]!["streams[0]"]);
+    }
+
+    private sealed class TempHistoryDirectory : IDisposable
+    {
+        private readonly DirectoryInfo directory = Directory.CreateTempSubdirectory();
+        public string Path => directory.FullName;
+        public void Dispose() => directory.Delete(true);
+    }
+
+    [Theory]
+    [InlineData(LogicalValueType.Boolean, "true", "false")]
+    [InlineData(LogicalValueType.Enum, "\"on\"", "\"off\"")]
+    public async Task TransitionsRetainQualityAcrossPages(LogicalValueType type, string on, string off)
+    {
+        using var directory = new TempHistoryDirectory();
+        await using var host = Open(Path.Combine(directory.Path, "states.sqlite"));
+        await host.WaitUntilReadyAsync();
+        var store = host.Services.GetRequiredService<IHistoryStore>();
+        var catalog = Catalog("r1");
+        await store.SaveCatalogAsync(catalog with
+        {
+            Signals = [catalog.Signals[0] with { ValueType = type, EnumValues = type == LogicalValueType.Enum ? ["on", "off"] : null }]
+        }, Token);
+        await store.WriteBatchAsync([.. Enumerable.Range(1, 4).Select(i => Occurrence(Sample(i).Report with
+        {
+            Data = JsonElement.Parse("{\"n\":" + (i == 4 ? off : on) + "}"),
+            Flags = i == 4 ? ObservationFlags.OutOfOrder : ObservationFlags.None
+        }))], Token);
+        using var client = host.CreateClient();
+        var result = await PostAsync(client, "signals", new
+        {
+            streams = new[] { new { providerId = "test.one", entityId = "a", signalId = "test.number" } },
+            from = "1970-01-01T00:00:01Z",
+            to = "1970-01-01T00:00:05Z",
+            mode = "stateTransitions",
+            limit = 2
+        });
+        var items = result["items"]![0]!["items"]!.AsArray();
+        Assert.Equal(2, items.Count);
+        Assert.Equal("ref-1", items[0]!["observation"]!["observationRef"]!.ToString());
+        Assert.Equal(Start.AddSeconds(4), items[1]!["timestamp"]!.GetValue<DateTimeOffset>());
+        Assert.Equal("outOfOrder", items[1]!["observation"]!["flags"]![0]!.ToString());
+    }
+
+    [Theory]
+    [InlineData(LogicalValueType.String, "\"event\"")]
+    [InlineData(LogicalValueType.Object, "{\"reading\":\"9007199254740993\"}")]
+    [InlineData(LogicalValueType.Array, "[1,null,false]")]
+    public async Task RawOnlyValuesRoundTripAndRejectAggregation(LogicalValueType type, string value)
+    {
+        using var directory = new TempHistoryDirectory();
+        await using var host = Open(Path.Combine(directory.Path, "events.sqlite"));
+        await host.WaitUntilReadyAsync();
+        var store = host.Services.GetRequiredService<IHistoryStore>();
+        var catalog = Catalog("r1");
+        await store.SaveCatalogAsync(catalog with { Signals = [catalog.Signals[0] with { ValueType = type }] }, Token);
+        await store.WriteBatchAsync([Occurrence(Sample(1).Report with { Data = JsonElement.Parse("{\"n\":" + value + "}") })], Token);
+        using var client = host.CreateClient();
+        var query = JsonNode.Parse("""
+            {"streams":[{"providerId":"test.one","entityId":"a","signalId":"test.number"}],
+             "from":"1970-01-01T00:00:00Z","to":"1970-01-01T00:00:02Z"}
+            """)!;
+        var result = await PostAsync(client, "signals", query);
+        Assert.True(JsonNode.DeepEquals(JsonNode.Parse(value), result["items"]![0]!["items"]![0]!["observation"]!["value"]));
+        query["mode"] = "stateTransitions";
+        Assert.NotNull((await PostAsync(client, "signals", query, HttpStatusCode.BadRequest))["errors"]!["streams[0]"]);
+        query["mode"] = "numericBuckets";
+        query["bucketWidthMs"] = 1000;
+        Assert.NotNull((await PostAsync(client, "signals", query, HttpStatusCode.BadRequest))["errors"]!["streams[0]"]);
+    }
+
+    internal static AcceptedOccurrence Sample(int index)
     {
         var time = Start.AddSeconds(index);
         var report = new ReportObservation("test.one", "a", "test.packet", "r1", 1, "run", $"id-{index}", "gateway",

@@ -1,3 +1,5 @@
+import * as requests from './requests.js';
+import { Watch, type RequestWatch, type RequestFilter } from './request-watch.js';
 import { backfill } from './recovery.js';
 import type { ReportKey, RecoveryPolicy } from './types.js';
 import type { Selection, ReportSubscription } from './subscription.js';
@@ -267,7 +269,7 @@ export class CommunicationClient {
 
   /** Number of subscription handles routed on the current connection (pending or live). */
   get activeSubscriptionCount(): number {
-    return this.#subscriptions.size;
+    return this.#subscriptions.size + this.#watches.size;
   }
 
   // ---- REST ---------------------------------------------------------------------------------------------------------
@@ -318,6 +320,102 @@ export class CommunicationClient {
       this.#catalogCache.delete(view);
     }
     return manifest;
+  }
+
+  async getOperations({ signal, ...query }: requests.OperationQuery & CallOptions = {}) {
+    return requests.requestPage(
+      'operations',
+      await this.#send({ method: 'GET', path: 'operations', query, idempotent: true }, { signal }),
+    );
+  }
+  async getOperation(id: string, { signal, providerId }: CallOptions & { providerId?: string } = {}) {
+    const descriptor = requests.operation(
+      await this.#send(
+        { method: 'GET', path: 'operations/' + encodeURIComponent(id), query: { providerId }, idempotent: true },
+        { signal },
+      ),
+    );
+    if (descriptor.id !== id || (providerId !== undefined && descriptor.providerId !== providerId))
+      throw new MoavProtocolError('Operation', '$', 'unexpected operation');
+    return descriptor;
+  }
+  async submit(body: requests.SubmitRequest, options: CallOptions = {}) {
+    const submission = {
+      ...body,
+      ...(this.applicationId && body.applicationId === undefined ? { applicationId: this.applicationId } : {}),
+    };
+    const serializedBody = requests.encode(submission);
+    const response = await this.#sendRaw(
+      {
+        method: 'POST',
+        path: 'requests',
+        serializedBody,
+        idempotent: typeof submission.idempotencyKey === 'string' && !!submission.idempotencyKey.trim(),
+      },
+      options,
+    );
+    throwIfAborted(this.#lifetime.signal);
+    return requests.handle(this, requests.acceptance(response.body, response.status), this.#lifetime.signal);
+  }
+  async execute(body: requests.SubmitRequest, options: CallOptions = {}) {
+    const handle = await this.submit(body, options);
+    try {
+      return await handle.wait(options);
+    } finally {
+      handle.dispose();
+    }
+  }
+  async getRequest(id: string, options: CallOptions = {}) {
+    return requests.detail(
+      await this.#send({ method: 'GET', path: 'requests/' + encodeURIComponent(id), idempotent: true }, options),
+      id,
+    );
+  }
+  async cancelRequest(id: string, options: CallOptions = {}) {
+    return requests.detail(
+      await this.#send(
+        { method: 'POST', path: 'requests/' + encodeURIComponent(id) + '/cancel', idempotent: true },
+        options,
+      ),
+      id,
+    );
+  }
+  async listRequests({ signal, ...query }: requests.RequestQuery & CallOptions = {}) {
+    return requests.requestPage(
+      'requests',
+      await this.#send({ method: 'GET', path: 'requests', query, idempotent: true }, { signal }),
+    );
+  }
+  async getRequestEvents(id: string, { signal, ...query }: requests.EventQuery & CallOptions = {}) {
+    return requests.requestPage(
+      'events',
+      await this.#send(
+        { method: 'GET', path: 'requests/' + encodeURIComponent(id) + '/events', query, idempotent: true },
+        { signal },
+      ),
+      id,
+    );
+  }
+
+  readonly #watches = new Set<Watch>();
+  async watchRequests(
+    filter: RequestFilter,
+    callback: (detail: requests.RequestDetail) => void,
+    { signal }: CallOptions = {},
+  ): Promise<RequestWatch> {
+    this.#ensureNotDisposed();
+    throwIfAborted(signal);
+    if (!this.#connection || this.#state !== 'connected' || !this.#gatewaySessionId)
+      throw new MoavConnectionError('Call connect() before watching requests.');
+    const watch = new Watch(this, this.#connection, filter, callback, () => this.#watches.delete(watch), signal);
+    this.#watches.add(watch);
+    try {
+      await watch.start(randomId(), this.#gatewaySessionId);
+      return watch;
+    } catch (error) {
+      watch.fail(error);
+      throw error;
+    }
   }
 
   /** One page of `GET /api/v1/signals`. */
@@ -908,6 +1006,7 @@ export class CommunicationClient {
       this.#setState('reconnecting');
       this.#reconnectWait ??= deferred();
       this.#routes.clear();
+      for (const watch of this.#watches) watch.interrupt();
       for (const h of this.#subscriptions.values()) {
         if (h.established && !h.isTerminal) h.interrupt();
         else {
@@ -954,6 +1053,7 @@ export class CommunicationClient {
 
   /** Detaches the current connection: no routing, no verification, waiters rejected, every handle ended. */
   #detach(state: 'closed' | 'interrupted', error: Error, waitError: Error = error): void {
+    for (const watch of this.#watches) void watch.dispose().catch(() => undefined);
     this.#connection = undefined;
     this.#cancelVerification();
     if (!this.#isDisposed()) {
@@ -1015,6 +1115,7 @@ export class CommunicationClient {
       this.#gatewaySessionId = info.gatewaySessionId;
       this.#resetCatalog(info.catalogRevision, info.adapterInstanceId);
       this.#setState('connected');
+      for (const watch of this.#watches) watch.restore(randomId(), info.gatewaySessionId);
       const handles = [...this.#subscriptions.values()].filter((h) => h.state === 'interrupted');
       if (handles.length) {
         const refresh = this.#descriptors ? undefined : this.getCatalog({ signal });

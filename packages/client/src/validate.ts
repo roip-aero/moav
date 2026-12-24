@@ -208,6 +208,30 @@ export class Reader {
     }
   }
 
+  operation(value: unknown, path: string): void {
+    const o = this.object(value, path);
+    for (const key of ['providerId', 'id', 'description', 'category']) this.string(o, key, path);
+    this.integer(o, 'version', path);
+    for (const key of ['inputSchema', 'outputSchema']) {
+      const schema = this.object(o[key], path + '.' + key);
+      this.string(schema, 'schemaId', path + '.' + key);
+      this.integer(schema, 'version', path + '.' + key);
+    }
+    const target = this.object(o['target'], path + '.target');
+    this.oneOf(target, 'requirement', ['none', 'optional', 'required'], path + '.target');
+    this.stringArray(target, 'entityTypes', path + '.target');
+    const timeout = this.object(o['timeout'], path + '.timeout');
+    for (const key of ['minimumMs', 'defaultMs', 'maximumMs']) this.integer(timeout, key, path + '.timeout');
+    this.boolean(o, 'supportsProgress', path);
+    this.boolean(o, 'cancellable', path);
+    this.stringArray(o, 'capabilities', path);
+    if ('concurrency' in o) {
+      const c = this.object(o['concurrency'], path + '.concurrency');
+      this.integer(c, 'limit', path + '.concurrency');
+      this.optionalString(c, 'group', path + '.concurrency');
+    }
+  }
+
   stringArray(o: Json, key: string, path: string, allowed?: readonly string[]): void {
     const items = this.array(o[key], `${path}.${key}`);
     items.forEach((item, i) => {
@@ -398,6 +422,7 @@ export function validateCatalog(value: unknown, context = 'CatalogManifest'): Ca
   r.string(o, 'apiVersion', ROOT);
   r.string(o, 'revision', ROOT);
   r.string(o, 'adapterInstanceId', ROOT);
+  r.optionalList(o, 'operations', ROOT, (v, p) => r.operation(v, p));
   r.list(o, 'sources', ROOT, (v, p) => r.source(v, p));
   r.list(o, 'entities', ROOT, (v, p) => r.entity(v, p));
   r.list(o, 'reports', ROOT, (v, p) => r.report(v, p));

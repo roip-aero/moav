@@ -22,7 +22,7 @@ const LISTENING = /Now listening on:\s*(http:\/\/127\.0\.0\.1:\d+)/;
  * Starts the real gateway with synthetic provider A on an ephemeral loopback port and waits for `/health/ready`.
  * Only the started process tree is ever killed; a process-exit hook kills it if the test run ends abruptly.
  */
-export async function startGateway(timeoutMs = 90_000): Promise<GatewayProcess> {
+export async function startGateway(timeoutMs = 90_000, operations = false): Promise<GatewayProcess> {
   const directory = mkdtempSync(join(tmpdir(), 'moav-test-'));
   const child = spawn(
     'dotnet',
@@ -34,6 +34,10 @@ export async function startGateway(timeoutMs = 90_000): Promise<GatewayProcess> 
         ASPNETCORE_URLS: 'http://127.0.0.1:0',
         ASPNETCORE_ENVIRONMENT: 'Production',
         Provider__Type: 'SyntheticUavA',
+        Requests__Path: join(directory, 'requests.db'),
+        ...(operations
+          ? { Provider__CatalogPath: join(repoRoot, 'contracts/fixtures/requests/operations-catalog.json') }
+          : {}),
         History__Enabled: 'true',
         History__Path: join(directory, 'test.sqlite'),
         Provider__IntervalMs: '100',

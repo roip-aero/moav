@@ -2220,7 +2220,9 @@
         "T-49",
         "T-61",
         "T-62",
-        "T-63"
+        "T-63",
+        "T-64",
+        "T-65"
       ],
       "status": "pending",
       "retries": 0,
@@ -2850,6 +2852,96 @@
         "dotnet test --project tests/Moav.Application.Tests/Moav.Application.Tests.csproj -c Release",
         "dotnet test --project tests/Moav.Gateway.Tests/Moav.Gateway.Tests.csproj -c Release",
         "dotnet test --project tests/Moav.Provider.Conformance.Tests/Moav.Provider.Conformance.Tests.csproj -c Release"
+      ]
+    },
+    {
+      "id": "T-64",
+      "key": "m4-backfill-coverage",
+      "milestone": "M4",
+      "title": "M4 fix-check: backfill coverage decisions in both SDKs and the recorder checkpoint",
+      "owner": "claude",
+      "reviewer": "gemini",
+      "reviewer_fallback": "codex",
+      "depends_on": [
+        "T-61",
+        "T-62",
+        "T-63"
+      ],
+      "status": "pending",
+      "retries": 0,
+      "wave": 5,
+      "branch": "agent/T-64-m4-backfill-coverage",
+      "worktree": "../wt-T-64",
+      "adr_refs": [
+        ".agents/reviews/M4-gate-review.md",
+        ".agents/reviews/M4-fix-check.md",
+        "docs/decisions/README.md"
+      ],
+      "files": [
+        "src/Moav.Client/**",
+        "tests/Moav.Client.Tests/**",
+        "packages/client/src/**",
+        "packages/client/test/recovery*.ts",
+        "packages/client/test/history*.ts",
+        "packages/client/test/subscription*.ts",
+        "src/Moav.Application/History/Recording/**",
+        "src/Moav.Gateway/Api/HistoryEndpoints.cs",
+        "src/Moav.Gateway/Runtime/HistoryRuntime.cs",
+        "tests/Moav.Gateway.Tests/History/**",
+        "tests/Moav.Application.Tests/History/Recording/**"
+      ],
+      "acceptance_criteria": [
+        "Fix every finding in C:/Workspaces/moav/.agents/reviews/T-64-findings.md, each with a deterministic regression test that fails before the fix",
+        "No regression: all verify commands pass (tests 3 times); build 0 warnings; formatters and linters clean",
+        "Do not edit Moav.slnx or Directory.Packages.props"
+      ],
+      "verify": [
+        "dotnet build src/Moav.Gateway/Moav.Gateway.csproj -c Release",
+        "dotnet test --project tests/Moav.Client.Tests/Moav.Client.Tests.csproj -c Release",
+        "dotnet test --project tests/Moav.Gateway.Tests/Moav.Gateway.Tests.csproj -c Release",
+        "dotnet test --project tests/Moav.Application.Tests/Moav.Application.Tests.csproj -c Release",
+        "npm test --workspace @moav/client",
+        "npm run lint"
+      ]
+    },
+    {
+      "id": "T-65",
+      "key": "m4-latest-dispatcher-test",
+      "milestone": "M4",
+      "title": "M4 fix-check: prove Latest coalescing against the real dispatcher; remove LatestTimeline",
+      "owner": "claude",
+      "reviewer": "gemini",
+      "reviewer_fallback": "codex",
+      "depends_on": [
+        "T-61",
+        "T-62",
+        "T-63"
+      ],
+      "status": "pending",
+      "retries": 0,
+      "wave": 5,
+      "branch": "agent/T-65-m4-latest-dispatcher-test",
+      "worktree": "../wt-T-65",
+      "adr_refs": [
+        ".agents/reviews/M4-gate-review.md",
+        ".agents/reviews/M4-fix-check.md",
+        "docs/decisions/README.md"
+      ],
+      "files": [
+        "tests/Moav.Gateway.Tests/Delivery/**",
+        "packages/client/test/delivery.test.ts",
+        "packages/client/test/LatestTimeline/**",
+        "contracts/fixtures/latest-timeline/**"
+      ],
+      "acceptance_criteria": [
+        "Fix every finding in C:/Workspaces/moav/.agents/reviews/T-65-findings.md, each with a deterministic regression test that fails before the fix",
+        "No regression: all verify commands pass (tests 3 times); build 0 warnings; formatters and linters clean",
+        "Do not edit Moav.slnx or Directory.Packages.props"
+      ],
+      "verify": [
+        "dotnet test --project tests/Moav.Gateway.Tests/Moav.Gateway.Tests.csproj -c Release",
+        "npm test --workspace @moav/client",
+        "npm run lint"
       ]
     }
   ],

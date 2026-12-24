@@ -65,7 +65,7 @@ internal sealed partial class RestTransport
     /// <see cref="CommunicationClientOptions.RequestTimeout"/> budget. Caller cancellation surfaces as
     /// <see cref="OperationCanceledException"/>; the SDK's own timeout as <see cref="MoavConnectionException"/>.
     /// </summary>
-    public async Task<Response<T>> SendAsync<T>(HttpMethod method, string relative, byte[]? body, EntityTagHeaderValue? ifNoneMatch, CancellationToken cancellationToken, int? maxAttempts = null, Stream? destination = null)
+    public async Task<Response<T>> SendAsync<T>(HttpMethod method, string relative, byte[]? body, EntityTagHeaderValue? ifNoneMatch, CancellationToken cancellationToken, int? maxAttempts = null, Stream? destination = null, Contracts.History.ExportFormat? format = null)
     {
         var attempts = maxAttempts ?? options.MaxRetryAttempts;
         cancellationToken.ThrowIfCancellationRequested();
@@ -111,7 +111,11 @@ internal sealed partial class RestTransport
                     {
                         // Once copying starts a retry could append a second file to a partial export.
                         attempts = attempt;
-                        await response.Content.CopyToAsync(destination, budget.Token).ConfigureAwait(false);
+                        if (response.StatusCode != HttpStatusCode.OK)
+                        {
+                            throw new MoavConnectionException("Expected a complete export response.");
+                        }
+                        await ExportStream.CopyCheckedAsync(response.Content, destination, format!.Value, budget.Token).ConfigureAwait(false);
                         return new Response<T>(default, false, response.Headers.ETag);
                     }
 
@@ -191,7 +195,7 @@ internal sealed partial class RestTransport
     {
         ArgumentNullException.ThrowIfNull(destination);
         var body = JsonSerializer.SerializeToUtf8Bytes(export, MoavJson.Options);
-        await SendAsync<bool>(HttpMethod.Post, "history/export", body, null, token, destination: destination).ConfigureAwait(false);
+        await SendAsync<bool>(HttpMethod.Post, "history/export", body, null, token, destination: destination, format: export.Format).ConfigureAwait(false);
         return true;
     }
 

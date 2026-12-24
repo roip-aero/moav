@@ -102,7 +102,8 @@ internal sealed partial class SignalSubscription
         acknowledged = new(TaskCreationOptions.RunContinuationsAsynchronously);
         snapshotReady = new(TaskCreationOptions.RunContinuationsAsynchronously);
         _ = snapshotReady.Task.ContinueWith(static t => _ = t.Exception, CancellationToken.None, TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
-        while (buffer.Reader.TryRead(out _))
+        // Reconnecting the same historical selection retains both queued observations and their identities.
+        while ((updating || Recovery.Mode != RecoveryMode.HistoricalBackfill) && buffer.Reader.TryRead(out _))
         {
             Interlocked.Increment(ref discarded);
         }
@@ -177,12 +178,7 @@ internal sealed partial class SignalSubscription
             violation = "Invalid report batch";
             return;
         }
-        if (batch.BatchSequence - lastBatchSequence > 1)
-        {
-            Interlocked.Increment(ref discontinuities);
-        }
-
-        lastBatchSequence = batch.BatchSequence;
+        AdvanceSequence(batch.BatchSequence);
         if (!Receive(batch))
         {
             owner.OnSubscriptionOverflow(this);

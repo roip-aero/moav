@@ -2,7 +2,9 @@ using System.Text.Json;
 using Microsoft.AspNetCore.SignalR.Client;
 using Microsoft.Extensions.Time.Testing;
 using Moav.Client.Internal;
+using Moav.Contracts.History;
 using Moav.Contracts.Identity;
+using Moav.Contracts.Serialization;
 using Moav.Contracts.Observations;
 using Moav.Contracts.Quality;
 using Moav.Contracts.Subscriptions;
@@ -417,6 +419,102 @@ public sealed class SubscriptionHandleTests : IAsyncLifetime
             var error = await Assert.ThrowsAsync<MoavConnectionException>(() => query);
             Assert.Contains("observation", error.Message, StringComparison.Ordinal);
         }
+    }
+
+    [Fact]
+    public async Task UnreadLiveBatchSurvivesOverlappingBackfill()
+    {
+        using var http = RecoveryHttp();
+        await using var sdk = new CommunicationClient(new() { BaseAddress = new Uri("http://gateway.test/") }, http);
+        var handle = HistoricalHandle(sdk);
+        handle.OnBatch(Batch(1, 1));
+
+        await RestoreAsync(handle);
+
+        Assert.True(handle.LastRecovery!.Complete);
+        Assert.Equal([1L], await DrainAsync(handle));
+    }
+
+    private SignalSubscription HistoricalHandle(CommunicationClient sdk, bool reports = false)
+    {
+        var handle = new SignalSubscription(sdk, connection, 0,
+            new("s", [Level], DeliveryMode.EveryObservation, IncludeSnapshot: false), 16, SubscriptionOverflowPolicy.DropOldest)
+        {
+            Reports = reports,
+            Recovery = new(RecoveryMode.HistoricalBackfill, TimeSpan.FromMinutes(1), Checkpoint: new("store", "start"))
+        };
+        handle.Accept(Ack(1));
+        return handle;
+    }
+
+    private static HttpClient RecoveryHttp()
+    {
+        var now = DateTimeOffset.UnixEpoch;
+        ReceiptRange range = new(now.AddMinutes(-1), now);
+        HistoryPosition end = new("store", "end");
+        HistoryAvailability coverage = new(end, 0, false, range, new(range, Continuity.Complete, [], [range]));
+        var signal = Observation(Level);
+        ReportObservation report = new(Level.ProviderId, Level.EntityId, signal.ReportId, "r", 1, null, null,
+            Session, 11, signal.ObservationRef, null, now, JsonSerializer.SerializeToElement(new { level = 1 }), Validity.Valid, 0);
+        RecoveryResult result = new(end, [new(end, report, [signal])], false);
+        return new(new FakeHandler((request, _) => FakeHandler.Json(System.Net.HttpStatusCode.OK,
+            request.Method == HttpMethod.Get ? JsonSerializer.Serialize(coverage, MoavJson.Options) : JsonSerializer.Serialize(result, MoavJson.Options))));
+    }
+
+    private static async Task RestoreAsync(SignalSubscription handle)
+    {
+        Assert.True(handle.Interrupt(new IOException()));
+        Assert.True(handle.Resume(1, "transport"));
+        handle.Accept(Ack(2));
+        handle.OnSnapshot(Chunk(2, 11));
+        handle.OnSnapshotComplete(Complete(2, 11));
+        await handle.BackfillAsync(new FakeTimeProvider(DateTimeOffset.UnixEpoch), TimeSpan.FromSeconds(10), Ct);
+    }
+
+    [Fact]
+    public async Task BusyLiveIntervalCannotReplayEvictedIdentities()
+    {
+        using var http = RecoveryHttp();
+        await using var sdk = new CommunicationClient(new() { BaseAddress = new Uri("http://gateway.test/") }, http);
+        var handle = HistoricalHandle(sdk);
+        var sample = Observation(Level);
+        for (var i = 1; i <= 1025; i++)
+        {
+            handle.OnBatch(Batch(1, i) with { Observations = [sample with { ObservationRef = $"obs-{i}", IngestionSequence = i + 10 }] });
+            Assert.Equal(i, (await handle.ReadAllAsync(Ct).FirstAsync(Ct)).BatchSequence);
+        }
+
+        await RestoreAsync(handle);
+
+        Assert.Empty(await DrainAsync(handle));
+        Assert.False(handle.LastRecovery!.Complete);
+        Assert.Equal(0, handle.DroppedBatches);
+    }
+
+    [Fact]
+    public async Task MissingReportBatchDuringBackfillPreventsCompleteRecovery()
+    {
+        using var http = RecoveryHttp();
+        await using var sdk = new CommunicationClient(new() { BaseAddress = new Uri("http://gateway.test/") }, http);
+        var handle = HistoricalHandle(sdk, reports: true);
+        Assert.True(handle.Interrupt(new IOException()));
+        Assert.True(handle.Resume(1, "transport"));
+        handle.Accept(Ack(2));
+        handle.OnReports(new ReportSnapshotChunk(Session, 2, "s", 1, 11, [new(Level.ProviderId, Level.EntityId, Level.Id, null)]));
+        handle.OnSnapshotComplete(Complete(2, 11));
+        foreach (var sequence in new[] { 1, 3 })
+        {
+            ReportObservation report = new(Level.ProviderId, Level.EntityId, Level.Id, "r", 1, null, null,
+                Session, 11 + sequence, $"parent-{sequence}", null, DateTimeOffset.UnixEpoch,
+                JsonSerializer.SerializeToElement(new { level = sequence }), Validity.Valid, 0);
+            handle.OnReports(new ReportBatch(Session, 2, "s", 1, sequence, [report]));
+        }
+
+        await handle.BackfillAsync(new FakeTimeProvider(DateTimeOffset.UnixEpoch), TimeSpan.FromSeconds(10), Ct);
+
+        Assert.Equal(1, handle.Discontinuities);
+        Assert.False(handle.LastRecovery!.Complete);
+        handle.Terminate(SubscriptionStatus.Closed, null);
     }
 
     private SignalSubscription Create(bool includeSnapshot, params StreamKey[] streams) =>

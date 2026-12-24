@@ -134,6 +134,56 @@ public sealed class HistoryTests
         Assert.Equal(code, error.Code);
     }
 
+    [Theory]
+    [InlineData(ExportFormat.Csv, "text/html")]
+    [InlineData(ExportFormat.Zip, "text/html")]
+    [InlineData(ExportFormat.Csv, "text/csv")]
+    [InlineData(ExportFormat.Zip, "application/zip")]
+    public async Task InvalidSuccessfulExportsFailWithoutRetry(ExportFormat format, string mediaType)
+    {
+        using var handler = new FakeHandler((_, _) => FakeHandler.Json(HttpStatusCode.OK,
+            mediaType == "text/html" ? "<html>Error</html>" : format == ExportFormat.Zip ? "PK\u0003\u0004partial" : "partial,row", mediaType));
+        using var http = new HttpClient(handler);
+        await using var client = new CommunicationClient(new() { BaseAddress = new Uri("http://localhost/") }, http);
+        using var destination = new MemoryStream();
+        var request = new ExportRequest(format, [Level], "1970-01-01T00:00:00Z", "1970-01-01T00:00:01Z");
+        await Assert.ThrowsAsync<MoavConnectionException>(() => client.ExportHistoryAsync(request, destination, Ct));
+        Assert.Equal(1, handler.Count);
+        if (mediaType == "text/html") { Assert.Equal(0, destination.Length); }
+    }
+
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(false, false)]
+    [InlineData(true, true)]
+    public async Task LargeBundleRequiresFinalDirectoryAndCompleteManifest(bool complete, bool truncate)
+    {
+        using var body = new MemoryStream();
+        using (var archive = new ZipArchive(body, ZipArchiveMode.Create, leaveOpen: true))
+        {
+            using (var signals = archive.CreateEntry("signals.ndjson", CompressionLevel.NoCompression).Open())
+            {
+                await signals.WriteAsync(new byte[5 * 1024 * 1024], Ct);
+            }
+            archive.CreateEntry("reports.ndjson");
+            archive.CreateEntry("catalog.json");
+            using var manifest = archive.CreateEntry("manifest.json").Open();
+            await JsonSerializer.SerializeAsync(manifest, new { complete }, cancellationToken: Ct);
+        }
+        if (truncate) { body.SetLength(body.Length - 1); }
+        body.Position = 0;
+        using var handler = new FakeHandler((_, _) => new HttpResponseMessage(HttpStatusCode.OK)
+        {
+            Content = new StreamContent(body) { Headers = { ContentType = new("application/zip") } }
+        });
+        using var http = new HttpClient(handler);
+        await using var client = new CommunicationClient(new() { BaseAddress = new Uri("http://localhost/") }, http);
+        var request = new ExportRequest(ExportFormat.Zip, [Level], "1970-01-01T00:00:00Z", "1970-01-01T00:00:01Z");
+        var export = client.ExportHistoryAsync(request, Stream.Null, Ct);
+        if (complete && !truncate) { await export; }
+        else { await Assert.ThrowsAsync<MoavConnectionException>(() => export); }
+    }
+
     [Fact]
     public async Task InterruptedExportsNeverAppendARetryToPartialOutput()
     {
@@ -150,6 +200,8 @@ public sealed class HistoryTests
 
     private sealed class InterruptedBody : HttpContent
     {
+        public InterruptedBody() => Headers.ContentType = new("application/zip");
+
         protected override Task SerializeToStreamAsync(Stream stream, TransportContext? context)
         {
             stream.WriteByte(42);
@@ -202,6 +254,8 @@ public sealed class HistoryTests
 
     private sealed class BlockedBody : HttpContent
     {
+        public BlockedBody() => Headers.ContentType = new("text/csv");
+
         public bool Disposed { get; private set; }
 
         protected override Task SerializeToStreamAsync(Stream stream, TransportContext? context) =>

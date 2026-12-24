@@ -1,4 +1,3 @@
-import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { expect, it } from 'vitest';
 import { CommunicationClient } from '../src/index.js';
@@ -9,7 +8,7 @@ import type {
   SubscribeReportsOptions,
   SnapshotComplete,
 } from '../src/index.js';
-import { ack, batch, FakeFetch, hubFactory, json, systemInfo, KEY } from './helpers/fakes.js';
+import { ack, batch, FakeFetch, hubFactory, json, observation, systemInfo, KEY } from './helpers/fakes.js';
 
 it('applies the shared report timeline at the ack and ignores obsolete revisions', async () => {
   const fixture = JSON.parse(
@@ -82,57 +81,55 @@ it('does not count global sequence jumps as loss', async () => {
   }
 });
 
-it.skipIf(process.env['MOAV_SKIP_INTEGRATION'] === '1')(
-  'delivers only the final identity in each Latest interval',
-  async () => {
-    const { factory, hubs } = hubFactory();
-    const client = new CommunicationClient({
-      baseUrl: 'http://test',
-      fetch: new FakeFetch().respond(json(systemInfo())).fetch,
-      hubConnectionFactory: factory,
+// The gateway test LatestCoalescingTests proves that the real dispatcher produces these batches.
+it('delivers the identities of the shared Latest timeline without counting coalescing as loss', async () => {
+  const timeline = JSON.parse(
+    readFileSync(new URL('../../../contracts/fixtures/latest-timeline/v1.json', import.meta.url), 'utf8'),
+  ) as {
+    stream: typeof KEY;
+    intervalMs: number;
+    batches: { batchSequence: string; observations: { ingestionSequence: string; value: number }[] }[];
+  };
+  const { factory, hubs } = hubFactory();
+  const client = new CommunicationClient({
+    baseUrl: 'http://test',
+    fetch: new FakeFetch().respond(json(systemInfo())).fetch,
+    hubConnectionFactory: factory,
+  });
+  try {
+    await client.connect();
+    const hub = hubs[0];
+    if (!hub) throw Error();
+    hub.onInvoke = async (_, method, args) =>
+      method === 'Unsubscribe' ? true : ack((args[0] as { subscriptionId: string }).subscriptionId);
+    const h = await client.subscribeSignals({
+      streams: [timeline.stream],
+      delivery: 'latest',
+      intervalMs: timeline.intervalMs,
+      includeSnapshot: false,
     });
-    try {
-      await client.connect();
-      const hub = hubs[0];
-      if (!hub) throw Error();
-      hub.onInvoke = async (_, method, args) => {
-        if (method === 'Unsubscribe') return true;
-        const request = args[0] as { subscriptionId: string };
-        const result = {
-          ...ack(request.subscriptionId),
-          effective: { delivery: 'latest', intervalMs: 100, includeSnapshot: false, qualityPolicy: 'allObservations' },
-        };
-        hub.emit('SubscriptionAck', result);
-        return result;
-      };
-      const h = await client.subscribeSignals({
-        streams: [{ providerId: 'demo.uav-a', entityId: 'unit-a', signalId: 'a.level' }],
-        delivery: 'latest',
-        intervalMs: 100,
-        includeSnapshot: false,
+    const seen: SignalBatch[] = [];
+    h.onBatch((b) => seen.push(b));
+    for (const expected of timeline.batches)
+      hub.emit('SignalBatch', {
+        ...batch(h.subscriptionId, Number(expected.batchSequence)),
+        observations: expected.observations.map((o) => ({
+          ...observation(Number(o.ingestionSequence), o.value),
+          ...timeline.stream,
+        })),
       });
-      const request = hub.invocations.find((i) => i.method === 'SubscribeSignals')?.args[0];
-      const output = execFileSync(
-        'dotnet',
-        ['run', '--project', 'test/LatestTimeline/LatestTimeline.csproj', '-c', 'Release'],
-        { input: JSON.stringify(request), encoding: 'utf8', windowsHide: true },
-      );
-      const timeline = JSON.parse(output.trim().split('\n').at(-1) ?? '') as { at: number; batch: SignalBatch }[];
-      let at = 0;
-      const seen: unknown[] = [];
-      h.onBatch((b) => seen.push([at, b.observations.map((o) => o.ingestionSequence)]));
-      for (const step of timeline) {
-        at = step.at;
-        hub.emit('SignalBatch', step.batch);
-      }
-      expect(seen).toEqual([
-        [100, ['3']],
-        [200, ['5']],
-      ]);
-      expect(h.discontinuities).toBe(0);
-    } finally {
-      await client.dispose();
-    }
-  },
-  90000,
-);
+    expect(seen).toMatchObject(
+      timeline.batches.map((b) => ({
+        batchSequence: b.batchSequence,
+        observations: b.observations.map(({ ingestionSequence, value }) => ({
+          ...timeline.stream,
+          ingestionSequence,
+          value,
+        })),
+      })),
+    );
+    expect(h.discontinuities).toBe(0);
+  } finally {
+    await client.dispose();
+  }
+});

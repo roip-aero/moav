@@ -32,7 +32,7 @@ internal sealed partial class GatewayConnector(IEnumerable<GatewayLink> links, I
         {
             try
             {
-                if (link.Client.Status is ConnectionStatus.Disconnected or ConnectionStatus.Incompatible)
+                if (link.Client.Status == ConnectionStatus.Disconnected)
                 {
                     await link.Client.ConnectAsync(stoppingToken).ConfigureAwait(false);
                 }

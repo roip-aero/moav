@@ -91,20 +91,20 @@ function main() {
   }
   const version = values.suffix ? `${baseline}-${values.suffix}` : baseline;
 
-  mkdirSync(out, { recursive: true });
-  // Remove only earlier artifacts of this script. Anything else makes verification fail.
-  for (const name of readdirSync(out)) {
-    if (/^(Moav\..+\.nupkg|moav-client-.+\.tgz)$/.test(name)) rmSync(join(out, name));
+  const stage = mkdtempSync(join(tmpdir(), 'moav-artifacts-'));
+  try {
+    packNuGet(stage, version);
+    packNpm(stage, version);
+    const problems = checkArtifacts(stage, version);
+    if (problems.length > 0) {
+      throw new Error(`Package verification failed:\n${problems.map((p) => `- ${p}`).join('\n')}`);
+    }
+    smokeImport(join(stage, npmTarballName(version)));
+    mkdirSync(out, { recursive: true });
+    for (const name of readdirSync(stage)) cpSync(join(stage, name), join(out, name));
+  } finally {
+    rmSync(stage, { recursive: true, force: true });
   }
-
-  packNuGet(out, version);
-  packNpm(out, version);
-
-  const problems = checkArtifacts(out, version);
-  if (problems.length > 0) {
-    throw new Error(`Package verification failed:\n${problems.map((p) => `- ${p}`).join('\n')}`);
-  }
-  smokeImport(join(out, npmTarballName(version)));
   console.log(`Packed and verified version ${version} in ${out}. Nothing was published.`);
 }
 

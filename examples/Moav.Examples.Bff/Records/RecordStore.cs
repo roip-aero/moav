@@ -7,7 +7,8 @@ using Moav.Examples.Bff.Downstream;
 namespace Moav.Examples.Bff.Records;
 
 /// <summary>Where collection of one gateway resumes, and the receipt time of the newest stored occurrence.</summary>
-public sealed record Checkpoint(HistoryPosition Position, DateTimeOffset? ReceivedThrough);
+public sealed record Checkpoint(HistoryPosition Position, DateTimeOffset? ReceivedThrough,
+    DateTimeOffset? CheckFrom = null, bool Pending = true);
 
 /// <summary>One local record, keyed by the upstream occurrence and the stream so that replays are harmless.</summary>
 public sealed record LocalRecord(string Occurrence, ReadingDto Reading);
@@ -47,6 +48,8 @@ public sealed class RecordStore
                 outside INTEGER NOT NULL, UNIQUE(gateway, occurrence, stream));
             CREATE TABLE IF NOT EXISTS checkpoints(
                 gateway TEXT PRIMARY KEY, lineage TEXT NOT NULL, token TEXT NOT NULL, received_through TEXT);
+            CREATE TABLE IF NOT EXISTS coverage(
+                gateway TEXT PRIMARY KEY, check_from TEXT, pending INTEGER NOT NULL);
             CREATE TABLE IF NOT EXISTS gaps(
                 gateway TEXT NOT NULL, reason TEXT NOT NULL, from_time TEXT NOT NULL, until_time TEXT, detected_at TEXT NOT NULL,
                 PRIMARY KEY(gateway, reason, from_time));
@@ -94,6 +97,10 @@ public sealed class RecordStore
             ("$gateway", gateway), ("$lineage", checkpoint.Position.Lineage), ("$token", checkpoint.Position.Token),
             ("$through", Text(checkpoint.ReceivedThrough)));
 
+        Execute(db, transaction, """
+            INSERT OR REPLACE INTO coverage(gateway, check_from, pending) VALUES($gateway, $from, $pending)
+            """, ("$gateway", gateway), ("$from", Text(checkpoint.CheckFrom)), ("$pending", checkpoint.Pending));
+
         BeforeCommit?.Invoke();
         transaction.Commit();
     }
@@ -101,9 +108,13 @@ public sealed class RecordStore
     public Checkpoint? ReadCheckpoint(string gateway)
     {
         using var db = Open();
-        using var command = Command(db, "SELECT lineage, token, received_through FROM checkpoints WHERE gateway = $gateway", ("$gateway", gateway));
+        using var command = Command(db, """
+            SELECT lineage, token, received_through, check_from, COALESCE(pending, 1)
+            FROM checkpoints LEFT JOIN coverage USING(gateway) WHERE gateway = $gateway
+            """, ("$gateway", gateway));
         using var row = command.ExecuteReader();
-        return row.Read() ? new(new(row.GetString(0), row.GetString(1)), row.IsDBNull(2) ? null : Time(row.GetString(2))) : null;
+        return row.Read() ? new(new(row.GetString(0), row.GetString(1)), row.IsDBNull(2) ? null : Time(row.GetString(2)),
+            row.IsDBNull(3) ? null : Time(row.GetString(3)), row.GetBoolean(4)) : null;
     }
 
     public long Count(string gateway)
@@ -142,7 +153,9 @@ public sealed class RecordStore
     public CollectionDto Collection(string gateway)
     {
         using var db = Open();
+        using var transaction = db.BeginTransaction(deferred: true);
         using var command = Command(db, "SELECT reason, from_time, until_time, detected_at FROM gaps WHERE gateway = $gateway ORDER BY from_time", ("$gateway", gateway));
+        command.Transaction = transaction;
         var gaps = new List<CoverageGapDto>();
         using (var row = command.ExecuteReader())
         {
@@ -152,10 +165,17 @@ public sealed class RecordStore
             }
         }
 
+        using var summary = Command(db, """
+            SELECT (SELECT count(*) FROM records WHERE gateway = $gateway),
+                   (SELECT pending FROM coverage WHERE gateway = $gateway)
+            """, ("$gateway", gateway));
+        summary.Transaction = transaction;
+        using var rowSummary = summary.ExecuteReader();
+        rowSummary.Read();
         var coverage = gaps.Count > 0 ? CollectionCoverage.Incomplete
-            : ReadCheckpoint(gateway) is null ? CollectionCoverage.Pending
+            : rowSummary.IsDBNull(1) || rowSummary.GetBoolean(1) ? CollectionCoverage.Pending
             : CollectionCoverage.Complete;
-        return new(gateway, coverage, Count(gateway), gaps);
+        return new(gateway, coverage, rowSummary.GetInt64(0), gaps);
     }
 
     private SqliteConnection Open()

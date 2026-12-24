@@ -26,6 +26,7 @@ The BFF listens on `http://127.0.0.1:5090` and accepts loopback host names only.
 | `GET /api/records?gateway=&stream=&limit=` | Locally collected records |
 | `GET /api/collection` | Coverage of the local records |
 
-Collection needs recorded history on the gateway. It reads the recovery API, so records and the position that covers
-them are committed together. A position that expired or belongs to other storage, or a recorder gap, leaves the
-coverage `incomplete`. Records are never pruned: retention is the application's decision.
+Collection needs recorded history on the gateway. Each transaction saves the recovered records, recovery position,
+receipt coverage boundary and any gaps together. Coverage stays `pending` while the recorder cannot confirm continuity.
+The next poll retries that interval, even after a restart. A recorder gap, a checkpoint from an older database without
+coverage evidence, or an expired or foreign position leaves coverage `incomplete`. The application keeps all records.

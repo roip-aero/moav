@@ -14,7 +14,7 @@ namespace Moav.Examples.Bff.Tests.Fakes;
 /// <summary>Committed history behind the public client surface, under the test's control. Other members throw.</summary>
 public class FakeHistory : DispatchProxy
 {
-    private static readonly DateTimeOffset Start = new(2026, 1, 1, 0, 0, 0, TimeSpan.Zero);
+    public static readonly DateTimeOffset Start = new(2026, 1, 1, 0, 0, 0, TimeSpan.Zero);
 
     public ICommunicationClient Client { get; private set; } = null!;
 
@@ -24,6 +24,8 @@ public class FakeHistory : DispatchProxy
     public int ExpiredThrough { get; set; }
 
     public int Committed { get; set; }
+
+    public bool Uncertain { get; set; }
 
     public int PageSize { get; set; } = 2;
 
@@ -44,7 +46,7 @@ public class FakeHistory : DispatchProxy
         return targetMethod.Name switch
         {
             nameof(ICommunicationClient.GetCatalogAsync) => Task.FromResult(Catalog()),
-            nameof(ICommunicationClient.GetHistoryAvailabilityAsync) => Task.FromResult(Availability()),
+            nameof(ICommunicationClient.GetHistoryAvailabilityAsync) => Task.FromResult(Availability((string?)args[0], (string?)args[1])),
             nameof(ICommunicationClient.QueryRecoveryAsync) => Recover((RecoveryQuery)args[0]!),
             _ => throw new NotSupportedException(targetMethod.Name),
         };
@@ -52,11 +54,14 @@ public class FakeHistory : DispatchProxy
 
     private HistoryPosition Position(int order) => new(Lineage, order.ToString(CultureInfo.InvariantCulture));
 
-    private HistoryAvailability Availability()
+    private HistoryAvailability Availability(string? from, string? to)
     {
         var range = new ReceiptRange(Start, Start.AddHours(1));
-        var status = Gaps.Count == 0 ? Continuity.Complete : Continuity.Partial;
-        return new(Position(Committed), 0, false, range, new(range, status, [.. Gaps], []));
+        var requested = from is null ? range : new ReceiptRange(DateTimeOffset.Parse(from, CultureInfo.InvariantCulture),
+            DateTimeOffset.Parse(to!, CultureInfo.InvariantCulture));
+        var gaps = Gaps.Where(g => g.Interval.From < requested.To && g.Interval.To > requested.From).ToArray();
+        var status = Uncertain ? Continuity.Unknown : gaps.Length == 0 ? Continuity.Complete : Continuity.Partial;
+        return new(Position(Committed), 0, false, range, new(requested, status, gaps, []));
     }
 
     private Task<RecoveryResult> Recover(RecoveryQuery query)
@@ -74,7 +79,7 @@ public class FakeHistory : DispatchProxy
         return Task.FromResult(new RecoveryResult(Position(Committed), items, after + items.Length < Committed));
     }
 
-    private HistoryOccurrence Occurrence(int order)
+    internal HistoryOccurrence Occurrence(int order)
     {
         var time = Start.AddSeconds(order);
         var reference = $"{Lineage}-ref-{order}";
@@ -85,6 +90,6 @@ public class FakeHistory : DispatchProxy
         return new(Position(order), report, [signal]);
     }
 
-    private static CatalogManifest Catalog() => new("1.0", "r1", "adapter", [], [], [],
+    internal static CatalogManifest Catalog() => new("1.0", "r1", "adapter", [], [], [],
         [new("src", "sig", "rep", "/value", LogicalValueType.Int32, "Invented", "count", null, null, null, null, null, [], [])], []);
 }

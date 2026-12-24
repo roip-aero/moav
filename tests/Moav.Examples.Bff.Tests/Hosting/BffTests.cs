@@ -85,8 +85,10 @@ public sealed class BffTests : IDisposable
 
         var count = await RecordCountAsync(http);
         await Poll.UntilAsync(async () => await RecordCountAsync(http) > count, "collection after the consumers left");
-        var collection = Assert.Single(await GetAsync<CollectionDto[]>(http, "api/collection"));
-        Assert.Equal(CollectionCoverage.Complete, collection.Coverage);
+        // A receipt can still be in flight when the recorder checkpoints the requested interval.
+        await Poll.UntilAsync(
+            async () => Assert.Single(await GetAsync<CollectionDto[]>(http, "api/collection")).Coverage == CollectionCoverage.Complete,
+            "verified receipt coverage");
         var record = Assert.Single(await GetAsync<ReadingDto[]>(http, $"api/records?gateway=primary&stream={streams[0].Stream}&limit=1"));
         Assert.Equal(streams[0].Unit, record.Unit);
     }

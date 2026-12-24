@@ -3,6 +3,7 @@ using System.Runtime.CompilerServices;
 using System.Threading.Channels;
 using Moav.Client;
 using Moav.Contracts.Identity;
+using Moav.Contracts.Observations;
 using Moav.Examples.Bff.Hosting;
 using Moav.Examples.Bff.Subscriptions;
 using SignalLease = Moav.Examples.Bff.Subscriptions.SharedSubscription<Moav.Client.SignalSnapshot, Moav.Contracts.Subscriptions.SignalBatch>;
@@ -16,7 +17,7 @@ namespace Moav.Examples.Bff.Downstream;
 internal sealed class LiveSession(GatewayLink link, IReadOnlyList<StreamKey> streams, TimeSpan retryDelay)
 {
     // Newest admission already sent per stream: queued batches older than a current-state query are dropped.
-    private readonly Dictionary<StreamKey, (string Session, long Sequence)> sent = [];
+    private readonly Dictionary<StreamKey, (string Session, long Sequence, ReadingQuality Quality)> sent = [];
     private UpstreamState? reported;
 
     public Task<SignalLease> AcquireAsync(CancellationToken cancellationToken) =>
@@ -110,8 +111,9 @@ internal sealed class LiveSession(GatewayLink link, IReadOnlyList<StreamKey> str
                 case SharedEventKind.Batch:
                     var descriptors = await DescriptorsAsync(cancellationToken).ConfigureAwait(false);
                     var readings = item.Batch!.Observations
-                        .Where(o => Advance(new(o.ProviderId, o.EntityId, o.SignalId), o.GatewaySessionId, o.IngestionSequence))
-                        .Select(o => Transformation.ToReading(o, descriptors.GetValueOrDefault((o.ProviderId, o.SignalId))))
+                        .Select(o => (Signal: o, Reading: Transformation.ToReading(o, descriptors.GetValueOrDefault((o.ProviderId, o.SignalId)))))
+                        .Where(item => Advance(item.Signal, item.Reading, current: false))
+                        .Select(item => item.Reading)
                         .ToArray();
                     await ReadingsAsync(output, readings, cancellationToken).ConfigureAwait(false);
                     break;
@@ -131,21 +133,29 @@ internal sealed class LiveSession(GatewayLink link, IReadOnlyList<StreamKey> str
         var descriptors = await DescriptorsAsync(cancellationToken).ConfigureAwait(false);
         var current = await link.Client.QueryCurrentSignalsAsync(streams, cancellationToken).ConfigureAwait(false);
         var readings = current.Items
-            .Where(state => state.Latest is { } latest
-                && Advance(new(state.ProviderId, state.EntityId, state.SignalId), latest.GatewaySessionId, latest.IngestionSequence))
-            .Select(state => Transformation.ToReading(state.Latest!, descriptors.GetValueOrDefault((state.ProviderId, state.SignalId)), state.Freshness))
+            .Where(state => state.Latest is not null)
+            .Select(state => (Signal: state.Latest!, Reading: Transformation.ToReading(state.Latest!,
+                descriptors.GetValueOrDefault((state.ProviderId, state.SignalId)), state.Freshness)))
+            .Where(item => Advance(item.Signal, item.Reading, current: true))
+            .Select(item => item.Reading)
             .ToArray();
         await ReadingsAsync(output, readings, cancellationToken).ConfigureAwait(false);
     }
 
-    private bool Advance(StreamKey stream, string session, long sequence)
+    private bool Advance(SignalObservation signal, ReadingDto reading, bool current)
     {
-        if (sent.TryGetValue(stream, out var last) && last.Session == session && last.Sequence >= sequence)
+        var stream = new StreamKey(signal.ProviderId, signal.EntityId, signal.SignalId);
+        var sequence = signal.IngestionSequence;
+        if (sent.TryGetValue(stream, out var last) && last.Session == signal.GatewaySessionId)
         {
-            return false;
+            // Only a current-state query can revise freshness at the same admission.
+            if (last.Sequence > sequence || (last.Sequence == sequence && (!current || last.Quality == reading.Quality)))
+            {
+                return false;
+            }
         }
 
-        sent[stream] = (session, sequence);
+        sent[stream] = (signal.GatewaySessionId, sequence, reading.Quality);
         return true;
     }
 

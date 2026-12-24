@@ -1,4 +1,5 @@
 using Microsoft.Data.Sqlite;
+using Microsoft.Extensions.Time.Testing;
 using Moav.Contracts.Errors;
 using Moav.Contracts.History;
 using Moav.Examples.Bff.Downstream;
@@ -12,6 +13,7 @@ public sealed class CollectorTests : IDisposable
     private const string Gateway = "primary";
 
     private readonly string directory = Directory.CreateTempSubdirectory("moav-bff-store-").FullName;
+    private readonly FakeTimeProvider time = new(FakeHistory.Start);
     private readonly FakeHistory history = FakeHistory.Create();
 
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
@@ -26,7 +28,7 @@ public sealed class CollectorTests : IDisposable
 
     private RecordStore Open() => new(DatabasePath);
 
-    private Collector CollectorFor(RecordStore store) => new(Gateway, history.Client, store, TimeProvider.System);
+    private Collector CollectorFor(RecordStore store) => new(Gateway, history.Client, store, time);
 
     [Fact]
     public async Task Stores_records_with_the_position_that_covers_them()
@@ -38,6 +40,7 @@ public sealed class CollectorTests : IDisposable
         // The first cycle only takes the baseline: coverage starts where collection started.
         await collector.RunOnceAsync(Ct);
         Assert.Equal(0, store.Count(Gateway));
+        time.Advance(TimeSpan.FromMinutes(1));
         history.Committed = 8;
         await collector.RunOnceAsync(Ct);
 
@@ -130,7 +133,11 @@ public sealed class CollectorTests : IDisposable
         var collector = CollectorFor(store);
         await collector.RunOnceAsync(Ct);
         history.Committed = 2;
-        var at = new DateTimeOffset(2026, 1, 1, 0, 0, 30, TimeSpan.Zero);
+        time.Advance(TimeSpan.FromSeconds(2));
+        await collector.RunOnceAsync(Ct);
+        history.Committed = 5;
+        var at = FakeHistory.Start.AddSeconds(3);
+        time.Advance(TimeSpan.FromSeconds(4));
         history.Gaps.Add(new(new(at, at.AddSeconds(1)), "recordingOverflow", false, "3", null));
 
         await collector.RunOnceAsync(Ct);
@@ -139,6 +146,45 @@ public sealed class CollectorTests : IDisposable
         var collection = store.Collection(Gateway);
         Assert.Equal(CollectionCoverage.Incomplete, collection.Coverage);
         Assert.Equal("recordingOverflow", Assert.Single(collection.Gaps).Reason);
+    }
+
+    [Fact]
+    public async Task A_failed_commit_retries_the_gap_and_records_together()
+    {
+        var store = Open();
+        var collector = CollectorFor(store);
+        await collector.RunOnceAsync(Ct);
+        history.Committed = 2;
+        time.Advance(TimeSpan.FromSeconds(3));
+        history.Gaps.Add(new(new(FakeHistory.Start, FakeHistory.Start.AddSeconds(1)), "loss", false, "1", null));
+        store.BeforeCommit = () => throw new IOException("injected");
+
+        await Assert.ThrowsAsync<IOException>(() => collector.RunOnceAsync(Ct));
+        Assert.Empty(Open().Collection(Gateway).Gaps);
+        Assert.Equal(0, Open().Count(Gateway));
+        Assert.Equal("0", Open().ReadCheckpoint(Gateway)!.Position.Token);
+
+        await CollectorFor(Open()).RunOnceAsync(Ct);
+        var result = Open().Collection(Gateway);
+        Assert.Equal("loss", Assert.Single(result.Gaps).Reason);
+        Assert.Equal(2, result.RecordCount);
+    }
+
+    [Fact]
+    public async Task Unknown_coverage_is_pending_and_rechecked_after_restart()
+    {
+        var collector = CollectorFor(Open());
+        await collector.RunOnceAsync(Ct);
+        time.Advance(TimeSpan.FromSeconds(5));
+        history.Committed = 4;
+        history.Uncertain = true;
+        await collector.RunOnceAsync(Ct);
+        Assert.Equal(CollectionCoverage.Pending, Open().Collection(Gateway).Coverage);
+
+        history.Uncertain = false;
+        history.Gaps.Add(new(new(FakeHistory.Start.AddSeconds(1), FakeHistory.Start.AddSeconds(2)), "loss", false, "1", null));
+        await CollectorFor(Open()).RunOnceAsync(Ct);
+        Assert.Equal("loss", Assert.Single(Open().Collection(Gateway).Gaps).Reason);
     }
 
     /// <summary>The store is the application's own: it refuses any other database, such as a gateway's history.</summary>

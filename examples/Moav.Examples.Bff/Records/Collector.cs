@@ -20,8 +20,9 @@ public sealed class Collector(string gateway, ICommunicationClient client, Recor
     {
         if (store.ReadCheckpoint(gateway) is not { } checkpoint)
         {
+            var start = time.GetUtcNow();
             var baseline = await client.GetHistoryAvailabilityAsync(cancellationToken: cancellationToken).ConfigureAwait(false);
-            store.Commit(gateway, [], new(baseline.CommittedPosition, null), []);
+            store.Commit(gateway, [], new(baseline.CommittedPosition, null, start), []);
             return;
         }
 
@@ -43,20 +44,23 @@ public sealed class Collector(string gateway, ICommunicationClient client, Recor
 
             if (page.Items.Count == 0)
             {
-                break;
+                await CommitAsync(checkpoint, [], cancellationToken).ConfigureAwait(false);
+                return;
             }
 
             var records = page.Items.SelectMany(item => item.Signals).Select(signal => new LocalRecord(
                 signal.ObservationRef,
                 Transformation.ToReading(signal, descriptors.GetValueOrDefault((signal.ProviderId, signal.SignalId))))).ToArray();
             var received = page.Items.Max(item => item.Report.ReceivedTimestamp);
-            checkpoint = new(page.Items[^1].Position, checkpoint.ReceivedThrough > received ? checkpoint.ReceivedThrough : received);
-            store.Commit(gateway, records, checkpoint, []);
+            checkpoint = checkpoint with
+            {
+                Position = page.Items[^1].Position,
+                ReceivedThrough = checkpoint.ReceivedThrough > received ? checkpoint.ReceivedThrough : received,
+            };
+            checkpoint = await CommitAsync(checkpoint, records, cancellationToken).ConfigureAwait(false);
             more = page.HasMore;
         }
         while (more);
-
-        await CheckCoverageAsync(checkpoint, cancellationToken).ConfigureAwait(false);
     }
 
     /// <summary>The position cannot be resumed: record the hole and continue from what the gateway has now.</summary>
@@ -64,16 +68,26 @@ public sealed class Collector(string gateway, ICommunicationClient client, Recor
     {
         var baseline = await client.GetHistoryAvailabilityAsync(cancellationToken: cancellationToken).ConfigureAwait(false);
         var now = time.GetUtcNow();
-        store.Commit(gateway, [], new(baseline.CommittedPosition, null), [new(reason, checkpoint.ReceivedThrough ?? now, null, now)]);
+        store.Commit(gateway, [], new(baseline.CommittedPosition, null, now), [new(reason, checkpoint.CheckFrom ?? checkpoint.ReceivedThrough ?? now, null, now)]);
     }
 
-    /// <summary>A recorder can lose occurrences without breaking positions: ask what it covered since the last record.</summary>
-    private async Task CheckCoverageAsync(Checkpoint checkpoint, CancellationToken cancellationToken)
+    // Receipt continuity is independent of position. Unknown intervals must be retried even after a restart.
+    private async Task<Checkpoint> CommitAsync(Checkpoint checkpoint, LocalRecord[] records, CancellationToken cancellationToken)
     {
         var now = time.GetUtcNow();
-        if (checkpoint.ReceivedThrough is not { } from || from >= now)
+        // Legacy checkpoints have no evidence for earlier receipts. Never certify that history retroactively.
+        if (checkpoint.CheckFrom is not { } from)
         {
-            return;
+            checkpoint = checkpoint with { CheckFrom = now };
+            store.Commit(gateway, records, checkpoint, [new("unverifiedHistory", checkpoint.ReceivedThrough ?? now, now, now)]);
+            return checkpoint;
+        }
+
+        if (from >= now)
+        {
+            checkpoint = checkpoint with { Pending = checkpoint.Pending || checkpoint.ReceivedThrough >= from };
+            store.Commit(gateway, records, checkpoint, []);
+            return checkpoint;
         }
 
         var availability = await client.GetHistoryAvailabilityAsync(Utc(from), Utc(now), cancellationToken).ConfigureAwait(false);
@@ -81,10 +95,17 @@ public sealed class Collector(string gateway, ICommunicationClient client, Recor
         CoverageGapDto[] gaps = coverage.Gaps.Count > 0
             ? [.. coverage.Gaps.Select(gap => new CoverageGapDto(gap.Reason, gap.Interval.From, gap.Interval.To, now))]
             : coverage.Status == Continuity.Partial ? [new("partialCoverage", from, now, now)] : [];
-        if (gaps.Length > 0)
+        if (coverage.Status == Continuity.Unknown)
         {
-            store.Commit(gateway, [], checkpoint, gaps);
+            checkpoint = checkpoint with { Pending = true };
         }
+        else
+        {
+            checkpoint = checkpoint with { CheckFrom = now, Pending = checkpoint.ReceivedThrough >= now };
+        }
+
+        store.Commit(gateway, records, checkpoint, gaps);
+        return checkpoint;
 
         static string Utc(DateTimeOffset value) => value.UtcDateTime.ToString("O", CultureInfo.InvariantCulture);
     }

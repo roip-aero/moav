@@ -18,12 +18,14 @@ namespace Moav.Gateway.Runtime;
 /// its catalog (a <see cref="CatalogValidationException"/> is fatal: readiness reports "catalog invalid" and ingestion never
 /// starts), create current state, the bounded channel and the ordered processor, start the processor and pump loops (the
 /// pump's reader attaches to the provider before it starts), start the provider, then mark ready.</para>
-/// <para>Shutdown, within the host deadline: mark stopping, stop the provider, let the pump drain what the provider already
+/// <para>Durable requests are reconciled before dispatch starts, and dispatch starts once the provider has started.</para>
+/// <para>Shutdown, within the host deadline: mark stopping (closing admission), stop dispatch, stop the provider, let the pump drain what the provider already
 /// produced, complete the channel, let the processor drain it, release the provider and close every subscription.</para>
 /// </remarks>
 internal sealed partial class ProviderHostedService(
     GatewayRuntime runtime,
     HistoryRuntime history,
+    RequestRuntime requests,
     SubscriptionDispatcher dispatcher,
     IOptions<ProviderOptions> providerOptions,
     IProviderFactory providerFactory,
@@ -136,6 +138,9 @@ internal sealed partial class ProviderHostedService(
         await startupCts.CancelAsync().ConfigureAwait(false);
         await WaitBoundedAsync(startup, cancellationToken).ConfigureAwait(false);
 
+        // Dispatch stops now, while the provider drains. It is joined before the provider is released.
+        var requestStop = Task.Run(() => requests.StopAsync(cancellationToken), CancellationToken.None);
+
         var released = false;
         if (provider is { } composed)
         {
@@ -160,6 +165,7 @@ internal sealed partial class ProviderHostedService(
             }
 
             await history.StopAsync(cancellationToken).ConfigureAwait(false);
+            await WaitBoundedAsync(requestStop, cancellationToken).ConfigureAwait(false);
 
             // Preserve stop-before-release even when the host has stopped waiting.
             var release = Task.Run(async () =>
@@ -175,6 +181,7 @@ internal sealed partial class ProviderHostedService(
             }
         }
 
+        await WaitBoundedAsync(requestStop, cancellationToken).ConfigureAwait(false);
         await dispatcher.CloseAllAsync(cancellationToken).ConfigureAwait(false);
         ingestionMetrics?.Dispose();
         runtime.MarkStopped(released);
@@ -245,6 +252,8 @@ internal sealed partial class ProviderHostedService(
             cancellationToken.ThrowIfCancellationRequested();
             var live = await history.StartAsync(catalog, ingestion, cancellationToken).ConfigureAwait(false);
             cancellationToken.ThrowIfCancellationRequested();
+            // Work left by an earlier run is reconciled before anything can be dispatched.
+            await requests.PrepareAsync(catalog, composed.Operations, cancellationToken).ConfigureAwait(false);
             var ingestionChannel = new IngestionChannel(ingestion);
             channel = ingestionChannel;
             ingestionMetrics = new IngestionMetrics(meterFactory, () => ingestionChannel.Depth);
@@ -265,6 +274,7 @@ internal sealed partial class ProviderHostedService(
 
             await composed.Lifecycle.StartAsync(cancellationToken).ConfigureAwait(false);
             providerStarted = true;
+            await requests.ActivateAsync(cancellationToken).ConfigureAwait(false);
             runtime.MarkReady($"catalog {catalog.Revision} validated; provider started");
             LogReady(logger, runtime.AdapterInstanceId!, catalog.Revision, runtime.GatewaySessionId);
         }

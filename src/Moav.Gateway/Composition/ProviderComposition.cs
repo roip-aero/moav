@@ -10,6 +10,9 @@ namespace Moav.Gateway.Composition;
 internal sealed record ComposedProvider(IMetadataProvider Metadata, IReportSource Reports, IProviderLifecycle Lifecycle)
 {
     internal Func<string, string, long?>? ConfirmedGeneration { get; init; }
+
+    /// <summary>Optional operation port; null for a read-only provider.</summary>
+    internal IOperationExecutor? Operations { get; init; }
 }
 
 /// <summary>Creates the configured provider adapter. Replaceable in tests; production uses <see cref="ProviderComposition"/>.</summary>
@@ -54,6 +57,7 @@ internal sealed class ProviderComposition : IProviderFactory
                     var provider = new SyntheticUavAProvider(settings, time);
                     return new ComposedProvider(provider, provider, provider)
                     {
+                        Operations = provider,
                         // The host starts this adapter once per gateway runtime.
                         ConfirmedGeneration = (_, id) => provider.CurrentSessionId == id ? 1 : null
                     };

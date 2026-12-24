@@ -7,6 +7,10 @@ using Moav.Application.History.Contracts;
 using Moav.Application.History.Maintenance;
 using Moav.Application.History.Models;
 using Moav.Application.History.Recording;
+using Moav.Application.Requests.Abstractions;
+using Moav.Application.Requests.Admission;
+using Moav.Application.Requests.Notifications;
+using Moav.Application.Requests.Queries;
 using Moav.Contracts.Serialization;
 using Moav.Gateway.Api;
 using Moav.Gateway.Diagnostics;
@@ -40,6 +44,10 @@ internal static class GatewayComposition
         services.AddSingleton<IValidateOptions<HistoryOptions>, HistoryOptionsValidator>();
         services.AddSingleton<IValidateOptions<HistoryOptions>>(sp =>
             new SuppliedValueValidator<HistoryOptions>(sp.GetRequiredService<IConfiguration>(), "History"));
+        services.AddOptions<RequestOptions>().BindConfiguration(RequestOptions.SectionName).ValidateOnStart();
+        services.AddSingleton<IValidateOptions<RequestOptions>, RequestOptionsValidator>();
+        services.AddSingleton<IValidateOptions<RequestOptions>>(sp =>
+            new SuppliedValueValidator<RequestOptions>(sp.GetRequiredService<IConfiguration>(), RequestOptions.SectionName));
         services.TryAddSingleton(TimeProvider.System);
         services.TryAddSingleton<IProviderFactory, ProviderComposition>();
         return services;
@@ -93,6 +101,7 @@ internal static class GatewayComposition
             .Validate(options => options.MaxConnections > 0, "Ingestion:MaxConnections must be positive.")
             .ValidateOnStart();
         services.AddSingleton<SubscriptionDispatcher>();
+        AddRequests(services);
         services.AddHostedService<ProviderHostedService>();
 
         // One wire contract for REST and the hub (camelCase, enum strings, int64 strings, UTC timestamps).
@@ -103,7 +112,9 @@ internal static class GatewayComposition
         // hub message, so an oversized selection is answered with LIMIT_EXCEEDED instead of a closed connection.
         // Set on the global hub options, which the per-hub options copy (the gateway has a single hub).
         services.AddOptions<HubOptions>()
-            .Configure<IOptions<IngestionOptions>>((hub, ingestion) => hub.MaximumReceiveMessageSize = MaxHubMessageBytes(ingestion.Value));
+            .Configure<IOptions<IngestionOptions>, IOptions<RequestOptions>>((hub, ingestion, requests) =>
+                hub.MaximumReceiveMessageSize = Math.Max(
+                    MaxHubMessageBytes(ingestion.Value), MaxRequestFilterBytes(requests.Value)));
 
         // RFC 9457 problem details everywhere, never stack traces; binding failures are 400 VALIDATION_FAILED.
         services.AddProblemDetails(options => options.CustomizeProblemDetails = ApiProblems.Customize);
@@ -121,6 +132,35 @@ internal static class GatewayComposition
 
         return services;
     }
+
+    // The ledger is opened only on first use, so a gateway without a provider never creates it.
+    private static void AddRequests(IServiceCollection services)
+    {
+        services.AddSingleton<RequestNotificationBroker>();
+        services.AddSingleton<RequestMetrics>();
+        services.AddSingleton<RequestPublisher>();
+        services.AddSingleton<GatewayLedger>();
+        services.AddSingleton<RequestRuntime>();
+        services.AddSingleton<IRequestNotifications>(sp => sp.GetRequiredService<RequestPublisher>());
+        services.AddSingleton<IRequestAdmissionStore>(sp => sp.GetRequiredService<GatewayLedger>());
+        services.AddSingleton<IRequestQueries>(sp => sp.GetRequiredService<GatewayLedger>());
+        services.AddSingleton<IAdmissionEnvironment>(sp => sp.GetRequiredService<RequestRuntime>());
+        services.AddSingleton<IRequestDispatch>(sp => sp.GetRequiredService<RequestRuntime>());
+        services.AddSingleton(sp => new RequestAdmissionService(
+            sp.GetRequiredService<IRequestAdmissionStore>(),
+            sp.GetRequiredService<IAdmissionEnvironment>(),
+            sp.GetRequiredService<IRequestDispatch>(),
+            sp.GetRequiredService<IRequestNotifications>(),
+            sp.GetRequiredService<TimeProvider>(),
+            sp.GetRequiredService<IOptions<RequestOptions>>().Value.Execution()));
+        services.AddSingleton(sp => new RequestQueryService(sp.GetRequiredService<IRequestQueries>()));
+        services.AddSingleton<IStartupFilter, RequestRejectionFilter>();
+        services.AddOpenTelemetry().WithMetrics(metrics => metrics.AddMeter(RequestMetrics.MeterName));
+    }
+
+    // A 256-character identifier can take six bytes per character once escaped.
+    private static long MaxRequestFilterBytes(RequestOptions requests) =>
+        Math.Min((16 * 1024) + (requests.MaxFilterIdsPerConnection * 1600L), 4 * 1024 * 1024);
 
     /// <summary>Envelope allowance plus one stream key of three 256-character identifiers per allowed stream, capped at 4 MiB.</summary>
     internal static long MaxHubMessageBytes(IngestionOptions ingestion)

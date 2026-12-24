@@ -1,3 +1,4 @@
+import { parity } from './parity.js';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -44,12 +45,19 @@ afterEach(async () => {
   await Promise.all(clients.splice(0).map((c) => c.dispose()));
 });
 
-function setup(overrides: { data?: unknown } = {}) {
+function setup(overrides: { data?: unknown; revision?: string; signal?: Record<string, unknown> } = {}) {
   const current = {
     ...wire.reports.response,
     items: wire.reports.response.items.map((item) =>
-      item['latest'] && overrides.data !== undefined
-        ? { ...item, latest: { ...(item['latest'] as object), data: overrides.data } }
+      item['latest']
+        ? {
+            ...item,
+            latest: {
+              ...(item['latest'] as object),
+              ...(overrides.data !== undefined ? { data: overrides.data } : {}),
+              ...(overrides.revision ? { catalogRevision: overrides.revision } : {}),
+            },
+          }
         : item,
     ),
   };
@@ -67,7 +75,7 @@ function setup(overrides: { data?: unknown } = {}) {
       'schemas/parity.packet/versions/1': json(catalog.schemas[0]),
       'current/signals/query': json({
         ...wire.signals.response,
-        items: pick(wire.signals.response.items, 'signalId'),
+        items: pick(wire.signals.response.items, 'signalId').map((item) => ({ ...item, ...overrides.signal })),
       }),
       'current/reports/query': json({ ...current, items: pick(current.items, 'reportId') }),
     })(request);
@@ -94,6 +102,16 @@ describe('typed reads over the shared fixtures', () => {
     if (result.outcome === 'value') expect(result.value).toBe(read.value);
     if (result.outcome === 'null' || result.outcome === 'absent') expect(result.lastValid).toBe(read.lastValid);
     expect(hubs).toHaveLength(0);
+  });
+
+  it('rejects unverified report and last-valid revisions', async () => {
+    const state = wire.signals.response.items.find((i) => i['signalId'] === RATIO.signalId);
+    const { client } = setup({
+      revision: 'previous',
+      signal: { lastValid: { ...(state?.['lastValid'] as object), catalogRevision: 'previous' } },
+    });
+    expect((await client.readReport(RIG, report)).outcome).toBe('schemaMismatch');
+    expect((await client.readSignal(RATIO, ratio)).outcome).toBe('schemaMismatch');
   });
 
   it('reads a schema-validated report, fetching the schema once and only when needed', async () => {
@@ -204,10 +222,40 @@ describe('typed subscriptions', () => {
     expect(handle.state).toBe('faulted');
   });
 
+  it('faults on a report from an unverified revision with the same version', async () => {
+    const { handle, hub, envelope } = await subscribe((c) => c.subscribeTypedReports({ streams: [RIG] }, report));
+    const boundary = { ...envelope, boundarySequence: '2' };
+    hub.emit('Snapshot', { ...boundary, states: [{ ...RIG, latest: { ...latest, catalogRevision: 'previous' } }] });
+    hub.emit('SnapshotComplete', boundary);
+    await expect(handle.snapshot).rejects.toBeInstanceOf(MoavValidationError);
+  });
+
   it('rejects an invalid snapshot', async () => {
     const { handle, hub, envelope } = await subscribe((c) => c.subscribeTypedReports({ streams: [RIG] }, report));
     hub.emit('Snapshot', { ...envelope, boundarySequence: '2', states: [{ ...RIG, latest: occurrence(2, {}) }] });
     await expect(handle.snapshot).rejects.toBeInstanceOf(MoavValidationError);
+  });
+
+  it.each(parity.validity)('rejects %s with %s validity before the runtime guard', async (field, validity) => {
+    const state = wire.signals.response.items.find((i) => i['signalId'] === RATIO.signalId);
+    if (!state) throw new Error('missing ratio fixture');
+    const signal = { ...state, [field]: { ...(state['lastValid'] as object), validity } };
+    let calls = 0;
+    const contract = {
+      ...ratio,
+      validate: (value: unknown): value is number => {
+        calls++;
+        return typeof value === 'number';
+      },
+    };
+    const { client } = setup({ signal });
+    await expect(client.readSignal(RATIO, contract)).rejects.toBeInstanceOf(MoavValidationError);
+    const { handle, hub, envelope } = await subscribe((c) => c.subscribeTypedSignals({ streams: [RATIO] }, contract));
+    const boundary = { ...envelope, boundarySequence: '2' };
+    hub.emit('Snapshot', { ...boundary, states: [signal] });
+    hub.emit('SnapshotComplete', boundary);
+    await expect(handle.snapshot).rejects.toBeInstanceOf(MoavValidationError);
+    expect(calls).toBe(0);
   });
 
   it('verifies typed signal values and replacement selections', async () => {

@@ -72,6 +72,12 @@ export function checked<T>(contract: TypedContract<T>, value: unknown, context: 
   return value as T;
 }
 
+export function checkedSignal<T>(contract: TypedSignalContract<T>, observation: SignalObservation): T {
+  if (observation.validity !== 'valid' || observation.availability !== 'present')
+    throw new MoavValidationError('typed signal', '', 'expected a present, valid measurement');
+  return checked(contract, observation.value, 'typed signal');
+}
+
 export function assertSchema(check: SchemaCheck, value: unknown, context: string): void {
   let violation;
   try {
@@ -145,7 +151,7 @@ export function signalGuard<T>(contract: TypedSignalContract<T>): SubscriptionGu
       if (o.catalogRevision !== adopted?.revision) {
         throw new MoavValidationError(context, '', `catalog revision '${o.catalogRevision}' was not verified`);
       }
-      if (o.availability === 'present') checked(contract, o.value, context);
+      if (o.availability === 'present') checkedSignal(contract, o);
     },
   };
 }
@@ -177,6 +183,9 @@ export function reportGuard<T>(contract: TypedContract<T>, schemaId: string, che
     },
     accept(observation) {
       const o = observation as ReportObservation;
+      if (o.catalogRevision !== adopted?.revision) {
+        throw new MoavValidationError(context, '', `catalog revision '${o.catalogRevision}' was not verified`);
+      }
       if (o.schemaVersion !== contract.schemaVersion) {
         throw new MoavValidationError(context, '', `observation has schema version ${o.schemaVersion}`);
       }

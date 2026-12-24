@@ -85,12 +85,12 @@ await client.dispose();
 - **Typed subscriptions.** Streams are verified before subscribing and every payload before delivery. A violation
   faults the handle with `MoavValidationError`, so invalid data reaches no snapshot, callback or iterator.
 - **Limits of typed signals.** A signal value is checked against its logical type and your validator, not against the
-  report schema. A value recorded under an earlier catalog revision cannot be verified: `readSignal` reports
-  `schemaMismatch` and a typed signal subscription faults.
+  report schema. When a report or signal (including its last valid sample) has an unverified catalog revision,
+  typed reads return `schemaMismatch` and typed subscriptions fault. Present signals must have valid measurements.
 - **Schema validation.** Draft 2020-12 without code generation; large and high-precision numbers are compared
-  exactly. `format` is an annotation, references must stay inside the schema document, and unsupported dialects or
-  references are rejected.
-- **Cache.** Off unless configured. It holds the latest delivered observation of subscribed streams, evicting the
+  exactly. The validator checks dates, times, UUIDs, IPv4 addresses and numeric ranges. It rejects unsupported
+  gateway assertions, external references and unsupported dialects.
+- **Cache.** Off unless configured. It holds the latest eligible observation of subscribed streams, evicting the
   least recently updated one at capacity. `origin` is `live`, `restored` or `recovered`; `stale` is set while
   disconnected and until an outage's value is confirmed. Unsubscribing the last owner removes the stream. Values held
   at a disconnect stay, marked stale. Query and read methods never use the cache.

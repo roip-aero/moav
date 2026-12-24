@@ -1,3 +1,4 @@
+import { parity } from './parity.js';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -130,6 +131,16 @@ describe('subscribed cache', () => {
     expect(client.cache?.size).toBe(0);
   });
 
+  it.each(parity.flags)('delivers %s without replacing current state', async (flag) => {
+    const { client, subscribe } = await setup();
+    const { handle, emit } = await subscribe(KEY);
+    const seen: SignalObservation[] = [];
+    handle.onBatch((b) => seen.push(...b.observations));
+    emit(of(KEY, 100), of(KEY, 101, { flags: [flag] }));
+    expect(seen).toHaveLength(2);
+    expect(client.cache?.getSignal(KEY)?.observation.ingestionSequence).toBe('100');
+  });
+
   it('keeps the newest value and evicts the least recently updated stream', async () => {
     const { client, subscribe } = await setup({ cache: { capacity: 2 } });
     const all = await subscribe(KEY, OTHER, SOURCE2);
@@ -186,7 +197,21 @@ describe('subscribed cache', () => {
     expect(client.cache?.getSignal(KEY)?.stale).toBe(true);
     await client.connect();
     expect(client.cache?.getSignal(KEY)?.stale).toBe(true);
+    await first.handle.dispose();
+    expect(client.cache?.size).toBe(0);
     await client.dispose();
+    expect(client.cache?.size).toBe(0);
+  });
+
+  it('keeps shared stale state until the last disconnected owner releases it', async () => {
+    const { client, subscribe } = await setup();
+    const first = await subscribe(KEY);
+    const second = await subscribe(KEY);
+    first.emit(of(KEY, 1));
+    await client.disconnect();
+    await first.handle.dispose();
+    expect(client.cache?.getSignal(KEY)?.stale).toBe(true);
+    await second.handle.dispose();
     expect(client.cache?.size).toBe(0);
   });
 

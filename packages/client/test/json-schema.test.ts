@@ -1,3 +1,4 @@
+import { parity } from './parity.js';
 import { describe, expect, it } from 'vitest';
 import { compileSchema, parseJson } from '../src/index.js';
 
@@ -125,7 +126,7 @@ const cases: [string, string, string[], string[]][] = [
     ['[1,"a"]'],
     ['[1,"a",2]'],
   ],
-  ['format is an annotation', '{"format":"date-time"}', ['"nonsense"'], []],
+  ['date-time is asserted', '{"format":"date-time"}', [], ['"nonsense"']],
   ['boolean subschemas', '{"properties":{"a":false,"b":true}}', ['{"b":1}'], ['{"a":1}']],
 ];
 
@@ -133,6 +134,16 @@ describe('strict Draft 2020-12 evaluation', () => {
   it.each(cases)('%s', (_name, schema, accepted, rejected) => {
     for (const instance of accepted) expect(valid(schema, instance), instance).toBe(true);
     for (const instance of rejected) expect(valid(schema, instance), instance).toBe(false);
+  });
+
+  it.each(parity.formats)('asserts %s like the gateway', (format, good, bad) => {
+    const check = compileSchema({ format });
+    expect(check(good)).toBeUndefined();
+    expect(check(bad)?.keyword).toBe('format');
+  });
+
+  it('fails closed even inside negation', () => {
+    expect(() => compileSchema({ not: { format: 'email' } })).toThrow(TypeError);
   });
 
   it('reports the failing location and keyword', () => {

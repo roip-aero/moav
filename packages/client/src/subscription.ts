@@ -1044,6 +1044,7 @@ export class SubscriptionHandle {
   }
 
   unsubscribe(options?: { signal?: AbortSignal | undefined }): Promise<void> {
+    this.#cache?.releaseDetached(this);
     this.#releasing ??= this.#releaseOnce();
     return raceAbort(this.#releasing, options?.signal);
   }

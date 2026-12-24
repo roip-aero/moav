@@ -5,6 +5,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Time.Testing;
 using Moav.Contracts.History;
 using Moav.Contracts.Identity;
+using Moav.Contracts.Quality;
 using Moav.Contracts.Subscriptions;
 
 namespace Moav.Client.Tests;
@@ -27,6 +28,30 @@ public sealed class SdkFeatureTests : IAsyncLifetime
 
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
 
+    private static JsonNode ValidationCases => JsonNode.Parse(
+        File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "Fixtures", "validation-parity.json")))!;
+
+    [Fact]
+    public async Task Typed_reads_reject_invalid_measurements()
+    {
+        await EmitAsync(0);
+        foreach (var row in ValidationCases["validity"]!.AsArray())
+        {
+            intercept.Rewrite = (path, body) =>
+            {
+                if (path.EndsWith("/current/signals/query", StringComparison.Ordinal))
+                {
+                    var item = body["items"]![0]!;
+                    var field = row![0]!.ToString();
+                    item[field] ??= item["latest"]!.DeepClone();
+                    item[field]!["validity"] = row[1]!.ToString();
+                }
+            };
+            await Assert.ThrowsAsync<MoavValidationException>(() =>
+                client.ReadSignalAsync(Counter, new SignalContract<long>(SignalTypes.Int64, Schema), Ct));
+        }
+    }
+
     private static JsonNode[] Reports => Parity.Accepted(Parity.Load("cases.json"));
 
     private sealed record Packet(string Counter, string? Note);
@@ -43,6 +68,29 @@ public sealed class SdkFeatureTests : IAsyncLifetime
         await client.DisposeAsync();
         http.Dispose();
         await gateway.DisposeAsync();
+    }
+
+    [Theory]
+    [InlineData("signals", "latest")]
+    [InlineData("signals", "lastValid")]
+    [InlineData("reports", "latest")]
+    public async Task Typed_reads_reject_unverified_revisions(string kind, string field)
+    {
+        await EmitAsync(0);
+        intercept.Rewrite = (path, body) =>
+        {
+            if (path.EndsWith($"/current/{kind}/query", StringComparison.Ordinal))
+            {
+                var item = body["items"]![0]!;
+                item[field] ??= item["latest"]!.DeepClone();
+                item[field]!["catalogRevision"] = "previous";
+            }
+        };
+
+        var outcome = kind == "signals"
+            ? (await client.ReadSignalAsync(Counter, new SignalContract<long>(SignalTypes.Int64, Schema), Ct)).Outcome
+            : (await client.ReadReportAsync(Rig1, new ReportContract<Packet>(Schema), Ct)).Outcome;
+        Assert.Equal(TypedReadOutcome.SchemaMismatch, outcome);
     }
 
     [Fact]
@@ -111,8 +159,10 @@ public sealed class SdkFeatureTests : IAsyncLifetime
         Assert.Equal(0, gateway.Subscriptions);
     }
 
-    [Fact]
-    public async Task A_typed_subscription_verifies_again_when_the_catalog_revision_differs()
+    [Theory]
+    [InlineData(1)]
+    [InlineData(2)]
+    public async Task A_typed_subscription_verifies_again_when_the_catalog_revision_differs(int nextVersion)
     {
         // The contract is first verified against an older catalog; the observations carry the running one.
         var version = 1;
@@ -127,7 +177,7 @@ public sealed class SdkFeatureTests : IAsyncLifetime
         await EmitAsync(0);
         await client.ConnectAsync(Ct);
         await using var subscription = await client.SubscribeSignalAsync(Counter, new SignalContract<long>(SignalTypes.Int64, Schema), cancellationToken: Ct);
-        version = 2;
+        version = nextVersion;
 
         await Assert.ThrowsAsync<MoavCompatibilityException>(() => subscription.ReadSnapshotAsync(Ct));
         await Eventually.TrueAsync(() => gateway.Subscriptions == 0, "the incompatible subscription to be released");
@@ -271,13 +321,21 @@ public sealed class SdkFeatureTests : IAsyncLifetime
         Assert.False(separate.TryGet(a, out _));
         Assert.False(foreign.TryGet(a, out _));
 
-        void Apply(StreamKey key, long step)
+        foreach (var flag in ValidationCases["flags"]!.AsArray())
+        {
+            Apply(a, 4, Enum.Parse<ObservationFlags>(flag!.ToString(), ignoreCase: true));
+            Assert.True(cache.TryGet(a, out var retained));
+            Assert.Equal(first.Latest.IngestionSequence, retained!.Latest.IngestionSequence);
+        }
+
+        void Apply(StreamKey key, long step, ObservationFlags flags = default)
         {
             var next = template with
             {
                 ProviderId = key.ProviderId,
                 EntityId = key.EntityId,
                 SignalId = key.Id,
+                Flags = flags,
                 IngestionSequence = template.IngestionSequence + step,
             };
             ((CommunicationClient.SignalCache)cache).Apply(lease, new SignalBatch(next.GatewaySessionId, 1, "s", 1, step, [next]));

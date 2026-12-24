@@ -119,6 +119,8 @@ public sealed class ExportTests : IDisposable
         var store = await SeedAsync(host);
         await store.ApplyRetentionAsync(new(DateTimeOffset.UnixEpoch.AddSeconds(2), UnderPressure: true), Token);
         using var client = host.CreateClient();
+        var start = DateTimeOffset.UnixEpoch.AddSeconds(4);
+        await store.RecordLossAsync(new(new(start, start.AddSeconds(1)), "overflow", false, 123, "test.two"), Token);
         var query = Query("zip");
         query["excludedFlags"] = new JsonArray("duplicate");
         using var response = await client.PostAsJsonAsync(Route, query, Token);
@@ -132,6 +134,8 @@ public sealed class ExportTests : IDisposable
             return reader.ReadToEnd();
         }
         var manifest = JsonNode.Parse(Read("manifest.json"))!;
+        Assert.DoesNotContain("test.two", Read("manifest.json"), StringComparison.Ordinal);
+        Assert.NotNull(manifest["coverageScope"]);
         Assert.True(manifest["complete"]!.GetValue<bool>());
         Assert.Equal("1.0", manifest["formatVersion"]!.ToString());
         Assert.Contains("unselected", manifest["parentContext"]!.ToString(), StringComparison.Ordinal);

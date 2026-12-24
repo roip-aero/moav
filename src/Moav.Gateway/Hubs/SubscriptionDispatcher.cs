@@ -215,7 +215,7 @@ internal sealed partial class SubscriptionDispatcher(
             {
                 throw Reject(ErrorCodes.DuplicateSubscription, $"Subscription '{id}' already exists on this connection.");
             }
-            if (replace && (previous is null || previous.IsReport != reports))
+            if (replace && (previous is null || previous.Closing || previous.IsReport != reports))
             {
                 throw Reject(ErrorCodes.NotFound, "No matching subscription on this connection.");
             }
@@ -236,7 +236,7 @@ internal sealed partial class SubscriptionDispatcher(
                 return outcome.Ack;
             }
 
-            var registration = new Registration(outcome.Subscription, requested);
+            var registration = new Registration(outcome.Subscription, requested, connection.Sync);
             initialization = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, registration.Cancellation.Token);
             initialized = new(TaskCreationOptions.RunContinuationsAsynchronously);
             initializing.TryAdd(initialized.Task, 0);
@@ -447,7 +447,7 @@ internal sealed partial class SubscriptionDispatcher(
                         // this subscription), then report the gap after the last delivered batch and close the
                         // subscription; the client resubscribes with a snapshot. Lost counts the dropped observations,
                         // the ones drained with the loss and everything still queued or dropped until the seal.
-                        var seal = subscription.Seal();
+                        var seal = registration.Close();
                         await ReportGapAsync(client, generation, registration,
                             drained.Lost + drained.Observations.Count + seal.Total, QueueOverflowReason, cancellationToken).ConfigureAwait(false);
                         return;
@@ -465,7 +465,7 @@ internal sealed partial class SubscriptionDispatcher(
 
                     if (plan.Undeliverable.Count > 0)
                     {
-                        var seal = subscription.Seal();
+                        var seal = registration.Close();
                         await ReportGapAsync(client, generation, registration,
                             plan.Undeliverable.Count + seal.Total, OversizedObservationReason, cancellationToken).ConfigureAwait(false);
                         return;
@@ -485,7 +485,7 @@ internal sealed partial class SubscriptionDispatcher(
         catch (TimeoutException ex) when (registration.Undelivered > 0 && registration.GapReason is null && !cancellationToken.IsCancellationRequested)
         {
             LogDeliveryFailed(logger, ex);
-            var lost = registration.Undelivered + subscription.Seal().Total;
+            var lost = registration.Undelivered + registration.Close().Total;
             try
             {
                 await ReportGapAsync(client, generation, registration,
@@ -610,8 +610,19 @@ internal sealed partial class SubscriptionDispatcher(
         public bool Closed { get; set; }
     }
 
-    private sealed class Registration(SubscriptionRegistration subscription, int streamCount)
+    private sealed class Registration(SubscriptionRegistration subscription, int streamCount, Lock sync)
     {
+        public bool Closing { get; private set; }
+
+        public QueueSeal Close()
+        {
+            lock (sync)
+            {
+                Closing = true;
+                return Subscription.Seal();
+            }
+        }
+
         public bool IsReport => Subscription is LiveReportSubscription;
         public SubscriptionRegistration Subscription { get; } = subscription;
 

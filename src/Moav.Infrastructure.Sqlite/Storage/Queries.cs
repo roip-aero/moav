@@ -58,6 +58,24 @@ public sealed partial class SqliteHistoryStore
         SqliteCommand Build(string sql) => Query(tx, sql, ("$provider", null), ("$entity", null), ("$id", null), ("$end", end),
             ("$required", (int)query.Required), ("$excluded", (int)excluded), ("$from", query.From.UtcTicks), ("$to", query.To.UtcTicks), ("$limit", query.Limit + 1),
             ("$ticks", query.After?.Ticks), ("$order", query.After?.Order), ("$lastId", query.After?.Id));
+        // Immutable rows below the pinned high-water mark can only disappear.
+        // Count without decoding payloads or retaining a transaction across pages.
+        long? matching = null;
+        if (query.CountMatches)
+        {
+            matching = 0;
+            var lower = query.IncludePrevious ? "" : $" AND {clock}>=$from";
+            using var count = Build($"SELECT count(*) {filter} AND {clock}<$to{lower}");
+            foreach (var stream in query.Streams)
+            {
+                token.ThrowIfCancellationRequested();
+                var (provider, entity, id) = key(stream);
+                count.Parameters[0].Value = provider;
+                count.Parameters[1].Value = (object?)entity ?? DBNull.Value;
+                count.Parameters[2].Value = id;
+                matching += (long)count.ExecuteScalar()!;
+            }
+        }
         string select = $"SELECT {columns}, {clock}, {alias}.source {filter}";
         string seek = query.After == null ? "" : $" AND ({clock},{alias}.position,$id)>($ticks,$order,$lastId)";
         string rangeSql = $"{select} AND {clock}>=$from AND {clock}<$to{seek} ORDER BY {clock},{alias}.position LIMIT $limit";
@@ -74,7 +92,7 @@ public sealed partial class SqliteHistoryStore
                 return decode(row);
             }
             var merged = MergeReceived(query, boundary, key, Record, () => Build(rangeSql), token);
-            return merged.Truncated ? merged with { Next = tail } : merged;
+            return merged with { Next = merged.Truncated ? tail : null, MatchingRows = matching };
         }
         using var range = Build(rangeSql);
         using var previous = query.IncludePrevious ? Build($"{select} AND {clock}<$from ORDER BY {clock} DESC,{alias}.position DESC LIMIT 1") : null;
@@ -145,7 +163,7 @@ public sealed partial class SqliteHistoryStore
             var tail = matches.ElementAt(query.Limit - 1);
             next = new(tail.Time, tail.Order, tail.Id);
         }
-        return new(status, boundary, [.. series], next != null, missing, next);
+        return new(status, boundary, [.. series], next != null, missing, next) { MatchingRows = matching };
     }
 }
 

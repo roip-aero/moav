@@ -86,6 +86,10 @@ internal static partial class HistoryEndpoints
         {
             return InvalidInterval(context);
         }
+        if (from != null && end <= time.GetUtcNow())
+        {
+            await context.RequestServices.GetRequiredService<HistoryRuntime>().CheckpointAsync(token).ConfigureAwait(false);
+        }
         return Results.Ok(await MetadataAsync(context, new(start, end), token).ConfigureAwait(false));
     }
 

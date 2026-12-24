@@ -17,6 +17,7 @@ internal sealed partial class HistoryRuntime(IServiceProvider services, IOptions
     TimeProvider time, GatewayRuntime runtime, ILogger<HistoryRuntime> logger) : IDisposable
 {
     private readonly CancellationTokenSource stopping = new();
+    private readonly SemaphoreSlim checkpoints = new(1, 1);
     private Task maintenance = Task.CompletedTask;
     private IHistoryStore? store;
     private volatile bool failed;
@@ -98,6 +99,23 @@ internal sealed partial class HistoryRuntime(IServiceProvider services, IOptions
     private Task MarkAsync(RecorderEvent kind, CancellationToken token) =>
         store!.RecordLifecycleAsync(new(runtime.GatewaySessionId, kind, time.GetUtcNow()), token);
 
+    // Serialize sampling and persistence so concurrent requests cannot publish older evidence last.
+    public async Task CheckpointAsync(CancellationToken token)
+    {
+        await checkpoints.WaitAsync(token).ConfigureAwait(false);
+        try
+        {
+            if (!stopping.IsCancellationRequested)
+            {
+                await Recorder!.CheckpointAsync(runtime.GatewaySessionId, RecorderEvent.Checkpoint, token).ConfigureAwait(false);
+            }
+        }
+        finally
+        {
+            checkpoints.Release();
+        }
+    }
+
     private async Task MaintainAsync(HistoryMaintenance worker, CancellationToken token)
     {
         using var timer = new PeriodicTimer(TimeSpan.FromMinutes(1), time);
@@ -108,7 +126,7 @@ internal sealed partial class HistoryRuntime(IServiceProvider services, IOptions
                 try
                 {
                     await worker.CheckAsync(token).ConfigureAwait(false);
-                    await Recorder!.CheckpointAsync(runtime.GatewaySessionId, RecorderEvent.Checkpoint, token).ConfigureAwait(false);
+                    await CheckpointAsync(token).ConfigureAwait(false);
                 }
                 catch (Exception ex) when (ex is not (OperationCanceledException or OutOfMemoryException))
                 {
@@ -151,7 +169,11 @@ internal sealed partial class HistoryRuntime(IServiceProvider services, IOptions
         }
     }
 
-    public void Dispose() => stopping.Dispose();
+    public void Dispose()
+    {
+        checkpoints.Dispose();
+        stopping.Dispose();
+    }
 
     [LoggerMessage(Level = LogLevel.Warning, Message = "History degraded")]
     private static partial void LogFailure(ILogger logger, Exception exception);

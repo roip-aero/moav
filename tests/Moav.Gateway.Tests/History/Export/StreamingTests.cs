@@ -25,6 +25,7 @@ public sealed class StreamingTests : IDisposable
     [InlineData("cancel")]
     [InlineData("retain")]
     [InlineData("writeFailure")]
+    [InlineData("unrelated")]
     [InlineData("commit")]
     public async Task BlockedDestinationBoundsReadsAndProtectsBoundary(string action)
     {
@@ -50,7 +51,7 @@ public sealed class StreamingTests : IDisposable
             {
                 format = "csv",
                 streams = new[] { new { providerId = "test.one", entityId = "a", signalId = "test.number" } },
-                from = "1970-01-01T00:00:00Z",
+                from = action == "unrelated" ? "1970-01-01T00:01:41Z" : "1970-01-01T00:00:00Z",
                 to = "1970-01-01T00:12:00Z"
             }, ct);
         var both = new[] { Start(cancellation.Token), Start(cancellation.Token) };
@@ -98,6 +99,10 @@ public sealed class StreamingTests : IDisposable
         }
         else
         {
+            if (action == "unrelated")
+            {
+                await store.ApplyRetentionAsync(new(DateTimeOffset.UnixEpoch.AddSeconds(101)), token);
+            }
             var late = HistoryApiTests.Sample(601);
             var source = DateTimeOffset.UnixEpoch.AddSeconds(400);
             await store.WriteBatchAsync([new(late.Report with { SourceTimestamp = source },
@@ -107,7 +112,7 @@ public sealed class StreamingTests : IDisposable
             {
                 using var response = await pending;
                 var rows = (await response.Content.ReadAsStringAsync(token)).Split("\r\n", StringSplitOptions.RemoveEmptyEntries);
-                Assert.Equal(601, rows.Length);
+                Assert.Equal(action == "unrelated" ? 501 : 601, rows.Length);
                 Assert.Contains("ref-600", rows[^1], StringComparison.Ordinal);
             }
         }

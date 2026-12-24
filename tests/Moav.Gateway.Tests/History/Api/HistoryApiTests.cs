@@ -284,11 +284,12 @@ public sealed class HistoryApiTests
             [new("test.schema", 1, JsonElement.Parse("""{"type":"object","properties":{"n":{"type":["string","null"]}}}"""))]);
     }
 
-    private static ScriptedGatewayFactory Open(string path) => new(new(Fixtures.Catalog()), new()
+    private static ScriptedGatewayFactory Open(string path, int batchSize = 100) => new(new(Fixtures.Catalog()), new()
     {
         ["History:Path"] = path,
         ["History:Enabled"] = "true",
         ["History:FlushIntervalMs"] = "60000",
+        ["History:BatchSize"] = batchSize.ToString(System.Globalization.CultureInfo.InvariantCulture),
     })
     { Clock = new FakeTimeProvider(Start.AddSeconds(10)) };
 
@@ -399,6 +400,7 @@ public sealed class HistoryApiTests
             query["from"] = "1970-01-01T00:00:01.0000000Z";
             await store.WriteBatchAsync([Occurrence(Sample(4).Report with { SourceTimestamp = Start.AddSeconds(1).AddTicks(1) })], Token);
             var last = await PostAsync(client, "reports", query);
+            Assert.True(JsonNode.DeepEquals(first["metadata"], last["metadata"]));
             Assert.Equal(end.Token, last["metadata"]!["committedPosition"]!["token"]!.ToString());
             Assert.Equal("ref-2", Assert.Single(last["items"]![0]!["items"]!.AsArray())!["observation"]!["observationRef"]!.ToString());
             Assert.False(last["hasMore"]!.GetValue<bool>());
@@ -429,6 +431,28 @@ public sealed class HistoryApiTests
         using var response = await client.GetAsync(Route(path), Token);
         Assert.Equal(status, response.StatusCode);
         return (await response.Content.ReadFromJsonAsync<JsonNode>(Token))!;
+    }
+
+    [Fact]
+    public async Task ReconnectBeforeMaintenanceHasDurableCoverage()
+    {
+        using var directory = new TempHistoryDirectory();
+        await using var host = Open(Path.Combine(directory.Path, "checkpoint.sqlite"), 1);
+        await host.WaitUntilReadyAsync();
+        using var client = host.CreateClient();
+        var store = host.Services.GetRequiredService<IHistoryStore>();
+        var after = await store.GetPositionAsync(Token);
+        host.Provider.Emit(Fixtures.Report("valid-unit-a-1"));
+        await Eventually.TrueAsync(() => host.Runtime.Data!.Processor.Counters.Accepted == 1, "admitted");
+        var clock = (FakeTimeProvider)host.Clock;
+        await Eventually.TrueAsync(async () => await store.GetPositionAsync(Token) != after, "committed");
+        clock.Advance(TimeSpan.FromSeconds(1));
+        var end = clock.GetUtcNow();
+        Assert.True(end < Start.AddSeconds(70));
+        var availability = await GetAsync(client, $"availability?from=1970-01-01T00:00:10Z&to={end.UtcDateTime:O}");
+        Assert.Equal("complete", availability["receiptCoverage"]!["status"]!.ToString());
+        var page = await PostAsync(client, "recovery", new { after, through = availability["committedPosition"] });
+        Assert.Single(page["items"]!.AsArray());
     }
 
     [Fact]

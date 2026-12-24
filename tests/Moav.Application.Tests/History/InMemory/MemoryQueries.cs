@@ -79,7 +79,10 @@ internal sealed partial class MemoryHistory
                 [.. lookup[key].Where(i => i.Timestamp >= query.From)], lookup[key].FirstOrDefault(i => i.Timestamp < query.From)));
             var last = page.Take(query.Limit).LastOrDefault();
             HistoryKey? next = page.Length > query.Limit ? new(last.Item.Timestamp.UtcTicks, last.Order, last.Id) : null;
-            return Task.FromResult(new RawPage<TKey, T>(status, boundary, [.. series], next != null, missing, next));
+            return Task.FromResult(new RawPage<TKey, T>(status, boundary, [.. series], next != null, missing, next)
+            {
+                MatchingRows = query.CountMatches ? matches.Count : null
+            });
         }
     }
 }

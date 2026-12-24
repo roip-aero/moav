@@ -18,6 +18,9 @@ public sealed record RawQuery<TKey>(
     ObservationFlags Required = ObservationFlags.None, ObservationFlags Excluded = ObservationFlags.None, HistoryKey? After = null)
     where TKey : notnull
 {
+    // Request a count in the same snapshot as the first page of a long scan.
+    public bool CountMatches { get; init; }
+
     public const int MaximumItems = 10_000;
 
     public void Validate()
@@ -66,7 +69,10 @@ public sealed record HistorySeries<TKey, T>(TKey Stream, ImmutableArray<HistoryI
 /// <summary>Series follow request order. Previous items count against the global limit.
 /// MissingSourceCount counts otherwise matching omissions received within the requested interval.</summary>
 public sealed record RawPage<TKey, T>(PositionStatus Status, StoragePosition Boundary, ImmutableArray<HistorySeries<TKey, T>> Series,
-    bool Truncated, int MissingSourceCount, HistoryKey? Next = null);
+    bool Truncated, int MissingSourceCount, HistoryKey? Next = null)
+{
+    public long? MatchingRows { get; init; }
+}
 
 public sealed record HistoryKey(long Ticks, long Order, string Id)
 {

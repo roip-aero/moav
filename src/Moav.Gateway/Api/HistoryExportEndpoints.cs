@@ -75,6 +75,7 @@ internal static partial class HistoryEndpoints
                     }
                 }
             }
+            await export.PrepareAsync(token).ConfigureAwait(false);
             var response = context.Response;
             response.ContentType = csv ? "text/csv; charset=utf-8" : "application/zip";
             response.Headers.ContentDisposition = csv ? "attachment; filename=history.csv" : "attachment; filename=history.zip";

@@ -3261,7 +3261,7 @@
         "T-68"
       ],
       "status": "in_progress",
-      "retries": 0,
+      "retries": 1,
       "wave": 3,
       "branch": "agent/T-72-m6-isolated-examples",
       "worktree": "../wt-T-72",
@@ -3295,7 +3295,7 @@
       ],
       "verify": [
         "dotnet build src/Moav.Gateway/Moav.Gateway.csproj -c Release",
-        "dotnet build examples/dotnet/Moav.Examples.Console.csproj -c Release",
+        "dotnet build examples/dotnet/Moav.Examples.Console/Moav.Examples.Console.csproj -c Release",
         "npm run build --workspace @moav/client",
         "node scripts/pack-m6.mjs --output artifacts/m6/packages",
         "node scripts/m6-package-smoke.mjs --packages artifacts/m6/packages --suite all --output artifacts/m6/example-results.json",
@@ -3589,7 +3589,8 @@
   ],
   "open_items": [
     "CI: verify on ubuntu-latest + Node 24 failed once (exit 2, likely one .NET test) on the first run; logs need an authenticated gh",
-    "Codex limit until 00:41 2026-12-25; Claude implements T-59 (resume) and T-78 meanwhile"
+    "Codex limit until 00:41 2026-12-25; Claude implements T-59 (resume) and T-78 meanwhile",
+    "From T-72: contracts/fixtures/requests/operations-catalog.json rejects every synthetic UAV A report (schema forbids readings.y) while the gateway reports ready; the gateway also reports ready when the history or request database cannot open. Raise in the M6 gate review."
   ],
   "current_milestone": "M6",
   "roadmap_run": ".agents/ROADMAP-RUN.md",

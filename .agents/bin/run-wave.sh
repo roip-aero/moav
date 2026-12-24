@@ -27,7 +27,7 @@ for id in "${PASS[@]}"; do
 done
 # Projects that no longer exist leave Moav.slnx; new projects join it (orchestrator-owned).
 for c in $(grep -oE "Project Path=\"[^\"]+\"" Moav.slnx | cut -d\" -f2); do [ -f "$c" ] || { sed -i "\#Path=\"$c\"#d" Moav.slnx; echo "  removed $c from Moav.slnx"; }; done
-for c in $(git ls-files '*.csproj'); do grep -q "Path=\"$c\"" Moav.slnx || { f=$( [[ $c == tests/* ]] && echo /tests/ || { [[ $c == providers/* ]] && echo /providers/ || echo /src/; } ); sed -i "s#  <Folder Name=\"$f\">#&\n    <Project Path=\"$c\" />#" Moav.slnx; echo "  added $c to Moav.slnx"; }; done
+for c in $(git ls-files "*.csproj" | grep -vE "^(examples/dotnet|scripts/m6-package-probes)/"); do grep -q "Path=\"$c\"" Moav.slnx || { f=$( [[ $c == tests/* ]] && echo /tests/ || { [[ $c == providers/* ]] && echo /providers/ || echo /src/; } ); sed -i "s#  <Folder Name=\"$f\">#&\n    <Project Path=\"$c\" />#" Moav.slnx; echo "  added $c to Moav.slnx"; }; done
 git add Moav.slnx .agents >/dev/null 2>&1; git commit -q -m "Orchestrator: wave ${IDS[*]} results
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>" >/dev/null 2>&1

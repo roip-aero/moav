@@ -1,29 +1,31 @@
 [codex] implementing T-87 in C:/Workspaces/wt-T-87
 [codex] T-87 finished with exit 0
 [0] dotnet build src/Moav.Gateway/Moav.Gateway.csproj -c Release ::     0 Error(s)     0 Warning(s) 
-[2] dotnet test --project tests/Moav.Gateway.Tests/Moav.Gateway.Tests.csproj -c Release ::   failed: 4   total: 314 
-failed Moav.Gateway.Tests.DispatcherRaceTests.Sustained_block_disconnects_only_the_slow_peer (10s 145ms)
-failed Moav.Gateway.Tests.Requests.Api.RequestSubmissionApiTests.HostWithAnUnusableLedgerReportsRequestsUnavailable (1m 00s 139ms)
-failed Moav.Gateway.Tests.History.Hosting.HistoryHostingTests.UnavailableStorageLeavesLiveQueriesReady (1m 00s 066ms)
-failed Moav.Gateway.Tests.History.Api.HistoryApiTests.InactiveStorageReturnsProblem(enabled: "true", code: "HISTORY_UNAVAILABLE") (1m 00s 094ms)
-C:\Workspaces\wt-T-87\tests\Moav.Gateway.Tests\bin\Release\net10.0\Moav.Gateway.Tests.dll (net10.0|x64) failed with 4 error(s) (1m 18s 392ms)
+[0] dotnet test --project tests/Moav.Gateway.Tests/Moav.Gateway.Tests.csproj -c Release ::   failed: 0   total: 315 C:\Workspaces\wt-T-87\tests\Moav.Gateway.Tests\bin\Release\net10.0\Moav.Gateway.Tests.dll (net10.0|x64) passed (54s 038ms) 
+[0] dotnet test --project tests/Moav.Gateway.Tests/Moav.Gateway.Tests.csproj -c Release ::   failed: 0   total: 315 C:\Workspaces\wt-T-87\tests\Moav.Gateway.Tests\bin\Release\net10.0\Moav.Gateway.Tests.dll (net10.0|x64) passed (57s 570ms) 
+[2] dotnet test --project tests/Moav.Gateway.Tests/Moav.Gateway.Tests.csproj -c Release ::   failed: 1   total: 315 
+failed Moav.Gateway.Tests.Requests.Subscriptions.RequestSubscriptionTests.MetricsDistinguishRequestOutcomesWithoutHighCardinalityLabels (296ms)
+C:\Workspaces\wt-T-87\tests\Moav.Gateway.Tests\bin\Release\net10.0\Moav.Gateway.Tests.dll (net10.0|x64) failed with 1 error(s) (55s 980ms)
   fail: Microsoft.Extensions.Hosting.Internal.Host[11]
         Hosting failed to start
   fail: Microsoft.AspNetCore.Diagnostics.ExceptionHandlerMiddleware[1]
         System.InvalidOperationException: synthetic failure detail that must not leak
-        History read failed
-        System.IO.IOException: Synthetic storage failure.
-        History read failed
-        System.IO.IOException: Synthetic storage failure.
+        Failed to invoke hub method 'SubscribeSignals'.
         Provider release failed
         System.IO.IOException: Synthetic release failure
-[0] dotnet test --project tests/Moav.Application.Tests/Moav.Application.Tests.csproj -c Release ::   failed: 0   total: 592 C:\Workspaces\wt-T-87\tests\Moav.Application.Tests\bin\Release\net10.0\Moav.Application.Tests.dll (net10.0|x64) passed (28s 177ms) 
-[0] dotnet test --project tests/Moav.Application.Tests/Moav.Application.Tests.csproj -c Release ::   failed: 0   total: 592 C:\Workspaces\wt-T-87\tests\Moav.Application.Tests\bin\Release\net10.0\Moav.Application.Tests.dll (net10.0|x64) passed (31s 731ms) 
-[0] dotnet test --project tests/Moav.Application.Tests/Moav.Application.Tests.csproj -c Release ::   failed: 0   total: 592 C:\Workspaces\wt-T-87\tests\Moav.Application.Tests\bin\Release\net10.0\Moav.Application.Tests.dll (net10.0|x64) passed (26s 629ms) 
-[0] dotnet test --project tests/Moav.Provider.Conformance.Tests/Moav.Provider.Conformance.Tests.csproj -c Release ::   failed: 0   total: 109 C:\Workspaces\wt-T-87\tests\Moav.Provider.Conformance.Tests\bin\Release\net10.0\Moav.Provider.Conformance.Tests.dll (net10.0|x64) passed (8s 499ms) 
-[0] dotnet test --project tests/Moav.Provider.Conformance.Tests/Moav.Provider.Conformance.Tests.csproj -c Release ::   failed: 0   total: 109 C:\Workspaces\wt-T-87\tests\Moav.Provider.Conformance.Tests\bin\Release\net10.0\Moav.Provider.Conformance.Tests.dll (net10.0|x64) passed (8s 173ms) 
-[0] dotnet test --project tests/Moav.Provider.Conformance.Tests/Moav.Provider.Conformance.Tests.csproj -c Release ::   failed: 0   total: 109 C:\Workspaces\wt-T-87\tests\Moav.Provider.Conformance.Tests\bin\Release\net10.0\Moav.Provider.Conformance.Tests.dll (net10.0|x64) passed (8s 119ms) 
-[0] dotnet test --project tests/Moav.Simulation.Tests/Moav.Simulation.Tests.csproj -c Release ::   failed: 0   total: 87 C:\Workspaces\wt-T-87\tests\Moav.Simulation.Tests\bin\Release\net10.0\Moav.Simulation.Tests.dll (net10.0|x64) passed (7s 426ms) 
-[0] dotnet test --project tests/Moav.Simulation.Tests/Moav.Simulation.Tests.csproj -c Release ::   failed: 0   total: 87 C:\Workspaces\wt-T-87\tests\Moav.Simulation.Tests\bin\Release\net10.0\Moav.Simulation.Tests.dll (net10.0|x64) passed (7s 691ms) 
-[0] dotnet test --project tests/Moav.Simulation.Tests/Moav.Simulation.Tests.csproj -c Release ::   failed: 0   total: 87 C:\Workspaces\wt-T-87\tests\Moav.Simulation.Tests\bin\Release\net10.0\Moav.Simulation.Tests.dll (net10.0|x64) passed (7s 051ms) 
-DIFF T-87:  15 files changed, 181 insertions(+), 31 deletions(-)
+        History read failed
+        System.IO.IOException: Synthetic storage failure.
+        History read failed
+        System.IO.IOException: Synthetic storage failure.
+        Catalog validation error: Report 'a.overview' references missing schema 'a.overview' v1.
+        Failed to invoke hub method 'SubscribeSignals'.
+[0] dotnet test --project tests/Moav.Application.Tests/Moav.Application.Tests.csproj -c Release ::   failed: 0   total: 592 C:\Workspaces\wt-T-87\tests\Moav.Application.Tests\bin\Release\net10.0\Moav.Application.Tests.dll (net10.0|x64) passed (24s 867ms) 
+[0] dotnet test --project tests/Moav.Application.Tests/Moav.Application.Tests.csproj -c Release ::   failed: 0   total: 592 C:\Workspaces\wt-T-87\tests\Moav.Application.Tests\bin\Release\net10.0\Moav.Application.Tests.dll (net10.0|x64) passed (28s 973ms) 
+[0] dotnet test --project tests/Moav.Application.Tests/Moav.Application.Tests.csproj -c Release ::   failed: 0   total: 592 C:\Workspaces\wt-T-87\tests\Moav.Application.Tests\bin\Release\net10.0\Moav.Application.Tests.dll (net10.0|x64) passed (30s 004ms) 
+[0] dotnet test --project tests/Moav.Provider.Conformance.Tests/Moav.Provider.Conformance.Tests.csproj -c Release ::   failed: 0   total: 109 C:\Workspaces\wt-T-87\tests\Moav.Provider.Conformance.Tests\bin\Release\net10.0\Moav.Provider.Conformance.Tests.dll (net10.0|x64) passed (8s 032ms) 
+[0] dotnet test --project tests/Moav.Provider.Conformance.Tests/Moav.Provider.Conformance.Tests.csproj -c Release ::   failed: 0   total: 109 C:\Workspaces\wt-T-87\tests\Moav.Provider.Conformance.Tests\bin\Release\net10.0\Moav.Provider.Conformance.Tests.dll (net10.0|x64) passed (8s 036ms) 
+[0] dotnet test --project tests/Moav.Provider.Conformance.Tests/Moav.Provider.Conformance.Tests.csproj -c Release ::   failed: 0   total: 109 C:\Workspaces\wt-T-87\tests\Moav.Provider.Conformance.Tests\bin\Release\net10.0\Moav.Provider.Conformance.Tests.dll (net10.0|x64) passed (7s 999ms) 
+[0] dotnet test --project tests/Moav.Simulation.Tests/Moav.Simulation.Tests.csproj -c Release ::   failed: 0   total: 87 C:\Workspaces\wt-T-87\tests\Moav.Simulation.Tests\bin\Release\net10.0\Moav.Simulation.Tests.dll (net10.0|x64) passed (7s 280ms) 
+[0] dotnet test --project tests/Moav.Simulation.Tests/Moav.Simulation.Tests.csproj -c Release ::   failed: 0   total: 87 C:\Workspaces\wt-T-87\tests\Moav.Simulation.Tests\bin\Release\net10.0\Moav.Simulation.Tests.dll (net10.0|x64) passed (7s 176ms) 
+[0] dotnet test --project tests/Moav.Simulation.Tests/Moav.Simulation.Tests.csproj -c Release ::   failed: 0   total: 87 C:\Workspaces\wt-T-87\tests\Moav.Simulation.Tests\bin\Release\net10.0\Moav.Simulation.Tests.dll (net10.0|x64) passed (7s 007ms) 
+DIFF T-87:  16 files changed, 215 insertions(+), 41 deletions(-)

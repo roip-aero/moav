@@ -138,3 +138,15 @@ M4 covered history pagination, report routing and replacement, aggregation, Sign
 - **Milestone gate:** Codex returned NOT READY, with 1 critical, 11 high, 8 medium and 1 low finding (`.agents/reviews/M4-gate-review.md`). These were fixed in T-61 to T-63 (Codex, each cut off by the usage limit), then checked by Claude (`.agents/reviews/M4-fix-check.md`). Claude found 18 fixed and 3 partial; the 3 partial ones were fixed in T-64 and T-65 (Claude). H11, the missing exit evidence, was resolved by T-50.
 - **New process:** Claude now implements while Codex is at its usage limit, under a budget guard (ROADMAP-RUN.md).
 - **Gate on main:** 1,293 .NET tests with 0 warnings, 562 `@moav/client` tests (1 parity driver skipped by design) and 59 `@moav/demo` tests, Playwright 2/2, smoke test matched.
+
+## M5 complete (2026-12-24)
+
+M5 covered the durable request lifecycle: operation contracts, the SQLite request ledger, bounded dispatch with cancellation and deadlines, idempotent admission, the REST API, the runtime and notifications, C# and TypeScript request handles, and crash and parity evidence:
+
+- **Implementation:**
+  - T-52 to T-56 (Claude Sonnet, during a Codex limit);
+  - T-57 and T-58 (Codex);
+  - T-59 (started by Codex, finished by Claude);
+  - T-66 (Claude; test ledger isolation).
+- **Milestone gate:** Codex returned NOT READY, with 6 high, 11 medium and 2 low findings (`.agents/reviews/M5-gate-review.md`). Fixed in T-75 to T-77 (Codex). Claude's follow-up check (`M5-fix-check.md`) found 17 fixed and 1 partial; that one, M8, was fixed in T-78 (Claude). H6, the crash and parity exit gate, was resolved by T-59.
+- **Gate on main:** 1,594 .NET tests with 0 warnings, 582 `@moav/client` tests (1 parity driver skipped by design) and 59 `@moav/demo` tests, Playwright 2/2, smoke test matched.

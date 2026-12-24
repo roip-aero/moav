@@ -9,12 +9,13 @@ import {
   MoavApiError,
   MoavCompatibilityError,
   MoavConnectionError,
+  MoavConnectionLimitError,
   MoavDisposedError,
   MoavError,
   MoavProtocolError,
   MoavSubscriptionError,
 } from './errors.js';
-import { createSignalRConnection, HUB_PATH, retryDelay } from './hub.js';
+import { asConnectionLimit, createSignalRConnection, HUB_PATH, retryDelay } from './hub.js';
 import type { HubConnectionFactory, HubConnectionLike } from './hub.js';
 import { APPLICATION_ID_HEADER, RestTransport } from './http.js';
 import type { FetchLike, RestRequest, RestResponse, RetryOptions } from './http.js';
@@ -141,6 +142,8 @@ interface ConnectAttempt {
   connection: HubConnectionLike | undefined;
   /** Set when the attempt's transport started reconnecting before it was committed (its session read may be stale). */
   interrupted: boolean;
+  /** Set when the gateway closed the attempt's transport for its connection limit before it was committed. */
+  refused?: MoavConnectionLimitError | undefined;
   promise: Promise<void>;
 }
 
@@ -928,9 +931,15 @@ export class CommunicationClient {
     await this.#fetchInfo(signal);
     const headers: Record<string, string> =
       this.applicationId === undefined ? {} : { [APPLICATION_ID_HEADER]: this.applicationId };
-    const connection = this.#factory({ url: `${this.baseUrl}${HUB_PATH}`, headers, logger: this.#logger });
+    const connection: HubConnectionLike = this.#factory({
+      url: `${this.baseUrl}${HUB_PATH}`,
+      headers,
+      logger: this.#logger,
+      onConnectionLimit: (error) => this.#onReconnectLimited(connection, error),
+    });
     attempt.connection = connection;
     attempt.interrupted = false;
+    attempt.refused = undefined;
     this.#wire(connection);
     let info: SystemInfo;
     try {
@@ -938,11 +947,15 @@ export class CommunicationClient {
         await raceAbort(connection.start(), signal);
       } catch (error) {
         throwIfAborted(signal);
-        throw new MoavConnectionError(`Could not start the real-time connection: ${describe(error)}`, { cause: error });
+        throw (
+          asConnectionLimit(error) ??
+          new MoavConnectionError(`Could not start the real-time connection: ${describe(error)}`, { cause: error })
+        );
       }
       throwIfAborted(signal);
       info = await this.#fetchInfo(signal);
       throwIfAborted(signal);
+      if (attempt.refused) throw attempt.refused;
       if (connection.state !== 'Connected' || attempt.interrupted) {
         throw new MoavConnectionError('The real-time connection dropped while it was being verified.');
       }
@@ -1044,13 +1057,27 @@ export class CommunicationClient {
       });
     });
     connection.onclose((error) => {
+      const limit = asConnectionLimit(error);
+      if (limit && this.#attempt?.connection === connection) this.#attempt.refused = limit;
       this.#dropConnection(
         connection,
-        new MoavConnectionError(`The real-time connection closed${error ? `: ${error.message}` : '.'}`, {
-          cause: error,
-        }),
+        limit ??
+          new MoavConnectionError(`The real-time connection closed${error ? `: ${error.message}` : '.'}`, {
+            cause: error,
+          }),
       );
     });
+  }
+
+  /**
+   * A reconnect attempt was refused for the connection limit. Reconnecting continues with backoff; whoever waits for
+   * this reconnect gets the typed error now, and later callers wait for the next outcome.
+   */
+  #onReconnectLimited(connection: HubConnectionLike, error: MoavConnectionLimitError): void {
+    if (this.#connection !== connection || this.#isDisposed()) return;
+    const wait = this.#reconnectWait;
+    this.#reconnectWait = undefined;
+    wait?.reject(error);
   }
 
   /** Forgets a connection that closed (or was stopped) and ends its handles as interrupted. */
@@ -1514,7 +1541,7 @@ function checkConfirmation(
 
 /** Errors after which retrying `connect()` cannot help. */
 function isPermanent(error: unknown): boolean {
-  if (error instanceof MoavConnectionError) {
+  if (error instanceof MoavConnectionError && !(error instanceof MoavConnectionLimitError)) {
     return false;
   }
   if (error instanceof MoavApiError) {

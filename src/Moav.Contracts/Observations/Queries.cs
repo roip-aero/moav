@@ -1,3 +1,4 @@
+using Moav.Contracts.History;
 using Moav.Contracts.Identity;
 using Moav.Contracts.Serialization;
 
@@ -18,6 +19,23 @@ public sealed record CurrentSignalsResult(
 {
     /// <summary>Immutable snapshot.</summary>
     public IReadOnlyList<CurrentSignalState> Items { get; init => field = Snapshot.List(value); } = Snapshot.List(Items);
+}
+
+/// <summary>Body of <c>POST /api/v1/current/reports/query</c>: an explicit list of report streams.</summary>
+public sealed record CurrentReportsQuery(IReadOnlyList<ReportKey> Streams)
+{
+    /// <summary>Immutable snapshot.</summary>
+    public IReadOnlyList<ReportKey> Streams { get; init => field = Snapshot.List(value); } = Snapshot.List(Streams);
+}
+
+/// <summary>Result of a current report query. Streams without state are listed with no latest report.</summary>
+public sealed record CurrentReportsResult(
+    string GatewaySessionId,
+    string CatalogRevision,
+    IReadOnlyList<CurrentReportState> Items)
+{
+    /// <summary>Immutable snapshot.</summary>
+    public IReadOnlyList<CurrentReportState> Items { get; init => field = Snapshot.List(value); } = Snapshot.List(Items);
 }
 
 /// <summary>A page of a searchable collection.</summary>

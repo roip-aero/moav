@@ -105,6 +105,20 @@ export class MoavConnectionError extends MoavError {
 }
 
 /**
+ * The gateway refused the real-time connection because it already serves its maximum number of connections.
+ * `connect()` does not retry it: close an unused connection, or try again later with backoff. An automatic reconnect
+ * that meets the limit keeps retrying with backoff and rejects the current `connect()` waiters with this error.
+ */
+export class MoavConnectionLimitError extends MoavConnectionError {
+  /** Stable error code. */
+  readonly code = 'CONNECTION_LIMIT_EXCEEDED';
+
+  constructor(options?: { cause?: unknown }) {
+    super('The gateway reached its connection limit. Close an unused connection or retry later with backoff.', options);
+  }
+}
+
+/**
  * The gateway sent a body or hub envelope that violates the wire contract: a missing or mistyped field, an int64 that is
  * not a decimal string, a malformed timestamp, an unknown enum string, or `value`/`availability` disagreement.
  */

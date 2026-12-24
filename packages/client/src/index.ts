@@ -29,6 +29,7 @@ export {
   MoavApiError,
   MoavCompatibilityError,
   MoavConnectionError,
+  MoavConnectionLimitError,
   MoavDeliveryGapError,
   MoavDisposedError,
   MoavError,
@@ -36,7 +37,9 @@ export {
   MoavSubscriptionError,
 } from './errors.js';
 export {
+  asConnectionLimit,
   createSignalRConnection,
+  MIN_CONNECTION_LIMIT_DELAY_MS,
   HUB_PATH,
   JitteredRetryPolicy,
   LosslessJsonHubProtocol,

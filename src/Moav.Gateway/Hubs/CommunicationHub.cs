@@ -1,4 +1,5 @@
 using Microsoft.AspNetCore.SignalR;
+using Moav.Contracts.Errors;
 using Moav.Contracts.Requests;
 using Moav.Contracts.Subscriptions;
 
@@ -18,7 +19,10 @@ internal sealed class CommunicationHub(SubscriptionDispatcher dispatcher) : Hub
     {
         // A connection that arrives while the gateway stops (for example a client reconnecting automatically) is aborted
         // at once, so the server never waits for it until the shutdown deadline.
-        Context.Items[GenerationKey] = dispatcher.Connect(Context.ConnectionId, Context.Abort);
+        // Negotiation already refuses a full gateway (ConnectionCeiling). This covers connections that raced for the last
+        // slot or skipped negotiation: SignalR closes them with this message and does not allow them to reconnect.
+        Context.Items[GenerationKey] = dispatcher.Connect(Context.ConnectionId, Context.Abort) ??
+            throw new HubException($"{ErrorCodes.ConnectionLimitExceeded}: {ConnectionCeiling.Detail}");
         return base.OnConnectedAsync();
     }
 

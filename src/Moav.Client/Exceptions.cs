@@ -145,11 +145,52 @@ public sealed class MoavSubscriptionException : MoavException
 /// <summary>
 /// The gateway could not be reached, the connection was lost, or a call timed out. Wraps transport exceptions.
 /// </summary>
-public sealed class MoavConnectionException : MoavException
+public class MoavConnectionException : MoavException
 {
     /// <summary>Creates an exception.</summary>
     public MoavConnectionException(string message, Exception? innerException = null)
         : base(message, innerException)
     {
+    }
+}
+
+/// <summary>
+/// The gateway refused the real-time connection because it already serves its maximum number of connections
+/// (<see cref="Contracts.Errors.ErrorCodes.ConnectionLimitExceeded"/>). <see cref="ICommunicationClient.ConnectAsync"/>
+/// does not retry it: close an unused connection, or try again later with backoff. An automatic reconnect that meets the
+/// limit keeps retrying with backoff and reports this exception to whoever is waiting for the connection.
+/// </summary>
+public sealed class MoavConnectionLimitException : MoavConnectionException
+{
+    /// <summary>Creates an exception.</summary>
+    public MoavConnectionLimitException(Exception? innerException = null)
+        : base("The gateway reached its connection limit. Close an unused connection or retry later with backoff.", innerException)
+    {
+    }
+
+    /// <summary>Stable error code.</summary>
+    public string Code { get; } = Contracts.Errors.ErrorCodes.ConnectionLimitExceeded;
+
+    /// <summary>
+    /// The limit failure that <paramref name="error"/> reports, or null. Negotiation answers 429; a connection refused after
+    /// the handshake is closed with a hub error carrying the code.
+    /// </summary>
+    internal static MoavConnectionLimitException? From(Exception? error)
+    {
+        for (var cause = error; cause is not null; cause = cause.InnerException)
+        {
+            if (cause is MoavConnectionLimitException limit)
+            {
+                return limit;
+            }
+
+            if (cause is HttpRequestException { StatusCode: HttpStatusCode.TooManyRequests }
+                || cause.Message.Contains(Contracts.Errors.ErrorCodes.ConnectionLimitExceeded, StringComparison.Ordinal))
+            {
+                return new MoavConnectionLimitException(error);
+            }
+        }
+
+        return null;
     }
 }

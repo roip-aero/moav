@@ -1,0 +1,18 @@
+Implement task T-53: Implement transactional SQLite request storage and retention.
+You are working in an isolated git worktree of the Moav repository on branch agent/T-53-m5-request-ledger.
+Read C:/Workspaces/moav/.agents/GOAL.md and C:/Workspaces/moav/.agents/context/architecture.md (absolute paths in the main checkout; the "Orchestrator decisions" section is binding and newer than any copy in this worktree), and these ADR/spec references: docs/decisions/README.md, .agents/context/architecture.md, .agents/context/roadmap-map.md#milestone-m5.
+Files you own (do not touch anything else): src/Moav.Infrastructure.Sqlite/Requests/**, tests/Moav.Application.Tests/Requests/Sqlite/**.
+NEVER edit Moav.slnx or Directory.Packages.props: build/test your projects by path (dotnet build <csproj>, dotnet test <csproj>); if you need a NuGet package not centrally declared, use VersionOverride on the PackageReference.
+Acceptance criteria:
+- OPS-01, requests.md §Admission and idempotency. Implement the ledger port using Microsoft.Data.Sqlite and a separately initialized requests.db with versioned schema, unique idempotency keys and indexed request/event queries. It works with observation history disabled.
+- OPS-01, requests.md §Admission and idempotency. A single transaction commits the key, canonical fingerprint, immutable execution context, schema references, Accepted revision, acceptance time, deadline and first event. Injected failures before commit leave none of these rows visible after reopening.
+- OPS-01, requests.md §Admission and idempotency. Barrier-synchronized concurrent submissions of 32 equivalent requests produce one identity and one Accepted event. Conflicting content cannot overwrite the winner. Existing keys resolve even when new-work capacity is exhausted.
+- OPS-02, requests.md §Transitions. Revision-checked writes atomically update state, progress or result and append the corresponding event. Competing writers cannot both commit the same next revision. Reopening the database preserves ordered events, explicit null results, recovery context and separately recorded late evidence.
+- OPS-03, requests.md §Transitions and api.md §REST under /api/v1. Integration tests cover filtering by application, client, correlation, time, operation and state, stable bounded pagination with tied timestamps, and event ordering without duplicates.
+- OPS-01 and OPS-03, requests.md §Admission and idempotency and §Transitions. Controlled-time tests retain keys for at least 24 hours and throughout unresolved work, retain terminal data for 24 hours by default, and purge eligible records and dependent events together without touching history or unresolved requests.
+- Do not edit Moav.slnx or Directory.Packages.props: list needed projects/packages in the summary (the orchestrator adds them)
+If C:/Workspaces/moav/.agents/reviews/T-53-findings.md exists (absolute path, outside this worktree), fix every listed blocker in it first.
+Write tests first where the docs require it. Use only invented synthetic data.
+Before finishing run: dotnet build and dotnet test for your projects (-c Release, warnings are errors), dotnet format <csproj> --verify-no-changes, and for npm work: npm run lint, npm run format:check, npm test. Fix failures. Do NOT commit; leave changes in the working tree. End with a short summary of files changed and test results.
+
+Work only inside C:/Workspaces/wt-T-53. Do not commit, push, or change git branches. End with a concise summary per acceptance criterion.

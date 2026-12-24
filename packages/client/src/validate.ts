@@ -5,8 +5,10 @@ import { MoavProtocolError } from './errors.js';
 import { isLosslessNumber, hasNonIntegerToken } from './json.js';
 import type {
   CatalogManifest,
+  CurrentReportsResult,
   CurrentSignalState,
   CurrentSignalsResult,
+  SchemaDescriptor,
   DeliveryGap,
   EntityDescriptor,
   Page,
@@ -471,6 +473,36 @@ export function validateCurrentSignals(value: unknown): CurrentSignalsResult {
   r.string(o, 'catalogRevision', ROOT);
   r.list(o, 'items', ROOT, (v, p) => r.currentState(v, p));
   return value as CurrentSignalsResult;
+}
+
+export function validateCurrentReports(value: unknown): CurrentReportsResult {
+  const r = new Reader('CurrentReportsResult');
+  const o = r.object(value, ROOT);
+  r.string(o, 'gatewaySessionId', ROOT);
+  r.string(o, 'catalogRevision', ROOT);
+  r.list(o, 'items', ROOT, (v, p) => {
+    r.reportKey(v, p);
+    const state = r.object(v, p);
+    if ('latest' in state) r.reportObservation(state['latest'], `${p}.latest`);
+  });
+  return value as CurrentReportsResult;
+}
+
+export function validateSchemaDescriptor(value: unknown): SchemaDescriptor {
+  const r = new Reader('SchemaDescriptor');
+  const o = r.object(value, ROOT);
+  r.string(o, 'schemaId', ROOT);
+  r.integer(o, 'version', ROOT);
+  if (!('schema' in o)) r.fail(`${ROOT}.schema`, 'is required');
+  return value as SchemaDescriptor;
+}
+
+export function validateDescriptor<K extends ItemKind>(kind: K, value: unknown): ItemOf<K> {
+  const r = new Reader(kind);
+  if (kind === 'signals') r.signal(value, ROOT);
+  else if (kind === 'entities') r.entity(value, ROOT);
+  else r.report(value, ROOT);
+  return value as ItemOf<K>;
 }
 
 export function validateSubscriptionAck(value: unknown, reports = false): SubscriptionAck {

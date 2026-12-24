@@ -1,6 +1,24 @@
 import * as requests from './requests.js';
 import { Watch, type RequestWatch, type RequestFilter } from './request-watch.js';
 import { backfill } from './recovery.js';
+import { ObservationCache, type CacheOptions, type SubscribedCache } from './cache.js';
+import { selectReports, selectSignals, type StreamSelector } from './catalog.js';
+import { compileSchema, type SchemaCheck } from './json-schema.js';
+import {
+  assertSchema,
+  checked,
+  matchesSchema,
+  reportDescriptor,
+  reportGuard,
+  signalDescriptor,
+  signalGuard,
+  type SubscriptionGuard,
+  type TypedContract,
+  type TypedReportRead,
+  type TypedSignalContract,
+  type TypedSignalRead,
+} from './typed.js';
+import { identity } from './history-validation.js';
 import type { ReportKey, RecoveryPolicy } from './types.js';
 import type { Selection, ReportSubscription } from './subscription.js';
 import { HistoryClient } from './history.js';
@@ -14,6 +32,7 @@ import {
   MoavError,
   MoavProtocolError,
   MoavSubscriptionError,
+  MoavValidationError,
 } from './errors.js';
 import { asConnectionLimit, createSignalRConnection, HUB_PATH, retryDelay } from './hub.js';
 import type { HubConnectionFactory, HubConnectionLike } from './hub.js';
@@ -22,11 +41,19 @@ import type { FetchLike, RestRequest, RestResponse, RetryOptions } from './http.
 import { safeLogger, subscriptionContext, type MoavLogger } from './logger.js';
 import { isCompatibleApiVersion, streamKeyToString, SUPPORTED_API_MAJOR } from './presence.js';
 import { DEFAULT_BUFFER_CAPACITY, sameAcknowledgement, SubscriptionHandle } from './subscription.js';
-import type { OverflowPolicy, SignalSubscription } from './subscription.js';
+import type {
+  OverflowPolicy,
+  SignalSubscription,
+  TypedReportSubscription,
+  TypedSignalSubscription,
+} from './subscription.js';
 import type {
   CatalogManifest,
+  CurrentReportsQuery,
+  CurrentReportsResult,
   CurrentSignalsQuery,
   CurrentSignalsResult,
+  SchemaDescriptor,
   DeliveryMode,
   EntityDescriptor,
   Page,
@@ -44,8 +71,11 @@ import {
   envelopeSubscriptionId,
   streamIdentity,
   validateCatalog,
+  validateCurrentReports,
   validateCurrentSignals,
+  validateDescriptor,
   validatePage,
+  validateSchemaDescriptor,
   validateSubscriptionAck,
   validateSystemInfo,
 } from './validate.js';
@@ -74,6 +104,8 @@ export interface CommunicationClientOptions {
   readonly hubConnectionFactory?: HubConnectionFactory | undefined;
   /** Default per-subscription buffer capacity in batches. Default 1024. */
   readonly subscriptionBufferCapacity?: number | undefined;
+  /** Enables the subscribed cache with a finite capacity. Off by default. */
+  readonly cache?: CacheOptions | undefined;
 }
 
 /** Common options of every async method. */
@@ -86,8 +118,19 @@ export interface CatalogOptions extends CallOptions {
   readonly view?: 'manifest' | 'full' | undefined;
 }
 
+export interface SchemaOptions extends CallOptions {
+  /** Scopes the lookup to a catalog revision; the gateway serves only the active one. */
+  readonly catalogRevision?: string | undefined;
+}
+
+export interface DescriptorOptions extends CallOptions {
+  readonly providerId?: string | undefined;
+}
+
 export interface PageOptions extends CallOptions {
   readonly providerId?: string | undefined;
+  /** Server-side descriptor search text. */
+  readonly search?: string | undefined;
   /** Page size, 1..500 (gateway default 100). */
   readonly limit?: number | undefined;
   /** Opaque cursor from a previous page. */
@@ -96,6 +139,7 @@ export interface PageOptions extends CallOptions {
 
 export interface IterateOptions extends CallOptions {
   readonly providerId?: string | undefined;
+  readonly search?: string | undefined;
   /** Page size used while following cursors. */
   readonly pageSize?: number | undefined;
 }
@@ -177,6 +221,10 @@ export class CommunicationClient {
   /** Shared lazy catalog fetch for value validation. */
   #descriptorLoad: Promise<void> | undefined;
   #unverified = 0;
+  readonly #cache: ObservationCache | undefined;
+  /** Immutable schemas, shared while loading. Cleared with the catalog. */
+  readonly #schemas = new Map<string, Promise<SchemaDescriptor>>();
+  readonly #checks = new WeakMap<SchemaDescriptor, SchemaCheck>();
   readonly #routes = new Map<string, Route>();
   readonly #subscriptions = new Map<string, SubscriptionHandle>();
   /** Handles whose gateway release is in flight (routing is kept until it is confirmed). */
@@ -231,6 +279,17 @@ export class CommunicationClient {
       logger: this.#logger,
     });
     this.history = new HistoryClient(this.#rest, this.#lifetime.signal, this.#inspect);
+    this.#cache = options.cache
+      ? new ObservationCache(options.cache.capacity, () => this.#state === 'connected')
+      : undefined;
+  }
+
+  /**
+   * The subscribed cache, when enabled: the latest delivered observation of subscribed streams, with provenance and
+   * staleness. It is never consulted by the query and read methods, which are always authoritative.
+   */
+  get cache(): SubscribedCache | undefined {
+    return this.#cache;
   }
 
   /** Real-time connection state. REST works in every state except `disposed`. */
@@ -478,20 +537,144 @@ export class CommunicationClient {
       options,
     );
     const result = validateCurrentSignals(body);
-    if (
-      epoch === this.#catalogEpoch &&
-      (!this.#connection || result.gatewaySessionId === this.#gatewaySessionId) &&
-      result.catalogRevision !== this.#catalogRevision
-    ) {
-      if (this.#descriptors?.revision === result.catalogRevision) {
-        this.#catalogRevision = result.catalogRevision;
-      } else {
-        this.#resetCatalog(result.catalogRevision, this.#adapterInstanceId);
-      }
-    }
+    this.#observeRevision(epoch, result);
     await this.#ensureDescriptors(options.signal);
     this.#checkCurrentSignals(result, keys);
     return result;
+  }
+
+  /**
+   * `POST /api/v1/current/reports/query`: authoritative current reports of explicit streams, including unavailable
+   * ones. Payloads are `unknown`; use `readReport` for a schema-validated typed value. Safe to retry.
+   */
+  async queryCurrentReports(streams: readonly ReportKey[], options: CallOptions = {}): Promise<CurrentReportsResult> {
+    const epoch = this.#catalogEpoch;
+    const keys = streams.map(wireReportKey);
+    const body = await this.#send(
+      {
+        method: 'POST',
+        path: 'current/reports/query',
+        body: { streams: keys } satisfies CurrentReportsQuery,
+        idempotent: true,
+      },
+      options,
+    );
+    const result = validateCurrentReports(body);
+    this.#observeRevision(epoch, result);
+    checkCurrentReports(result, keys);
+    return result;
+  }
+
+  /** `GET /api/v1/schemas/{schemaId}/versions/{version}`, fetched on first use and cached. */
+  async getSchema(schemaId: string, version: number, options: SchemaOptions = {}): Promise<SchemaDescriptor> {
+    this.#ensureNotDisposed();
+    throwIfAborted(options.signal);
+    const key = JSON.stringify([schemaId, version, options.catalogRevision]);
+    let load = this.#schemas.get(key);
+    if (!load) {
+      // Shared by concurrent callers, so no single caller's signal cancels it.
+      load = this.#send(
+        {
+          method: 'GET',
+          path: `schemas/${encodeURIComponent(schemaId)}/versions/${version}`,
+          query: { revision: options.catalogRevision },
+          idempotent: true,
+        },
+        {},
+      ).then((body) => {
+        const schema = validateSchemaDescriptor(body);
+        if (schema.schemaId !== schemaId || schema.version !== version)
+          throw new MoavProtocolError('SchemaDescriptor', '$', 'unexpected schema');
+        return schema;
+      });
+      this.#schemas.set(key, load);
+      const shared = load;
+      shared.catch(() => {
+        if (this.#schemas.get(key) === shared) this.#schemas.delete(key);
+      });
+    }
+    return raceAbort(load, options.signal);
+  }
+
+  getSignal(id: string, options: DescriptorOptions = {}): Promise<SignalDescriptor> {
+    return this.#descriptor('signals', id, options);
+  }
+
+  getReport(id: string, options: DescriptorOptions = {}): Promise<ReportDescriptor> {
+    return this.#descriptor('reports', id, options);
+  }
+
+  /** Entity IDs are local to a source, so `providerId` is required. */
+  getEntity(id: string, options: DescriptorOptions & { readonly providerId: string }): Promise<EntityDescriptor> {
+    return this.#descriptor('entities', id, options);
+  }
+
+  /** Explicit signal stream keys matching a selector, resolved from the catalog. */
+  async resolveSignals(selector: StreamSelector = {}, options: CallOptions = {}): Promise<StreamKey[]> {
+    return selectSignals(await this.getCatalog(options), selector);
+  }
+
+  /** Explicit report stream keys matching a selector, resolved from the catalog. */
+  async resolveReports(selector: StreamSelector = {}, options: CallOptions = {}): Promise<ReportKey[]> {
+    return selectReports(await this.getCatalog(options), selector);
+  }
+
+  /** Authoritative typed read of one signal. Mismatches are outcomes; an invalid payload throws. */
+  async readSignal<T>(
+    key: StreamKey,
+    contract: TypedSignalContract<T>,
+    options: CallOptions = {},
+  ): Promise<TypedSignalRead<T>> {
+    const catalog = await this.getCatalog(options);
+    const signal = signalDescriptor(catalog, key.providerId, key.signalId);
+    const report = signal && reportDescriptor(catalog, key.providerId, signal.reportId);
+    if (signal && signal.valueType !== contract.valueType) {
+      return { outcome: 'typeMismatch', actualType: signal.valueType };
+    }
+    if (report && !matchesSchema(contract, report)) {
+      return { outcome: 'schemaMismatch', actualVersion: report.schemaVersion, actualSchemaId: report.schemaId };
+    }
+    const result = await this.queryCurrentSignals([key], options);
+    if (!report) throw new MoavValidationError('typed signal', '', 'the stream is not in the catalog');
+    const state = result.items[0];
+    const latest = state?.latest;
+    if (!latest) return { outcome: 'unavailable' };
+    // A value recorded under another catalog revision has no verifiable schema version.
+    if (latest.catalogRevision !== catalog.revision) return { outcome: 'schemaMismatch' };
+    if (latest.availability === 'present') {
+      return { outcome: 'value', value: checked(contract, latest.value, 'typed signal'), observation: latest };
+    }
+    const last = state.lastValid;
+    return {
+      outcome: latest.availability,
+      observation: latest,
+      ...(last && last.catalogRevision === catalog.revision
+        ? { lastValid: checked(contract, last.value, 'typed signal') }
+        : {}),
+    };
+  }
+
+  /** Authoritative typed read of one report, validated against its versioned JSON Schema and the runtime validator. */
+  async readReport<T>(
+    key: ReportKey,
+    contract: TypedContract<T>,
+    options: CallOptions = {},
+  ): Promise<TypedReportRead<T>> {
+    const catalog = await this.getCatalog(options);
+    const report = reportDescriptor(catalog, key.providerId, key.reportId);
+    if (report && !matchesSchema(contract, report)) {
+      return { outcome: 'schemaMismatch', actualVersion: report.schemaVersion, actualSchemaId: report.schemaId };
+    }
+    const check = report && (await this.#schemaCheck(report, options));
+    const result = await this.queryCurrentReports([key], options);
+    if (!check) throw new MoavValidationError('typed report', '', 'the stream is not in the catalog');
+    const observation = result.items[0]?.latest;
+    if (!observation) return { outcome: 'unavailable' };
+    if (observation.schemaVersion !== contract.schemaVersion) {
+      return { outcome: 'schemaMismatch', actualVersion: observation.schemaVersion };
+    }
+    assertSchema(check, observation.data, 'typed report');
+    return { outcome: 'value', value: checked(contract, observation.data, 'typed report'), observation };
   }
 
   // ---- Real-time ----------------------------------------------------------------------------------------------------
@@ -537,7 +720,54 @@ export class CommunicationClient {
   subscribeReports(options: SubscribeReportsOptions): Promise<ReportSubscription> {
     return this.#subscribe(options, true) as Promise<ReportSubscription>;
   }
-  async #subscribe(options: Selection, reports: boolean) {
+
+  /**
+   * `subscribeSignals` for one logical type and schema version. Every stream is verified before subscribing, and every
+   * value before it reaches a snapshot, callback or iterator. A violation faults the handle with
+   * `MoavValidationError`.
+   */
+  async subscribeTypedSignals<T>(
+    options: SubscribeSignalsOptions,
+    contract: TypedSignalContract<T>,
+  ): Promise<TypedSignalSubscription<T>> {
+    const guard = signalGuard(contract);
+    guard.verify(await this.getCatalog({ signal: options.signal }), options.streams);
+    return (await this.#subscribe(options, false, guard)) as unknown as TypedSignalSubscription<T>;
+  }
+
+  /** `subscribeReports` with strict JSON Schema and runtime validation of every payload before delivery. */
+  async subscribeTypedReports<T>(
+    options: SubscribeReportsOptions,
+    contract: TypedContract<T>,
+  ): Promise<TypedReportSubscription<T>> {
+    const catalog = await this.getCatalog({ signal: options.signal });
+    const first = options.streams[0];
+    const report = first && reportDescriptor(catalog, first.providerId, first.reportId);
+    if (!report || !matchesSchema(contract, report)) {
+      throw new MoavValidationError('typed report', '', 'no stream matches the requested schema (schema mismatch)');
+    }
+    const guard = reportGuard(contract, report.schemaId, await this.#schemaCheck(report, options));
+    guard.verify(catalog, options.streams);
+    return (await this.#subscribe(options, true, guard)) as unknown as TypedReportSubscription<T>;
+  }
+
+  async #schemaCheck(report: ReportDescriptor, options: CallOptions): Promise<SchemaCheck> {
+    const schema = await this.getSchema(report.schemaId, report.schemaVersion, { signal: options.signal });
+    let check = this.#checks.get(schema);
+    if (!check) {
+      try {
+        check = compileSchema(schema.schema);
+      } catch (error) {
+        throw new MoavValidationError('typed report', '', `schema ${schema.schemaId} cannot be applied`, {
+          cause: error,
+        });
+      }
+      this.#checks.set(schema, check);
+    }
+    return check;
+  }
+
+  async #subscribe(options: Selection, reports: boolean, guard?: SubscriptionGuard) {
     this.#ensureNotDisposed();
     const { signal } = options;
     throwIfAborted(signal);
@@ -586,6 +816,8 @@ export class CommunicationClient {
       reports,
       update: (h, o) => this.#update(connection, h, o),
       inspect: this.#inspect,
+      cache: this.#cache,
+      guard,
     });
     // Route events by the client-generated ID before invoking: the SubscriptionAck event, snapshot events and live
     // batches can all arrive before the invocation result.
@@ -679,7 +911,11 @@ export class CommunicationClient {
     if (!this.#disposing) {
       this.#setState('disposed');
       this.#lifetime.abort(new MoavDisposedError());
-      this.#disposing = this.#disconnect().then(
+      // Handles are detached synchronously, so the cache is empty from here on.
+      const teardown = this.#disconnect();
+      this.#cache?.clear();
+      this.#schemas.clear();
+      this.#disposing = teardown.then(
         () => {
           this.#catalogCache.clear();
         },
@@ -705,6 +941,7 @@ export class CommunicationClient {
     this.#catalogRevision = revision;
     this.#adapterInstanceId = adapter;
     this.#catalogCache.clear();
+    this.#schemas.clear();
     if (
       !adapter ||
       !this.#descriptors ||
@@ -713,6 +950,39 @@ export class CommunicationClient {
     ) {
       this.#descriptors = undefined;
     }
+  }
+
+  /** A current-state answer from the connected gateway may announce another catalog revision. */
+  #observeRevision(epoch: number, result: { gatewaySessionId: string; catalogRevision: string }): void {
+    if (
+      epoch === this.#catalogEpoch &&
+      (!this.#connection || result.gatewaySessionId === this.#gatewaySessionId) &&
+      result.catalogRevision !== this.#catalogRevision
+    ) {
+      if (this.#descriptors?.revision === result.catalogRevision) {
+        this.#catalogRevision = result.catalogRevision;
+      } else {
+        this.#resetCatalog(result.catalogRevision, this.#adapterInstanceId);
+      }
+    }
+  }
+
+  async #descriptor<K extends 'signals' | 'entities' | 'reports'>(kind: K, id: string, options: DescriptorOptions) {
+    const descriptor = validateDescriptor(
+      kind,
+      await this.#send(
+        {
+          method: 'GET',
+          path: `${kind}/${encodeURIComponent(id)}`,
+          query: { providerId: options.providerId },
+          idempotent: true,
+        },
+        options,
+      ),
+    );
+    if (descriptor.id !== id || (options.providerId !== undefined && descriptor.providerId !== options.providerId))
+      throw new MoavProtocolError(kind, '$', 'unexpected descriptor');
+    return descriptor;
   }
 
   #isCurrentCatalog(epoch: number, manifest: CatalogManifest): boolean {
@@ -848,7 +1118,8 @@ export class CommunicationClient {
   }
 
   async #page<K extends 'signals' | 'entities' | 'reports'>(kind: K, options: PageOptions) {
-    const query = { providerId: options.providerId, limit: options.limit, cursor: options.cursor };
+    const { providerId, search, limit, cursor } = options;
+    const query = { providerId, search, limit, cursor };
     return validatePage(kind, await this.#send({ method: 'GET', path: kind, query, idempotent: true }, options));
   }
 
@@ -860,6 +1131,7 @@ export class CommunicationClient {
     do {
       const page = (await this.#page(kind, {
         providerId: options.providerId,
+        search: options.search,
         limit: options.pageSize,
         cursor,
         signal: options.signal,
@@ -1029,6 +1301,7 @@ export class CommunicationClient {
       this.#setState('reconnecting');
       this.#reconnectWait ??= deferred();
       this.#routes.clear();
+      this.#cache?.markStale();
       for (const watch of this.#watches) watch.interrupt();
       for (const h of this.#subscriptions.values()) {
         if (h.established && !h.isTerminal) h.interrupt();
@@ -1182,6 +1455,7 @@ export class CommunicationClient {
     const generation = h.controller.signal;
     const prior = h.ack;
     const next = copySelection({ ...o, recovery: h.selection.recovery });
+    h.guard?.check(next.streams);
     h.replacing = next;
     const work = async () => {
       try {
@@ -1212,8 +1486,10 @@ export class CommunicationClient {
     refresh: Promise<CatalogManifest> | undefined,
   ) {
     const policy = h.selection.recovery ?? 'snapshot';
-    let snapshot = policy === 'snapshot';
-    h.resume(randomId(), info.gatewaySessionId, snapshot);
+    let backfilling = typeof policy === 'object';
+    // A backfilling handle that asked for a snapshot gets authoritative current state again (api.md "Recovery").
+    let snapshot = policy === 'snapshot' || (backfilling && (h.selection.includeSnapshot ?? true));
+    h.resume(randomId(), info.gatewaySessionId, snapshot, backfilling);
     const signal = h.controller.signal;
     h.recoveryError = undefined;
     try {
@@ -1232,6 +1508,11 @@ export class CommunicationClient {
             h.subscriptionId,
             removed.map((stream) => ({ stream, code: 'STREAM_REMOVED', detail: 'Stream removed from catalog' })),
           );
+      }
+      if (h.guard) {
+        const catalog = await raceAbort(this.getCatalog({ signal }), signal);
+        throwIfAborted(signal);
+        h.guard.verify(catalog, h.selection.streams);
       }
       for (;;) {
         throwIfAborted(signal);
@@ -1257,8 +1538,9 @@ export class CommunicationClient {
         checkConfirmation(ack, wire, info.gatewaySessionId, h);
         if (!ack.accepted) throw rejectionError(h.subscriptionId, ack.rejections);
         if (!h.isAcknowledged) throw new MoavProtocolError('reconnect', '$', 'missing acknowledgement event');
-        if (typeof policy === 'object' && !snapshot) {
+        if (typeof policy === 'object' && backfilling) {
           try {
+            if (snapshot) await raceAbort(h.snapshot, signal);
             await backfill(this.history, h, policy.durationMs, signal);
           } catch (e) {
             throwIfAborted(signal);
@@ -1268,6 +1550,7 @@ export class CommunicationClient {
             if (typeof removed !== 'boolean')
               throw new MoavProtocolError('Unsubscribe', '$', 'unconfirmed recovery release');
             this.#routes.delete(wire);
+            backfilling = false;
             snapshot = true;
             h.resetForSnapshot(randomId());
             continue;
@@ -1363,6 +1646,7 @@ export class CommunicationClient {
     this.#subscriptions.clear();
     this.#routes.clear();
     for (const handle of handles) {
+      this.#cache?.detach(handle);
       handle.claimRelease();
       handle.terminate(state, state === 'closed' && handle.isAcknowledged ? undefined : error);
     }
@@ -1588,6 +1872,36 @@ function rejectionError(subscriptionId: string, rejections: readonly StreamRejec
     subscriptionId,
     rejections,
   );
+}
+
+/** Current reports: one state per requested stream, each latest belonging to it and to the response's session. */
+function checkCurrentReports(result: CurrentReportsResult, streams: readonly ReportKey[]): void {
+  const context = 'POST current/reports/query';
+  const keyOf = (k: { providerId: string; entityId?: string | null; reportId: string }) =>
+    JSON.stringify([k.providerId, k.entityId ?? null, k.reportId]);
+  const requested = streams.map(keyOf).sort();
+  const answered = result.items.map(keyOf).sort();
+  if (requested.length !== answered.length || requested.some((key, i) => key !== answered[i]))
+    throw new MoavProtocolError(context, '$.items', 'expected one state per requested stream');
+  result.items.forEach((state, i) => {
+    const latest = state.latest;
+    if (!latest) return;
+    if (identity(latest) !== identity(state))
+      throw new MoavProtocolError(context, `$.items[${i}].latest`, "must belong to its state's stream");
+    if (latest.gatewaySessionId !== result.gatewaySessionId)
+      throw new MoavProtocolError(
+        context,
+        `$.items[${i}].latest.gatewaySessionId`,
+        "must be the response's gatewaySessionId",
+      );
+  });
+}
+
+function wireReportKey(key: ReportKey): ReportKey {
+  const entityId: string | null | undefined = key.entityId;
+  return entityId === undefined || entityId === null
+    ? { providerId: key.providerId, reportId: key.reportId }
+    : { providerId: key.providerId, entityId, reportId: key.reportId };
 }
 
 /** Wire form of a stream key: omits an undefined/null entity. */

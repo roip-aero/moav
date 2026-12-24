@@ -47,6 +47,54 @@ try {
 }
 ```
 
+## Typed reads, resolution and cache
+
+All REST calls work without `connect()`.
+
+```ts
+import { CommunicationClient, type TypedContract } from '@moav/client';
+
+interface Reading {
+  level: number;
+}
+const contract: TypedContract<Reading> = {
+  schemaVersion: 1,
+  validate: (value: unknown): value is Reading =>
+    typeof value === 'object' && value !== null && typeof (value as Reading).level === 'number',
+};
+
+const client = new CommunicationClient({ baseUrl: 'http://127.0.0.1:5080', cache: { capacity: 500 } });
+const [key] = await client.resolveReports({ search: 'overview' });
+if (key) {
+  const read = await client.readReport(key, contract);
+  if (read.outcome === 'value') console.log(read.value.level);
+
+  await client.connect();
+  const handle = await client.subscribeTypedReports({ streams: [key] }, contract);
+  handle.onBatch((batch) => console.log(batch.observations.map((o) => o.data.level)));
+  console.log(client.cache?.getReport(key));
+}
+await client.dispose();
+```
+
+- **Discovery.** `getSignal`, `getReport` and `getEntity` read one descriptor. The paged methods accept `search`.
+  `resolveSignals` and `resolveReports` turn a provider, entity, text, category prefix or tag selector into explicit
+  stream keys. `getSchema` fetches a versioned schema on first use.
+- **Typed outcomes.** `readReport` returns `value`, `unavailable` or `schemaMismatch`. `readSignal` also returns
+  `null`, `absent` or `typeMismatch`. A payload that fails the schema or your validator throws `MoavValidationError`.
+- **Typed subscriptions.** Streams are verified before subscribing and every payload before delivery. A violation
+  faults the handle with `MoavValidationError`, so invalid data reaches no snapshot, callback or iterator.
+- **Limits of typed signals.** A signal value is checked against its logical type and your validator, not against the
+  report schema. A value recorded under an earlier catalog revision cannot be verified: `readSignal` reports
+  `schemaMismatch` and a typed signal subscription faults.
+- **Schema validation.** Draft 2020-12 without code generation; large and high-precision numbers are compared
+  exactly. `format` is an annotation, references must stay inside the schema document, and unsupported dialects or
+  references are rejected.
+- **Cache.** Off unless configured. It holds the latest delivered observation of subscribed streams, evicting the
+  least recently updated one at capacity. `origin` is `live`, `restored` or `recovered`; `stale` is set while
+  disconnected and until an outage's value is confirmed. Unsubscribing the last owner removes the stream. Values held
+  at a disconnect stay, marked stale. Query and read methods never use the cache.
+
 ## Behaviour
 
 - **Exact representations.** 64-bit integers (`ingestionSequence`, `generation`, `batchSequence`, …) stay decimal strings.

@@ -12,6 +12,11 @@ const after = { lineage: 'store', token: '0' };
 const through = { ...after, token: '1' };
 const requested = { from: '2026-01-01T10:00:00Z', to: '2026-01-01T10:00:01Z' };
 const second = { ...KEY, signalId: 'test.other' };
+interface Subscribe {
+  subscriptionId: string;
+  includeSnapshot: boolean;
+  streams: (typeof KEY)[];
+}
 async function setup(scenario: string) {
   vi.useFakeTimers();
   vi.setSystemTime(new Date(requested.from));
@@ -91,14 +96,40 @@ async function setup(scenario: string) {
   if (!hub) throw Error();
   const snapshots: boolean[] = [];
   let current = '';
+  // Indexes of restore invocations whose requested snapshot the fake gateway sends at once.
+  const answered = new Set<number>();
   hub.onInvoke = async (_, method, args) => {
     if (method === 'Unsubscribe') return true;
-    const { subscriptionId: id, includeSnapshot } = args[0] as { subscriptionId: string; includeSnapshot: boolean };
+    const { subscriptionId: id, includeSnapshot, streams } = args[0] as Subscribe;
     if (!restart) return ack(id);
     current = id;
     snapshots.push(includeSnapshot);
     const result = { ...ack(id), gatewaySessionId: 'session-2' };
     hub.emit('SubscriptionAck', result);
+    if (includeSnapshot && answered.has(snapshots.length - 1)) {
+      const envelope = {
+        subscriptionId: id,
+        subscriptionRevision: 1,
+        generation: '1',
+        gatewaySessionId: 'session-2',
+        boundarySequence: '10',
+      };
+      hub.emit('Snapshot', {
+        ...envelope,
+        states: streams.map((stream) => ({
+          ...stream,
+          latest: {
+            ...observation(9),
+            ...stream,
+            gatewaySessionId: 'session-2',
+            catalogRevision: 'rev-2',
+          },
+          freshness: 'fresh',
+          evaluatedAt: requested.to,
+        })),
+      });
+      hub.emit('SnapshotComplete', envelope);
+    }
     if (!includeSnapshot) {
       for (const i of [1, 2]) {
         const b = batch(id, i, i);
@@ -123,6 +154,8 @@ async function setup(scenario: string) {
     client,
     reconnect,
     snapshots,
+    answered,
+    hub,
     checks: () => checks,
     ranges: () => fake.requests.map((r) => String(r.url)).filter((url) => url.includes('history/availability')),
     emit: (live: SignalBatch) => hub.emit('SignalBatch', live),
@@ -166,10 +199,11 @@ it('rechecks lag across runtime restart and merges live overlap by parent and si
   expect(h.checkpoint).toEqual(through);
 });
 it.each(['partial', 'reset', 'expired', 'timeout'])('discloses %s and requests a fresh snapshot', async (scenario) => {
-  const { client, reconnect, snapshots } = await setup(scenario);
+  const { client, reconnect, snapshots, answered } = await setup(scenario);
+  answered.add(0);
   const h = await client.subscribeSignals({ streams: [KEY], recovery });
   await reconnect();
-  expect(snapshots).toEqual([false, true]);
+  expect(snapshots).toEqual([true, true]);
   expect(h.recoveryError).toBeInstanceOf(Error);
   expect(h.state).toBe('initializing');
 });
@@ -178,7 +212,7 @@ it('isolates removed, disposed, overflowing, live-only and snapshot handles', as
   const gone = await client.subscribeSignals({ streams: [{ ...KEY, signalId: 'gone' }] });
   const removed = await client.subscribeSignals({ streams: [KEY] });
   await removed.dispose();
-  const full = await client.subscribeSignals({ streams: [KEY], recovery, bufferCapacity: 1 });
+  const full = await client.subscribeSignals({ streams: [KEY], recovery, bufferCapacity: 1, includeSnapshot: false });
   const live = await client.subscribeSignals({ streams: [KEY], recovery: 'liveOnly' });
   const normal = await client.subscribeSignals({ streams: [KEY] });
   await reconnect();
@@ -187,6 +221,40 @@ it('isolates removed, disposed, overflowing, live-only and snapshot handles', as
   expect(live.state).toBe('live');
   expect(normal.state).toBe('initializing');
   expect(snapshots).toEqual([false, false, true]);
+});
+it('leaves the requested snapshot populated with current state after a backfill', async () => {
+  const { client, reconnect, snapshots, answered, hub, checks } = await setup('pending');
+  answered.add(0);
+  const h = await client.subscribeSignals({ streams: [KEY, second], recovery });
+  const seen: SignalBatch[] = [];
+  h.onBatch((b) => seen.push(b));
+  await reconnect();
+  expect(h.state).toBe('recovering');
+  // Completing the snapshot mid-scan must neither end the outage nor move the checkpoint.
+  expect(h.checkpoint).toEqual(after);
+  const live = batch(hub.wireId(1), 1, 11);
+  hub.emit('SignalBatch', {
+    ...live,
+    gatewaySessionId: 'session-2',
+    observations: live.observations.map((o) => ({ ...o, gatewaySessionId: 'session-2', catalogRevision: 'rev-2' })),
+  });
+  expect(seen).toEqual([]);
+  await vi.advanceTimersByTimeAsync(400);
+  expect(checks()).toBe(5);
+  expect(h.recoveryError).toBeUndefined();
+  expect(h.state).toBe('live');
+  expect(snapshots).toEqual([true]);
+  expect((await h.snapshot).map((s) => s.latest?.value)).toEqual([9, 9]);
+  expect(seen.flatMap((b) => b.observations.map((o) => o.observationRef))).toEqual(['ref-1', 'ref-1', 'ref-11']);
+});
+it('skips previous values on a live-only restore', async () => {
+  const { client, reconnect, snapshots, ranges } = await setup('retained');
+  const h = await client.subscribeSignals({ streams: [KEY], recovery: 'liveOnly' });
+  await reconnect();
+  expect(snapshots).toEqual([false]);
+  expect(await h.snapshot).toEqual([]);
+  expect(ranges()).toEqual([]);
+  expect(h.state).toBe('live');
 });
 it('limits all history requests to four and aborts waiting and active calls independently', async () => {
   const fake = new FakeFetch().respond(() => new Promise<Response>(() => {}));

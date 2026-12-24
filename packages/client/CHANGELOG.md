@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+### T-70
+
+- Added current-report queries, lazy schema retrieval, descriptor lookup and search, selector-based stream resolution,
+  typed reads and typed subscriptions, strict Draft 2020-12 validation (`compileSchema`) and an optional bounded
+  subscribed cache.
+- **Behaviour change.** After a `historicalBackfill` reconnect, a handle that asked for a snapshot gets one again:
+  `handle.snapshot` holds the gateway's current state. It previously resolved empty.
+
 ### T-68
 
 - The package now ships this changelog. It no longer ships declaration maps (`.d.ts.map`), which pointed at sources

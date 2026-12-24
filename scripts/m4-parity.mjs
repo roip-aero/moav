@@ -210,17 +210,12 @@ function load(sdk) {
     result.history[name] = parseCsv(Buffer.from(result.history[name], 'base64').toString('utf8'));
   }
   result.history.zip = parseZip(Buffer.from(result.history.zip, 'base64'));
-  // The only values allowed to differ between the SDKs. Each is asserted per SDK against `sdkSpecific`, so a change
-  // on either side fails the run: recovery error wording, and whether a HistoricalBackfill reconnect also exposes a
-  // current-state snapshot (C# does, TypeScript does not).
+  // The only values allowed to differ between the SDKs: recovery error wording. Each is asserted per SDK against
+  // `sdkSpecific`, so a change on either side fails the run.
   const specific = {};
   for (const [name, outcome] of Object.entries(result.delivery.unusableCheckpoint)) {
     specific[name] = outcome.diagnostic;
     delete outcome.diagnostic;
-  }
-  for (const name of ['historicalBackfill', 'reportBackfill']) {
-    specific[`${name}.snapshotAfterReconnect`] = result.delivery.reconnect[name].snapshot ?? null;
-    delete result.delivery.reconnect[name].snapshot;
   }
   const normalized = normalize(result, '', names);
   writeFileSync(join(artifacts, `${sdk}.normalized.json`), JSON.stringify(normalized, null, 1));

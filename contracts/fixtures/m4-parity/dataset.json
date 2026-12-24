@@ -1,0 +1,63 @@
+{
+  "description": "Invented M4 parity data. Times are whole seconds after base. Rows are listed in commit order.",
+  "base": "2026-01-01T10:00:00Z",
+  "now": "2026-01-01T10:01:00Z",
+  "rows": [
+    { "origin": "test.one", "revision": "m4-r1", "source": 1, "received": 1, "data": { "n": "10", "f": true, "m": "idle" } },
+    { "origin": "test.one", "revision": "m4-r1", "source": 2, "received": 2, "data": { "n": "30", "f": true, "m": "idle" } },
+    {
+      "origin": "test.two",
+      "revision": "m4-r1",
+      "source": 2,
+      "received": 3,
+      "data": { "n": "9007199254740993.000000000001" }
+    },
+    { "origin": "test.one", "revision": "m4-r2", "source": 3, "received": 4, "data": { "n": "20", "f": false, "m": "busy" } },
+    { "origin": "test.one", "revision": "m4-r2", "source": 4, "received": 5, "data": { "n": null, "f": false, "m": "busy" } },
+    { "origin": "test.one", "revision": "m4-r2", "source": 5, "received": 6, "data": { "f": true, "m": "idle" } },
+    {
+      "origin": "test.one",
+      "revision": "m4-r2",
+      "source": 3,
+      "received": 7,
+      "flags": "outOfOrder",
+      "data": { "n": "5", "f": false, "m": "busy" }
+    },
+    {
+      "origin": "test.one",
+      "revision": "m4-r2",
+      "source": 6,
+      "received": 8,
+      "flags": "duplicate",
+      "data": { "n": "20", "f": true, "m": "idle" }
+    },
+    {
+      "origin": "test.one",
+      "revision": "m4-r2",
+      "source": null,
+      "received": 9,
+      "flags": "sourceTimeUnavailable",
+      "data": { "n": "40", "f": true, "m": "idle" }
+    },
+    { "origin": "test.two", "revision": "m4-r2", "source": 8, "received": 10, "data": { "n": "-0.5" } },
+    {
+      "origin": "test.one",
+      "revision": "m4-r2",
+      "source": 11,
+      "received": 11,
+      "data": { "n": "18446744073709551615", "f": false, "m": "busy" }
+    },
+    {
+      "origin": "test.one",
+      "revision": "m4-r2",
+      "source": 12,
+      "received": 12,
+      "flags": "outsideExpectedRange",
+      "data": { "n": "1", "f": false, "m": "busy" }
+    }
+  ],
+  "gap": { "from": 13, "to": 14, "reason": "recordingOverflow", "lost": 2 },
+  "window": { "from": 2, "to": 13 },
+  "availability": { "from": 0, "to": 20 },
+  "bucketWidthMs": 4000
+}

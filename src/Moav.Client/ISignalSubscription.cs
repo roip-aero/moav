@@ -4,27 +4,21 @@ using Moav.Contracts.Subscriptions;
 
 namespace Moav.Client;
 
-/// <summary>Lifecycle of a subscription handle (sdk.md "Handle states"). Recovery after reconnect is a later milestone.</summary>
+/// <summary>Lifecycle of a subscription handle (sdk.md "Handle states").</summary>
 public enum SubscriptionStatus
 {
-    /// <summary>Requested; the gateway has not acknowledged it yet. Never observed on a returned handle.</summary>
+    /// <summary>Requested; the gateway has not acknowledged it yet.</summary>
     Pending,
 
-    /// <summary>Accepted; the snapshot is being received. Never observed on a returned handle.</summary>
+    /// <summary>Accepted; the snapshot is being received.</summary>
     Initializing,
 
     /// <summary>Accepted and receiving live batches.</summary>
     Live,
 
-    /// <summary>
-    /// The real-time connection was lost; the gateway released the subscription with the connection. Buffered batches stay
-    /// readable, then readers wait. Not terminal: when the connection is re-established and still compatible the handle
-    /// becomes <see cref="Faulted"/> with a <see cref="MoavConnectionException"/> (subscriptions are not restored in this
-    /// version; subscribe again), when the gateway is no longer compatible it becomes <see cref="Faulted"/> with a
-    /// <see cref="MoavCompatibilityException"/>, and on <see cref="ICommunicationClient.DisconnectAsync"/> or disposal it
-    /// becomes <see cref="Closed"/>.
-    /// </summary>
+    /// <summary>Connection lost. Readers wait while compatibility and selection are verified.</summary>
     Interrupted,
+    Recovering,
 
     /// <summary>Terminal: released by <see cref="IAsyncDisposable.DisposeAsync"/>, unsubscribe, disconnect or client disposal.</summary>
     Closed,
@@ -64,6 +58,8 @@ public interface ISignalSubscription : IAsyncDisposable
 {
     /// <summary>Connection-scoped subscription ID.</summary>
     string SubscriptionId { get; }
+
+    Task UpdateAsync(UpdateSignalSubscriptionRequest request, CancellationToken cancellationToken = default);
 
     /// <summary>Requested streams.</summary>
     IReadOnlyList<StreamKey> Streams { get; }
@@ -131,4 +127,8 @@ public interface ISignalSubscription : IAsyncDisposable
     /// checked before every batch. Concurrent readers compete for batches.
     /// </summary>
     IAsyncEnumerable<SignalBatch> ReadAllAsync(CancellationToken cancellationToken = default);
+
+    /// <summary>Last historical restoration. Batch sequence zero denotes recovered occurrences in commit order.
+    /// Their observations retain the original gateway session and ingestion sequence.</summary>
+    RecoveryOutcome? LastRecovery { get; }
 }

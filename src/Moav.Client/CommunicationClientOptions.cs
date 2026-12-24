@@ -145,6 +145,7 @@ public enum SubscriptionOverflowPolicy
 /// <summary>Per-subscription settings for <see cref="ICommunicationClient.SubscribeSignalsAsync(IReadOnlyList{Contracts.Identity.StreamKey}, SignalSubscriptionOptions?, CancellationToken)"/>.</summary>
 public sealed record SignalSubscriptionOptions
 {
+    public RecoveryOptions Recovery { get; init; } = new();
     /// <summary>Connection-scoped ID. Generated as <c>sub-{guid}</c> when null.</summary>
     public string? SubscriptionId { get; init; }
 

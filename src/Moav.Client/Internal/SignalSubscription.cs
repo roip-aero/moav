@@ -15,20 +15,20 @@ namespace Moav.Client.Internal;
 /// it holds exactly one state for every selected stream. Protocol violations are reported to the owner, which faults and
 /// releases the subscription. All state changes happen under one lock.
 /// </summary>
-internal sealed class SignalSubscription : ISignalSubscription
+internal sealed partial class SignalSubscription : ISignalSubscription, IReportSubscription
 {
     /// <summary>Upper bound of events held before the acknowledgement, in addition to the batch buffer capacity.</summary>
     internal const int MaxEarlyEvents = 1024;
 
     private readonly CommunicationClient owner;
-    private readonly Channel<SignalBatch> buffer;
+    private readonly Channel<object> buffer;
     private readonly Lock sync = new();
     private readonly HashSet<StreamKey> selected;
     private readonly List<object> early = [];
     private readonly List<CurrentSignalState> snapshotStates = [];
     private readonly HashSet<StreamKey> snapshotStreams = [];
-    private readonly TaskCompletionSource acknowledged = new(TaskCreationOptions.RunContinuationsAsynchronously);
-    private readonly TaskCompletionSource<SignalSnapshot?> snapshotReady = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private TaskCompletionSource acknowledged = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private TaskCompletionSource<SignalSnapshot?> snapshotReady = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly TaskCompletionSource completion = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private SubscriptionAck? ack;
     private SubscriptionAck? eventAck;
@@ -56,6 +56,7 @@ internal sealed class SignalSubscription : ISignalSubscription
         BufferCapacity = capacity;
         OverflowPolicy = policy;
         selected = [.. request.Streams];
+        expected = [.. selected];
         var channelOptions = new BoundedChannelOptions(capacity)
         {
             SingleWriter = false,
@@ -64,8 +65,8 @@ internal sealed class SignalSubscription : ISignalSubscription
             FullMode = policy == SubscriptionOverflowPolicy.DropOldest ? BoundedChannelFullMode.DropOldest : BoundedChannelFullMode.Wait,
         };
         buffer = policy == SubscriptionOverflowPolicy.DropOldest
-            ? Channel.CreateBounded<SignalBatch>(channelOptions, _ => Interlocked.Increment(ref dropped))
-            : Channel.CreateBounded<SignalBatch>(channelOptions);
+            ? Channel.CreateBounded<object>(channelOptions, _ => Interlocked.Increment(ref dropped))
+            : Channel.CreateBounded<object>(channelOptions);
 
         // Observe the tasks so an unobserved fault never reaches TaskScheduler.UnobservedTaskException.
         _ = completion.Task.ContinueWith(static t => _ = t.Exception, CancellationToken.None, TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
@@ -77,13 +78,13 @@ internal sealed class SignalSubscription : ISignalSubscription
     /// <summary>The hub connection the subscription was made on.</summary>
     public HubConnection Connection { get; }
 
-    public string? TransportId { get; }
+    public string? TransportId { get; private set; }
 
     // Each attempt has its own identity, independent of the caller's reusable subscription ID.
-    public string WireId { get; } = Guid.NewGuid().ToString("N");
+    public string WireId { get; private set; } = Guid.NewGuid().ToString("N");
 
     /// <summary>Connection epoch (the client increments it on every connection loss) the subscription belongs to.</summary>
-    public long Epoch { get; }
+    public long Epoch { get; private set; }
 
     /// <summary>Completes once the subscribe operation settles, including its snapshot wait.</summary>
     public Task InvocationSettled => Volatile.Read(ref invocation)?.Task ?? Task.CompletedTask;
@@ -94,7 +95,7 @@ internal sealed class SignalSubscription : ISignalSubscription
     /// <summary>The subscribe invocation's outcome (and whether the gateway may hold the registration) is settled.</summary>
     public void EndInvocation() => Volatile.Read(ref invocation)?.TrySetResult();
 
-    public SubscribeSignalsRequest Request { get; }
+    public SubscribeSignalsRequest Request { get; private set; }
 
     public CommunicationClient Owner => owner;
 
@@ -166,6 +167,14 @@ internal sealed class SignalSubscription : ISignalSubscription
                 return false;
             }
 
+            if (replacement is { } next && ack is { } current && acknowledgement.Accepted &&
+                acknowledgement.Generation == current.Generation && acknowledgement.GatewaySessionId == current.GatewaySessionId &&
+                acknowledgement.Revision == current.Revision + 1)
+            {
+                ResetRevision(next, updating: true);
+                replacement = null;
+            }
+
             eventAck ??= acknowledgement;
             acknowledged.TrySetResult();
             if (!acknowledgement.Accepted)
@@ -211,6 +220,12 @@ internal sealed class SignalSubscription : ISignalSubscription
 
                 switch (item)
                 {
+                    case ReportSnapshotChunk reports:
+                        ApplyReports(reports);
+                        break;
+                    case ReportBatch reportBatch:
+                        ApplyReports(reportBatch);
+                        break;
                     case SnapshotChunk chunk:
                         ApplySnapshot(chunk);
                         break;
@@ -386,7 +401,7 @@ internal sealed class SignalSubscription : ISignalSubscription
             cancellationToken.ThrowIfCancellationRequested();
             while (reader.TryRead(out var batch))
             {
-                yield return batch;
+                yield return (SignalBatch)batch;
                 cancellationToken.ThrowIfCancellationRequested();
             }
         }
@@ -396,11 +411,11 @@ internal sealed class SignalSubscription : ISignalSubscription
     /// The connection was lost and the gateway released the subscription with it. Not terminal: buffered batches stay readable
     /// and the outcome is decided when reconnect completes or the client stops. Returns false when already terminal.
     /// </summary>
-    public bool Interrupt(Exception cause)
+    public bool Interrupt(Exception cause, long throughEpoch = long.MaxValue)
     {
         lock (sync)
         {
-            if (IsTerminal || Status == SubscriptionStatus.Interrupted)
+            if (Epoch > throughEpoch || IsTerminal || Status == SubscriptionStatus.Interrupted)
             {
                 return false;
             }
@@ -430,9 +445,13 @@ internal sealed class SignalSubscription : ISignalSubscription
             Failure = error;
             SetStatus(terminal);
             early.Clear();
+            pendingLive.Clear();
+            recent.Clear();
+            seen.Clear();
         }
 
         acknowledged.TrySetResult();
+        Ended.Cancel();
         buffer.Writer.TryComplete(error);
         if (error is null)
         {
@@ -568,7 +587,7 @@ internal sealed class SignalSubscription : ISignalSubscription
             }
 
             var stream = new StreamKey(state.ProviderId, state.EntityId, state.SignalId);
-            if (!selected.Contains(stream))
+            if (!expected.Contains(stream))
             {
                 violation ??= $"the snapshot of subscription '{SubscriptionId}' contains a state for {stream}, which is not selected";
             }
@@ -607,11 +626,17 @@ internal sealed class SignalSubscription : ISignalSubscription
         }
 
         // The gateway sends one state per selected stream, absent ones included (Latest null, freshness neverReceived).
-        if (snapshotStreams.Count != selected.Count)
+        if (snapshotStreams.Count != expected.Count)
         {
-            var missing = string.Join(", ", selected.Where(stream => !snapshotStreams.Contains(stream)));
+            var missing = string.Join(", ", expected.Where(stream => !snapshotStreams.Contains(stream)));
             violation = $"the snapshot of subscription '{SubscriptionId}' has no state for {missing}";
             return false;
+        }
+
+        if (Reports)
+        {
+            ReportSnapshot = new(complete.GatewaySessionId, complete.Generation, complete.SubscriptionRevision, complete.BoundarySequence, [.. reportStates]);
+            reportStates.Clear();
         }
 
         var result = new SignalSnapshot(complete.GatewaySessionId, complete.Generation, complete.SubscriptionRevision, complete.BoundarySequence, [.. snapshotStates]);
@@ -619,7 +644,7 @@ internal sealed class SignalSubscription : ISignalSubscription
         boundary = complete.BoundarySequence;
         Volatile.Write(ref snapshot, result);
         snapshotReady.TrySetResult(result);
-        return SetStatus(SubscriptionStatus.Live);
+        return SetStatus(scanning ? SubscriptionStatus.Recovering : SubscriptionStatus.Live);
     }
 
     private void ApplyBatch(SignalBatch batch)
@@ -644,15 +669,16 @@ internal sealed class SignalSubscription : ISignalSubscription
             return;
         }
 
-        if (lastBatchSequence != 0 && batch.BatchSequence - lastBatchSequence > 1)
+        if (batch.BatchSequence - lastBatchSequence > 1)
         {
             Interlocked.Increment(ref discontinuities);
+            NoteLoss();
         }
 
         lastBatchSequence = batch.BatchSequence;
 
         // Never blocks the receive loop: DropOldest always succeeds; Fault fails the handle when full.
-        if (!IsTerminal && !buffer.Writer.TryWrite(batch))
+        if (!IsTerminal && !Receive(batch))
         {
             owner.OnSubscriptionOverflow(this);
         }
@@ -666,7 +692,13 @@ internal sealed class SignalSubscription : ISignalSubscription
         }
 
         LastDeliveryGap = gap;
+        NoteLoss();
         Interlocked.Add(ref lostObservations, gap.Lost);
+        if (gap.Closed && replacement is not null)
+        {
+            return true;
+        }
+
         if (gap.Closed)
         {
             // Terminate under the same lock as recording the gap so Interrupt cannot win SnapshotReady.

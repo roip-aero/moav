@@ -36,7 +36,7 @@ public enum ConnectionStatus
 }
 
 /// <summary>
-/// Client for one Moav gateway: REST discovery and current-state queries, and real-time signal subscriptions over SignalR.
+/// Client for one Moav gateway: REST discovery, current state, history and export, plus live signal and report subscriptions.
 /// Thread-safe; one long-lived instance can serve many concurrent callers (BFF usage). REST works without
 /// <see cref="ConnectAsync"/>. After <see cref="IAsyncDisposable.DisposeAsync"/> every member throws
 /// <see cref="ObjectDisposedException"/>.
@@ -46,7 +46,7 @@ public enum ConnectionStatus
 /// <see cref="MoavSubscriptionException"/> and <see cref="MoavConnectionException"/> (transport failures and timeouts).
 /// Cancelling a caller token surfaces as <see cref="OperationCanceledException"/>.
 /// </remarks>
-public interface ICommunicationClient : IAsyncDisposable
+public partial interface ICommunicationClient : IAsyncDisposable
 {
     /// <summary>State of the real-time connection.</summary>
     ConnectionStatus Status { get; }

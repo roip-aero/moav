@@ -65,7 +65,7 @@ internal sealed partial class RestTransport
     /// <see cref="CommunicationClientOptions.RequestTimeout"/> budget. Caller cancellation surfaces as
     /// <see cref="OperationCanceledException"/>; the SDK's own timeout as <see cref="MoavConnectionException"/>.
     /// </summary>
-    public async Task<Response<T>> SendAsync<T>(HttpMethod method, string relative, byte[]? body, EntityTagHeaderValue? ifNoneMatch, CancellationToken cancellationToken, int? maxAttempts = null)
+    public async Task<Response<T>> SendAsync<T>(HttpMethod method, string relative, byte[]? body, EntityTagHeaderValue? ifNoneMatch, CancellationToken cancellationToken, int? maxAttempts = null, Stream? destination = null)
     {
         var attempts = maxAttempts ?? options.MaxRetryAttempts;
         cancellationToken.ThrowIfCancellationRequested();
@@ -81,7 +81,7 @@ internal sealed partial class RestTransport
             try
             {
                 using var request = new HttpRequestMessage(method, uri);
-                request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
+                request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue(destination == null ? "application/json" : "*/*"));
                 request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/problem+json"));
                 if (options.ApplicationId is { } applicationId)
                 {
@@ -107,6 +107,14 @@ internal sealed partial class RestTransport
 
                 if (response.IsSuccessStatusCode)
                 {
+                    if (destination != null)
+                    {
+                        // Once copying starts a retry could append a second file to a partial export.
+                        attempts = attempt;
+                        await response.Content.CopyToAsync(destination, budget.Token).ConfigureAwait(false);
+                        return new Response<T>(default, false, response.Headers.ETag);
+                    }
+
                     var stream = await response.Content.ReadAsStreamAsync(budget.Token).ConfigureAwait(false);
                     await using (stream.ConfigureAwait(false))
                     {
@@ -178,6 +186,14 @@ internal sealed partial class RestTransport
     public static bool IsTransient(HttpStatusCode status) =>
         status is HttpStatusCode.RequestTimeout or HttpStatusCode.TooManyRequests
             or HttpStatusCode.BadGateway or HttpStatusCode.ServiceUnavailable or HttpStatusCode.GatewayTimeout;
+
+    internal async Task<bool> ExportAsync(Contracts.History.ExportRequest export, Stream destination, CancellationToken token)
+    {
+        ArgumentNullException.ThrowIfNull(destination);
+        var body = JsonSerializer.SerializeToUtf8Bytes(export, MoavJson.Options);
+        await SendAsync<bool>(HttpMethod.Post, "history/export", body, null, token, destination: destination).ConfigureAwait(false);
+        return true;
+    }
 
     private static TimeSpan? RetryAfter(HttpResponseMessage response, TimeProvider time)
     {

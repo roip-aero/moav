@@ -1,5 +1,10 @@
+using System.Net;
+using System.Text.Json;
 using Microsoft.Extensions.Time.Testing;
+using Moav.Contracts.Errors;
+using Moav.Contracts.History;
 using Moav.Contracts.Identity;
+using Moav.Contracts.Serialization;
 using Moav.Contracts.Subscriptions;
 
 namespace Moav.Client.Tests;
@@ -304,22 +309,48 @@ public sealed class LifecycleTests : IAsyncLifetime
     }
 
     [Fact]
-    public async Task A_compatible_reconnect_faults_interrupted_handles_and_the_id_can_be_used_again()
+    public async Task BothKindsShareOneConnectionAndReplaceAtomically()
+    {
+        await using var client = gateway.CreateSdkClient();
+        await client.ConnectAsync(Ct);
+        using var fixture = System.Text.Json.JsonDocument.Parse(await File.ReadAllTextAsync(Path.Combine(AppContext.BaseDirectory, "Fixtures", "v1.json"), Ct));
+        T Read<T>(string method) => System.Text.Json.JsonSerializer.Deserialize<T>(fixture.RootElement.GetProperty(method), Moav.Contracts.Serialization.MoavJson.Options)!;
+        var report = new Moav.Contracts.History.ReportKey(ProviderA, "unit-a", "a.overview");
+        await using var r = await client.SubscribeReportsAsync(Read<SubscribeReportsRequest>("SubscribeReports") with { Streams = [report] }, Ct);
+        await using var s = await client.SubscribeSignalsAsync(new SubscribeSignalsRequest("s", [LevelA]), Ct);
+        Assert.Single(r.Snapshot!.States);
+        Assert.Equal(1, gateway.OpenHubConnections);
+        Assert.NotEmpty((await r.ReadAllAsync(Ct).FirstAsync(Ct)).Observations);
+        Assert.Equal(0, r.Discontinuities);
+        await Assert.ThrowsAsync<MoavSubscriptionException>(() => s.UpdateAsync(Read<UpdateSignalSubscriptionRequest>("UpdateSignalSubscription"), Ct));
+        Assert.Equal(1, s.Ack.Revision);
+        Assert.Equal(LevelA, Assert.Single(s.Streams));
+        var change = Read<UpdateReportSubscriptionRequest>("UpdateReportSubscription");
+        await Assert.ThrowsAsync<MoavSubscriptionException>(() => r.UpdateAsync(change, Ct));
+        Assert.Equal(1, r.Ack.Revision);
+        await r.UpdateAsync(change with { Streams = [report] }, Ct);
+        Assert.Equal(2, r.Ack.Revision);
+        Assert.Empty(r.Snapshot!.States);
+        Assert.Equal(DeliveryMode.OnChange, r.Effective!.Delivery);
+        Assert.Equal(2, (await r.ReadAllAsync(Ct).FirstAsync(Ct)).SubscriptionRevision);
+        await s.UpdateAsync(Read<UpdateSignalSubscriptionRequest>("UpdateSignalSubscription") with { Streams = [LevelA, new(ProviderA, "unit-a2", "a.level")] }, Ct);
+        Assert.Equal("unit-a2", Assert.Single(s.Snapshot!.States).EntityId);
+        Assert.Equal(DeliveryMode.Latest, s.Effective!.Delivery);
+        Assert.Equal(2, (await s.ReadAllAsync(Ct).FirstAsync(Ct)).SubscriptionRevision);
+    }
+
+    [Fact]
+    public async Task A_compatible_reconnect_restores_the_handle_with_a_snapshot()
     {
         await using var client = gateway.CreateSdkClient();
         await client.ConnectAsync(Ct);
         var subscription = await client.SubscribeSignalsAsync([LevelA], new SignalSubscriptionOptions { SubscriptionId = "again" }, Ct);
 
+        var generation = subscription.Ack.Generation;
         gateway.AbortHubConnections();
-
-        var failure = await Assert.ThrowsAsync<MoavConnectionException>(() => subscription.Completion.WaitAsync(KestrelGateway.HangGuard, Ct));
-        Assert.True(failure.Message.Contains("Subscribe again", StringComparison.Ordinal), failure.ToString());
-        Assert.Equal(SubscriptionStatus.Faulted, subscription.Status);
-        await Eventually.TrueAsync(() => client.Status == ConnectionStatus.Connected, "the reconnect");
-        Assert.NotNull(client.ConnectedSystemInfo);
-
-        await using var renewed = await client.SubscribeSignalsAsync([LevelA], new SignalSubscriptionOptions { SubscriptionId = "again" }, Ct);
-        Assert.Equal(SubscriptionStatus.Live, renewed.Status);
+        await Eventually.TrueAsync(() => subscription.Status == SubscriptionStatus.Live && subscription.Snapshot?.Generation > generation, "restored snapshot");
+        Assert.False(subscription.Completion.IsCompleted);
+        Assert.Null(subscription.Failure);
         await Eventually.TrueAsync(() => Probe.ConnectionCount == 1 && Probe.SubscriptionCount == 1, $"one connection and one subscription ({Probe})");
     }
 
@@ -614,5 +645,185 @@ public sealed class LifecycleTests : IAsyncLifetime
         Assert.Equal(ConnectionStatus.Connected, client.Status);
         Assert.Equal(SubscriptionStatus.Live, subscription.Status);
         Assert.Equal(1, Probe.SubscriptionCount);
+    }
+
+    [Fact]
+    public async Task RemovedDisposedAndLiveOnlySelectionsRecoverIndependently()
+    {
+        using var handler = new ReplayHandler();
+        using var http = new HttpClient(handler);
+        await using var client = new CommunicationClient(gateway.Options(), http);
+        await client.ConnectAsync(Ct);
+        var removed = await client.SubscribeSignalsAsync([ReadingA2], null, Ct);
+        var kept = await client.SubscribeSignalsAsync([LevelA], new SignalSubscriptionOptions { Recovery = new(RecoveryMode.LiveOnly) }, Ct);
+        var disposed = await client.SubscribeSignalsAsync([LevelA], null, Ct);
+        handler.RemoveReading = true;
+        gateway.AbortHubConnections();
+        await disposed.DisposeAsync();
+        var failure = await Assert.ThrowsAsync<MoavSubscriptionException>(() => removed.Completion.WaitAsync(KestrelGateway.HangGuard, Ct));
+        Assert.Equal("STREAM_REMOVED", failure.Code);
+        await Eventually.TrueAsync(() => kept.Status == SubscriptionStatus.Live && kept.Snapshot == null, "live-only reconnect");
+        Assert.Equal(SubscriptionStatus.Closed, disposed.Status);
+        Assert.Equal(1, Probe.SubscriptionCount);
+    }
+
+    [Theory]
+    [InlineData("complete")]
+    [InlineData("partial")]
+    [InlineData("unknown")]
+    [InlineData("foreign")]
+    [InlineData("expired")]
+    [InlineData("overflow")]
+    [InlineData("old")]
+    [InlineData("full")]
+    public async Task ReconnectScansCommittedOccurrencesAndDisclosesLoss(string scenario)
+    {
+        using var handler = new ReplayHandler { Scenario = scenario };
+        using var http = new HttpClient(handler);
+        await using var client = new CommunicationClient(gateway.Options(), http);
+        await client.ConnectAsync(Ct);
+        var handle = await client.SubscribeSignalsAsync([LevelA, new(ProviderA, "unit-a", "a.phase")], new SignalSubscriptionOptions
+        {
+            Delivery = DeliveryMode.EveryObservation,
+            BufferCapacity = scenario == "full" ? 1 : 100,
+            OverflowPolicy = SubscriptionOverflowPolicy.DropOldest,
+            Recovery = new(RecoveryMode.HistoricalBackfill, TimeSpan.FromSeconds(30), scenario == "overflow" ? 1 : 100)
+        }, Ct);
+        var generation = handle.Ack.Generation;
+        gateway.AbortHubConnections();
+        await Eventually.TrueAsync(() => handle.LastRecovery != null, "recovery result");
+        Assert.True(handle.Snapshot!.Generation > generation);
+        Assert.Equal(scenario == "complete", handle.LastRecovery!.Complete);
+        if (scenario == "complete")
+        {
+            Assert.Equal("end", handle.LastRecovery.Checkpoint!.Token);
+            Assert.Equal(3, handler.Scans);
+            var recovered = await handle.ReadAllAsync(Ct).FirstAsync(Ct);
+            Assert.Equal(0, recovered.BatchSequence);
+            Assert.Equal(2, recovered.Observations.Count);
+            Assert.All(recovered.Observations, x => Assert.Equal("older-runtime", x.GatewaySessionId));
+            Assert.True((await handle.ReadAllAsync(Ct).FirstAsync(Ct)).BatchSequence > 0);
+        }
+        if (scenario == "full") { Assert.Equal("page", handle.LastRecovery.Checkpoint!.Token); Assert.Equal(2, handler.Scans); }
+        if (scenario is "expired" or "foreign")
+        {
+            Assert.True(handle.LastRecovery.SnapshotRequired);
+        }
+    }
+
+    [Fact]
+    public async Task DisposingDuringRecoveryCancelsHistoryAndReleasesRegistration()
+    {
+        using var handler = new ReplayHandler { Scenario = "blocked" };
+        using var http = new HttpClient(handler);
+        await using var client = new CommunicationClient(gateway.Options(), http);
+        await client.ConnectAsync(Ct);
+        var handle = await client.SubscribeReportsAsync(new("reports", [new(ProviderA, "unit-a", "a.overview")]), new RecoveryOptions(RecoveryMode.HistoricalBackfill, TimeSpan.FromMinutes(1)), Ct);
+        gateway.AbortHubConnections();
+        await Eventually.TrueAsync(() => handler.Scans > 0, "pending backfill");
+        await handle.DisposeAsync().AsTask().WaitAsync(KestrelGateway.HangGuard, Ct);
+        Assert.Equal(SubscriptionStatus.Closed, handle.Status);
+        Assert.True(handler.Cancelled);
+        await Eventually.TrueAsync(() => Probe.SubscriptionCount == 0, "released registration");
+    }
+
+    [Fact]
+    public async Task LiveOverlapIsPublishedOnceAndGlobalSequenceHolesAreNormal()
+    {
+        using var handler = new ReplayHandler { Scenario = "overlap" };
+        using var http = new HttpClient(handler);
+        await using var client = new CommunicationClient(gateway.Options(), http);
+        await client.ConnectAsync(Ct);
+        var options = new SignalSubscriptionOptions { Delivery = DeliveryMode.EveryObservation };
+        await using var peer = await client.SubscribeSignalsAsync([LevelA], options, Ct);
+        await using var recovering = await client.SubscribeSignalsAsync([LevelA], new SignalSubscriptionOptions
+        {
+            Delivery = DeliveryMode.EveryObservation,
+            Recovery = new(RecoveryMode.HistoricalBackfill, TimeSpan.FromMinutes(1))
+        }, Ct);
+        handler.Overlap = async token =>
+        {
+            var boundary = recovering.Snapshot!.BoundarySequence;
+            var live = await peer.ReadAllAsync(token).FirstAsync(b => b.Observations[0].IngestionSequence > boundary, token);
+            return live.Observations[0];
+        };
+        gateway.AbortHubConnections();
+        await Eventually.TrueAsync(() => recovering.LastRecovery != null, "completed overlapping scan");
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(Ct);
+        timeout.CancelAfter(KestrelGateway.HangGuard);
+        var batches = await recovering.ReadAllAsync(timeout.Token).Take(5).ToArrayAsync(timeout.Token);
+        Assert.Equal(0, batches[0].BatchSequence);
+        var observations = batches.SelectMany(b => b.Observations).ToArray();
+        Assert.Equal(observations.Length, observations.Select(o => o.ObservationRef).Distinct().Count());
+        Assert.True(observations.Max(o => o.IngestionSequence) - observations.Min(o => o.IngestionSequence) >= observations.Length);
+        Assert.Equal(0, recovering.Discontinuities);
+    }
+
+    private sealed class ReplayHandler() : DelegatingHandler(new SocketsHttpHandler())
+    {
+        public bool RemoveReading;
+        public string Scenario = "complete";
+        public int Scans;
+        public bool Cancelled;
+        public Func<CancellationToken, Task<Moav.Contracts.Observations.SignalObservation>>? Overlap;
+        private int checks;
+        private static HttpResponseMessage Json<T>(T data) => FakeHandler.Json(HttpStatusCode.OK, JsonSerializer.Serialize(data, MoavJson.Options));
+
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            var path = request.RequestUri!.AbsolutePath;
+            if (path.EndsWith("/availability", StringComparison.Ordinal))
+            {
+                var n = ++checks;
+                var now = DateTimeOffset.UtcNow;
+                ReceiptRange range = new(now.AddMinutes(-1), now);
+                var status = Scenario switch { "partial" => Continuity.Partial, "unknown" => Continuity.Unknown, _ => Continuity.Complete };
+                return Json(new HistoryAvailability(new(Scenario == "foreign" && n > 1 ? "changed" : "store", n == 1 ? "start" : n == 2 ? "middle" : "end"), n == 2 ? 5 : 0, false, range, new(range, status, [], [range])));
+            }
+            if (path.EndsWith("/recovery/query", StringComparison.Ordinal))
+            {
+                Scans++;
+                if (Scenario == "blocked")
+                {
+                    try { await Task.Delay(Timeout.Infinite, cancellationToken); }
+                    finally { Cancelled = cancellationToken.IsCancellationRequested; }
+                }
+                if (Scenario == "expired") { return FakeHandler.Problem(HttpStatusCode.Gone, HistoryErrors.ExpiredCheckpoint); }
+                if (Scenario == "overflow") { await Task.Delay(400, cancellationToken); }
+                var query = JsonSerializer.Deserialize<RecoveryQuery>(await request.Content!.ReadAsStringAsync(cancellationToken), MoavJson.Options)!;
+                var now = Scenario == "old" ? DateTimeOffset.UtcNow.AddMinutes(-2) : DateTimeOffset.UtcNow;
+                var through = query.Through!;
+                var position = Scans == 1 ? new HistoryPosition("store", "page") : through;
+                if (Scans == 2)
+                {
+                    Assert.Equal("page", query.After.Token);
+                    Assert.Equal("middle", through.Token);
+                }
+                var data = JsonSerializer.SerializeToElement(new { level = 2, phase = "idle" });
+                Moav.Contracts.Observations.ReportObservation report = new(ProviderA, "unit-a", "a.overview", "r", 1, null, null, "older-runtime", 1, "same-parent", null, now, data, Moav.Contracts.Quality.Validity.Valid, 0);
+                string[] ids = ["a.level", "a.phase"];
+                var signals = ids.Select(id => new Moav.Contracts.Observations.SignalObservation(
+                    ProviderA, "unit-a", id, "a.overview", "same-parent", "r", "older-runtime", 1, null, now, now, JsonSerializer.SerializeToElement(2), Moav.Contracts.Quality.Availability.Present, Moav.Contracts.Quality.Validity.Valid, 0)).ToArray();
+                if (Scenario == "full")
+                {
+                    report = report with { ObservationRef = position.Token };
+                    signals = signals.Select(o => o with { ObservationRef = position.Token }).ToArray();
+                }
+                if (Overlap != null)
+                {
+                    var sample = await Overlap(cancellationToken);
+                    report = report with { ObservationRef = sample.ObservationRef, ReceivedTimestamp = sample.ReceivedTimestamp, GatewaySessionId = sample.GatewaySessionId, IngestionSequence = sample.IngestionSequence };
+                    signals = [sample];
+                }
+                return Json(new RecoveryResult(through, [new(position, report, signals)], Scans == 1));
+            }
+            var response = await base.SendAsync(request, cancellationToken);
+            if (RemoveReading && path.EndsWith("/catalog", StringComparison.Ordinal))
+            {
+                var body = await response.Content.ReadAsStringAsync(cancellationToken);
+                response.Content = new StringContent(body.Replace("a.reading-x", "a.removed", StringComparison.Ordinal), System.Text.Encoding.UTF8, "application/json");
+            }
+            return response;
+        }
     }
 }

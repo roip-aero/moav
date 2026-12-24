@@ -4,6 +4,7 @@ using System.Diagnostics;
 using System.Globalization;
 using System.Net.Http.Headers;
 using System.Runtime.CompilerServices;
+using System.Text.Json;
 using System.Text.RegularExpressions;
 using Microsoft.AspNetCore.SignalR;
 using Microsoft.AspNetCore.SignalR.Client;
@@ -40,9 +41,7 @@ namespace Moav.Client;
 /// connection is re-established on the same schedule, then every 30 seconds, until <see cref="DisconnectAsync"/> or disposal;
 /// after each reconnect compatibility is verified again (retried on the same schedule) before the client reports
 /// <see cref="ConnectionStatus.Connected"/> or accepts subscriptions, and an incompatible gateway stops reconnecting
-/// (<see cref="ConnectionStatus.Incompatible"/>). Subscriptions are not restored in this version: they become
-/// <see cref="SubscriptionStatus.Interrupted"/> when the connection drops and <see cref="SubscriptionStatus.Faulted"/> once the
-/// reconnect outcome is known; callers subscribe again.</para>
+/// (<see cref="ConnectionStatus.Incompatible"/>). Compatible reconnects restore each active selection independently.</para>
 /// <para>Release: a subscription ID stays reserved until the gateway confirmed its release (or the connection it belonged to
 /// closed), so a later subscription with the same ID is never removed by an earlier release.</para>
 /// </remarks>
@@ -50,7 +49,7 @@ public sealed partial class CommunicationClient : ICommunicationClient, IDisposa
 {
     private static readonly Regex HubErrorCode = HubErrorCodePattern();
     private static readonly FrozenSet<string> EventTargets =
-        new[] { HubNames.SubscriptionAck, HubNames.Snapshot, HubNames.SnapshotComplete, HubNames.SignalBatch, HubNames.DeliveryGap }.ToFrozenSet(StringComparer.Ordinal);
+        new[] { HubNames.SubscriptionAck, HubNames.Snapshot, HubNames.SnapshotComplete, HubNames.SignalBatch, HubNames.ReportBatch, HubNames.DeliveryGap }.ToFrozenSet(StringComparer.Ordinal);
 
     private readonly CommunicationClientOptions options;
     private readonly TimeProvider time;
@@ -431,7 +430,7 @@ public sealed partial class CommunicationClient : ICommunicationClient, IDisposa
             options.IntervalMs,
             options.QualityPolicy,
             options.IncludeSnapshot);
-        return SubscribeCoreAsync(request, options.BufferCapacity, options.OverflowPolicy, cancellationToken);
+        return SubscribeCoreAsync(request, options.BufferCapacity, options.OverflowPolicy, cancellationToken, recovery: options.Recovery);
     }
 
     /// <inheritdoc />
@@ -590,7 +589,7 @@ public sealed partial class CommunicationClient : ICommunicationClient, IDisposa
         return source;
     }
 
-    private async Task<ISignalSubscription> SubscribeCoreAsync(SubscribeSignalsRequest request, int? capacity, SubscriptionOverflowPolicy? policy, CancellationToken cancellationToken)
+    private async Task<ISignalSubscription> SubscribeCoreAsync(SubscribeSignalsRequest request, int? capacity, SubscriptionOverflowPolicy? policy, CancellationToken cancellationToken, bool reports = false, RecoveryOptions? recovery = null)
     {
         ThrowIfDisposed();
         cancellationToken.ThrowIfCancellationRequested();
@@ -599,6 +598,22 @@ public sealed partial class CommunicationClient : ICommunicationClient, IDisposa
             throw new ArgumentException("Streams are required.", nameof(request));
         }
 
+        if (recovery != null && (!Enum.IsDefined(recovery.Mode) || recovery.BufferCapacity < 1))
+        {
+            throw new ArgumentOutOfRangeException(nameof(recovery));
+        }
+        if (recovery?.Mode == RecoveryMode.HistoricalBackfill)
+        {
+            if (recovery.Duration is not { } duration || duration <= TimeSpan.Zero || duration > time.GetUtcNow() - DateTimeOffset.MinValue)
+            {
+                throw new ArgumentOutOfRangeException(nameof(recovery));
+            }
+            if (recovery.Checkpoint == null)
+            {
+                var baseline = await GetHistoryAvailabilityAsync(cancellationToken: cancellationToken).ConfigureAwait(false);
+                recovery = recovery with { Checkpoint = baseline.CommittedPosition };
+            }
+        }
         var bufferCapacity = capacity ?? options.SubscriptionBufferCapacity;
         ArgumentOutOfRangeException.ThrowIfLessThan(bufferCapacity, 1, nameof(capacity));
         var overflowPolicy = policy ?? options.SubscriptionOverflowPolicy;
@@ -620,7 +635,7 @@ public sealed partial class CommunicationClient : ICommunicationClient, IDisposa
         while (true)
         {
             (connection, var connectionEpoch) = await AcquireConnectionAsync(bounded.Token, cancellationToken).ConfigureAwait(false);
-            subscription = new SignalSubscription(this, connection, connectionEpoch, request, bufferCapacity, overflowPolicy);
+            subscription = new SignalSubscription(this, connection, connectionEpoch, request, bufferCapacity, overflowPolicy) { Reports = reports, Recovery = recovery ?? new() };
             subscription.BeginInvocation();
             await ReserveAsync(subscription, bounded.Token, cancellationToken).ConfigureAwait(false);
 
@@ -644,7 +659,7 @@ public sealed partial class CommunicationClient : ICommunicationClient, IDisposa
         {
             try
             {
-                result = await InvokeAsync<SubscriptionAck>(subscription, HubNames.SubscribeSignals, request with { SubscriptionId = subscription.WireId }, cancellationToken).ConfigureAwait(false)
+                result = await SendSelectionAsync(subscription, request, false, cancellationToken).ConfigureAwait(false)
                     ?? throw new MoavConnectionException("The gateway returned no subscription result.");
             }
             catch
@@ -852,7 +867,7 @@ public sealed partial class CommunicationClient : ICommunicationClient, IDisposa
                 continue;
             }
 
-            if (!existing.IsTerminal)
+            if (!existing.IsTerminal && !(existing.Status == SubscriptionStatus.Interrupted && !existing.InvocationSettled.IsCompleted))
             {
                 throw new MoavSubscriptionException(id, ErrorCodes.DuplicateSubscription, $"Subscription '{id}' is already active on this client.");
             }
@@ -1244,11 +1259,18 @@ public sealed partial class CommunicationClient : ICommunicationClient, IDisposa
                 }
             });
         });
-        connection.On<SnapshotChunk>(HubNames.Snapshot, chunk => Dispatch(ordering, () =>
+        connection.On<JsonElement>(HubNames.Snapshot, chunk => Dispatch(ordering, () =>
             {
-                if (Route(connection, chunk.SubscriptionId) is { } handle)
+                if (Route(connection, chunk.GetProperty("subscriptionId").GetString()) is { } handle)
                 {
-                    handle.OnSnapshot(chunk with { SubscriptionId = handle.SubscriptionId });
+                    if (handle.Reports)
+                    {
+                        handle.OnReports(chunk.Deserialize<ReportSnapshotChunk>(MoavJson.Options)! with { SubscriptionId = handle.SubscriptionId });
+                    }
+                    else
+                    {
+                        handle.OnSnapshot(chunk.Deserialize<SnapshotChunk>(MoavJson.Options)! with { SubscriptionId = handle.SubscriptionId });
+                    }
                 }
             }));
         connection.On<SnapshotComplete>(HubNames.SnapshotComplete, complete => Dispatch(ordering, () =>
@@ -1258,9 +1280,16 @@ public sealed partial class CommunicationClient : ICommunicationClient, IDisposa
                     handle.OnSnapshotComplete(complete with { SubscriptionId = handle.SubscriptionId });
                 }
             }));
+        connection.On<ReportBatch>(HubNames.ReportBatch, batch => Dispatch(ordering, () =>
+        {
+            if (Route(connection, batch.SubscriptionId) is { Reports: true } handle)
+            {
+                handle.OnReports(batch with { SubscriptionId = handle.SubscriptionId });
+            }
+        }));
         connection.On<SignalBatch>(HubNames.SignalBatch, batch => Dispatch(ordering, () =>
             {
-                if (Route(connection, batch.SubscriptionId) is { } handle)
+                if (Route(connection, batch.SubscriptionId) is { Reports: false } handle)
                 {
                     handle.OnBatch(batch with { SubscriptionId = handle.SubscriptionId });
                 }
@@ -1414,7 +1443,7 @@ public sealed partial class CommunicationClient : ICommunicationClient, IDisposa
             // Only handles of the lost transport: a later transport may already be verified and carry new subscriptions.
             foreach (var subscription in Of(connection).Where(subscription => subscription.Epoch <= ended))
             {
-                subscription.Interrupt(new MoavConnectionException($"The real-time connection was lost; subscription '{subscription.SubscriptionId}' was released by the gateway.", cause));
+                subscription.Interrupt(new MoavConnectionException($"The real-time connection was lost; subscription '{subscription.SubscriptionId}' was released by the gateway.", cause), ended);
             }
         }
     }
@@ -1482,7 +1511,15 @@ public sealed partial class CommunicationClient : ICommunicationClient, IDisposa
                         await hook().ConfigureAwait(false);
                     }
 
-                    // Ownership check and completion are atomic: a verification superseded by another loss never authorizes.
+                    var catalog = await rest.GetOnceAsync<CatalogManifest>("catalog", loop.Token).ConfigureAwait(false);
+                    if (string.IsNullOrWhiteSpace(info.GatewaySessionId) || info.CatalogRevision != catalog.Revision)
+                    {
+                        throw new MoavConnectionException("Gateway session or catalog changed during verification.");
+                    }
+
+                    List<SignalSubscription> interrupted;
+                    long verifiedEpoch;
+                    CancellationToken ended;
                     lock (gate)
                     {
                         if (!OwnsVerification(connection, transport, pending, loop))
@@ -1490,26 +1527,22 @@ public sealed partial class CommunicationClient : ICommunicationClient, IDisposa
                             return;
                         }
 
-                        // Another reconciliation may still be interrupting these handles. Retire every older
-                        // epoch before publishing Connected, even when its loss callback has not run yet.
-                        foreach (var subscription in Of(connection).Where(item => item.Epoch < epoch))
+                        verifiedEpoch = epoch;
+                        ended = epochEnded.Token;
+                        interrupted = Of(connection).Where(item => item.Epoch < epoch).ToList();
+                        foreach (var item in interrupted)
                         {
-                            subscription.TakeRegistration();
-                            Close(subscription, SubscriptionStatus.Faulted, new MoavConnectionException(
-                                $"The connection was re-established but subscription '{subscription.SubscriptionId}' is not restored in this version. Subscribe again.",
-                                subscription.Failure));
-                            if (subscription.InvocationSettled.IsCompleted)
-                            {
-                                RemoveSubscription(subscription);
-                            }
-                            else
-                            {
-                                _ = StartRelease(subscription);
-                            }
+                            item.Interrupt(new MoavConnectionException("Connection interrupted."));
                         }
 
+                        Observations.Remember(catalog.Signals);
                         connectedInfo = info;
                         pending.TrySetResult();
+                    }
+
+                    foreach (var item in interrupted)
+                    {
+                        _ = RestoreAsync(item, catalog, verifiedEpoch, transport, ended);
                     }
 
                     LogReconnected(logger);

@@ -140,6 +140,7 @@ internal static class WireSchema
             {
                 properties["code"] = new OpenApiSchema { Type = JsonSchemaType.String };
                 properties["traceId"] = new OpenApiSchema { Type = JsonSchemaType.String };
+                properties["correlationId"] = new OpenApiSchema { Type = JsonSchemaType.String };
                 properties["errors"] = new OpenApiSchema();
                 schema.AdditionalProperties = new OpenApiSchema();
             }

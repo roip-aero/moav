@@ -44,7 +44,7 @@ public sealed class ValueSemanticsTests
         var query = client.QueryCurrentSignalsAsync([key], ct);
         if (!accept)
         {
-            await Assert.ThrowsAsync<MoavConnectionException>(() => query);
+            await Assert.ThrowsAsync<MoavValidationException>(() => query);
             return;
         }
 

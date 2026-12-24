@@ -23,10 +23,59 @@ internal sealed partial class ObservationValidator
         }
     }
 
-    public bool IsValidStateObservation(SignalObservation? observation, StreamKey stream, string session, long limit = long.MaxValue) =>
+    /// <summary>
+    /// The first declared signal of the report whose value in <paramref name="report"/> is present but not a
+    /// representation of its type, as far as descriptors are known. Explicit nulls and absences are the schema's concern.
+    /// </summary>
+    public string? Contradiction(ReportObservation report) =>
+        Contradiction(report, known.Values.Where(d => d.ProviderId == report.ProviderId && d.ReportId == report.ReportId));
+
+    public static string? Contradiction(ReportObservation report, IEnumerable<SignalDescriptor> descriptors) =>
+        descriptors.FirstOrDefault(d => TryResolve(report.Data, d.ValuePath, out var value)
+            && value.ValueKind != JsonValueKind.Null && !Matches(d, value))?.Id;
+
+    /// <summary>Resolves an RFC 6901 JSON Pointer.</summary>
+    public static bool TryResolve(JsonElement node, string pointer, out JsonElement value)
+    {
+        value = node;
+        if (pointer.Length == 0)
+        {
+            return true;
+        }
+
+        if (pointer[0] != '/')
+        {
+            return false;
+        }
+
+        foreach (var raw in pointer[1..].Split('/'))
+        {
+            var token = raw.Replace("~1", "/", StringComparison.Ordinal).Replace("~0", "~", StringComparison.Ordinal);
+            if (value.ValueKind == JsonValueKind.Object && value.TryGetProperty(token, out var child))
+            {
+                value = child;
+            }
+            else if (value.ValueKind == JsonValueKind.Array && int.TryParse(token, NumberStyles.None, CultureInfo.InvariantCulture, out var index)
+                && index < value.GetArrayLength())
+            {
+                value = value[index];
+            }
+            else
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    public static bool BelongsTo(SignalObservation? observation, StreamKey stream, string session, long limit = long.MaxValue) =>
         observation is null || (observation.GatewaySessionId == session
             && new StreamKey(observation.ProviderId, observation.EntityId, observation.SignalId) == stream
-            && observation.IngestionSequence <= limit && IsValid(observation));
+            && observation.IngestionSequence <= limit);
+
+    public bool IsValidStateObservation(SignalObservation? observation, StreamKey stream, string session, long limit = long.MaxValue) =>
+        BelongsTo(observation, stream, session, limit) && (observation is null || IsValid(observation));
 
     public bool IsValid(SignalObservation observation) => observation.Availability switch
     {
@@ -38,7 +87,11 @@ internal sealed partial class ObservationValidator
     };
 
     // Mirror the gateway logical types without converting precision-sensitive strings to floating point.
-    private static bool Matches(SignalDescriptor descriptor, JsonElement value) => descriptor.ValueType switch
+    public static bool Matches(SignalDescriptor descriptor, JsonElement value) =>
+        Represents(descriptor.ValueType, value) && (descriptor.ValueType != LogicalValueType.Enum
+            || descriptor.EnumValues is { } members && members.Contains(value.GetString()!, StringComparer.Ordinal));
+
+    public static bool Represents(LogicalValueType type, JsonElement value) => type switch
     {
         LogicalValueType.Int32 => value.ValueKind == JsonValueKind.Number && IsPlainInteger(value) && value.TryGetInt32(out _),
         LogicalValueType.UInt32 => value.ValueKind == JsonValueKind.Number && IsPlainInteger(value) && value.TryGetUInt32(out _),
@@ -52,8 +105,7 @@ internal sealed partial class ObservationValidator
         LogicalValueType.Boolean => value.ValueKind is JsonValueKind.True or JsonValueKind.False,
         LogicalValueType.String => value.ValueKind == JsonValueKind.String,
         LogicalValueType.Timestamp => value.ValueKind == JsonValueKind.String && UtcTimestamp.TryParse(value.GetString(), out _),
-        LogicalValueType.Enum => value.ValueKind == JsonValueKind.String && descriptor.EnumValues is { } members &&
-            members.Contains(value.GetString()!, StringComparer.Ordinal),
+        LogicalValueType.Enum => value.ValueKind == JsonValueKind.String,
         LogicalValueType.Array => value.ValueKind == JsonValueKind.Array,
         LogicalValueType.Object => value.ValueKind == JsonValueKind.Object,
         _ => false,

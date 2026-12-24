@@ -416,8 +416,8 @@ public sealed class SubscriptionHandleTests : IAsyncLifetime
         }
         else
         {
-            var error = await Assert.ThrowsAsync<MoavConnectionException>(() => query);
-            Assert.Contains("observation", error.Message, StringComparison.Ordinal);
+            var error = await Assert.ThrowsAsync<MoavValidationException>(() => query);
+            Assert.Contains("declared type", error.Message, StringComparison.Ordinal);
         }
     }
 

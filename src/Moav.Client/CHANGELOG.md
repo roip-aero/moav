@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+### Typed reads and cache
+
+- **Behaviour change**. A current-state query whose value contradicts its declared type now throws
+  `MoavValidationException` instead of `MoavConnectionException`. Invalid envelopes (session, stream count or identity)
+  still throw `MoavConnectionException`.
+- **Interface change for implementers**. `ICommunicationClient` gains current-report reads, schema retrieval, catalog
+  search, strict report validation, typed reads and subscriptions, and `CreateSignalCache`.
+- Added `SignalTypes` checked accessors, the `MoavValidationException` and `MoavResourceException` types and an
+  `AddMoavClient` overload that takes an application-owned `HttpClient`.
+
 ### Packaging
 
 - The NuGet package now includes a README.

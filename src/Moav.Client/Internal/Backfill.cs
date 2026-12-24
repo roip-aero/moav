@@ -44,7 +44,7 @@ internal sealed partial class SignalSubscription
     {
         if (Recovery.Mode != RecoveryMode.HistoricalBackfill)
         {
-            return buffer.Writer.TryWrite(batch);
+            return Write(batch);
         }
         if (!scanning)
         {
@@ -93,7 +93,21 @@ internal sealed partial class SignalSubscription
     // Never evict an overlap identity mid-scan or overwrite an unread recovered occurrence.
     private bool CanPublish(int count)
     {
-        return !scanning || (buffer.Reader.Count < BufferCapacity && seen.Count + count <= 2L * IdentityLimit);
+        return !scanning || ((Sink != null || buffer.Reader.Count < BufferCapacity) && seen.Count + count <= 2L * IdentityLimit);
+    }
+
+    /// <summary>An internal consumer (the cache) that takes batches in the receive path instead of the buffer.</summary>
+    internal Action<object>? Sink { get; init; }
+
+    private bool Write(object batch)
+    {
+        if (Sink is null)
+        {
+            return buffer.Writer.TryWrite(batch);
+        }
+
+        Sink(batch);
+        return true;
     }
 
     private bool PublishUnique(object batch)
@@ -102,14 +116,14 @@ internal sealed partial class SignalSubscription
         {
             var items = signals.Observations.Where(o => !seen.Contains((o.ObservationRef, o.SignalId))).DistinctBy(o => (o.ObservationRef, o.SignalId)).ToArray();
             if (items.Length == 0) { return true; }
-            if (!CanPublish(items.Length) || !buffer.Writer.TryWrite(signals with { Observations = items })) { return false; }
+            if (!CanPublish(items.Length) || !Write(signals with { Observations = items })) { return false; }
             foreach (var item in items) { Remember(item.ObservationRef, item.SignalId, item.ReceivedTimestamp); }
             return true;
         }
         var reports = (ReportBatch)batch;
         var unique = reports.Observations.Where(o => !seen.Contains((o.ObservationRef, null))).DistinctBy(o => o.ObservationRef).ToArray();
         if (unique.Length == 0) { return true; }
-        if (!CanPublish(unique.Length) || !buffer.Writer.TryWrite(reports with { Observations = unique })) { return false; }
+        if (!CanPublish(unique.Length) || !Write(reports with { Observations = unique })) { return false; }
         foreach (var item in unique) { Remember(item.ObservationRef, null, item.ReceivedTimestamp); }
         return true;
     }

@@ -7,7 +7,7 @@ namespace Moav.Gateway.Health;
 /// Readiness of the configured provider: healthy only once the catalog validated and the provider started. Startup progress,
 /// an invalid catalog, background failures and shutdown all report unhealthy with a short reason.
 /// </summary>
-internal sealed class ProviderReadinessCheck(GatewayRuntime runtime, HistoryRuntime history) : IHealthCheck
+internal sealed class ProviderReadinessCheck(GatewayRuntime runtime, HistoryRuntime history, GatewayLedger ledger) : IHealthCheck
 {
     public Task<HealthCheckResult> CheckHealthAsync(HealthCheckContext context, CancellationToken cancellationToken = default)
     {
@@ -15,6 +15,10 @@ internal sealed class ProviderReadinessCheck(GatewayRuntime runtime, HistoryRunt
         if (status == RuntimeStatus.Ready && history.Degraded)
         {
             return Task.FromResult(HealthCheckResult.Degraded("Live ready, history degraded"));
+        }
+        if (status == RuntimeStatus.Ready && !ledger.Available)
+        {
+            return Task.FromResult(HealthCheckResult.Degraded("Live ready, requests unavailable"));
         }
         return Task.FromResult(status == RuntimeStatus.Ready
             ? HealthCheckResult.Healthy(detail)

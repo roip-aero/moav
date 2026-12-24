@@ -1,4 +1,5 @@
 using Microsoft.AspNetCore.SignalR;
+using Moav.Contracts.Requests;
 using Moav.Contracts.Subscriptions;
 
 namespace Moav.Gateway.Hubs;
@@ -50,6 +51,16 @@ internal sealed class CommunicationHub(SubscriptionDispatcher dispatcher) : Hub
     [HubMethodName(HubNames.UpdateReportSubscription)]
     public Task<ReportSubscriptionAck> UpdateReportSubscription(UpdateReportSubscriptionRequest request) =>
         dispatcher.UpdateReportsAsync(Context.ConnectionId, request, Clients.Caller, Context.ConnectionAborted);
+
+    /// <summary>Subscribes this connection to committed request revisions, by request IDs, correlation IDs or all.</summary>
+    /// <remarks>
+    /// An invalid filter, duplicate ID or exceeded limit returns <c>accepted: false</c> and registers nothing. An accepted
+    /// subscription sends <c>RequestSubscriptionAck</c> before any <c>RequestChanged</c>. Nothing is replayed: read REST after
+    /// the acknowledgement, and again after a <c>DeliveryGap</c>, which closes the subscription.
+    /// </remarks>
+    [HubMethodName(HubNames.SubscribeRequests)]
+    public Task<RequestSubscriptionAck> SubscribeRequests(SubscribeRequestsRequest request) =>
+        dispatcher.SubscribeRequestsAsync(Context.ConnectionId, request, Clients.Caller, Context.ConnectionAborted);
 
     /// <summary>Releases a subscription of this connection. Returns false when it was not registered.</summary>
     [HubMethodName(HubNames.Unsubscribe)]

@@ -4,9 +4,11 @@ using Microsoft.AspNetCore.SignalR;
 using Microsoft.Extensions.Options;
 using Moav.Application;
 using Moav.Application.Live;
+using Moav.Application.Requests.Notifications;
 using Moav.Contracts.Errors;
 using Moav.Contracts.Serialization;
 using Moav.Contracts.Subscriptions;
+using Moav.Gateway.Composition;
 using Moav.Gateway.Diagnostics;
 using Moav.Gateway.Runtime;
 
@@ -37,6 +39,8 @@ internal sealed partial class SubscriptionDispatcher(
     IOptions<DeliveryOptions> deliveryOptions,
     TimeProvider time,
     GatewayMetrics metrics,
+    RequestNotificationBroker broker,
+    IOptions<RequestOptions> requestOptions,
     ILogger<SubscriptionDispatcher> logger)
 {
     /// <summary>Maximum observations per <see cref="SignalBatch"/> (api.md delivery limits).</summary>
@@ -88,7 +92,7 @@ internal sealed partial class SubscriptionDispatcher(
         lock (connectionAdmission)
         {
             if (!shuttingDown && connections.Count < deliveryOptions.Value.MaxConnections &&
-                connections.TryAdd(connectionId, new ConnectionState(generation, abort)))
+                connections.TryAdd(connectionId, new ConnectionState(connectionId, generation, abort)))
             {
                 metrics.ConnectionOpened();
                 return generation;
@@ -211,7 +215,7 @@ internal sealed partial class SubscriptionDispatcher(
             }
 
             connection.Subscriptions.TryGetValue(id, out previous);
-            if (previous is not null && !replace)
+            if (!replace && (previous is not null || connection.Requests.ContainsKey(id)))
             {
                 throw Reject(ErrorCodes.DuplicateSubscription, $"Subscription '{id}' already exists on this connection.");
             }
@@ -303,6 +307,18 @@ internal sealed partial class SubscriptionDispatcher(
         if (subscriptionId is null || !connections.TryGetValue(connectionId, out var connection))
         {
             return false;
+        }
+
+        RequestRegistration? requests;
+        lock (connection.Sync)
+        {
+            connection.Requests.TryGetValue(subscriptionId, out requests);
+        }
+
+        if (requests is not null)
+        {
+            ReleaseRequests(connection, subscriptionId, requests);
+            return true;
         }
 
         Registration? registration;
@@ -564,11 +580,19 @@ internal sealed partial class SubscriptionDispatcher(
     private List<Task> Release(ConnectionState connection, bool closeConnection)
     {
         List<Registration> released;
+        List<RequestRegistration> requests;
         lock (connection.Sync)
         {
             connection.Closed |= closeConnection;
             released = [.. connection.Subscriptions.Values];
             connection.Subscriptions.Clear();
+            requests = [.. connection.Requests.Values];
+            connection.Requests.Clear();
+            foreach (var request in requests)
+            {
+                broker.Unsubscribe(request.Subscription);
+            }
+
             foreach (var registration in released)
             {
                 runtime.Data?.Live.Unsubscribe(registration.Subscription);
@@ -580,6 +604,15 @@ internal sealed partial class SubscriptionDispatcher(
         {
             registration.StopDelivery();
             if (registration.Loop is { } loop)
+            {
+                loops.Add(loop);
+            }
+        }
+
+        foreach (var request in requests)
+        {
+            request.StopDelivery();
+            if (request.Loop is { } loop)
             {
                 loops.Add(loop);
             }
@@ -597,8 +630,12 @@ internal sealed partial class SubscriptionDispatcher(
     [LoggerMessage(Level = LogLevel.Warning, Message = "Shutdown deadline reached with {Loops} delivery loops still running")]
     private static partial void LogCloseIncomplete(ILogger logger, int loops);
 
-    private sealed class ConnectionState(long generation, Action abort)
+    private sealed class ConnectionState(string connectionId, long generation, Action abort)
     {
+        public string ConnectionId { get; } = connectionId;
+
+        public Dictionary<string, RequestRegistration> Requests { get; } = new(StringComparer.Ordinal);
+
         public Action Abort { get; } = abort;
 
         public Lock Sync { get; } = new();

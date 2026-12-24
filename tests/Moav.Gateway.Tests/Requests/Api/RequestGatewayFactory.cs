@@ -4,6 +4,7 @@ using System.Text;
 using System.Text.Json.Nodes;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.TestHost;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Time.Testing;
 using Moav.Application.Catalog;
@@ -19,17 +20,21 @@ namespace Moav.Gateway.Tests.Requests.Api;
 
 /// <summary>
 /// The gateway with the synthetic operation catalog and request services supplied by the test. Nothing dispatches work:
-/// tests move requests through the ledger themselves.
+/// tests move requests through the ledger themselves. With <c>ledgerAvailable: false</c> the host keeps the production
+/// request services and their <c>Requests:Path</c> names a file that is not a database.
 /// </summary>
 internal sealed class RequestGatewayFactory : ProviderGatewayFactory, IRequestNotifications
 {
     public const string Adapter = "synthetic-requests";
 
+    /// <summary>Content of the unusable ledger file.</summary>
+    public const string ForeignContent = "synthetic file that is not a request ledger";
+
     private readonly string directory;
     private readonly int maximumPending;
-    private readonly bool register;
+    private readonly bool ledgerAvailable;
 
-    public RequestGatewayFactory(int maximumPending = 100, bool register = true)
+    public RequestGatewayFactory(int maximumPending = 100, bool ledgerAvailable = true)
         : base(new()
         {
             ["Provider:CatalogPath"] = Path.Combine(AppContext.BaseDirectory, "fixtures", "requests", "operations-catalog.json"),
@@ -37,10 +42,16 @@ internal sealed class RequestGatewayFactory : ProviderGatewayFactory, IRequestNo
         })
     {
         this.maximumPending = maximumPending;
-        this.register = register;
+        this.ledgerAvailable = ledgerAvailable;
         directory = Directory.CreateTempSubdirectory("moav-request-api-").FullName;
         LedgerPath = Path.Combine(directory, "requests.db");
         Ledger = new SqliteRequestLedger(LedgerPath);
+        // Never the test's ledger: the production dispatcher must not pick up the requests a test moves by hand.
+        RuntimeLedgerPath = Path.Combine(directory, "runtime-requests.db");
+        if (!ledgerAvailable)
+        {
+            File.WriteAllText(RuntimeLedgerPath, ForeignContent);
+        }
     }
 
     public FakeTimeProvider Time { get; } = new(new DateTimeOffset(2030, 1, 1, 0, 0, 0, TimeSpan.Zero));
@@ -48,6 +59,9 @@ internal sealed class RequestGatewayFactory : ProviderGatewayFactory, IRequestNo
     public string LedgerPath { get; }
 
     public SqliteRequestLedger Ledger { get; }
+
+    /// <summary>The <c>Requests:Path</c> of the production composition.</summary>
+    public string RuntimeLedgerPath { get; }
 
     public bool ProviderAvailable { get; set; } = true;
 
@@ -121,7 +135,9 @@ internal sealed class RequestGatewayFactory : ProviderGatewayFactory, IRequestNo
     protected override void ConfigureWebHost(IWebHostBuilder builder)
     {
         base.ConfigureWebHost(builder);
-        if (!register)
+        builder.ConfigureAppConfiguration((_, configuration) => configuration.AddInMemoryCollection(
+            new Dictionary<string, string?> { ["Requests:Path"] = RuntimeLedgerPath }));
+        if (!ledgerAvailable)
         {
             return;
         }

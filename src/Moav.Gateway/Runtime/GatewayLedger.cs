@@ -1,0 +1,95 @@
+using System.Collections.Immutable;
+using Microsoft.Extensions.Options;
+using Moav.Application.Requests.Abstractions;
+using Moav.Contracts.Requests;
+using Moav.Gateway.Composition;
+using Moav.Infrastructure.Sqlite.Requests;
+
+namespace Moav.Gateway.Runtime;
+
+/// <summary>
+/// The gateway's request ledger. It opens <c>Requests:Path</c> on first use and tries again after a failed open, so an
+/// unavailable or foreign file closes only request features. Nothing is ever deleted or replaced.
+/// </summary>
+internal sealed partial class GatewayLedger(IOptions<RequestOptions> options, ILogger<GatewayLedger> logger) : IRequestLedger
+{
+    private readonly Lock gate = new();
+    private SqliteRequestLedger? ledger;
+    private volatile bool unavailable;
+
+    /// <summary>False while the most recent use failed.</summary>
+    public bool Available => !unavailable;
+
+    public Task<StoredRequest?> FindByKeyAsync(string idempotencyKey, CancellationToken cancellationToken) =>
+        UseAsync(l => l.FindByKeyAsync(idempotencyKey, cancellationToken));
+
+    public Task<AdmissionResult> AdmitAsync(NewRequest request, int maximumPending, CancellationToken cancellationToken) =>
+        UseAsync(l => l.AdmitAsync(request, maximumPending, cancellationToken));
+
+    public Task<TransitionResult> TransitionAsync(RequestTransition transition, CancellationToken cancellationToken) =>
+        UseAsync(l => l.TransitionAsync(transition, cancellationToken));
+
+    public Task<TransitionResult> RecordProgressAsync(RequestProgressUpdate update, CancellationToken cancellationToken) =>
+        UseAsync(l => l.RecordProgressAsync(update, cancellationToken));
+
+    public Task RecordLateEvidenceAsync(LateEvidence evidence, CancellationToken cancellationToken) =>
+        UseAsync(async l =>
+        {
+            await l.RecordLateEvidenceAsync(evidence, cancellationToken).ConfigureAwait(false);
+            return true;
+        });
+
+    public Task<StoredRequest?> GetAsync(string requestId, CancellationToken cancellationToken) =>
+        UseAsync(l => l.GetAsync(requestId, cancellationToken));
+
+    public Task<RequestLedgerPage<StoredRequest>> QueryAsync(RequestQuery query, CancellationToken cancellationToken) =>
+        UseAsync(l => l.QueryAsync(query, cancellationToken));
+
+    public Task<RequestLedgerPage<RequestEvent>?> ReadEventsAsync(
+        string requestId, int limit, string? cursor, CancellationToken cancellationToken) =>
+        UseAsync(l => l.ReadEventsAsync(requestId, limit, cursor, cancellationToken));
+
+    public Task<ImmutableArray<StoredRequest>> ReadUnresolvedAsync(long afterSequence, int limit, CancellationToken cancellationToken) =>
+        UseAsync(l => l.ReadUnresolvedAsync(afterSequence, limit, cancellationToken));
+
+    public Task<int> PurgeAsync(DateTimeOffset completedBefore, int maximum, CancellationToken cancellationToken) =>
+        UseAsync(l => l.PurgeAsync(completedBefore, maximum, cancellationToken));
+
+    private async Task<T> UseAsync<T>(Func<SqliteRequestLedger, Task<T>> call)
+    {
+        try
+        {
+            var result = await call(Open()).ConfigureAwait(false);
+            unavailable = false;
+            return result;
+        }
+        catch (RequestLedgerUnavailableException error)
+        {
+            if (!unavailable)
+            {
+                unavailable = true;
+                LogUnavailable(logger, (error.InnerException ?? error).GetType().Name);
+            }
+
+            throw;
+        }
+    }
+
+    private SqliteRequestLedger Open()
+    {
+        lock (gate)
+        {
+            try
+            {
+                return ledger ??= new SqliteRequestLedger(options.Value.Path);
+            }
+            catch (Exception error) when (error is NotSupportedException or IOException or UnauthorizedAccessException)
+            {
+                throw new RequestLedgerUnavailableException("The request ledger is unavailable.", error);
+            }
+        }
+    }
+
+    [LoggerMessage(Level = LogLevel.Error, Message = "Request ledger unavailable ({Failure}); request admission is closed")]
+    private static partial void LogUnavailable(ILogger logger, string failure);
+}

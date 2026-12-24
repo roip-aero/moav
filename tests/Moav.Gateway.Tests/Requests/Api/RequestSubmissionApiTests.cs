@@ -131,9 +131,9 @@ public sealed class RequestSubmissionApiTests
     }
 
     [Fact]
-    public async Task HostWithoutRequestServicesReportsThemUnavailable()
+    public async Task HostWithAnUnusableLedgerReportsRequestsUnavailable()
     {
-        await using var host = new RequestGatewayFactory(register: false);
+        await using var host = new RequestGatewayFactory(ledgerAvailable: false);
         using var client = await host.StartAsync();
 
         using var submit = await PostAsync(client, Submission());
@@ -143,6 +143,7 @@ public sealed class RequestSubmissionApiTests
         using var cancel = await client.PostAsync(Route("requests/req-1/cancel"), null, Token);
         await Problems.AssertAsync(cancel, HttpStatusCode.ServiceUnavailable, ErrorCodes.LedgerUnavailable);
         Assert.NotEmpty((await GetAsync(client, "operations"))["items"]!.AsArray());
+        Assert.Equal(RequestGatewayFactory.ForeignContent, await File.ReadAllTextAsync(host.RuntimeLedgerPath, Token));
     }
 
     [Fact]

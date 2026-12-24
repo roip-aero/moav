@@ -20,12 +20,17 @@ public interface IHistoryRecovery
 
 public interface IHistoryMaintenance
 {
+    /// <summary>Monotonic deletion counter for coordinating separate raw and coverage snapshots.</summary>
+    Task<long> GetRetentionGenerationAsync(CancellationToken cancellationToken) => Task.FromResult(0L);
+
     Task<RetentionResult> ApplyRetentionAsync(RetentionRequest request, CancellationToken cancellationToken);
 }
 
 public interface IHistoryParents
 {
     Task SetPendingAsync(string observationRef, bool pending, CancellationToken cancellationToken);
+    /// <summary>SQLite remembers the 4096 highest expired positions. Older references
+    /// become unknown and their batch retry fingerprints may be discarded.</summary>
     Task<ParentResult> LookupParentAsync(string observationRef, CancellationToken cancellationToken);
 }
 

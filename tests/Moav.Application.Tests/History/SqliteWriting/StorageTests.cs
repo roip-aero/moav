@@ -22,7 +22,7 @@ public sealed class StorageTests : IDisposable
         command.ExecuteNonQuery();
         if (newer)
         {
-            command.CommandText = "PRAGMA user_version=2";
+            command.CommandText = "PRAGMA user_version=3";
             command.ExecuteNonQuery();
             Assert.Throws<NotSupportedException>(() => new SqliteHistoryStore(FileName));
         }
@@ -35,7 +35,7 @@ public sealed class StorageTests : IDisposable
         command.CommandText = "SELECT count(*) FROM sqlite_schema WHERE name='storage'";
         Assert.Equal(0L, command.ExecuteScalar());
         command.CommandText = "PRAGMA user_version";
-        Assert.Equal(newer ? 2L : 0L, command.ExecuteScalar());
+        Assert.Equal(newer ? 3L : 0L, command.ExecuteScalar());
     }
 
     [Fact]

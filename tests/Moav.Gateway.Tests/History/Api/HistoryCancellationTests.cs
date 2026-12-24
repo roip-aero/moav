@@ -43,12 +43,54 @@ public sealed class HistoryCancellationTests
         }
     }
 
-    private sealed class BlockedCoverage(IHistoryStore store) : IHistoryStore
+    [Fact]
+    public async Task RetentionBetweenCoverageAndRawReadRetriesWithFreshMetadata()
+    {
+        var directory = Directory.CreateTempSubdirectory();
+        try
+        {
+            var token = TestContext.Current.CancellationToken;
+            using var sqlite = new SqliteHistoryStore(Path.Combine(directory.FullName, "race.sqlite"));
+            var store = new BlockedCoverage(sqlite, trim: true);
+            await using var factory = new ScriptedGatewayFactory(new(Fixtures.Catalog()), new() { ["History:Enabled"] = "true" });
+            await using var host = factory.WithWebHostBuilder(builder =>
+                builder.ConfigureTestServices(services => services.AddSingleton<IHistoryStore>(store)));
+            using var client = host.CreateClient();
+            await Eventually.TrueAsync(async () =>
+            {
+                using var ready = await client.GetAsync(new Uri("/health/ready", UriKind.Relative), token);
+                return ready.IsSuccessStatusCode;
+            }, "gateway readiness");
+            await sqlite.SaveCatalogAsync(HistoryApiTests.Catalog("r1"), token);
+            await sqlite.SaveCatalogAsync(HistoryApiTests.Catalog("r2"), token);
+            await sqlite.WriteBatchAsync([.. HistoryApiTests.Golden()], token);
+            using var body = new StringContent("""
+                {"streams":[{"providerId":"test.one","entityId":"a","signalId":"test.number"}],
+                 "from":"1970-01-01T00:00:00Z","to":"1970-01-01T00:00:08Z"}
+                """, System.Text.Encoding.UTF8, "application/json");
+            using var response = await client.PostAsync(new Uri("/api/v1/history/signals/query", UriKind.Relative), body, token);
+            response.EnsureSuccessStatusCode();
+            var json = System.Text.Json.JsonElement.Parse(await response.Content.ReadAsStringAsync(token));
+            Assert.Equal("1970-01-01T00:00:02.0000000Z", json.GetProperty("metadata").GetProperty("available").GetProperty("from").GetString());
+        }
+        finally
+        {
+            directory.Delete(true);
+        }
+    }
+
+    private sealed class BlockedCoverage(IHistoryStore store, bool trim = false) : IHistoryStore
     {
         public TaskCompletionSource<CancellationToken> Reading { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
         public async Task<HistoryCoverage> GetCoverageAsync(ReceiptInterval interval, CancellationToken cancellationToken)
         {
+            if (trim)
+            {
+                var coverage = await store.GetCoverageAsync(interval, cancellationToken);
+                await store.ApplyRetentionAsync(new(DateTimeOffset.UnixEpoch.AddSeconds(2)), cancellationToken);
+                return coverage;
+            }
             Reading.SetResult(cancellationToken);
             await Task.Delay(ProviderGatewayFactory.HangGuard, cancellationToken);
             throw new TimeoutException("Read was not cancelled.");
@@ -58,6 +100,7 @@ public sealed class HistoryCancellationTests
             store.WriteBatchAsync(batch, cancellationToken);
         public Task<StoragePosition> GetPositionAsync(CancellationToken cancellationToken) => store.GetPositionAsync(cancellationToken);
         public Task<RecoveryPage> RecoverAsync(RecoveryRequest request, CancellationToken cancellationToken) => store.RecoverAsync(request, cancellationToken);
+        public Task<long> GetRetentionGenerationAsync(CancellationToken cancellationToken) => store.GetRetentionGenerationAsync(cancellationToken);
         public Task<RetentionResult> ApplyRetentionAsync(RetentionRequest request, CancellationToken cancellationToken) => store.ApplyRetentionAsync(request, cancellationToken);
         public Task SetPendingAsync(string observationRef, bool pending, CancellationToken cancellationToken) => store.SetPendingAsync(observationRef, pending, cancellationToken);
         public Task<ParentResult> LookupParentAsync(string observationRef, CancellationToken cancellationToken) => store.LookupParentAsync(observationRef, cancellationToken);

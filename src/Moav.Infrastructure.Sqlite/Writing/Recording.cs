@@ -32,7 +32,10 @@ public sealed partial class SqliteHistoryStore
                 }
                 if (row.GetInt64(2) < time)
                 {
-                    using var evidence = Query(tx, "INSERT INTO coverage VALUES($start,$end)", ("$start", row.GetInt64(2)), ("$end", time));
+                    using var evidence = Query(tx, """
+                        UPDATE coverage SET end=$end WHERE rowid=(SELECT max(rowid) FROM coverage) AND end=$start;
+                        INSERT INTO coverage SELECT $start,$end WHERE changes()=0;
+                        """, ("$start", row.GetInt64(2)), ("$end", time));
                     evidence.ExecuteNonQuery();
                 }
             }
@@ -40,6 +43,33 @@ public sealed partial class SqliteHistoryStore
                 ("$g", marker.GatewaySessionId), ("$e", (int)marker.Event), ("$t", time));
             return insert.ExecuteNonQuery();
         }, cancellationToken);
+
+    private static void CompactGaps(SqliteTransaction tx)
+    {
+        // Coalesce adjacent retention batches without bridging untouched intervals.
+        // When detail exceeds the window, retain a conservative uncertainty envelope.
+        using var compact = tx.Connection!.CreateCommand();
+        compact.Transaction = tx;
+        compact.CommandText = """
+            CREATE TEMP TABLE merged AS
+            WITH ordered AS (
+                SELECT *, max(end) OVER (PARTITION BY reason,provider ORDER BY start,end,rowid
+                    ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING) AS prior
+                FROM gaps WHERE reason IN ('retention','diskPressure') AND uncertain=0
+            ), grouped AS (
+                SELECT *, sum(prior IS NULL OR start>prior) OVER (PARTITION BY reason,provider ORDER BY start,end) AS grp
+                FROM ordered
+            )
+            SELECT min(start) AS start,max(end) AS end,reason,0 AS uncertain,sum(lost_count) AS lost_count,provider
+            FROM grouped GROUP BY reason,provider,grp;
+            DELETE FROM gaps WHERE reason IN ('retention','diskPressure') AND uncertain=0;
+            INSERT INTO gaps SELECT * FROM merged;
+            CREATE TEMP TABLE old_gaps AS SELECT rowid AS id,start,end FROM gaps ORDER BY end DESC LIMIT -1 OFFSET 1023;
+            DELETE FROM gaps WHERE rowid IN (SELECT id FROM old_gaps);
+            INSERT INTO gaps SELECT min(start),max(end),'compacted',1,NULL,NULL FROM old_gaps HAVING count(*)>0;
+            """;
+        compact.ExecuteNonQuery();
+    }
 
     public Task RecordLossAsync(RecordingGap gap, CancellationToken cancellationToken) =>
         WriteAsync(tx =>
@@ -85,35 +115,5 @@ public sealed partial class SqliteHistoryStore
             var status = gaps.Any(g => g.Uncertain) ? CoverageStatus.Unknown : gaps.Count > 0 ? CoverageStatus.Partial :
                 through >= interval.To ? CoverageStatus.Complete : CoverageStatus.Unknown;
             return new HistoryCoverage(interval, status, Boundary(tx), Available(tx), gaps.ToImmutable(), covered.ToImmutable());
-        }, cancellationToken);
-
-    public Task<RetentionResult> ApplyRetentionAsync(RetentionRequest request, CancellationToken cancellationToken) =>
-        WriteAsync(tx =>
-        {
-            ArgumentOutOfRangeException.ThrowIfLessThan(request.Limit, 1);
-            ArgumentOutOfRangeException.ThrowIfGreaterThan(request.Limit, 10000);
-            using var select = Query(tx, """
-                CREATE TEMP TABLE expired AS SELECT position,received,provider FROM reports
-                WHERE received<$before ORDER BY received,position LIMIT $limit
-                """, ("$before", request.ReceivedBefore.UtcTicks), ("$limit", request.Limit));
-            select.ExecuteNonQuery();
-            using var loss = Query(tx, "INSERT INTO gaps SELECT received,received+1,$reason,0,1,provider FROM expired",
-                ("$reason", request.UnderPressure ? "diskPressure" : "retention"));
-            loss.ExecuteNonQuery();
-            using var remove = Prepare(tx, "DELETE FROM reports WHERE position IN (SELECT position FROM expired)");
-            int removed = remove.ExecuteNonQuery();
-            if (removed > 0)
-            {
-                using var update = Query(tx, """
-                    UPDATE storage SET expired_through=max(expired_through,(SELECT max(position) FROM expired)),
-                        high=high+(high=(SELECT max(position) FROM expired)),retention_cutoff=$before
-                    """, ("$before", request.ReceivedBefore.UtcTicks));
-                update.ExecuteNonQuery();
-            }
-            using var more = Query(tx, "SELECT 1 FROM reports WHERE received<$before LIMIT 1", ("$before", request.ReceivedBefore.UtcTicks));
-            using var free = Prepare(tx, "SELECT page_size*freelist_count FROM pragma_page_size,pragma_freelist_count");
-            var wal = new FileInfo(path + "-wal");
-            var accounting = new StorageAccounting(new FileInfo(path).Length, wal.Exists ? wal.Length : 0, (long)free.ExecuteScalar()!);
-            return new RetentionResult(removed, more.ExecuteScalar() != null, Available(tx), accounting);
         }, cancellationToken);
 }

@@ -156,7 +156,7 @@ public abstract class HistoryContract
         await store.RecordLifecycleAsync(new("gateway", RecorderEvent.Started, Start), Token);
         await store.RecordLifecycleAsync(new("gateway", RecorderEvent.Stopped, interval.To), Token);
         Assert.Equal(CoverageStatus.Complete, (await store.GetCoverageAsync(interval, Token)).Status);
-        await store.RecordLossAsync(new(interval, "crash", true), Token);
+        await store.RecordLossAsync(new(interval, "unresolved", true), Token);
         var unknown = await store.GetCoverageAsync(interval, Token);
         Assert.Equal(CoverageStatus.Unknown, unknown.Status);
         Assert.True(Assert.Single(unknown.Gaps).Uncertain);
@@ -257,6 +257,7 @@ public abstract class HistoryContract
     public async Task Retention_of_last_row_expires_old_position_without_reuse()
     {
         var store = await OpenAsync();
+        await store.SaveCatalogAsync(Catalog("r1"), Token);
         var original = await store.WriteBatchAsync([Sample(1)], Token);
         await store.ApplyRetentionAsync(new(Start.AddSeconds(2)), Token);
         var current = await store.GetPositionAsync(Token);

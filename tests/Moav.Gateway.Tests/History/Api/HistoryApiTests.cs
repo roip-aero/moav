@@ -71,7 +71,7 @@ public sealed class HistoryApiTests
         return new(report, [signal], 7);
     }
 
-    private static IEnumerable<AcceptedOccurrence> Golden()
+    internal static IEnumerable<AcceptedOccurrence> Golden()
     {
         var path = Path.Combine(AppContext.BaseDirectory, "fixtures", "history", "accepted.json");
         var index = 0;
@@ -93,7 +93,7 @@ public sealed class HistoryApiTests
         }
     }
 
-    private static CatalogManifest Catalog(string revision)
+    internal static CatalogManifest Catalog(string revision)
     {
         string[] origins = ["test.one", "test.two"];
         return new("1.0", revision, "test.adapter",
@@ -138,6 +138,8 @@ public sealed class HistoryApiTests
             var fixture = JsonNode.Parse(File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "fixtures", "history-api", "raw.json")))!;
             var query = fixture["query"]!;
             var result = await PostAsync(client, "signals", query);
+            var expected = JsonNode.Parse(File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "fixtures", "history-api", "response.json")));
+            Assert.True(JsonNode.DeepEquals(expected, JsonNode.Parse(result.ToJsonString().Replace(position.Lineage, "example", StringComparison.Ordinal))));
             var series = result["items"]!;
             Assert.Equal(position.Lineage, result["metadata"]!["committedPosition"]!["lineage"]!.ToString());
             var metadata = result["metadata"]!;

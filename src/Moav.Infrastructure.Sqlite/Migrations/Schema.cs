@@ -8,7 +8,7 @@ public sealed partial class SqliteHistoryStore
     {
         using var command = db.CreateCommand();
         command.CommandText = "PRAGMA user_version";
-        if ((long)command.ExecuteScalar()! is < 0 or > 1)
+        if ((long)command.ExecuteScalar()! is < 0 or > 2)
         {
             throw new NotSupportedException("Unsupported history schema.");
         }
@@ -27,8 +27,20 @@ public sealed partial class SqliteHistoryStore
                 command.CommandText = InitialSchema;
                 command.Parameters.AddWithValue("$lineage", Guid.NewGuid().ToString("N"));
                 command.ExecuteNonQuery();
-                break;
+                goto case 1;
             case 1:
+                command.CommandText = """
+                    ALTER TABLE storage ADD COLUMN active_revision TEXT;
+                    UPDATE storage SET active_revision=(SELECT revision FROM reports ORDER BY position DESC LIMIT 1);
+                    ALTER TABLE storage ADD COLUMN retention_generation INTEGER NOT NULL DEFAULT 0;
+                    CREATE INDEX batch_position ON batches(last_position);
+                    CREATE TABLE expired (position INTEGER PRIMARY KEY);
+                    INSERT INTO expired SELECT position FROM identities EXCEPT SELECT position FROM reports;
+                    PRAGMA user_version=2;
+                    """;
+                command.ExecuteNonQuery();
+                break;
+            case 2:
                 break;
             default:
                 throw new NotSupportedException("Unsupported history schema.");

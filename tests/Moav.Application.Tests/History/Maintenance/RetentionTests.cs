@@ -144,4 +144,74 @@ public sealed class RetentionTests : IDisposable
         Assert.Null(await store.GetCatalogAsync("old", Token));
         Assert.Single((await store.GetCatalogAsync("current", Token))!.Schemas!);
     }
+
+    [Fact]
+    public async Task Concrete_retention_groups_losses_and_collects_unused_catalogs()
+    {
+        using var store = new SqliteHistoryStore(PathName);
+        await store.SaveCatalogAsync(Catalog("A"), Token);
+        await store.SaveCatalogAsync(Catalog("B"), Token);
+        await store.WriteBatchAsync([Row(1, -2, "A"), Row(2, -1, "A"), Row(3, 1, "B")], Token);
+        await store.ApplyRetentionAsync(new(Cut), Token);
+        Assert.Equal(2, Assert.Single((await store.GetCoverageAsync(new(Cut.AddTicks(-2), Cut), Token)).Gaps).LostCount);
+        Assert.Null(await store.GetCatalogAsync("A", Token));
+    }
+
+    [Fact]
+    public async Task Reactivated_catalog_survives_retention_before_first_append()
+    {
+        using (var old = new SqliteHistoryStore(PathName))
+        {
+            await old.SaveCatalogAsync(Catalog("A"), Token);
+            await old.WriteBatchAsync([Row(1, -1, "A")], Token);
+            await old.SaveCatalogAsync(Catalog("B"), Token);
+            await old.WriteBatchAsync([Row(2, 1, "B")], Token);
+        }
+        using var store = new SqliteHistoryStore(PathName);
+        await store.SaveCatalogAsync(Catalog("A"), Token);
+        await ((IHistoryMaintenance)store).ApplyRetentionAsync(new(Cut), Token);
+        await store.WriteBatchAsync([Row(3, 2, "A")], Token);
+        Assert.Equal(ParentStatus.Committed, (await store.LookupParentAsync("item-3", Token)).Status);
+    }
+
+    [Fact]
+    public async Task Repeated_retention_bounds_metadata_and_preserves_recent_expiry()
+    {
+        using var store = new SqliteHistoryStore(PathName);
+        await store.SaveCatalogAsync(Catalog("current"), Token);
+        await store.RecordLifecycleAsync(new("session", RecorderEvent.Started, Cut), Token);
+        long steadyBytes = 0;
+        for (int cycle = 1; cycle <= 18; cycle++)
+        {
+            await store.WriteBatchAsync([.. Enumerable.Range((cycle - 1) * 512 + 1, 512).Select(i => Row(i, cycle))], Token);
+            await store.RecordLifecycleAsync(new("session", RecorderEvent.Checkpoint, Cut.AddTicks(cycle)), Token);
+            var result = await store.ApplyRetentionAsync(new(Cut.AddTicks(cycle), 512), Token);
+            Assert.True(result.Accounting.DatabaseBytes > 0);
+            var bytes = result.Accounting.DatabaseBytes + result.Accounting.WalBytes - result.Accounting.ReusableBytes;
+            if (cycle == 12)
+            {
+                steadyBytes = bytes;
+            }
+            if (cycle > 12)
+            {
+                Assert.InRange(bytes, 1, steadyBytes + 128 * 1024);
+            }
+            Assert.Equal(cycle == 1 ? 0 : 512, result.Removed);
+        }
+        using var reader = store.OpenReader();
+        using var command = reader.CreateCommand();
+        command.CommandText = """
+            SELECT (SELECT count(*) FROM identities),(SELECT count(*) FROM batches),
+                (SELECT count(*) FROM gaps),(SELECT count(*) FROM coverage),(SELECT count(*) FROM recorder_markers)
+            """;
+        using var counts = command.ExecuteReader();
+        Assert.True(counts.Read());
+        Assert.InRange(counts.GetInt32(0), 512, 4608);
+        Assert.InRange(counts.GetInt32(1), 1, 10);
+        Assert.Equal(1, counts.GetInt32(2));
+        Assert.Equal(1, counts.GetInt32(3));
+        Assert.Equal(1, counts.GetInt32(4));
+        Assert.Equal(ParentStatus.Expired, (await store.LookupParentAsync("item-8704", Token)).Status);
+        Assert.Equal(ParentStatus.Unknown, (await store.LookupParentAsync("item-1", Token)).Status);
+    }
 }

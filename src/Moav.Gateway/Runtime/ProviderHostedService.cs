@@ -269,7 +269,8 @@ internal sealed partial class ProviderHostedService(
                 ingestion,
                 new IngestionDiagnostics(ingestion.DiagnosticCapacity),
                 runtime.GatewaySessionId,
-                ingestionMetrics, recorder: history.Recorder);
+                ingestionMetrics, recorder: history.Recorder,
+                rejectionWarning: code => LogRejected(logger, code));
             runtime.Publish(new RuntimeData(catalog, live, ordered));
 
             // Both loops are invoked directly so their synchronous parts run now: the pump's reader is attached to the
@@ -353,6 +354,9 @@ internal sealed partial class ProviderHostedService(
             return false;
         }
     }
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "Report rejected ({Code}). Further rejection warnings suppressed for one minute")]
+    private static partial void LogRejected(ILogger logger, string code);
 
     [LoggerMessage(Level = LogLevel.Information, Message = "No provider configured; serving host probes only")]
     private static partial void LogNoProvider(ILogger logger);

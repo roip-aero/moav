@@ -15,6 +15,33 @@ public class IngestionProcessorTests
 
     public static TheoryData<string> InvalidReports() => new(TestFixture.ReportNames("invalid-"));
 
+    [Fact]
+    public void Source_scoped_reports_reject_even_declared_entities()
+    {
+        var catalog = TestFixture.LoadCatalog();
+        var fixture = new TestFixture(catalog: catalog with { Reports = [catalog.Reports[0] with { EntityScoped = false }] });
+        var result = fixture.Processor.Process(TestFixture.Report("valid-unit-a-1"));
+        Assert.Equal(IngestionCodes.InvalidEntity, result.RejectionCode);
+    }
+
+    [Fact]
+    public void Rejections_warn_once_per_minute_without_suppressing_diagnostics()
+    {
+        var f = new TestFixture();
+        var warnings = new List<string>();
+        var processor = new IngestionProcessor(f.Catalog, f.Live, f.Time, f.Options, f.Diagnostics, "gw-test",
+            rejectionWarning: warnings.Add);
+        var invalid = TestFixture.Report("invalid-wrong-type");
+        processor.Process(invalid);
+        f.Time.Advance(TimeSpan.FromSeconds(59));
+        processor.Process(invalid);
+        Assert.Equal([IngestionCodes.SchemaViolation], warnings);
+        f.Time.Advance(TimeSpan.FromSeconds(1));
+        processor.Process(invalid);
+        Assert.Equal([IngestionCodes.SchemaViolation, IngestionCodes.SchemaViolation], warnings);
+        Assert.Equal(3, f.Diagnostics.Total);
+    }
+
     [Theory]
     [MemberData(nameof(ValidReports))]
     public void Valid_fixture_reports_extract_exactly_the_expected_signals(string name)

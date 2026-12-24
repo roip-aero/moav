@@ -15,6 +15,9 @@ public enum ControlStatus
     InvalidArgument,
 
     UnknownScenario,
+
+    /// <summary>The entire step request would exceed the pending event limit.</summary>
+    StepCapacityExceeded,
 }
 
 /// <summary>Controllable state of one simulated source.</summary>
@@ -116,7 +119,7 @@ public sealed class SimulationController
     public ControlResult Step(int count = 1) => Apply(() =>
         count is < 1 or > MaximumStep ? ControlStatus.InvalidArgument
         : scheduler.Step(count) ? ControlStatus.Applied
-        : ControlStatus.NotPaused);
+        : scheduler.IsPaused ? ControlStatus.StepCapacityExceeded : ControlStatus.NotPaused);
 
     public ControlResult SetSpeed(double speed) => Apply(() =>
     {

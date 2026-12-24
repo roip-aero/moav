@@ -44,6 +44,8 @@ internal sealed partial class RequestRuntime(
 
     public CompiledCatalog? Catalog => runtime.Data?.Catalog;
 
+    public bool Initialized => dispatching;
+
     public bool CanExecute(string providerId) => executor is not null && dispatching && !closed && runtime.AcceptsSubscriptions;
 
     public void Signal() => dispatcher?.Signal();

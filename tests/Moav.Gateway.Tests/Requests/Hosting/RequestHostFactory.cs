@@ -21,19 +21,10 @@ internal sealed class LedgerDirectory : IDisposable
 
     public void Dispose() => Directory.Delete(root, recursive: true);
 
-    /// <summary>
-    /// A copy of the operation catalog whose report schema also allows <c>readings.y</c>. The shared fixture omits it, so
-    /// with that file every synthetic report is rejected; tests that need live telemetry use this copy.
-    /// </summary>
     public string CatalogWithTelemetry()
     {
-        var catalog = JsonNode.Parse(File.ReadAllText(
-            Path.Combine(AppContext.BaseDirectory, "fixtures", "requests", "operations-catalog.json")))!;
-        var readings = catalog["schemas"]!.AsArray().Single(s => (string)s!["schemaId"]! == "a.overview")!
-            ["schema"]!["properties"]!["readings"]!["properties"]!.AsObject();
-        readings["y"] = new JsonObject { ["type"] = "number" };
         var path = Path.Combine(root, "operations-catalog.json");
-        File.WriteAllText(path, catalog.ToJsonString());
+        File.Copy(Path.Combine(AppContext.BaseDirectory, "fixtures", "requests", "operations-catalog.json"), path);
         return path;
     }
 }

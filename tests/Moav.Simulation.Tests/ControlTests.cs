@@ -35,6 +35,31 @@ public sealed class ControlTests
     }
 
     [Fact]
+    public async Task Paused_steps_are_accepted_in_full_or_rejected_until_capacity_returns()
+    {
+        controller.Pause();
+        for (var i = 0; i < 100; i++)
+        {
+            Assert.Equal(ControlStatus.Applied, controller.Step(100).Status);
+        }
+
+        Assert.Equal(ControlStatus.StepCapacityExceeded, controller.Step(100).Status);
+        await scheduler.NextAsync(TestContext.Current.CancellationToken);
+        Assert.Equal(ControlStatus.StepCapacityExceeded, controller.Step(2).Status);
+        Assert.Equal(ControlStatus.Applied, controller.Step().Status);
+        for (var i = 0; i < 10_000; i++)
+        {
+            Assert.True(scheduler.NextAsync(TestContext.Current.CancellationToken).IsCompletedSuccessfully);
+        }
+
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        var waiting = scheduler.NextAsync(stop.Token);
+        Assert.False(waiting.IsCompleted);
+        await stop.CancelAsync();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(async () => await waiting);
+    }
+
+    [Fact]
     public void Pause_resume_and_speed_change_the_state_and_step_needs_a_pause()
     {
         Assert.Equal(new SimulationState("session-1", 1, false, 1, "normal"), controller.State);

@@ -15,6 +15,55 @@ public sealed class RequestHostingTests
 {
     private static CancellationToken Token => TestContext.Current.CancellationToken;
 
+    [Fact]
+    public async Task OperationsCatalogRecordsGeneratedTelemetry()
+    {
+        using var directory = new LedgerDirectory();
+        await using var host = RequestHostFactory.Create(directory, true,
+            ("History:Enabled", "true"), ("History:BatchSize", "1"), ("History:Path", directory.LedgerPath + ".history"));
+        using var client = await host.StartAsync();
+        var data = host.Runtime.Data!;
+        await Eventually.TrueAsync(() => data.Live.QueryReport("demo.uav-a", "unit-a", "a.overview") != null
+            || data.Processor.Counters.Rejected > 0, "generated telemetry");
+        Assert.Equal(0, data.Processor.Counters.Rejected);
+        var current = data.Live.QueryReport("demo.uav-a", "unit-a", "a.overview")!;
+        await Eventually.TrueAsync(async () =>
+        {
+            using var response = await client.GetAsync(Route("history/reports/" + current.ObservationRef), Token);
+            return response.StatusCode == HttpStatusCode.OK;
+        }, "recorded current report");
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task UnavailableHistoryDegradesReadinessWhileLiveIngestionContinues(bool ledgerUnavailable)
+    {
+        using var directory = new LedgerDirectory();
+        if (ledgerUnavailable)
+        {
+            await File.WriteAllBytesAsync(directory.LedgerPath, [.. Enumerable.Repeat((byte)'x', 4096)], Token);
+        }
+
+        await using var host = RequestHostFactory.Create(directory, true,
+            ("History:Enabled", "true"), ("History:Path", Path.GetDirectoryName(directory.LedgerPath)!));
+        using var client = host.CreateClient();
+        await Eventually.TrueAsync(() => host.Runtime.Status.Status == RuntimeStatus.Ready
+            && host.Runtime.Data!.Live.CommittedSequence > 0, "live ingestion", ProviderGatewayFactory.StartupGuard);
+        using var ready = await client.GetAsync(new Uri("/health/ready", UriKind.Relative), Token);
+        Assert.Equal(HttpStatusCode.OK, ready.StatusCode);
+        var body = System.Text.Json.Nodes.JsonNode.Parse(await ready.Content.ReadAsStringAsync(Token))!;
+        Assert.Equal("Degraded", (string?)body["status"]);
+        var reason = (string?)body["entries"]!["provider"]!["description"];
+        Assert.Contains("History degraded: initialization failed", reason, StringComparison.Ordinal);
+        if (ledgerUnavailable)
+        {
+            Assert.Contains("Request ledger degraded: initialization pending", reason, StringComparison.Ordinal);
+        }
+        using var live = await client.GetAsync(new Uri("/health/live", UriKind.Relative), Token);
+        Assert.Equal(HttpStatusCode.OK, live.StatusCode);
+    }
+
     [Theory]
     [InlineData("a.acknowledge", "succeeded")]
     [InlineData("a.fail", "failed")]
@@ -75,7 +124,9 @@ public sealed class RequestHostingTests
         Assert.NotEmpty((await GetAsync(client, "signals"))["items"]!.AsArray());
         using var ready = await client.GetAsync(new Uri("/health/ready", UriKind.Relative), Token);
         Assert.Equal(HttpStatusCode.OK, ready.StatusCode);
-        Assert.Contains("Degraded", await ready.Content.ReadAsStringAsync(Token), StringComparison.Ordinal);
+        Assert.Contains("Request ledger degraded: initialization pending", await ready.Content.ReadAsStringAsync(Token), StringComparison.Ordinal);
+        using var live = await client.GetAsync(new Uri("/health/live", UriKind.Relative), Token);
+        Assert.Equal(HttpStatusCode.OK, live.StatusCode);
         Assert.Equal(content, await File.ReadAllBytesAsync(directory.LedgerPath, Token));
     }
 

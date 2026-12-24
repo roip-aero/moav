@@ -6,6 +6,7 @@ using Moav.Application.History.Maintenance;
 using Moav.Application.History.Models;
 using Moav.Application.History.Recording;
 using Moav.Application.History.Restoration;
+using Moav.Application.Ingestion;
 using Moav.Application.Live;
 using Moav.Gateway.Composition;
 
@@ -51,6 +52,49 @@ internal sealed partial class HistoryRuntime(IServiceProvider services, IOptions
         return restored ?? new LiveState(catalog, time, ingestion);
     }
 
+    // Live.Commit precedes Offer. Only the current admission can be in that
+    // window. Check its actual published reference, including duplicate arrivals.
+    private sealed record Publication(AdmittedReport Admission, long PreviousSequence);
+    private volatile Publication? publishing;
+
+    public bool IsPending(string reference)
+    {
+        if (publishing is { } current && runtime.Data is { } data)
+        {
+            var report = current.Admission.Report;
+            var arrival = data.Live.QueryReportArrival(report.ProviderId, report.EntityId, report.ReportId);
+            if (arrival?.ObservationRef == reference && arrival.IngestionSequence > current.PreviousSequence)
+            {
+                return true;
+            }
+        }
+        return Recorder!.IsPending(reference);
+    }
+
+    public async Task ProcessAsync(IngestionProcessor processor, IngestionChannel channel, CancellationToken token)
+    {
+        if (Recorder is not { } recorder)
+        {
+            await processor.RunAsync(channel.Reader, token).ConfigureAwait(false);
+            return;
+        }
+
+        var live = runtime.Data!.Live;
+        await foreach (var admission in channel.Reader.ReadAllAsync(token).ConfigureAwait(false))
+        {
+            publishing = new(admission, live.CommittedSequence);
+            try
+            {
+                processor.Process(admission);
+                recorder.AdmissionProcessed();
+            }
+            finally
+            {
+                publishing = null;
+            }
+        }
+    }
+
     private Task MarkAsync(RecorderEvent kind, CancellationToken token) =>
         store!.RecordLifecycleAsync(new(runtime.GatewaySessionId, kind, time.GetUtcNow()), token);
 
@@ -64,10 +108,7 @@ internal sealed partial class HistoryRuntime(IServiceProvider services, IOptions
                 try
                 {
                     await worker.CheckAsync(token).ConfigureAwait(false);
-                    if (Recorder?.Status is { Depth: 0, InFlight: 0, Uncertain: false, Lost: 0 })
-                    {
-                        await MarkAsync(RecorderEvent.Checkpoint, token).ConfigureAwait(false);
-                    }
+                    await Recorder!.CheckpointAsync(runtime.GatewaySessionId, RecorderEvent.Checkpoint, token).ConfigureAwait(false);
                 }
                 catch (Exception ex) when (ex is not (OperationCanceledException or OutOfMemoryException))
                 {
@@ -94,7 +135,7 @@ internal sealed partial class HistoryRuntime(IServiceProvider services, IOptions
             await maintenance.WaitAsync(token).ConfigureAwait(false);
             if (!recorder.Status.Uncertain)
             {
-                await Task.Run(() => MarkAsync(RecorderEvent.Stopped, token), token).WaitAsync(token).ConfigureAwait(false);
+                await Task.Run(() => recorder.CheckpointAsync(runtime.GatewaySessionId, RecorderEvent.Stopped, token), token).WaitAsync(token).ConfigureAwait(false);
             }
         }
         catch (Exception ex) when (ex is not OutOfMemoryException)

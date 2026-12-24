@@ -1,8 +1,12 @@
 using System.Net.Http.Json;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using Microsoft.Data.Sqlite;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Time.Testing;
+using Moav.Application.History.Contracts;
+using Moav.Application.History.Models;
+using Moav.Application.History.Recording;
 using Moav.Application.Ingestion;
 using Moav.Contracts.Identity;
 using Moav.Contracts.Observations;
@@ -42,6 +46,174 @@ public sealed class HistoryHostingTests
         }
         Assert.Null(host.Services.GetRequiredService<HistoryRuntime>().Recorder);
         Assert.False(File.Exists(path));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task InFlightParentRemainsPendingAcrossRejectionOrEviction(bool reject)
+    {
+        var directory = Directory.CreateTempSubdirectory();
+        try
+        {
+            var path = Path.Combine(directory.FullName, "pending.sqlite");
+            await using var host = new ScriptedGatewayFactory(new(Fixtures.Catalog()), new()
+            {
+                ["History:Enabled"] = "true",
+                ["History:Path"] = path,
+                ["History:BatchSize"] = "1",
+                ["History:Capacity"] = "1",
+                ["History:RetryDelayMs"] = "1000"
+            });
+            await host.WaitUntilReadyAsync();
+            using var client = host.CreateClient();
+            var recorder = host.Services.GetRequiredService<HistoryRuntime>().Recorder!;
+            using var db = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = path, Pooling = false }.ToString());
+            db.Open();
+            using var competing = db.BeginTransaction();
+            if (reject)
+            {
+                host.Provider.Emit(Fixtures.Report("invalid-missing-required"));
+            }
+            var report = Fixtures.Report("valid-unit-a-1");
+            host.Provider.Emit(report);
+            await Eventually.TrueAsync(() => recorder.Status.InFlight == 1, "blocked writer");
+            host.Provider.Emit(report);
+            if (!reject)
+            {
+                host.Provider.Emit(report);
+            }
+            await Eventually.TrueAsync(() => host.Runtime.Data!.Live.CommittedSequence == 3 && recorder.Status.Accepted == (reject ? 2 : 3), "queued suffix");
+
+            async Task<System.Net.HttpStatusCode> Parent(int sequence)
+            {
+                var uri = new Uri($"/api/v1/history/reports/occ-{host.Runtime.GatewaySessionId}-{sequence}", UriKind.Relative);
+                using var response = await client.GetAsync(uri, TestContext.Current.CancellationToken);
+                return response.StatusCode;
+            }
+
+            Assert.Equal(System.Net.HttpStatusCode.Conflict, await Parent(reject ? 2 : 1));
+            Assert.Equal(System.Net.HttpStatusCode.NotFound, await Parent(reject ? 1 : 2));
+            Assert.Equal(System.Net.HttpStatusCode.Conflict, await Parent(3));
+        }
+        finally
+        {
+            directory.Delete(true);
+        }
+    }
+
+    [Fact]
+    public async Task ReopenWithoutStopCannotCertifyReportsWaitingForValidation()
+    {
+        var token = TestContext.Current.CancellationToken;
+        var directory = Directory.CreateTempSubdirectory();
+        try
+        {
+            var path = Path.Combine(directory.FullName, "checkpoint.sqlite");
+            var clock = new FakeTimeProvider();
+            var start = clock.GetUtcNow();
+            using (var store = new SqliteHistoryStore(path))
+            {
+                await using var recorder = new HistoryRecorder(store, clock, new());
+                await store.RecordLifecycleAsync(new("run", RecorderEvent.Started, start), token);
+                clock.Advance(TimeSpan.FromSeconds(30));
+                await recorder.CheckpointAsync("run", RecorderEvent.Checkpoint, token);
+                var channel = new IngestionChannel(new());
+                await using var source = new ScriptedProvider(Fixtures.Catalog());
+                source.Emit(Fixtures.Report("valid-unit-a-1"));
+                await source.StopAsync(token);
+                await ReportPump.RunAsync(source, channel.Writer, clock, token, recorder: recorder);
+                Assert.Equal(1, channel.Depth);
+                clock.Advance(TimeSpan.FromSeconds(30));
+                await recorder.CheckpointAsync("run", RecorderEvent.Checkpoint, token);
+            }
+
+            using var reopened = new SqliteHistoryStore(path);
+            var boundary = start.AddSeconds(30);
+            Assert.Equal(CoverageStatus.Complete, (await reopened.GetCoverageAsync(new(start, boundary), token)).Status);
+            Assert.Equal(CoverageStatus.Unknown, (await reopened.GetCoverageAsync(new(boundary, clock.GetUtcNow()), token)).Status);
+        }
+        finally
+        {
+            directory.Delete(true);
+        }
+    }
+
+    [Fact]
+    public async Task LaterUncertaintyPreservesEarlierCoverageAndKnownLoss()
+    {
+        var token = TestContext.Current.CancellationToken;
+        var directory = Directory.CreateTempSubdirectory();
+        try
+        {
+            var clock = new FakeTimeProvider();
+            await using var host = new ScriptedGatewayFactory(new(Fixtures.Catalog()), new()
+            {
+                ["History:Enabled"] = "true",
+                ["History:Path"] = Path.Combine(directory.FullName, "coverage.sqlite")
+            })
+            { Clock = clock };
+            await host.WaitUntilReadyAsync();
+            using var client = host.CreateClient();
+            var store = host.Services.GetRequiredService<IHistoryStore>();
+            var start = clock.GetUtcNow();
+            clock.Advance(TimeSpan.FromSeconds(20));
+            await store.RecordLifecycleAsync(new(host.Runtime.GatewaySessionId, RecorderEvent.Checkpoint, clock.GetUtcNow()), token);
+            await store.RecordLossAsync(new(new(start, start.AddSeconds(1)), "retention", false), token);
+            var recorder = host.Services.GetRequiredService<HistoryRuntime>().Recorder!;
+            await recorder.CompleteAsync(token);
+            host.Provider.Emit(Fixtures.Report("valid-unit-a-1"));
+            await Eventually.TrueAsync(() => recorder.Status.Uncertain, "unrecorded receipt");
+
+            async Task<string> Status(int from, int to)
+            {
+                var route = FormattableString.Invariant($"/api/v1/history/availability?from={start.UtcDateTime.AddSeconds(from):O}&to={start.UtcDateTime.AddSeconds(to):O}");
+                var result = await client.GetFromJsonAsync<JsonObject>(new Uri(route, UriKind.Relative), token);
+                return result!["receiptCoverage"]!["status"]!.ToString();
+            }
+
+            Assert.Equal("complete", await Status(1, 20));
+            Assert.Equal("partial", await Status(0, 20));
+            Assert.Equal("unknown", await Status(20, 21));
+        }
+        finally
+        {
+            directory.Delete(true);
+        }
+    }
+
+    [Fact]
+    public async Task BusyDatabaseRetriesAfterCompetingWriterReleasesLock()
+    {
+        var directory = Directory.CreateTempSubdirectory();
+        try
+        {
+            var path = Path.Combine(directory.FullName, "busy.sqlite");
+            var clock = new FakeTimeProvider();
+            await using var host = new ScriptedGatewayFactory(new(Fixtures.Catalog()), new()
+            {
+                ["History:Enabled"] = "true",
+                ["History:Path"] = path,
+                ["History:BatchSize"] = "1"
+            })
+            { Clock = clock };
+            await host.WaitUntilReadyAsync();
+            var recorder = host.Services.GetRequiredService<HistoryRuntime>().Recorder!;
+            using var db = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = path, Pooling = false }.ToString());
+            db.Open();
+            using var competing = db.BeginTransaction();
+            host.Provider.Emit(Fixtures.Report("valid-unit-a-1"));
+            await Eventually.TrueAsync(() => recorder.Status.Failures > 0, "first busy timeout");
+            competing.Rollback();
+            Assert.Equal(1, recorder.Status.Retries);
+            clock.Advance(TimeSpan.FromSeconds(1));
+            await Eventually.TrueAsync(() => recorder.Status.Committed == 1, "durable retry");
+            Assert.Equal(0, recorder.Status.Lost);
+        }
+        finally
+        {
+            directory.Delete(true);
+        }
     }
 
     [Fact]
@@ -205,14 +377,16 @@ public sealed class HistoryHostingTests
         }
     }
 
-    [Fact]
-    public async Task ValidationRejectsInvalidHistoryWithoutOpeningStorage()
+    [Theory]
+    [InlineData("Capacity", "0")]
+    [InlineData("RetentionMinutes", "2147483647")]
+    public async Task ValidationRejectsInvalidHistoryWithoutOpeningStorage(string key, string value)
     {
         var path = Path.Combine(Path.GetTempPath(), Path.GetRandomFileName());
         using var output = new StringWriter(System.Globalization.CultureInfo.InvariantCulture);
-        var result = await ConfigValidation.RunAsync(["--validate-config", "--History:Path=" + path, "--History:Capacity=0"], output);
+        var result = await ConfigValidation.RunAsync(["--validate-config", "--History:Path=" + path, $"--History:{key}={value}"], output);
         Assert.False(File.Exists(path));
         Assert.Equal(1, result);
-        Assert.Contains("History:Capacity", output.ToString(), StringComparison.Ordinal);
+        Assert.Contains($"History:{key}", output.ToString(), StringComparison.Ordinal);
     }
 }

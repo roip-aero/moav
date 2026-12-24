@@ -44,6 +44,11 @@ internal sealed class HistoryOptionsValidator(IConfiguration configuration) : IV
                 errors.Add($"History:{property.Name} must be positive.");
             }
         }
+        const int tenYearsInMinutes = 10 * 365 * 24 * 60;
+        if (options.RetentionMinutes > tenYearsInMinutes)
+        {
+            errors.Add($"History:RetentionMinutes cannot exceed {tenYearsInMinutes}.");
+        }
         if (options.MaxRetryDelayMs < options.RetryDelayMs)
         {
             errors.Add("History:MaxRetryDelayMs must be at least History:RetryDelayMs.");

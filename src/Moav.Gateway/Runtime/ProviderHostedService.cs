@@ -242,8 +242,8 @@ internal sealed partial class ProviderHostedService(
 
             // Both loops are invoked directly so their synchronous parts run now: the pump's reader is attached to the
             // provider's report source before the provider starts, so a stop can always end the pump's stream.
-            processor = RunLoopAsync("processor", ordered.RunAsync(ingestionChannel.Reader, processorCts.Token));
-            pump = RunLoopAsync("pump", ReportPump.RunAsync(composed.Reports, ingestionChannel.Writer, time, pumpCts.Token, composed.ConfirmedGeneration));
+            processor = RunLoopAsync("processor", history.ProcessAsync(ordered, ingestionChannel, processorCts.Token));
+            pump = RunLoopAsync("pump", ReportPump.RunAsync(composed.Reports, ingestionChannel.Writer, time, pumpCts.Token, composed.ConfirmedGeneration, history.Recorder));
 
             await composed.Lifecycle.StartAsync(cancellationToken).ConfigureAwait(false);
             providerStarted = true;

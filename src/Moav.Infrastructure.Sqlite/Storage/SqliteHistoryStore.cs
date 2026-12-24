@@ -1,6 +1,7 @@
 using System.Globalization;
 using Microsoft.Data.Sqlite;
 using Moav.Application.History.Models;
+using Moav.Application.History.Recording;
 
 namespace Moav.Infrastructure.Sqlite;
 
@@ -9,7 +10,21 @@ public sealed partial class SqliteHistoryStore : IDisposable
     private readonly string path;
     private readonly SemaphoreSlim writer = new(1, 1);
 
-    public void Dispose() => writer.Dispose();
+    private readonly object lifetime = new();
+    private int activeWriters;
+    private bool disposed;
+
+    public void Dispose()
+    {
+        lock (lifetime)
+        {
+            if (!disposed && activeWriters == 0)
+            {
+                writer.Dispose();
+            }
+            disposed = true;
+        }
+    }
 
     public SqliteHistoryStore(string fileName)
     {
@@ -48,9 +63,16 @@ public sealed partial class SqliteHistoryStore : IDisposable
 
     internal async Task<T> WriteAsync<T>(Func<SqliteTransaction, T> action, CancellationToken token)
     {
-        await writer.WaitAsync(token).ConfigureAwait(false);
+        lock (lifetime)
+        {
+            ObjectDisposedException.ThrowIf(disposed, this);
+            activeWriters++;
+        }
+        var acquired = false;
         try
         {
+            await writer.WaitAsync(token).ConfigureAwait(false);
+            acquired = true;
             using var db = OpenConnection(SqliteOpenMode.ReadWrite);
             using var transaction = db.BeginTransaction();
             token.ThrowIfCancellationRequested();
@@ -59,9 +81,23 @@ public sealed partial class SqliteHistoryStore : IDisposable
             transaction.Commit();
             return result;
         }
+        catch (SqliteException error) when (error.SqliteErrorCode is 5 or 6) // SQLITE_BUSY or SQLITE_LOCKED
+        {
+            throw new TransientStorageException("History writer is busy.", error);
+        }
         finally
         {
-            writer.Release();
+            if (acquired)
+            {
+                writer.Release();
+            }
+            lock (lifetime)
+            {
+                if (--activeWriters == 0 && disposed)
+                {
+                    writer.Dispose();
+                }
+            }
         }
     }
 

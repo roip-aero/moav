@@ -1,35 +1,25 @@
-Implemented T-40 and recorded the [M3 feasibility evidence](docs/implementation/evidence/m3/README.md). **All verification commands passed.** Changes remain uncommitted.
+Implemented T-40 and resolved all six review findings. **The local M3 feasibility gate passes.** Changes remain uncommitted.
 
-### Acceptance criteria
-
-| Criterion | Result |
+| Acceptance criterion | Result |
 |---|---|
-| Seeded Release harness | Both requested modes support seed 53 and the specified arguments. |
-| Correctness and saturation | Passed exact counts, integrity, ordering, source isolation, restart equivalence and disclosed overload loss. |
-| Sustained workload | Completed 900 seconds with 270,000 reports committed, 6,750,000 present observations, 2,250,000 absences and zero drops. |
-| SQLite feasibility | All latency and storage targets passed. Before-and-after measurements retained. |
-| Reproducibility | Recorded commands, configuration, machine details, percentile method, raw measurements and limitations. Updated native history documentation. |
-| Exit verification | Updated [roadmap](docs/implementation/roadmap.md) and [requirements](docs/implementation/requirements.md), including partial evidence and remaining M4–M9 obligations. |
-| Project ownership | `Moav.slnx` and `Directory.Packages.props` untouched. |
-| H1 finding | Feasibility measurements and verification evidence supplied. |
+| Seeded Release harness | Correctness and sustained modes use the real ingestion processor, snapshot store, recorder and file-backed SQLite adapter. |
+| Correctness and saturation | Passed exact counts, integrity, ordering, source isolation, restart equivalence and disclosed queue-loss checks. |
+| Sustained workload | Preserved the 15-minute measurement at the new 2,048-slot default. All 270,000 reports were retained, with zero loss and 300.0003 admitted reports/s. |
+| Performance and storage | All four p95 targets passed. Projected one-hour database size is 5.083 GiB against the 10 GiB budget. |
+| Reproducible evidence | Updated commands, machine details, measurements and limitations. All eight JSON summaries are under 19 KB each. Raw output goes to ignored `artifacts/history-load/`. |
+| M3 exit documentation | Updated roadmap, requirements and development documentation, including partial evidence and outstanding M4–M9 obligations. |
+| Review findings | Fixed B1–B4 and N1–N2, including the 297 reports/s admission gate and tested 256 MiB minimum history budget. |
 
-### Measured results
+**Verification passed**
 
-| Measurement | Actual | Target |
-|---|---:|---:|
-| Commit p95 | 640.94 ms | <2,000 ms |
-| Current lookup p95 | 0.144 ms | <100 ms |
-| Raw read p95 | 82.28 ms | <500 ms |
-| Parent lookup p95 | 1.97 ms | <200 ms |
-| Projected one-hour database | 5.08 GiB | ≤10 GiB |
+- Release builds with warnings as errors and project formatting checks.
+- 1,053 .NET tests, including 78 provider conformance tests, zero skipped.
+- 585 Vitest tests, zero skipped.
+- npm lint, format check, build and full `verify.ps1`.
+- Fresh correctness fixture and 20-second probe.
 
-**Limitation:** The passing run used 2,048 recorder slots. An earlier run at the gateway default of 1,024 lost 136 reports. The default remains unqualified at this workload.
+The sustained measurement covers receipt-time signal reads without previous values. Source and effective clocks, `IncludePrevious` and report-query performance remain unmeasured.
 
-### Verification
+[Evidence and measurements](docs/implementation/evidence/m3/README.md) · [Requirements matrix](docs/implementation/requirements.md#m3-verification) · [Roadmap](docs/implementation/roadmap.md)
 
-- Release builds and formatting passed.
-- .NET — 1,052 passed, including 78 provider conformance tests, zero skipped.
-- Vitest — 585 passed, zero skipped.
-- npm lint, formatting, build and full `scripts/verify.ps1` passed.
-
-**Orchestrator integration:** Add `scripts/history-load/Moav.HistoryLoad.csproj` to the solution. No additional NuGet packages are needed.
+**Orchestrator integration:** Add `scripts/history-load/Moav.HistoryLoad.csproj` to the solution. No additional NuGet packages are needed. `Moav.slnx` and `Directory.Packages.props` are untouched.

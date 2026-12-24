@@ -9,6 +9,7 @@ import {
   hubFactory,
   json,
   KEY,
+  snapshotChunk,
   snapshotComplete,
   systemInfo,
   tick,
@@ -99,6 +100,7 @@ it('delivers accepted batches between snapshot completion and a same-turn closin
   handle.onBatch((b) => order.push(b.batchSequence));
   handle.onError(() => order.push('gap'));
   const iterator = handle[Symbol.asyncIterator]();
+  hub.emit('Snapshot', snapshotChunk(id, 10));
   hub.emit('SnapshotComplete', snapshotComplete(id));
   hub.emit('SignalBatch', batch(id, 1, 11));
   hub.emit('DeliveryGap', gap(id));

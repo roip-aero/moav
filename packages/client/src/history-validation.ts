@@ -173,7 +173,10 @@ export function page(
       }
       check(identity(obs as StreamKey | ReportKey) === key, p);
     }
-    if ('previous' in s) item(s['previous']);
+    if ('previous' in s) {
+      size++;
+      item(s['previous']);
+    }
     r.list(s, 'items', p, (a) => {
       check(q.mode !== 'numericBuckets', p);
       size++;

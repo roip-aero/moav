@@ -17,6 +17,7 @@ import {
   hubFactory,
   json,
   KEY,
+  observation,
   snapshotChunk,
   snapshotComplete,
   systemInfo,
@@ -349,6 +350,22 @@ describe('delivery gaps', () => {
     closed,
   });
 
+  it.each(['rejection', 'failure'])('applies a closing gap after update %s', async (outcome) => {
+    const { client, hub } = await connected();
+    onSubscribe(hub, (id) => ack(id));
+    const h = await client.subscribeSignals({ streams: [KEY], includeSnapshot: false });
+    onSubscribe(hub, (id) => {
+      hub.emit('DeliveryGap', gap(id, true));
+      if (outcome === 'failure') throw Error('invocation failed');
+      return ack(id, false);
+    });
+    await expect(h.update({ streams: [KEY] })).rejects.toThrow();
+    expect(h.state).toBe('faulted');
+    expect((await h.closed).error).toBeInstanceOf(MoavDeliveryGapError);
+    expect(h.deliveryGaps).toHaveLength(1);
+    expect(client.activeSubscriptionCount).toBe(0);
+  });
+
   it('ends the handle with MoavDeliveryGapError when the gateway closes the subscription', async () => {
     const { client, hub } = await connected();
     onSubscribe(hub, (id) => ack(id));
@@ -505,4 +522,40 @@ describe('unsubscribe, abort and disposal', () => {
     await handle.dispose();
     await expect(handle.snapshot).rejects.toBeInstanceOf(Error);
   });
+});
+
+it.each(['iterator', 'callback'])('discards obsolete %s backlog at replacement acknowledgement', async (consumer) => {
+  const { client, hub } = await connected();
+  onSubscribe(hub, (id) => ack(id));
+  const h = await client.subscribeSignals({ streams: [KEY], includeSnapshot: false });
+  const id = h.subscriptionId;
+  const other = { ...KEY, signalId: 'other' };
+  hub.emit('SignalBatch', batch(id, 1, 1));
+  const seen: SignalBatch[] = [];
+  if (consumer === 'callback') h.onBatch((b) => seen.push(b));
+  onSubscribe(hub, () => {
+    const result = { ...ack(id), revision: 2 };
+    hub.emit('SubscriptionAck', result);
+    const complete = { ...snapshotComplete(id), subscriptionRevision: 2 };
+    hub.emit('Snapshot', {
+      ...complete,
+      states: [{ ...other, freshness: 'unknown', evaluatedAt: '2026-01-01T10:00:00Z' }],
+    });
+    hub.emit('SnapshotComplete', complete);
+    return result;
+  });
+  await h.update({ streams: [other] });
+  await h.snapshot;
+  const next = { ...batch(id, 1, 11), subscriptionRevision: 2, observations: [{ ...observation(11), ...other }] };
+  hub.emit('SignalBatch', next);
+  if (consumer === 'iterator') seen.push(...(await take(h, 1)));
+  expect(seen.map((b) => b.subscriptionRevision)).toEqual([2]);
+  expect(h.droppedBatches).toBe(1);
+});
+it('counts a missing first batch independently of ingestion sequence', async () => {
+  const { client, hub } = await connected();
+  onSubscribe(hub, (id) => ack(id));
+  const h = await client.subscribeSignals({ streams: [KEY], includeSnapshot: false });
+  hub.emit('SignalBatch', batch(h.subscriptionId, 3, 1));
+  expect(h.discontinuities).toBe(1);
 });

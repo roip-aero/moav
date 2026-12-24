@@ -216,6 +216,7 @@ export class CommunicationClient {
     this.#logger = safeLogger(options.logger);
     this.#factory = options.hubConnectionFactory ?? createSignalRConnection;
     this.#bufferCapacity = options.subscriptionBufferCapacity ?? DEFAULT_BUFFER_CAPACITY;
+    this.#requestTimeoutMs = timeout;
     this.#connectTimeoutMs = options.connectTimeoutMs === undefined ? undefined : Math.max(0, options.connectTimeoutMs);
     this.#rest = new RestTransport({
       baseUrl: this.baseUrl,
@@ -397,17 +398,26 @@ export class CommunicationClient {
     );
   }
 
+  readonly #requestTimeoutMs: number;
   readonly #watches = new Set<Watch>();
   async watchRequests(
     filter: RequestFilter,
-    callback: (detail: requests.RequestDetail) => void,
+    callback: (detail: requests.RequestDetail) => void | Promise<void>,
     { signal }: CallOptions = {},
   ): Promise<RequestWatch> {
     this.#ensureNotDisposed();
     throwIfAborted(signal);
     if (!this.#connection || this.#state !== 'connected' || !this.#gatewaySessionId)
       throw new MoavConnectionError('Call connect() before watching requests.');
-    const watch = new Watch(this, this.#connection, filter, callback, () => this.#watches.delete(watch), signal);
+    const watch = new Watch(
+      this,
+      this.#connection,
+      filter,
+      callback,
+      this.#requestTimeoutMs,
+      () => this.#watches.delete(watch),
+      signal,
+    );
     this.#watches.add(watch);
     try {
       await watch.start(randomId(), this.#gatewaySessionId);
@@ -1053,7 +1063,7 @@ export class CommunicationClient {
 
   /** Detaches the current connection: no routing, no verification, waiters rejected, every handle ended. */
   #detach(state: 'closed' | 'interrupted', error: Error, waitError: Error = error): void {
-    for (const watch of this.#watches) void watch.dispose().catch(() => undefined);
+    for (const watch of this.#watches) watch.detach();
     this.#connection = undefined;
     this.#cancelVerification();
     if (!this.#isDisposed()) {

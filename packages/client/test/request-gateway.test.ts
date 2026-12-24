@@ -28,7 +28,7 @@ it.skipIf(process.env['MOAV_SKIP_INTEGRATION'] === '1')(
       const all: string[] = [],
         corr: string[] = [],
         single: string[] = [];
-      const a = await client.watchRequests({ all: true }, (d) => {
+      const a = await client.watchRequests({ requestIds: [], all: true }, (d) => {
         all.push(d.requestId);
       });
       const b = await client.watchRequests({ correlationIds: ['one'] }, (d) => {
@@ -69,6 +69,7 @@ it.skipIf(process.env['MOAV_SKIP_INTEGRATION'] === '1')(
       expect(
         (await client.getRequestEvents(h.requestId)).items.filter((e) => e.status === 'running' && !e.progress),
       ).toHaveLength(1);
+      expect(gateway.invocations().filter((id) => id === h.requestId)).toHaveLength(1);
       expect(factory).toHaveBeenCalledTimes(1);
       await Promise.all([a.dispose(), c.dispose()]);
       expect(client.activeSubscriptionCount).toBe(0);

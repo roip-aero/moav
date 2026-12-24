@@ -90,6 +90,9 @@ public sealed partial class CommunicationClient
     {
         if (detail.RequestId != requestId || !Enum.IsDefined(detail.Status) || detail.Revision < 1
             || IsTerminal(detail.Status) != (detail.Outcome != null)
+            || (detail.Status == RequestStatus.Failed && detail.Outcome?.Error is null)
+            || (detail.Outcome?.Error is { } error && (detail.Status == RequestStatus.Succeeded
+                || string.IsNullOrWhiteSpace(error.Code) || string.IsNullOrWhiteSpace(error.Message)))
             || (detail.Status == RequestStatus.Succeeded) != (detail.Outcome?.Result is not null))
         {
             throw new MoavConnectionException("Invalid request detail.");

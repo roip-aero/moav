@@ -187,3 +187,124 @@ it('releases a late acceptance after an aborted watch', async () => {
   await vi.waitFor(() => expect(registered).toBe(false));
   await client.dispose();
 });
+
+it('tracks failed releases past the foreground timeout and retries until confirmed', async () => {
+  let attempts = 0;
+  const { factory } = hubFactory((h) => {
+    h.onInvoke = async (_, method, args) => {
+      if (method !== 'Unsubscribe')
+        return { ...(args[0] as object), gatewaySessionId: 'session-1', generation: '1', accepted: true };
+      if (++attempts === 1) throw new Error('temporary');
+      return true;
+    };
+  });
+  const client = new CommunicationClient({
+    baseUrl,
+    requestTimeoutMs: 50,
+    hubConnectionFactory: factory,
+    fetch: async (url) => Response.json(url.endsWith('system/info') ? systemInfo() : { items: [], hasMore: false }),
+  });
+  await client.connect();
+  const watch = await client.watchRequests({ all: true }, () => {});
+  vi.useFakeTimers();
+  try {
+    const done = watch.dispose();
+    await vi.advanceTimersByTimeAsync(50);
+    await expect(done).resolves.toBeUndefined();
+    expect(client.activeSubscriptionCount).toBe(1);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(attempts).toBe(2);
+    expect(client.activeSubscriptionCount).toBe(0);
+  } finally {
+    vi.useRealTimers();
+    await client.dispose();
+  }
+});
+
+it('rejects malformed terminal outcomes shared with the C# client', async () => {
+  const cases = JSON.parse(readFileSync(new URL('./malformed-outcomes.json', import.meta.url), 'utf8')) as object[];
+  for (const item of cases) {
+    const fetch = new FakeFetch().respond(json({ ...wire.details['accepted'], ...item })).fetch;
+    const client = new CommunicationClient({ baseUrl, fetch });
+    await expect(client.getRequest('req-0001')).rejects.toThrow(MoavProtocolError);
+    await client.dispose();
+  }
+});
+
+it.each([true, false])('observes callback failures (async=%s)', async (asynchronous) => {
+  const { factory } = hubFactory((h) => {
+    h.onInvoke = async (_, method, args) =>
+      method === 'Unsubscribe' || {
+        ...(args[0] as object),
+        gatewaySessionId: 'session-1',
+        generation: '1',
+        accepted: true,
+      };
+  });
+  const client = new CommunicationClient({
+    baseUrl,
+    hubConnectionFactory: factory,
+    fetch: async (url) => Response.json(url.endsWith('system/info') ? systemInfo() : wire.details['accepted']),
+  });
+  await client.connect();
+  const failure = new Error('callback failed');
+  const fail = () => {
+    throw failure;
+  };
+  try {
+    await expect(
+      client.watchRequests(
+        { requestIds: ['req-0001'] },
+        asynchronous
+          ? async () => {
+              await Promise.resolve();
+              fail();
+            }
+          : fail,
+      ),
+    ).rejects.toBe(failure);
+    await vi.waitFor(() => expect(client.activeSubscriptionCount).toBe(0));
+  } finally {
+    await client.dispose();
+  }
+});
+
+it('normalizes empty selectors and forgets only missing terminal records after a scan', async () => {
+  let id = '';
+  let present = true;
+  const { factory, hubs } = hubFactory((h) => {
+    h.onInvoke = async (_, method, args) => {
+      if (method === 'Unsubscribe') return true;
+      id = (args[0] as { subscriptionId: string }).subscriptionId;
+      return { subscriptionId: id, gatewaySessionId: 'session-1', generation: '1', accepted: true };
+    };
+  });
+  const terminal = wire.details['succeeded'];
+  const client = new CommunicationClient({
+    baseUrl,
+    hubConnectionFactory: factory,
+    fetch: async (url) => {
+      if (url.endsWith('system/info')) return Response.json(systemInfo());
+      if (url.endsWith('/requests'))
+        return Response.json({ items: present ? [{ ...terminal, hasResult: true }] : [], hasMore: false });
+      return Response.json(terminal);
+    },
+  });
+  await client.connect();
+  const seen: string[] = [];
+  try {
+    const watch = await client.watchRequests({ requestIds: [], all: true }, (d) => {
+      seen.push(d.requestId);
+    });
+    expect(seen).toEqual(['req-0001']);
+    hubs[0]?.simulateReconnecting();
+    present = false;
+    hubs[0]?.simulateReconnected();
+    await vi.waitFor(() => expect(watch.state).toBe('live'));
+    present = true;
+    hubs[0]?.emit('RequestChanged', { ...wire.requestChanged, subscriptionId: id });
+    await vi.waitFor(() => expect(seen).toEqual(['req-0001', 'req-0001']));
+  } finally {
+    await client.dispose();
+  }
+});

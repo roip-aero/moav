@@ -3,7 +3,7 @@ import type { HubConnectionLike } from './hub.js';
 import { Reader, envelopeSubscriptionId } from './validate.js';
 import { event, positive, readError, type RequestDetail } from './requests.js';
 import { MoavApiError, MoavSubscriptionError } from './errors.js';
-import { raceAbort, throwIfAborted } from './abort.js';
+import { delay, scheduleTimeout, raceAbort, throwIfAborted } from './abort.js';
 
 export type RequestFilter =
   { readonly requestIds: readonly string[] } | { readonly correlationIds: readonly string[] } | { readonly all: true };
@@ -22,6 +22,7 @@ export class Watch implements RequestWatch {
   #generation = '';
   #session = '';
   #sequence = 0n;
+  #completedSinceScan = 0;
   #busy = false;
   #scan = false;
   readonly #pending = new Set<string>();
@@ -32,11 +33,22 @@ export class Watch implements RequestWatch {
     private client: CommunicationClient,
     private hub: HubConnectionLike,
     filter: RequestFilter,
-    private callback: (value: RequestDetail) => void,
+    private callback: (value: RequestDetail) => void | Promise<void>,
+    private timeout: number,
     private remove: () => void,
     private signal?: AbortSignal,
   ) {
-    this.#filter = structuredClone(filter);
+    const requestIds = 'requestIds' in filter && filter.requestIds.length ? filter.requestIds : undefined;
+    const correlationIds =
+      'correlationIds' in filter && filter.correlationIds.length ? filter.correlationIds : undefined;
+    const all = 'all' in filter && filter.all === true;
+    if (Number(!!requestIds) + Number(!!correlationIds) + Number(all) !== 1)
+      throw new RangeError('Exactly one nonempty request filter is required.');
+    this.#filter = requestIds
+      ? { requestIds: [...requestIds] }
+      : correlationIds
+        ? { correlationIds: [...correlationIds] }
+        : { all: true };
     hub.on('RequestChanged', this.#changed);
     hub.on('DeliveryGap', this.#gap);
     signal?.addEventListener('abort', this.#abort, { once: true });
@@ -70,7 +82,17 @@ export class Watch implements RequestWatch {
     await this.#drain();
     throwIfAborted(signal);
   }
+  readonly #ended = new AbortController();
+  detach() {
+    this.#ended.abort();
+    this.remove();
+    void this.dispose();
+  }
   interrupt() {
+    if (this.#release) {
+      this.detach();
+      return;
+    }
     this.#controller.abort();
     this.#controller = new AbortController();
     this.#id = '';
@@ -133,7 +155,7 @@ export class Watch implements RequestWatch {
     throwIfAborted(signal);
     if (!this.#matches(id, value.correlationId) || !this.#newer(id, value.revision)) return;
     this.#seen.set(id, { revision: BigInt(value.revision), terminal: !!value.outcome });
-    this.callback(value);
+    await this.callback(value);
   }
   async #snapshot(signal: AbortSignal) {
     const f = this.#filter;
@@ -141,6 +163,9 @@ export class Watch implements RequestWatch {
       for (const id of f.requestIds) await this.#read(id, signal);
       return;
     }
+    // Only a complete scan of every page and selector can prove a terminal record has expired.
+    const missing = new Set<string>();
+    for (const [id, entry] of this.#seen) if (entry.terminal) missing.add(id);
     for (const correlationId of 'correlationIds' in f ? f.correlationIds : [undefined]) {
       let cursor: string | undefined;
       const cursors = new Set<string>();
@@ -151,6 +176,7 @@ export class Watch implements RequestWatch {
           ...(correlationId ? { correlationId } : {}),
         });
         for (const item of page.items) {
+          missing.delete(item.requestId);
           if (this.#matches(item.requestId, item.correlationId) && this.#newer(item.requestId, item.revision))
             await this.#read(item.requestId, signal);
         }
@@ -161,6 +187,9 @@ export class Watch implements RequestWatch {
         }
       } while (cursor);
     }
+    throwIfAborted(signal);
+    for (const id of missing) this.#seen.delete(id);
+    this.#completedSinceScan = 0;
   }
   async #drain() {
     if (this.#busy) return;
@@ -178,6 +207,14 @@ export class Watch implements RequestWatch {
         if (!id) break;
         this.#pending.delete(id);
         await this.#read(id, signal);
+        // A continuously connected dashboard may never encounter a gap or reconnect.
+        if (
+          !signal.aborted &&
+          !('requestIds' in this.#filter) &&
+          this.#seen.get(id)?.terminal &&
+          ++this.#completedSinceScan >= 500
+        )
+          this.#scan = true;
       }
     } catch (error) {
       if (!signal.aborted) this.fail(error);
@@ -197,10 +234,16 @@ export class Watch implements RequestWatch {
       this.hub.off('RequestChanged', this.#changed);
       this.hub.off('DeliveryGap', this.#gap);
       this.signal?.removeEventListener('abort', this.#abort);
-      this.remove();
       this.#seen.clear();
       this.#pending.clear();
-      this.#release = this.#unregister();
+      const worker = this.#unregister().finally(this.remove);
+      this.#release = new Promise<void>((resolve) => {
+        const timer = scheduleTimeout(resolve, this.timeout);
+        void worker.then(() => {
+          clearTimeout(timer);
+          resolve();
+        });
+      });
     }
     return this.#release;
   }
@@ -208,9 +251,18 @@ export class Watch implements RequestWatch {
     const id = this.#id;
     if (!id) return;
     // An abort can race registration. Unsubscribing before acceptance could leave a late registration behind.
-    const ack = await this.#registration?.catch(() => undefined);
+    const signal = this.#ended.signal;
+    const ack = await raceAbort(Promise.resolve(this.#registration), signal).catch(() => undefined);
     if (ack && typeof ack === 'object' && 'accepted' in ack && ack.accepted === false) return;
-    const removed = await this.hub.invoke('Unsubscribe', id);
-    if (typeof removed !== 'boolean') reader.fail('$', 'expected boolean Unsubscribe response');
+    for (let backoff = 100; !signal.aborted; backoff = Math.min(5000, backoff * 2)) {
+      try {
+        const removed = await raceAbort(this.hub.invoke('Unsubscribe', id), signal);
+        // False confirms that a previous attempt already removed the registration.
+        if (typeof removed === 'boolean') return;
+      } catch {
+        // Retry while this connection generation still owns the registration.
+      }
+      await delay(backoff, signal).catch(() => undefined);
+    }
   }
 }

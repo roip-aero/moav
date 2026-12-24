@@ -1,0 +1,5 @@
+Round 2 for T-68. Your implementation is in this worktree; do not revert it.
+The task's verify commands fail because the scripts' command-line interface doesn't match them:
+- `node scripts/pack-m6.mjs --output artifacts/m6/packages` throws ERR_PARSE_ARGS_UNKNOWN_OPTION. Support `--output <dir>`, default `artifacts/m6/packages`.
+- `node scripts/check-package-metadata.mjs --input artifacts/m6/packages --self-test` fails. Support `--input <dir>` and `--self-test` (a self-check of the metadata rules against the packed artifacts).
+Each script must exit 0 on success and non-zero, with a clear message, on failure. Make sure artifacts/ is ignored by git. Then run every verify command.

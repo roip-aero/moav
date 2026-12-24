@@ -3585,6 +3585,435 @@
         "npm run lint",
         "npm run format:check"
       ]
+    },
+    {
+      "id": "T-79",
+      "key": "m7-simulation-core",
+      "milestone": "M7",
+      "title": "Deterministic simulation library: generators, scheduling, controls, anomaly pipeline and definition schema",
+      "owner": "codex",
+      "reviewer": "gemini",
+      "reviewer_fallback": "claude",
+      "depends_on": [],
+      "status": "pending",
+      "retries": 0,
+      "wave": 1,
+      "branch": "agent/T-79-m7-simulation-core",
+      "worktree": "../wt-T-79",
+      "adr_refs": [
+        "docs/decisions/README.md",
+        ".agents/context/architecture.md",
+        ".agents/context/roadmap-map.md#milestone-m7"
+      ],
+      "files": [
+        "providers/Moav.Simulation/**",
+        "tests/Moav.Simulation.Tests/**",
+        "synthetic/schemas/**",
+        "tests/Moav.Architecture.Tests/**"
+      ],
+      "needs_projects": [
+        "providers/Moav.Simulation",
+        "tests/Moav.Simulation.Tests"
+      ],
+      "needs_packages": [
+        "Corvus.Json.Validator (tests only, already central)",
+        "Microsoft.Extensions.TimeProvider.Testing (tests only, already central)"
+      ],
+      "acceptance_criteria": [
+        "Moav.Simulation has no project references. Public types are separated into the namespaces Moav.Simulation.Generators, .Scheduling, .Control and .Anomalies (ADR-004; simulation.md#repeatability).",
+        "SIM-01: the registered generator types are exactly constant, uniform, boundedWalk, periodic, ramp, counter, toggle, weightedEnum, sequence, timestamp, array and object, plus permitted null. An unknown type, unknown member or invalid bound fails loading with the JSON path. No expressions are evaluated (simulation.md#repeatability).",
+        "SIM-01: each generator draws from a stream derived from (source seed, stable generator ID). Tests show that equal dataset, seed and start give identical values and source times, and that adding or reordering another generator does not change an existing generator's sequence.",
+        "synthetic/schemas/ holds a Draft 2020-12 schema for dataset definitions (dataset revision, entities, generator settings, scenario profiles). Tests validate one valid and at least four invalid documents, and the loader and the schema agree on each.",
+        "SIM-01: scheduling uses an injected TimeProvider and supports real, accelerated (multiplier 0.1 to 100) and manual step modes. A FakeTimeProvider test shows the same logical event sequence in all three.",
+        "The control state machine covers pause, resume, step (only while paused), reset, speed and scenario selection. Reset starts a new session ID with a generation greater by one, restarts generation from the seed and keeps cumulative statistics. Control calls stay usable while paused (simulation.md#composition-rules 5).",
+        "SIM-02: the anomaly pipeline applies behaviors in a fixed validated order with probability, duration, limits, finite or repeating timelines, immediate activation, stop and return to normal. It covers: suppress field, suppress report, silence, repeat observation ID, delay an older observation, invalid type, missing required field, schema-permitted null, out-of-range value, omit source time and burst. Fixed-seed tests assert exact attempted, suppressed, emitted, duplicate, delayed and malformed counts (simulation.md#anomaly-tests).",
+        "The pipeline bounds its delayed-item buffer. Exceeding the bound is counted as suppressed and never silent.",
+        "An architecture test fails if providers/Moav.Provider.SyntheticUavB references Moav.Provider.SyntheticUavA or its sources use the Moav.Simulation.Generators namespace. It passes while that folder is absent (SIM-02).",
+        "Do not edit Moav.slnx or Directory.Packages.props: list needed projects/packages in the summary (the orchestrator adds them)"
+      ],
+      "verify": [
+        "dotnet build providers/Moav.Simulation/Moav.Simulation.csproj -c Release",
+        "dotnet test --project tests/Moav.Simulation.Tests/Moav.Simulation.Tests.csproj -c Release",
+        "dotnet test --project tests/Moav.Architecture.Tests/Moav.Architecture.Tests.csproj -c Release",
+        "dotnet format providers/Moav.Simulation/Moav.Simulation.csproj --verify-no-changes",
+        "dotnet format tests/Moav.Simulation.Tests/Moav.Simulation.Tests.csproj --verify-no-changes",
+        "npm run format:check"
+      ]
+    },
+    {
+      "id": "T-80",
+      "key": "m7-health-api",
+      "milestone": "M7",
+      "title": "Per-source health, provider and diagnostics routes, health hub events and synthetic provider ports",
+      "owner": "codex",
+      "reviewer": "gemini",
+      "reviewer_fallback": "claude",
+      "depends_on": [],
+      "status": "pending",
+      "retries": 0,
+      "wave": 1,
+      "branch": "agent/T-80-m7-health-api",
+      "worktree": "../wt-T-80",
+      "adr_refs": [
+        "docs/decisions/README.md",
+        ".agents/context/architecture.md",
+        ".agents/context/roadmap-map.md#milestone-m7"
+      ],
+      "files": [
+        "src/Moav.Contracts/**",
+        "src/Moav.Provider.Abstractions/**",
+        "src/Moav.Application/Requests/**",
+        "src/Moav.Gateway/**",
+        "tests/Moav.Contracts.Tests/**",
+        "tests/Moav.Application.Tests/Requests/**",
+        "tests/Moav.Gateway.Tests/Health/**",
+        "tests/Moav.Gateway.Tests/Requests/**",
+        "tests/Moav.Gateway.Tests/ScriptedProvider.cs",
+        "packages/client/src/generated/**"
+      ],
+      "needs_projects": [],
+      "needs_packages": [],
+      "acceptance_criteria": [
+        "Provider.Abstractions gains two optional ports with XML docs: ISyntheticSessions { long? ConfirmedGeneration(string providerId, string sourceSessionId) } and IProviderDiagnostics returning per-origin attempted, suppressed, emitted, duplicate, delayed and malformed counts. It also gains constants for the capabilities simulation.pause, .resume, .step, .reset, .speed, .scenario, .sample and .statistics.",
+        "API-01: GET /api/v1/system/health, /system/provider and /system/diagnostics are served (api.md#rest-under-api-v1). Health lists components (provider, history, requests) and, per origin, connectivity, activity, reasonCode and changedAt (operations.md#configuration-and-startup 4). Diagnostics lists bounded gateway counters and, when the port exists, per-origin synthetic counts. No payloads or stack traces appear.",
+        "ADR-004: one degraded or faulted origin makes aggregate health degraded, not unhealthy. /health/ready stays 200 while the core is ready. A ScriptedProvider test with three origins proves only the affected origin changes.",
+        "SUB-01, OPS-03: the hub accepts SubscribeHealth with a connection-scoped subscription ID, sends the ack, then current health, then HealthChanged on transitions, and Unsubscribe releases it (api.md#signalr-hubs-v1-communication). The outbound queue is bounded and coalesces to the latest state per component. A blocked client does not delay the provider's HealthChanged callback or other clients, and no registration remains after disconnect.",
+        "A request for an origin whose connectivity is not Connected or Degraded is rejected with 503 before durable acceptance, unless the operation declares simulation.resume, .reset, .scenario or .statistics. Other origins still accept work. Paused activity does not block admission (simulation.md#composition-rules 5). Tests cover each branch.",
+        "The gateway takes the health, diagnostics and session ports from ComposedProvider. SyntheticUavA's existing health is exposed and its current tests stay green.",
+        "The OpenAPI document includes the new routes and packages/client/src/generated/rest.ts is regenerated with no drift.",
+        "Do not edit Moav.slnx or Directory.Packages.props: list needed projects/packages in the summary (the orchestrator adds them)"
+      ],
+      "verify": [
+        "dotnet build src/Moav.Gateway/Moav.Gateway.csproj -c Release",
+        "dotnet test --project tests/Moav.Contracts.Tests/Moav.Contracts.Tests.csproj -c Release",
+        "dotnet test --project tests/Moav.Application.Tests/Moav.Application.Tests.csproj -c Release",
+        "dotnet test --project tests/Moav.Gateway.Tests/Moav.Gateway.Tests.csproj -c Release",
+        "dotnet test --project tests/Moav.Architecture.Tests/Moav.Architecture.Tests.csproj -c Release",
+        "dotnet format src/Moav.Gateway/Moav.Gateway.csproj --verify-no-changes",
+        "npm ci --no-audit --no-fund",
+        "npm test --workspace @moav/client"
+      ]
+    },
+    {
+      "id": "T-81",
+      "key": "m7-uav-a",
+      "milestone": "M7",
+      "title": "Synthetic UAV A on the declarative engine with simulation dataset, controls and anomalies",
+      "owner": "codex",
+      "reviewer": "gemini",
+      "reviewer_fallback": "claude",
+      "depends_on": [
+        "T-79",
+        "T-80"
+      ],
+      "status": "pending",
+      "retries": 0,
+      "wave": 2,
+      "branch": "agent/T-81-m7-uav-a",
+      "worktree": "../wt-T-81",
+      "adr_refs": [
+        "docs/decisions/README.md",
+        ".agents/context/architecture.md",
+        ".agents/context/roadmap-map.md#milestone-m7"
+      ],
+      "files": [
+        "providers/Moav.Provider.SyntheticUavA/**",
+        "tests/Moav.Provider.SyntheticUavA.Tests/**",
+        "synthetic/demo.uav-a/**"
+      ],
+      "needs_projects": [],
+      "needs_packages": [],
+      "acceptance_criteria": [
+        "SyntheticUavAOptions gains Dataset { Fixture, Simulation } with default Fixture. Fixture mode keeps the a-overview catalog and revision demo-a-r1, and existing determinism and operation tests pass without changed expected values.",
+        "Simulation mode loads the embedded schema-valid definition and catalog under synthetic/demo.uav-a/: one entity unit-a, report a.overview with sampleLevel, available, phase and nested readings, signal a.level at /sampleLevel with unit count, and a seeded periodic and bounded-walk generator (simulation.md#three-independently-discoverable-sources; SIM-01).",
+        "PRV-01: the simulation catalog declares a.sim.pause, resume, step, reset, speed, scenario, sample and statistics (version 1, target none) with the matching simulation.* capabilities and input and output schemas. step accepts count 1..100, speed 0.1..100, sample count 1..20. The existing a.* operations are kept.",
+        "Scenario names are an enum in the input schema of a.sim.scenario: normal, silent, interrupted, burst, suppress-field, duplicate, late, malformed, null, out-of-range, no-source-time (simulation.md#anomaly-tests).",
+        "Health: pause reports Connected/Paused, silent reports Connected/Silent, interrupted reports Reconnecting/Unavailable and produces nothing without ending the report stream, normal returns to Connected/Active. Controls run while paused or interrupted.",
+        "SIM-01: reset opens a new session whose ConfirmedGeneration is one higher, earlier session IDs keep their generation, and equal seed, start and ordered inputs replay equal logical events and source times.",
+        "SIM-02: a.sim.statistics and IProviderDiagnostics return equal counts that match a scripted fixed-seed run exactly.",
+        "Moav.Provider.Testing conformance passes in both dataset modes.",
+        "Do not edit Moav.slnx or Directory.Packages.props: list needed projects/packages in the summary (the orchestrator adds them)"
+      ],
+      "verify": [
+        "dotnet build providers/Moav.Provider.SyntheticUavA/Moav.Provider.SyntheticUavA.csproj -c Release",
+        "dotnet test --project tests/Moav.Provider.SyntheticUavA.Tests/Moav.Provider.SyntheticUavA.Tests.csproj -c Release",
+        "dotnet test --project tests/Moav.Architecture.Tests/Moav.Architecture.Tests.csproj -c Release",
+        "dotnet format providers/Moav.Provider.SyntheticUavA/Moav.Provider.SyntheticUavA.csproj --verify-no-changes",
+        "npm run format:check"
+      ]
+    },
+    {
+      "id": "T-82",
+      "key": "m7-uav-b",
+      "milestone": "M7",
+      "title": "Independent synthetic UAV B with C# event generator and programmatic catalog",
+      "owner": "codex",
+      "reviewer": "gemini",
+      "reviewer_fallback": "claude",
+      "depends_on": [
+        "T-79",
+        "T-80"
+      ],
+      "status": "pending",
+      "retries": 0,
+      "wave": 2,
+      "branch": "agent/T-82-m7-uav-b",
+      "worktree": "../wt-T-82",
+      "adr_refs": [
+        "docs/decisions/README.md",
+        ".agents/context/architecture.md",
+        ".agents/context/roadmap-map.md#milestone-m7"
+      ],
+      "files": [
+        "providers/Moav.Provider.SyntheticUavB/**",
+        "tests/Moav.Provider.SyntheticUavB.Tests/**",
+        "synthetic/demo.uav-b/**"
+      ],
+      "needs_projects": [
+        "providers/Moav.Provider.SyntheticUavB",
+        "tests/Moav.Provider.SyntheticUavB.Tests"
+      ],
+      "needs_packages": [
+        "Microsoft.Extensions.TimeProvider.Testing (tests only, already central)"
+      ],
+      "acceptance_criteria": [
+        "SyntheticUavBProvider(SyntheticUavBOptions?, TimeProvider?) implements IMetadataProvider, IReportSource, IProviderLifecycle, IProviderHealth, IOperationExecutor, ISyntheticSessions and IProviderDiagnostics. Options: Seed, IntervalMs, BufferCapacity, CatalogPath.",
+        "SIM-02: the catalog is built in C# and generation is a C# event generator. It uses no Moav.Simulation.Generators type and no UAV A code (simulation.md#three-independently-discoverable-sources).",
+        "Origin demo.uav-b, entity unit-b, report b.inspection with summary.score, labels and samples[]. Signal b.review-score at /summary/score has unit count. The fields cover an explicit null, a nested object and an array.",
+        "PRV-01: declares b.sim.pause, resume, step, reset, speed, scenario, sample and statistics (version 1, target none) with the simulation.* capabilities. Input ranges and scenario names are step 1..100, speed 0.1..100, sample 1..20 and normal, silent, interrupted, burst, suppress-field, duplicate, late, malformed, null, out-of-range, no-source-time.",
+        "Health and control behavior: pause is Connected/Paused, silent is Connected/Silent, interrupted is Reconnecting/Unavailable with the stream left open, normal restores Connected/Active. Controls run while paused or interrupted.",
+        "SIM-01: seeded FakeTimeProvider runs are repeatable, reset raises the session generation by one, and a slow reader slows production without silent drops.",
+        "SIM-02: statistics counts match a scripted anomaly run exactly.",
+        "Moav.Provider.Testing conformance passes.",
+        "Do not edit Moav.slnx or Directory.Packages.props: list needed projects/packages in the summary (the orchestrator adds them)"
+      ],
+      "verify": [
+        "dotnet build providers/Moav.Provider.SyntheticUavB/Moav.Provider.SyntheticUavB.csproj -c Release",
+        "dotnet test --project tests/Moav.Provider.SyntheticUavB.Tests/Moav.Provider.SyntheticUavB.Tests.csproj -c Release",
+        "dotnet test --project tests/Moav.Architecture.Tests/Moav.Architecture.Tests.csproj -c Release",
+        "dotnet format providers/Moav.Provider.SyntheticUavB/Moav.Provider.SyntheticUavB.csproj --verify-no-changes",
+        "npm run format:check"
+      ]
+    },
+    {
+      "id": "T-83",
+      "key": "m7-station-benchmark",
+      "milestone": "M7",
+      "title": "Synthetic ground station and Benchmark provider",
+      "owner": "codex",
+      "reviewer": "gemini",
+      "reviewer_fallback": "claude",
+      "depends_on": [
+        "T-79",
+        "T-80"
+      ],
+      "status": "pending",
+      "retries": 0,
+      "wave": 2,
+      "branch": "agent/T-83-m7-station-benchmark",
+      "worktree": "../wt-T-83",
+      "adr_refs": [
+        "docs/decisions/README.md",
+        ".agents/context/architecture.md",
+        ".agents/context/roadmap-map.md#milestone-m7"
+      ],
+      "files": [
+        "providers/Moav.Provider.GroundStation/**",
+        "providers/Moav.Provider.Benchmark/**",
+        "tests/Moav.Provider.GroundStation.Tests/**",
+        "tests/Moav.Provider.Benchmark.Tests/**",
+        "synthetic/demo.station/**",
+        "synthetic/benchmark/**"
+      ],
+      "needs_projects": [
+        "providers/Moav.Provider.GroundStation",
+        "providers/Moav.Provider.Benchmark",
+        "tests/Moav.Provider.GroundStation.Tests",
+        "tests/Moav.Provider.Benchmark.Tests"
+      ],
+      "needs_packages": [
+        "Microsoft.Extensions.TimeProvider.Testing (tests only, already central)"
+      ],
+      "acceptance_criteria": [
+        "GroundStationProvider(GroundStationOptions?, TimeProvider?) implements the same seven ports as the UAV sources. Origin demo.station, entity desk-1, report station.activity with openViews, sessionState, queueDepth and counters[]. Signal station.depth at /queueDepth has unit count. Activity is scripted locally and depends on neither UAV (simulation.md#three-independently-discoverable-sources).",
+        "PRV-01: the station declares station.sim.pause, resume, step, reset, speed, scenario, sample and statistics (version 1, target none) with the simulation.* capabilities, ranges step 1..100, speed 0.1..100, sample 1..20 and scenarios normal, silent, interrupted, burst, suppress-field, duplicate, late, malformed, null, out-of-range, no-source-time.",
+        "SIM-01: station health, reset generation and statistics behave as for the UAV sources: paused, silent and interrupted states are distinct, and controls run while paused.",
+        "BenchmarkProvider(BenchmarkOptions?, TimeProvider?) is a read-only source with origin demo.benchmark, loaded from a schema-valid definition under synthetic/benchmark/: 100 report definitions and 5,000 signals made of 50 reports with 25 signals at 5/s and 50 reports with 75 optional signals at 1/s cycling 25 present, sharing no more than two schemas (verification.md#workloads).",
+        "With FakeTimeProvider, one simulated second yields exactly 300 reports and 7,500 present values, with absent fields counted separately. An option selects the peak profile of 1,500 reports/s for 10 s, then returns to sustained.",
+        "Benchmark backpressure is reported: statistics give offered, emitted and delayed counts, so a slowed reader cannot pass as the full rate.",
+        "Both providers pass Moav.Provider.Testing conformance. No performance figure is claimed.",
+        "Do not edit Moav.slnx or Directory.Packages.props: list needed projects/packages in the summary (the orchestrator adds them)"
+      ],
+      "verify": [
+        "dotnet build providers/Moav.Provider.GroundStation/Moav.Provider.GroundStation.csproj -c Release",
+        "dotnet build providers/Moav.Provider.Benchmark/Moav.Provider.Benchmark.csproj -c Release",
+        "dotnet test --project tests/Moav.Provider.GroundStation.Tests/Moav.Provider.GroundStation.Tests.csproj -c Release",
+        "dotnet test --project tests/Moav.Provider.Benchmark.Tests/Moav.Provider.Benchmark.Tests.csproj -c Release",
+        "dotnet test --project tests/Moav.Architecture.Tests/Moav.Architecture.Tests.csproj -c Release",
+        "npm run format:check"
+      ]
+    },
+    {
+      "id": "T-84",
+      "key": "m7-sdk-health",
+      "milestone": "M7",
+      "title": "Health, provider and diagnostics access in the C# and TypeScript SDKs",
+      "owner": "codex",
+      "reviewer": "gemini",
+      "reviewer_fallback": "claude",
+      "depends_on": [
+        "T-80"
+      ],
+      "status": "pending",
+      "retries": 0,
+      "wave": 2,
+      "branch": "agent/T-84-m7-sdk-health",
+      "worktree": "../wt-T-84",
+      "adr_refs": [
+        "docs/decisions/README.md",
+        ".agents/context/architecture.md",
+        ".agents/context/roadmap-map.md#milestone-m7"
+      ],
+      "files": [
+        "src/Moav.Client/**",
+        "tests/Moav.Client.Tests/**",
+        "packages/client/src/**",
+        "packages/client/test/**",
+        "packages/client/README.md",
+        "packages/client/CHANGELOG.md",
+        "contracts/fixtures/health/**"
+      ],
+      "needs_projects": [],
+      "needs_packages": [],
+      "acceptance_criteria": [
+        "SDK-01: both SDKs expose typed reads of system health, provider and diagnostics and a health subscription with unsubscribe and dispose (api.md#rest-under-api-v1, api.md#signalr-hubs-v1-communication).",
+        "Both parse the same fixtures under contracts/fixtures/health/, including unknown optional fields and an unknown component. The TypeScript side validates responses at runtime.",
+        "SUB-01: after reconnect each live health handle is restored independently and reconciles current state through REST, without duplicate notifications for an unchanged state (api.md#recovery).",
+        "SDK-02: cancelling or disposing one health handle leaves other handles and signal subscriptions working, and tests show zero leaked gateway registrations after client disposal.",
+        "A slow or throwing consumer callback neither stops delivery to other handles nor grows an unbounded queue.",
+        "Existing public APIs stay source compatible, the SDKs hard-code no synthetic names, and both changelogs and READMEs describe the additions.",
+        "Do not edit Moav.slnx or Directory.Packages.props: list needed projects/packages in the summary (the orchestrator adds them)"
+      ],
+      "verify": [
+        "dotnet test --project tests/Moav.Client.Tests/Moav.Client.Tests.csproj -c Release",
+        "dotnet format src/Moav.Client/Moav.Client.csproj --verify-no-changes",
+        "npm ci --no-audit --no-fund",
+        "npm run build --workspace @moav/client",
+        "npm test --workspace @moav/client",
+        "npm run lint",
+        "npm run format:check"
+      ]
+    },
+    {
+      "id": "T-85",
+      "key": "m7-composition",
+      "milestone": "M7",
+      "title": "Combined demo with real sources, operation routing and startup selection of all providers",
+      "owner": "codex",
+      "reviewer": "gemini",
+      "reviewer_fallback": "claude",
+      "depends_on": [
+        "T-81",
+        "T-82",
+        "T-83"
+      ],
+      "status": "pending",
+      "retries": 0,
+      "wave": 3,
+      "branch": "agent/T-85-m7-composition",
+      "worktree": "../wt-T-85",
+      "adr_refs": [
+        "docs/decisions/README.md",
+        ".agents/context/architecture.md",
+        ".agents/context/roadmap-map.md#milestone-m7"
+      ],
+      "files": [
+        "providers/Moav.Provider.Demo/**",
+        "src/Moav.Gateway/Composition/**",
+        "src/Moav.Gateway/Runtime/**",
+        "src/Moav.Gateway/Moav.Gateway.csproj",
+        "src/Moav.Gateway/appsettings*.json",
+        "tests/Moav.Gateway.Tests/Composition/**",
+        "tests/Moav.Gateway.Tests/ConfigValidationTests.cs",
+        "tests/Moav.Provider.Conformance.Tests/**"
+      ],
+      "needs_projects": [],
+      "needs_packages": [],
+      "acceptance_criteria": [
+        "PRV-01: Provider:Type accepts None, Demo, SyntheticUavA, SyntheticUavB, GroundStation and Benchmark, and Provider:Dataset selects A's dataset. Demo defaults to instance ID demo.combined. --validate-config exits 0 for each type and 1 with the option path for bad values (operations.md#configuration-and-startup).",
+        "DEMO-01: Demo composes the real A (simulation dataset), B and station with independent per-origin seeds and publishes one catalog of three origins and three entities with a comparable count signal from each. Source providerId and revision are preserved (simulation.md#composition-rules 1-3).",
+        "The merged catalog includes operations and their schemas. Duplicate operation, report or signal IDs, conflicting schemas, dangling references and a missing source catalog fail before readiness, with a test for each.",
+        "ADR-004: DemoProvider routes each operation, session-generation query, health and diagnostics to the owning origin only. An unknown or mismatched origin is rejected and nothing is broadcast. A station scenario change leaves both UAV sequences identical to a control run.",
+        "Controlled tests show a paused, interrupted, faulted or blocked source does not stall the other two, per-source arrival order holds, and queues stay bounded (composition-rules 4).",
+        "Reset of one origin lets its new values become current even when synthetic time rewinds. Late reports of the old session do not replace current state.",
+        "The same Moav.Provider.Testing suite passes for A, B and station standalone and combined, using the real providers in place of the B and station fakes wherever the test is not injecting a fault (composition-rules 6).",
+        "Gateway tests start each provider type to ready and read catalog, current values and health without any consumer-side configuration. Benchmark reaches ready with 5,000 signals.",
+        "Provider type names appear only in Composition/.",
+        "Do not edit Moav.slnx or Directory.Packages.props: list needed projects/packages in the summary (the orchestrator adds them)"
+      ],
+      "verify": [
+        "dotnet build src/Moav.Gateway/Moav.Gateway.csproj -c Release",
+        "dotnet test --project tests/Moav.Provider.Conformance.Tests/Moav.Provider.Conformance.Tests.csproj -c Release",
+        "dotnet test --project tests/Moav.Gateway.Tests/Moav.Gateway.Tests.csproj -c Release",
+        "dotnet test --project tests/Moav.Architecture.Tests/Moav.Architecture.Tests.csproj -c Release",
+        "dotnet format src/Moav.Gateway/Moav.Gateway.csproj --verify-no-changes",
+        "dotnet format providers/Moav.Provider.Demo/Moav.Provider.Demo.csproj --verify-no-changes"
+      ]
+    },
+    {
+      "id": "T-86",
+      "key": "m7-walkthrough-exit",
+      "milestone": "M7",
+      "title": "Source-isolation walkthrough, anomaly matrix and M7 exit evidence",
+      "owner": "codex",
+      "reviewer": "gemini",
+      "reviewer_fallback": "claude",
+      "depends_on": [
+        "T-85",
+        "T-84"
+      ],
+      "status": "pending",
+      "retries": 0,
+      "wave": 4,
+      "branch": "agent/T-86-m7-walkthrough-exit",
+      "worktree": "../wt-T-86",
+      "adr_refs": [
+        "docs/decisions/README.md",
+        ".agents/context/architecture.md",
+        ".agents/context/roadmap-map.md#milestone-m7"
+      ],
+      "files": [
+        "tests/Moav.Client.Tests/M7/**",
+        "tests/Moav.Examples.Bff.Tests/M7/**",
+        "packages/client/test/m7-walkthrough.test.ts",
+        "docs/implementation/roadmap.md",
+        "docs/implementation/requirements.md",
+        "docs/implementation/evidence/m7/**",
+        "docs/development.md"
+      ],
+      "needs_projects": [],
+      "needs_packages": [],
+      "acceptance_criteria": [
+        "DEMO-01: a real-Kestrel test in each SDK runs simulation.md#three-source-acceptance-walkthrough with history enabled: discovers three origins without preconfigured report IDs, subscribes to the three comparable signals plus a report through one client, and resolves parent references to the right origin.",
+        "REL-01, SIM-01: interrupting B through b.sim.scenario leaves A and station advancing. B's health, freshness and gaps are visible. After recovery, snapshot and history reconcile with no duplicate current update. A station scenario change affects neither UAV.",
+        "OPS-03: a scenario or pause change is seen by two clients and appears in request history and HealthChanged events.",
+        "BFF: the walkthrough runs through the reference BFF with two downstream consumers over the three origins, and cancelling one leaves the other live (BFF-01 parts).",
+        "PRV-01: restarting with each standalone provider uses unchanged client code and shows the changed metadata and supported operations. Old history keeps its origin and revision.",
+        "SIM-02: a table-driven test asserts the required observable outcome and exact counts for every row of simulation.md#anomaly-tests through the gateway.",
+        "roadmap.md gains M7 exit notes stating what passed and what remains for M8 and M9. requirements.md updates the status cells for PRV-01, SIM-01, SIM-02, DEMO-01, REL-01, OPS-03, API-01 and SUB-01 and adds an M7 verification table with test counts taken from the actual run, including skips. A requirement with unmet parts stays Partial.",
+        "evidence/m7/README.md records commands, seeds, dataset revisions, results and limits. It states that no benchmark measurement was run. development.md documents how to start each provider type.",
+        "Do not edit Moav.slnx or Directory.Packages.props: list needed projects/packages in the summary (the orchestrator adds them)"
+      ],
+      "verify": [
+        "dotnet build Moav.slnx -c Release",
+        "dotnet test --solution Moav.slnx -c Release",
+        "dotnet format Moav.slnx --verify-no-changes",
+        "npm ci --no-audit --no-fund",
+        "npm run lint",
+        "npm run format:check",
+        "npm run build",
+        "npm test"
+      ]
     }
   ],
   "open_items": [
@@ -3598,5 +4027,6 @@
   "m3_notes": "M2 already provides catalog compatibility, synthetic session fencing, quality fixtures, ordered ingestion and live snapshots. Reuse these rules. M3 implements raw storage and REST reads, leaving general cursor pagination, advanced filtering, aggregation, export and SDK backfill to M4. No demo UI changes are needed. SQLite throughput, index cost and one-hour disk projection are exit risks. Treat 10 GiB as provisional and distinguish measured results from projections. The evidence matrix predates M2 and needs fresh suite counts. New projects and central package versions require orchestrator integration.",
   "m4_notes": "M3 storage, retention, recovery and raw REST code exists, but its feasibility gate is not recorded in the roadmap. Confirm that gate before expanding history. Raw queries currently truncate without cursors. Signal delivery modes exist, while report subscriptions, replacement and automatic handle restoration remain open. Specify cursor lifetime, aggregate precision and export completion semantics in shared fixtures. Regenerate OpenAPI types after each REST change. M4 targets Gateway and SDK behavior. Demo investigation UI remains M8, and BFF checkpoint integration remains M6.",
   "m5_notes": "The checkout has partial M4 infrastructure, including report subscriptions and history recovery, but no operation registry or request ledger. Reuse existing SQLite, Corvus, SignalR and OpenAPI infrastructure. Keep requests.db independent of optional history. Specify canonicalization, replay response shape and cancellation race precedence in shared fixtures before parallel work. Use an opt-in synthetic operation fixture so existing catalog revisions remain valid. OPS-03 remains partial until M7 provider-wide scenarios. The generic demo operations UI belongs to APP-02 in M8, so M5 has no apps/demo changes.",
-  "m6_notes": "Start after M5 request SDK tasks T-57 and T-58 and their exit gate merge. The current checkout contains the gateway request implementation but lacks those SDK surfaces. Preserve existing M4 delivery, history, retry and DI implementations. Resolve the unspecified post-backfill snapshot behavior consistently in both SDKs. Reuse existing anonymous limits and verify their enforcement. Node 24 is the development baseline, with Node 20 consumer compatibility checked separately and the full CI matrix deferred to M9. M6 covers the BFF and standalone examples. The Vue investigation UI remains M8, and health subscriptions remain M7. Local package verification must never publish artifacts."
+  "m6_notes": "Start after M5 request SDK tasks T-57 and T-58 and their exit gate merge. The current checkout contains the gateway request implementation but lacks those SDK surfaces. Preserve existing M4 delivery, history, retry and DI implementations. Resolve the unspecified post-backfill snapshot behavior consistently in both SDKs. Reuse existing anonymous limits and verify their enforcement. Node 24 is the development baseline, with Node 20 consumer compatibility checked separately and the full CI matrix deferred to M9. M6 covers the BFF and standalone examples. The Vue investigation UI remains M8, and health subscriptions remain M7. Local package verification must never publish artifacts.",
+  "m7_notes": "Current state: DemoProvider and FairMerge exist, but B and station are test fakes, the merged catalog drops operations, the gateway composes only SyntheticUavA, and it serves no health, provider or diagnostics routes. No task touches apps/demo, so there are no UI or Playwright criteria; demo controls and switching the AppHost default to Demo are left to M8. Planning decisions to confirm: (1) B may use Moav.Simulation's anomaly and control primitives but not its generators; (2) standalone A keeps the a-overview fixture (revision demo-a-r1) unless Provider:Dataset=Simulation, while Demo always uses the simulation datasets; (3) health events and REST routes are in M7 because M4 exit notes and SUB-01 leave them open. Risks: each distinct schema takes about 0.5 s to compile, so Benchmark must share schemas; signature changes to admission availability ripple into Application tests; session generation must rise on every reset or new values are fenced as late; timing-sensitive isolation tests must use FakeTimeProvider and barriers. Benchmark latency and throughput measurement, endurance and deployment checks remain M9. Orchestrator adds to Moav.slnx: Moav.Simulation, SyntheticUavB, GroundStation, Benchmark and their test projects."
 }

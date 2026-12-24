@@ -151,7 +151,7 @@ describe('iterators are owned individually', () => {
   it('reports an abnormal end to every iterator, once each', async () => {
     const { handle, hub } = await live();
     const first = handle[Symbol.asyncIterator]();
-    hub.simulateReconnecting();
+    hub.simulateClose(new Error('transport closed'));
     await expect(first.next()).rejects.toThrow();
     await expect(first.next()).resolves.toMatchObject({ done: true });
     const second = handle[Symbol.asyncIterator]();

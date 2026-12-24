@@ -253,12 +253,13 @@ it('reuses verified descriptors across reconnects until the catalog revision cha
   );
   const { client, hub } = await connected(fake);
   await client.getCatalog();
+  const restored = await client.subscribeSignals(options);
   for (const revision of ['rev-1', 'rev-2']) {
     info = { ...info, catalogRevision: revision };
     hub.simulateReconnecting();
     hub.simulateReconnected();
     await client.connect();
-    await client.subscribeSignals(options);
+    await vi.waitFor(() => expect(restored.recoveries).toBe(revision === 'rev-1' ? 1 : 2));
     expect(fake.requests.filter((r) => r.url.endsWith('/catalog'))).toHaveLength(revision === 'rev-1' ? 1 : 2);
   }
   await client.dispose();

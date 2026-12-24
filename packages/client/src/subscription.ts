@@ -1,3 +1,7 @@
+import type { SubscribeSignalsOptions, SubscribeReportsOptions } from './client.js';
+import type { ReportBatch, ReportObservation, CurrentReportState, HistoryPosition } from './types.js';
+import { identity as selectionKey } from './history-validation.js';
+import { Reader } from './validate.js';
 import { raceAbort } from './abort.js';
 import { MoavDeliveryGapError, MoavProtocolError, MoavSubscriptionError } from './errors.js';
 import { subscriptionContext, type MoavLogger } from './logger.js';
@@ -11,7 +15,6 @@ import type {
   SubscriptionAck,
 } from './types.js';
 import {
-  streamIdentity,
   eventIdentity,
   validateSignalBatch,
   validateSnapshotChunk,
@@ -21,7 +24,7 @@ import {
 } from './validate.js';
 
 type Envelope = ReturnType<typeof eventIdentity>;
-type EventKind = 'SignalBatch' | 'Snapshot' | 'SnapshotComplete' | 'DeliveryGap';
+type EventKind = 'ReportBatch' | 'SignalBatch' | 'Snapshot' | 'SnapshotComplete' | 'DeliveryGap';
 interface PreAckEvent {
   readonly kind: EventKind;
   readonly identity: Envelope;
@@ -59,13 +62,6 @@ export function sameAcknowledgement(a: SubscriptionAck, b: SubscriptionAck): boo
   );
 }
 
-/**
- * Handle states (sdk.md). M1 uses `pending` → (`initializing`) → `live` → one terminal state:
- * `closed` (unsubscribed, disposed or client disconnected), `interrupted` (the real-time connection dropped; M1 does
- * not recover subscriptions, so this is terminal) or `faulted` (the gateway reported a closing `DeliveryGap`, or the
- * client buffer overflowed under the `fault` policy).
- * `recovering` is reserved for later milestones.
- */
 export type SubscriptionState =
   'pending' | 'initializing' | 'live' | 'recovering' | 'interrupted' | 'closed' | 'faulted';
 
@@ -95,7 +91,15 @@ export type ErrorCallback = (error: Error) => void;
  * or both. Batches are buffered (bounded, see `bufferCapacity`/`OverflowPolicy`) while an async iterator is active or
  * while no consumer is attached yet; the first callback registered receives the backlog.
  */
-export interface SignalSubscription extends AsyncIterable<SignalBatch> {
+export type SignalSubscription = Subscription<SignalBatch, CurrentSignalState, SubscribeSignalsOptions>;
+export type ReportSubscription = Subscription<ReportBatch, CurrentReportState, SubscribeReportsOptions>;
+interface Subscription<B, S, O> extends AsyncIterable<B> {
+  update(
+    options: Omit<O, 'subscriptionId' | 'recovery' | 'overflowPolicy' | 'bufferCapacity'>,
+  ): Promise<SubscriptionAck>;
+  readonly checkpoint: HistoryPosition | undefined;
+  readonly recoveryError: Error | undefined;
+  readonly recoveries: number;
   readonly subscriptionId: string;
   /** The accepted acknowledgement. */
   readonly ack: SubscriptionAck;
@@ -104,7 +108,7 @@ export interface SignalSubscription extends AsyncIterable<SignalBatch> {
    * Current state captured at the snapshot boundary, resolved at `SnapshotComplete`. Resolves to `[]` when the
    * subscription was created with `includeSnapshot: false`. Rejects if the handle ends before the snapshot completes.
    */
-  readonly snapshot: Promise<readonly CurrentSignalState[]>;
+  readonly snapshot: Promise<readonly S[]>;
   /** Resolves once the handle reaches a terminal state. Never rejects. */
   readonly closed: Promise<SubscriptionCloseInfo>;
   /** Maximum number of buffered batches. */
@@ -129,7 +133,7 @@ export interface SignalSubscription extends AsyncIterable<SignalBatch> {
    */
   readonly unverifiedObservations: number;
   /** Registers a callback for every subsequent batch. Returns a function that removes it. */
-  onBatch(callback: BatchCallback): () => void;
+  onBatch(callback: (batch: B) => void): () => void;
   /**
    * Registers a callback invoked once when the handle ends abnormally: `MoavDeliveryGapError` (code `DELIVERY_GAP`,
    * resubscribe), `MoavSubscriptionError` `BUFFER_OVERFLOW`, or `MoavConnectionError` (connection interrupted). Not
@@ -151,9 +155,13 @@ export interface SignalSubscription extends AsyncIterable<SignalBatch> {
 /** Releases the gateway-side registration of a handle; supplied by the owning client. */
 export type ReleaseSubscription = (handle: SubscriptionHandle) => Promise<void>;
 
+type LiveBatch = SignalBatch | ReportBatch;
+type LiveState = CurrentReportState | CurrentSignalState;
+type LiveCallback = (batch: LiveBatch) => void;
+export type Selection = SubscribeSignalsOptions | SubscribeReportsOptions;
 interface Waiter {
   readonly owner: IteratorState;
-  resolve(result: IteratorResult<SignalBatch>): void;
+  resolve(result: IteratorResult<LiveBatch>): void;
   reject(error: unknown): void;
 }
 
@@ -167,24 +175,24 @@ interface IteratorState {
 /** A buffered batch with its local arrival index (used to never hand callbacks a batch twice or out of order). */
 interface Entry {
   readonly index: number;
-  readonly batch: SignalBatch;
+  readonly batch: LiveBatch;
 }
 
-const DONE: IteratorResult<SignalBatch> = { done: true, value: undefined };
+const DONE: IteratorResult<LiveBatch> = { done: true, value: undefined };
 
 /** Internal implementation of {@link SignalSubscription}, driven by the client's event router. */
-export class SubscriptionHandle implements SignalSubscription {
-  readonly wireId: string;
+export class SubscriptionHandle {
+  wireId: string;
   readonly subscriptionId: string;
   readonly bufferCapacity: number;
   readonly overflowPolicy: OverflowPolicy;
-  readonly snapshot: Promise<readonly CurrentSignalState[]>;
+  snapshot!: Promise<readonly LiveState[]>;
   readonly closed: Promise<SubscriptionCloseInfo>;
 
   #ack: SubscriptionAck | undefined;
   #state: SubscriptionState = 'pending';
   #closeError: Error | undefined;
-  readonly #includeSnapshot: boolean;
+  #includeSnapshot: boolean;
   readonly #release: ReleaseSubscription;
   readonly #logger: MoavLogger | undefined;
   /**
@@ -199,15 +207,15 @@ export class SubscriptionHandle implements SignalSubscription {
   #iterator: IteratorState | undefined;
   /** boundarySequence of the first snapshot chunk; later chunks and SnapshotComplete must match it. */
   #snapshotBoundary: string | undefined;
-  readonly #callbacks = new Set<BatchCallback>();
+  readonly #callbacks = new Set<LiveCallback>();
   readonly #errorCallbacks = new Set<ErrorCallback>();
   readonly #gaps: DeliveryGap[] = [];
-  readonly #snapshotStates = new Map<string, CurrentSignalState>();
+  readonly #snapshotStates = new Map<string, LiveState>();
   #snapshotDone = false;
-  readonly #pendingLive: SignalBatch[] = [];
+  readonly #pendingLive: LiveBatch[] = [];
   #flushingSnapshot = false;
   #pendingEnd: (() => void) | undefined;
-  #resolveSnapshot!: (states: readonly CurrentSignalState[]) => void;
+  #resolveSnapshot!: (states: readonly LiveState[]) => void;
   #rejectSnapshot!: (error: unknown) => void;
   #resolveClosed!: (info: SubscriptionCloseInfo) => void;
   #waiter: Waiter | undefined;
@@ -221,7 +229,7 @@ export class SubscriptionHandle implements SignalSubscription {
   readonly #outbox: (Entry & { shared: boolean })[] = [];
   #draining = false;
   #drainScheduled = false;
-  readonly #expectedSession: string | undefined;
+  #expectedSession: string | undefined;
   #stale = 0;
   /**
    * Batches, Snapshot, SnapshotComplete and DeliveryGap events staged until the acknowledgement reveals
@@ -230,7 +238,7 @@ export class SubscriptionHandle implements SignalSubscription {
    */
   readonly #preAck: PreAckEvent[] = [];
   /** Identities of the requested streams; nested observations must belong to one of them. */
-  readonly #streams: ReadonlySet<string>;
+  #streams: ReadonlySet<string>;
   readonly #inspect: ObservationInspector;
   #unverified = 0;
   #closedByGateway = false;
@@ -246,7 +254,9 @@ export class SubscriptionHandle implements SignalSubscription {
     /** Gateway session of the connection; envelopes from another session are dropped. */
     gatewaySessionId?: string | undefined;
     /** Requested stream keys. */
-    streams: readonly { providerId: string; entityId?: string | null; signalId: string }[];
+    selection: Selection;
+    reports: boolean;
+    update: (h: SubscriptionHandle, o: Selection) => Promise<SubscriptionAck>;
     /** Value-representation check; defaults to structural validation only. */
     inspect?: ObservationInspector | undefined;
   }) {
@@ -261,23 +271,144 @@ export class SubscriptionHandle implements SignalSubscription {
     this.#release = options.release;
     this.#logger = options.logger;
     this.#expectedSession = options.gatewaySessionId;
-    this.#streams = new Set(options.streams.map(streamIdentity));
+    this.selection = options.selection;
+    this.reports = options.reports;
+    this.update = (o) => options.update(this, o);
+    this.#streams = new Set(this.selection.streams.map(selectionKey));
     this.#inspect = options.inspect ?? (() => false);
-    this.snapshot = new Promise<readonly CurrentSignalState[]>((resolve, reject) => {
-      this.#resolveSnapshot = resolve;
-      this.#rejectSnapshot = reject;
-    });
-    // Observed here so an unconsumed snapshot rejection never becomes an unhandled rejection.
-    this.snapshot.catch(() => undefined);
-    if (!options.includeSnapshot) {
-      this.#snapshotDone = true;
-      this.#resolveSnapshot([]);
-    }
+    this.#newSnapshot();
     this.closed = new Promise<SubscriptionCloseInfo>((resolve) => {
       this.#resolveClosed = resolve;
     });
   }
 
+  #newSnapshot() {
+    this.snapshot = new Promise<readonly LiveState[]>((resolve, reject) => {
+      this.#resolveSnapshot = resolve;
+      this.#rejectSnapshot = reject;
+    });
+    // Observed here so an unconsumed snapshot rejection never becomes an unhandled rejection.
+    this.snapshot.catch(() => undefined);
+    if (!this.#includeSnapshot) {
+      this.#snapshotDone = true;
+      this.#resolveSnapshot([]);
+    }
+  }
+  readonly reports: boolean;
+  readonly update: (o: Selection) => Promise<SubscriptionAck>;
+  selection: Selection;
+  replacing: Selection | undefined;
+  established = false;
+  checkpoint: HistoryPosition | undefined;
+  // A failed scan can establish a new baseline only after a full snapshot.
+  snapshotCheckpoint: HistoryPosition | undefined;
+  recoveryError: Error | undefined;
+  recoveries = 0;
+  interruptedAt = 0;
+  controller = new AbortController();
+  #backfill = false;
+  #overlap: LiveBatch[] = [];
+  #seen = new Map<string, number>();
+  #ended = false;
+  interrupt() {
+    if (this.isTerminal) return;
+    this.controller.abort();
+    this.replacing = undefined;
+    this.#state = 'interrupted';
+    this.interruptedAt ||= Date.now();
+    this.#overlap = [];
+    this.#pendingLive.length = 0;
+    this.#preAck.length = 0;
+    this.#snapshotStates.clear();
+  }
+  resume(wire: string, session: string, includeSnapshot: boolean) {
+    this.snapshotCheckpoint = undefined;
+    this.controller = new AbortController();
+    this.wireId = wire;
+    this.#expectedSession = session;
+    this.#ack = undefined;
+    this.#state = 'recovering';
+    this.#backfill = typeof this.selection.recovery === 'object' && !includeSnapshot;
+    this.#reset(includeSnapshot);
+  }
+  resetForSnapshot(wire: string) {
+    this.#overlap = [];
+    this.#seen.clear();
+    this.wireId = wire;
+    this.#ack = undefined;
+    this.#backfill = false;
+    this.#reset(true);
+  }
+  #reset(snapshot: boolean) {
+    this.#includeSnapshot = snapshot;
+    this.#lastSequence = undefined;
+    this.#snapshotBoundary = undefined;
+    this.#snapshotStates.clear();
+    this.#pendingLive.length = 0;
+    this.#flushingSnapshot = false;
+    if (this.#snapshotDone) {
+      this.#snapshotDone = false;
+      this.#newSnapshot();
+    } else if (!snapshot) {
+      this.#snapshotDone = true;
+      this.#resolveSnapshot([]);
+    }
+  }
+  #unique(batch: LiveBatch): LiveBatch {
+    // Live identities are only needed while a subsequent backfill could replay them.
+    // Freeze expiration during the scan so the buffered overlap remains covered.
+    const policy = this.selection.recovery;
+    const now = Date.now();
+    if (!this.#backfill && typeof policy === 'object') {
+      for (const [key, at] of this.#seen) {
+        if (at >= now - policy.durationMs) break;
+        this.#seen.delete(key);
+      }
+    }
+    const observations = batch.observations.filter((o) => {
+      const key = JSON.stringify([o.observationRef, 'signalId' in o ? o.signalId : null]);
+      if (this.#seen.has(key)) return false;
+      if (this.#seen.size >= 100000)
+        throw new MoavSubscriptionError('BUFFER_OVERFLOW', 'Recovery identity buffer exhausted', this.subscriptionId);
+      this.#seen.set(key, now);
+      return true;
+    });
+    return { ...batch, observations } as LiveBatch;
+  }
+  recovered(observations: readonly SignalObservation[] | readonly ReportObservation[], position: HistoryPosition) {
+    const ack = this.ack;
+    const batch = this.#unique({
+      gatewaySessionId: ack.gatewaySessionId,
+      generation: ack.generation,
+      subscriptionId: this.subscriptionId,
+      subscriptionRevision: ack.revision,
+      batchSequence: '0',
+      recovered: true,
+      position,
+      observations,
+    } as LiveBatch);
+    if (batch.observations.length) this.#deliver(batch);
+  }
+  finishRecovery() {
+    while (this.#overlap.length && !this.isTerminal) {
+      const next = this.#overlap.shift();
+      if (!next) break;
+      const drops = this.droppedBatches;
+      const batch = this.#unique(next);
+      if (batch.observations.length) this.#deliver(batch);
+      if (this.droppedBatches !== drops)
+        this.fault(
+          new MoavSubscriptionError('BUFFER_OVERFLOW', 'Lost live observations during handoff', this.subscriptionId),
+        );
+    }
+    if (this.#backfill) this.snapshotCheckpoint = undefined;
+    this.#backfill = false;
+    if (!this.isTerminal) {
+      this.interruptedAt = 0;
+      this.recoveries++;
+      if (this.#snapshotDone) this.#state = 'live';
+    }
+  }
   get ack(): SubscriptionAck {
     if (!this.#ack) {
       throw new Error('The subscription has not been acknowledged yet.');
@@ -325,7 +456,7 @@ export class SubscriptionHandle implements SignalSubscription {
 
   /** True once the handle reached `closed`, `interrupted` or `faulted`. */
   get isTerminal(): boolean {
-    return this.#state === 'closed' || this.#state === 'interrupted' || this.#state === 'faulted';
+    return this.#ended;
   }
 
   /** The error that ended the handle, if any. */
@@ -354,6 +485,7 @@ export class SubscriptionHandle implements SignalSubscription {
     if (this.isTerminal) {
       return;
     }
+    if (this.#backfill) this.recoveryError = error;
     if (this.#ack !== undefined) {
       this.#startRelease();
     }
@@ -412,9 +544,27 @@ export class SubscriptionHandle implements SignalSubscription {
     if (this.isTerminal && kind !== 'SubscriptionAck') return;
     this.#guard(() => {
       const identity = eventIdentity(payload, kind);
+      if (
+        kind === 'SubscriptionAck' &&
+        this.replacing &&
+        this.#ack &&
+        identity.subscriptionRevision === this.#ack.revision + 1 &&
+        identity.generation === this.#ack.generation &&
+        this.#sessionMatches(identity.gatewaySessionId)
+      ) {
+        const next = validateSubscriptionAck(payload, this.reports);
+        if (!next.accepted) return;
+        this.selection = this.replacing;
+        this.replacing = undefined;
+        this.#streams = new Set(this.selection.streams.map(selectionKey));
+        this.#reset(this.selection.includeSnapshot ?? true);
+        this.#ack = undefined;
+        this.#activate(next);
+        return;
+      }
       if (!this.#accepts(identity, kind)) return;
       if (kind === 'SubscriptionAck') {
-        this.#handleAckEvent(validateSubscriptionAck(payload));
+        this.#handleAckEvent(validateSubscriptionAck(payload, this.reports));
       } else if (!this.#ack) {
         this.#stage({ kind, identity, payload });
       } else {
@@ -425,11 +575,33 @@ export class SubscriptionHandle implements SignalSubscription {
 
   #applyEvent(kind: EventKind, payload: unknown): void {
     switch (kind) {
+      case 'ReportBatch': {
+        if (!this.reports) throw new MoavProtocolError(kind, '$', 'unexpected report batch');
+        const r = new Reader(kind),
+          o = r.object(payload, '$');
+        r.envelope(o, '$');
+        r.int64(o, 'batchSequence', '$');
+        r.list(o, 'observations', '$', (v, p) => r.reportObservation(v, p));
+        this.#acceptBatch(payload as ReportBatch);
+        break;
+      }
       case 'SignalBatch':
+        if (this.reports) throw new MoavProtocolError(kind, '$', 'unexpected signal batch');
         this.#acceptBatch(validateSignalBatch(payload));
         break;
       case 'Snapshot':
-        this.#applySnapshot(validateSnapshotChunk(payload));
+        if (this.reports) {
+          const r = new Reader(kind),
+            o = r.object(payload, '$');
+          r.envelope(o, '$');
+          r.int64(o, 'boundarySequence', '$');
+          r.list(o, 'states', '$', (v, p) => {
+            r.reportKey(v, p);
+            const state = r.object(v, p);
+            if ('latest' in state) r.reportObservation(state['latest'], p);
+          });
+          this.#applySnapshot(payload as SnapshotComplete & { states: CurrentReportState[] });
+        } else this.#applySnapshot(validateSnapshotChunk(payload));
         break;
       case 'SnapshotComplete':
         this.#applySnapshotComplete(validateSnapshotComplete(payload));
@@ -451,7 +623,11 @@ export class SubscriptionHandle implements SignalSubscription {
       return;
     }
     this.#ack = ack;
-    this.#state = this.#includeSnapshot && !this.#snapshotDone ? 'initializing' : 'live';
+    this.#state = this.#backfill
+      ? 'recovering'
+      : this.#includeSnapshot && !this.#snapshotDone
+        ? 'initializing'
+        : 'live';
     for (const event of this.#preAck.splice(0)) {
       if (this.isTerminal || this.#pendingEnd) {
         break;
@@ -502,7 +678,7 @@ export class SubscriptionHandle implements SignalSubscription {
   }
 
   /** An acknowledged-identity batch: nested identities and values checked, then delivered. */
-  #acceptBatch(batch: SignalBatch): void {
+  #acceptBatch(batch: LiveBatch): void {
     batch.observations.forEach((observation, i) => {
       this.#checkObservation(observation, 'SignalBatch', `$.observations[${i}]`);
     });
@@ -514,7 +690,7 @@ export class SubscriptionHandle implements SignalSubscription {
     this.#deliverLive(batch);
   }
 
-  #checkLiveBoundary(batch: SignalBatch): void {
+  #checkLiveBoundary(batch: LiveBatch): void {
     if (this.#snapshotBoundary !== undefined) {
       const boundary = BigInt(this.#snapshotBoundary);
       const i = batch.observations.findIndex((o) => BigInt(o.ingestionSequence) <= boundary);
@@ -528,12 +704,36 @@ export class SubscriptionHandle implements SignalSubscription {
     }
   }
 
-  #deliverLive(batch: SignalBatch): void {
+  #deliverLive(batch: LiveBatch): void {
+    const gaps = this.#discontinuities;
     this.#trackSequence(batch.batchSequence);
-    this.#deliver(batch);
+    if (this.#backfill) {
+      if (gaps !== this.#discontinuities) {
+        this.fault(
+          new MoavSubscriptionError(
+            'INCOMPLETE_RECOVERY',
+            'Live batch discontinuity during backfill',
+            this.subscriptionId,
+          ),
+        );
+        return;
+      }
+      if (this.#overlap.length >= this.bufferCapacity) {
+        this.fault(
+          new MoavSubscriptionError('BUFFER_OVERFLOW', 'Live overlap exceeded recovery buffer', this.subscriptionId),
+        );
+        return;
+      }
+      this.#overlap.push(batch);
+      return;
+    }
+    if (typeof this.selection.recovery === 'object') {
+      const unique = this.#unique(batch);
+      if (unique.observations.length) this.#deliver(unique);
+    } else this.#deliver(batch);
   }
 
-  #applySnapshot(chunk: SnapshotChunk): void {
+  #applySnapshot(chunk: SnapshotChunk | (SnapshotComplete & { states: CurrentReportState[] })): void {
     if (this.#snapshotDone) {
       return;
     }
@@ -542,7 +742,7 @@ export class SubscriptionHandle implements SignalSubscription {
     }
     chunk.states.forEach((state, i) => {
       const path = `$.states[${i}]`;
-      const key = streamIdentity(state);
+      const key = selectionKey(state);
       if (!this.#streams.has(key)) {
         throw new MoavProtocolError('Snapshot', path, 'must be one of the requested streams');
       }
@@ -551,7 +751,7 @@ export class SubscriptionHandle implements SignalSubscription {
       if (state.latest) {
         this.#checkObservation(state.latest, 'Snapshot', `${path}.latest`, key);
       }
-      if (state.lastValid) {
+      if ('lastValid' in state && state.lastValid) {
         this.#checkObservation(state.lastValid, 'Snapshot', `${path}.lastValid`, key);
       }
     });
@@ -561,11 +761,16 @@ export class SubscriptionHandle implements SignalSubscription {
    * Nested identity and value representation of one delivered observation: it must carry the acknowledged gateway
    * session and belong to a requested stream (or to `stateKey` inside a snapshot state). Throws MoavProtocolError.
    */
-  #checkObservation(observation: SignalObservation, context: string, path: string, stateKey?: string): void {
+  #checkObservation(
+    observation: SignalObservation | ReportObservation,
+    context: string,
+    path: string,
+    stateKey?: string,
+  ): void {
     if (observation.gatewaySessionId !== this.#ack?.gatewaySessionId) {
       throw new MoavProtocolError(context, `${path}.gatewaySessionId`, 'must be the acknowledged gateway session');
     }
-    const key = streamIdentity(observation);
+    const key = selectionKey(observation);
     if (stateKey === undefined ? !this.#streams.has(key) : key !== stateKey) {
       throw new MoavProtocolError(
         context,
@@ -580,7 +785,7 @@ export class SubscriptionHandle implements SignalSubscription {
     ) {
       throw new MoavProtocolError(context, `${path}.ingestionSequence`, 'must not exceed the snapshot boundary');
     }
-    if (!this.#inspect(observation, context, path)) {
+    if ('signalId' in observation && !this.#inspect(observation, context, path)) {
       this.#unverified++;
     }
   }
@@ -604,6 +809,10 @@ export class SubscriptionHandle implements SignalSubscription {
       return;
     }
     this.#snapshotDone = true;
+    if (this.snapshotCheckpoint) {
+      this.checkpoint = this.snapshotCheckpoint;
+      this.snapshotCheckpoint = undefined;
+    }
     this.#resolveSnapshot([...this.#snapshotStates.values()]);
     this.#snapshotStates.clear();
     for (const batch of this.#pendingLive) this.#checkLiveBoundary(batch);
@@ -613,7 +822,7 @@ export class SubscriptionHandle implements SignalSubscription {
       this.#flushingSnapshot = true;
       queueMicrotask(() => {
         for (let batch = this.#pendingLive.shift(); batch; batch = this.#pendingLive.shift()) {
-          this.#deliverLive(batch);
+          this.#guard(() => this.#deliverLive(batch));
         }
         this.#flushingSnapshot = false;
         this.#finishPendingEnd();
@@ -623,6 +832,8 @@ export class SubscriptionHandle implements SignalSubscription {
 
   #applyGap(gap: DeliveryGap): void {
     this.#gaps.push(gap);
+    if (this.#backfill) this.recoveryError = new MoavDeliveryGapError(gap);
+    if (this.replacing) return;
     this.#logger?.warn?.(`moav: ${subscriptionContext(this)} delivery gap: ${gap.lost} lost (${gap.reason})`);
     // The gateway closed the subscription itself: nothing to release.
     this.claimRelease();
@@ -666,6 +877,10 @@ export class SubscriptionHandle implements SignalSubscription {
       this.#pendingEnd ??= () => this.terminate(state, error);
       return;
     }
+    this.#ended = true;
+    this.controller.abort();
+    this.#overlap = [];
+    this.#seen.clear();
     this.#state = state;
     this.#closeError = error;
     this.#callbacks.clear();
@@ -679,8 +894,8 @@ export class SubscriptionHandle implements SignalSubscription {
       this.#snapshotStates.clear();
       this.#rejectSnapshot(error ?? new Error('The subscription ended before its snapshot completed.'));
     }
-    if (!this.#ack) {
-      // Never acknowledged (rejected or aborted): buffered events are discarded.
+    if (state === 'closed' || !this.#ack) {
+      // Explicit disposal and rejected registrations retain no queued deliveries.
       this.#queue.length = 0;
     }
     const waiter = this.#waiter;
@@ -703,7 +918,7 @@ export class SubscriptionHandle implements SignalSubscription {
 
   // ---- Public API ---------------------------------------------------------------------------------------------------
 
-  onBatch(callback: BatchCallback): () => void {
+  onBatch(callback: LiveCallback): () => void {
     if (this.isTerminal) {
       return () => undefined;
     }
@@ -754,7 +969,7 @@ export class SubscriptionHandle implements SignalSubscription {
     return this.unsubscribe();
   }
 
-  [Symbol.asyncIterator](): AsyncIterator<SignalBatch> {
+  [Symbol.asyncIterator](): AsyncIterator<LiveBatch> {
     if (this.#iterator) {
       throw new Error('A SignalSubscription supports one active async iterator at a time.');
     }
@@ -819,7 +1034,7 @@ export class SubscriptionHandle implements SignalSubscription {
     }
   }
 
-  #next(state: IteratorState): Promise<IteratorResult<SignalBatch>> {
+  #next(state: IteratorState): Promise<IteratorResult<LiveBatch>> {
     const entry = this.#queue.shift();
     if (entry) {
       return Promise.resolve({ done: false, value: entry.batch });
@@ -835,7 +1050,7 @@ export class SubscriptionHandle implements SignalSubscription {
     if (this.#waiter) {
       return Promise.reject(new Error('next() called again before the previous call settled.'));
     }
-    return new Promise<IteratorResult<SignalBatch>>((resolve, reject) => {
+    return new Promise<IteratorResult<LiveBatch>>((resolve, reject) => {
       this.#waiter = { owner: state, resolve, reject };
     });
   }
@@ -850,7 +1065,7 @@ export class SubscriptionHandle implements SignalSubscription {
     }
   }
 
-  #deliver(batch: SignalBatch): void {
+  #deliver(batch: LiveBatch): void {
     // Decide buffering before any callback runs: a callback that removes itself must not cause a replay.
     const index = this.#nextIndex++;
     const toIterator = this.#iterator !== undefined || this.#callbacks.size === 0;

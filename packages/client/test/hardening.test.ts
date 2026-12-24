@@ -55,7 +55,7 @@ it('observes async batch and error failures without delaying other callbacks', a
   handle.onBatch(received);
   hub.emit('SignalBatch', batch(handle.subscriptionId, 1, 1));
   expect(received).toHaveBeenCalledOnce();
-  hub.simulateReconnecting();
+  hub.simulateClose(new Error('transport closed'));
   await tick();
   expect(logger.error).toHaveBeenCalledTimes(2);
 });

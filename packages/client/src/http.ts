@@ -97,6 +97,21 @@ export class RestTransport {
     return url;
   }
 
+  async download(body: unknown, signal: AbortSignal) {
+    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+    if (this.#options.applicationId) headers[APPLICATION_ID_HEADER] = this.#options.applicationId;
+    const response = await this.#options.fetch(this.url('history/export'), {
+      method: 'POST',
+      headers,
+      body: JSON.stringify(body),
+      signal,
+    });
+    if (response.status !== 200) throw new MoavApiError(response.status, parseProblem(await response.text()));
+    return response;
+  }
+  get timeout() {
+    return this.#options.requestTimeoutMs;
+  }
   async send<T>(request: RestRequest): Promise<RestResponse<T>> {
     const { retry } = this.#options;
     const attempts = request.idempotent ? Math.max(1, retry.maxAttempts) : 1;

@@ -122,7 +122,7 @@ const VALUE_TYPES = [
 type Json = Record<string, unknown>;
 
 /** Field readers bound to one payload context; every failure throws MoavProtocolError with a JSON path. */
-class Reader {
+export class Reader {
   constructor(readonly context: string) {}
 
   fail(path: string, problem: string): never {
@@ -236,6 +236,30 @@ class Reader {
     this.string(o, 'signalId', path);
   }
 
+  reportKey(value: unknown, path: string) {
+    const o = this.object(value, path);
+    this.string(o, 'providerId', path);
+    this.optionalString(o, 'entityId', path);
+    this.string(o, 'reportId', path);
+  }
+  reportObservation(value: unknown, path: string) {
+    const o = this.object(value, path);
+    this.reportKey(o, path);
+    for (const k of ['catalogRevision', 'gatewaySessionId', 'observationRef']) this.string(o, k, path);
+    for (const k of ['observationId', 'sourceSessionId']) this.optionalString(o, k, path);
+    this.integer(o, 'schemaVersion', path);
+    this.int64(o, 'ingestionSequence', path);
+    this.timestamp(o, 'receivedTimestamp', path);
+    this.optionalTimestamp(o, 'sourceTimestamp', path);
+    this.oneOf(o, 'validity', VALIDITY, path);
+    this.stringArray(o, 'flags', path, FLAGS);
+    if (!('data' in o)) this.fail(path, 'missing report data');
+    if ('restoredFrom' in o) {
+      const origin = this.object(o['restoredFrom'], path);
+      this.string(origin, 'gatewaySessionId', path);
+      this.int64(origin, 'ingestionSequence', path);
+    }
+  }
   observation(value: unknown, path: string): void {
     const o = this.object(value, path);
     if ('restoredFrom' in o) {
@@ -424,7 +448,7 @@ export function validateCurrentSignals(value: unknown): CurrentSignalsResult {
   return value as CurrentSignalsResult;
 }
 
-export function validateSubscriptionAck(value: unknown): SubscriptionAck {
+export function validateSubscriptionAck(value: unknown, reports = false): SubscriptionAck {
   const r = new Reader('SubscriptionAck');
   const o = r.object(value, ROOT);
   r.string(o, 'gatewaySessionId', ROOT);
@@ -442,7 +466,8 @@ export function validateSubscriptionAck(value: unknown): SubscriptionAck {
   }
   r.list(o, 'rejections', ROOT, (v, p) => {
     const rejection = r.object(v, p);
-    r.streamKey(rejection['stream'], `${p}.stream`);
+    if (reports) r.reportKey(rejection['stream'], p);
+    else r.streamKey(rejection['stream'], `${p}.stream`);
     r.string(rejection, 'code', p);
     r.string(rejection, 'detail', p);
   });

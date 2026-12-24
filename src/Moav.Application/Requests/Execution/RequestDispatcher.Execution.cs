@@ -64,7 +64,7 @@ public sealed partial class RequestDispatcher
         {
             var invoked = false;
             HandlerOutcome outcome;
-            if (execution.Cancellation.IsCancellationRequested || time.GetUtcNow() >= execution.Deadline)
+            if (stopping || execution.Cancellation.IsCancellationRequested || time.GetUtcNow() >= execution.Deadline)
             {
                 outcome = new HandlerOutcome(HandlerEnd.Stopped);
             }
@@ -109,38 +109,40 @@ public sealed partial class RequestDispatcher
     {
         var observedAt = time.GetUtcNow();
         var expired = observedAt >= execution.Deadline;
-        var progress = execution.CloseProgress();
+        execution.DisarmDeadline();
+        execution.CloseProgress();
         var requestId = execution.RequestId;
         var interrupted = stopping;
-        Func<StoredRequest, RequestTransition?> decide = current => current.Detail.Status switch
+        RequestTransition? Decide(StoredRequest current)
         {
-            RequestStatus.Accepted => null,
-            _ when expired => ExecutionOutcomes.TimedOut(current, observedAt),
-            _ when outcome.End == HandlerEnd.Succeeded => ExecutionOutcomes.Succeeded(current, observedAt, outcome.Result!.Value),
-            _ when outcome.End == HandlerEnd.Failed =>
-                ExecutionOutcomes.Fail(current, observedAt, outcome.Error!, outcome.EffectUncertain),
-            RequestStatus.CancellationRequested => ExecutionOutcomes.Move(current, RequestStatus.Cancelled, observedAt),
-            _ when interrupted => ExecutionOutcomes.Indeterminate(current, observedAt),
-            // Stopped without anyone asking it to.
-            _ => ExecutionOutcomes.Fail(current, observedAt, ExecutionOutcomes.Threw().Error!, uncertain: true),
-        };
+            var at = RevisionTime(current);
+            return current.Detail.Status switch
+            {
+                RequestStatus.Accepted => null,
+                _ when expired => ExecutionOutcomes.TimedOut(current, at),
+                _ when outcome.End == HandlerEnd.Succeeded => ExecutionOutcomes.Succeeded(current, at, outcome.Result!.Value),
+                _ when outcome.End == HandlerEnd.Failed =>
+                    ExecutionOutcomes.Fail(current, at, outcome.Error!, outcome.EffectUncertain),
+                RequestStatus.CancellationRequested => ExecutionOutcomes.Move(current, RequestStatus.Cancelled, at),
+                _ when interrupted => ExecutionOutcomes.Indeterminate(current, at),
+                // Stopped without anyone asking it to.
+                _ => ExecutionOutcomes.Fail(current, at, ExecutionOutcomes.Threw().Error!, uncertain: true),
+            };
+        }
 
-        await execution.Writes.WaitAsync(CancellationToken.None).ConfigureAwait(false);
         try
         {
-            if (progress is not null && !expired)
-            {
-                try
-                {
-                    await WriteProgressAsync(requestId, progress).ConfigureAwait(false);
-                }
-                catch (Exception exception)
-                {
-                    onFault?.Invoke(exception);
-                }
-            }
+            await PersistAsync().ConfigureAwait(false);
+        }
+        catch (Exception exception)
+        {
+            onFault?.Invoke(exception);
+            unwritten[requestId] = PersistAsync;
+        }
 
-            var applied = await ApplyAsync(requestId, decide, CancellationToken.None).ConfigureAwait(false);
+        async Task PersistAsync()
+        {
+            var applied = await FinishAsync(execution, Decide).ConfigureAwait(false);
             var late = applied.Request is { } request && RequestLifecycle.IsTerminal(request.Detail.Status) &&
                 (!applied.Committed || expired);
             if (late && invoked)
@@ -151,20 +153,26 @@ public sealed partial class RequestDispatcher
                     HandlerEnd.Failed => "LATE_FAILURE",
                     _ => "LATE_CANCELLATION",
                 };
-                await ledger.RecordLateEvidenceAsync(
-                    new LateEvidence(requestId, observedAt, code, "The handler exited after the request was terminal."),
-                    CancellationToken.None).ConfigureAwait(false);
+                await RecordEvidenceAsync(new LateEvidence(
+                    requestId, observedAt, code, "The handler exited after the request was terminal.")).ConfigureAwait(false);
             }
+        }
+    }
+
+    private async Task RecordEvidenceAsync(LateEvidence evidence)
+    {
+        Task WriteAsync() => ledger.RecordLateEvidenceAsync(evidence, CancellationToken.None);
+
+        try
+        {
+            await WriteAsync().ConfigureAwait(false);
         }
         catch (Exception exception)
         {
-            // The slot is free once the handler has exited; the outcome is kept for the next pass.
+            // The transition is already durable. Retry only this evidence, without retaining the handler or result.
+            unwritten[evidence.RequestId] = WriteAsync;
             onFault?.Invoke(exception);
-            unwritten[requestId] = decide;
-        }
-        finally
-        {
-            execution.Writes.Release();
+            Signal();
         }
     }
 
@@ -172,27 +180,32 @@ public sealed partial class RequestDispatcher
     {
         try
         {
-            _ = execution.Cancellation.CancelAsync();
-            await execution.Writes.WaitAsync(CancellationToken.None).ConfigureAwait(false);
-            try
-            {
-                await ApplyAsync(execution.RequestId, Expire, CancellationToken.None).ConfigureAwait(false);
-            }
-            finally
-            {
-                execution.Writes.Release();
-            }
+            _ = CancelHandlerAsync(execution);
+            await FinishAsync(execution, Expire).ConfigureAwait(false);
         }
         catch (Exception exception)
         {
             onFault?.Invoke(exception);
             // An outcome observed by the handler takes precedence over this entry.
-            unwritten.TryAdd(execution.RequestId, Expire);
+            unwritten.TryAdd(execution.RequestId, () => FinishAsync(execution, Expire));
             Signal();
         }
 
         RequestTransition? Expire(StoredRequest current) =>
-            current.Detail.Status == RequestStatus.Accepted ? null : ExecutionOutcomes.TimedOut(current, time.GetUtcNow());
+            current.Detail.Status == RequestStatus.Accepted ? null : ExecutionOutcomes.TimedOut(current, RevisionTime(current));
+    }
+
+    private async Task<Applied> FinishAsync(Execution execution, Func<StoredRequest, RequestTransition?> decide)
+    {
+        await execution.Writes.WaitAsync(CancellationToken.None).ConfigureAwait(false);
+        try
+        {
+            return await ApplyAsync(execution.RequestId, decide, CancellationToken.None, execution).ConfigureAwait(false);
+        }
+        finally
+        {
+            execution.Writes.Release();
+        }
     }
 
     private async Task WriteProgressAsync(string requestId, RequestProgress progress)
@@ -206,7 +219,7 @@ public sealed partial class RequestDispatcher
             }
 
             var result = await ledger.RecordProgressAsync(
-                new RequestProgressUpdate(requestId, current.Detail.Revision, progress, time.GetUtcNow()), CancellationToken.None)
+                new RequestProgressUpdate(requestId, current.Detail.Revision, progress, RevisionTime(current)), CancellationToken.None)
                 .ConfigureAwait(false);
             if (result.Disposition == TransitionDisposition.RevisionConflict)
             {
@@ -270,6 +283,8 @@ public sealed partial class RequestDispatcher
 
         public TaskCompletionSource Exited { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
+        public void DisarmDeadline() => deadlineTimer.Dispose();
+
         public void ArmDeadline()
         {
             var remaining = Deadline - owner.time.GetUtcNow();
@@ -297,12 +312,22 @@ public sealed partial class RequestDispatcher
         /// <summary>Ends progress and returns the value that has not been written yet.</summary>
         public RequestProgress? CloseProgress()
         {
-            deadlineTimer.Dispose();
             lock (progressSync)
             {
                 progressClosed = true;
                 progressTimer.Dispose();
                 return latest;
+            }
+        }
+
+        public void ConfirmProgress(RequestProgress value)
+        {
+            lock (progressSync)
+            {
+                if (ReferenceEquals(latest, value))
+                {
+                    latest = null;
+                }
             }
         }
 
@@ -371,11 +396,11 @@ public sealed partial class RequestDispatcher
                     }
 
                     value = latest;
-                    latest = null;
                     lastProgress = owner.time.GetUtcNow();
                 }
 
                 await owner.WriteProgressAsync(RequestId, value).ConfigureAwait(false);
+                ConfirmProgress(value);
             }
             catch (Exception exception)
             {

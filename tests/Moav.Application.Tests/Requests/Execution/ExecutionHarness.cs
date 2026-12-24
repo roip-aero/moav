@@ -68,10 +68,10 @@ internal sealed class ExecutionHarness : IAsyncDisposable
 
     private int next;
 
-    public ExecutionHarness(RequestExecutionOptions? options = null)
+    public ExecutionHarness(RequestExecutionOptions? options = null, Action<Exception>? onFault = null)
     {
         Catalog = Compile();
-        Dispatcher = Create(Catalog, options);
+        Dispatcher = Create(Catalog, options, onFault);
     }
 
     public FakeTimeProvider Time { get; } = new(new DateTimeOffset(2030, 1, 1, 0, 0, 0, TimeSpan.Zero));
@@ -84,8 +84,8 @@ internal sealed class ExecutionHarness : IAsyncDisposable
 
     public RequestDispatcher Dispatcher { get; }
 
-    public RequestDispatcher Create(CompiledCatalog catalog, RequestExecutionOptions? options = null) =>
-        new(Ledger, catalog, Provider, Adapter, Time, Ledger, options);
+    public RequestDispatcher Create(CompiledCatalog catalog, RequestExecutionOptions? options = null, Action<Exception>? onFault = null) =>
+        new(Ledger, catalog, Provider, Adapter, Time, Ledger, options, onFault);
 
     /// <summary>The fixture catalog plus independent copies of the acknowledge operation (<c>a.extra-N</c>).</summary>
     public static CompiledCatalog Compile(Func<OperationDescriptor, OperationDescriptor>? change = null)

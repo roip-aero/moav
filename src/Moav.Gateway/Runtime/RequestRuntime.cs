@@ -35,6 +35,7 @@ internal sealed partial class RequestRuntime(
     private readonly CancellationTokenSource stopping = new();
     private volatile RequestDispatcher? dispatcher;
     private volatile bool dispatching;
+    private volatile bool closed;
     private IOperationExecutor? executor;
     private Task activation = Task.CompletedTask;
     private Task maintenance = Task.CompletedTask;
@@ -43,7 +44,7 @@ internal sealed partial class RequestRuntime(
 
     public CompiledCatalog? Catalog => runtime.Data?.Catalog;
 
-    public bool CanExecute(string providerId) => executor is not null && dispatching && runtime.AcceptsSubscriptions;
+    public bool CanExecute(string providerId) => executor is not null && dispatching && !closed && runtime.AcceptsSubscriptions;
 
     public void Signal() => dispatcher?.Signal();
 
@@ -58,6 +59,12 @@ internal sealed partial class RequestRuntime(
         var created = new RequestDispatcher(ledger, catalog, operations, AdapterInstanceId, time, publisher,
             options.Value.Execution(), Fault);
         dispatcher = created;
+        if (closed)
+        {
+            created.BeginShutdown();
+            return;
+        }
+
         var token = stopping.Token;
         maintenance = Task.Run(() => MaintainAsync(token), CancellationToken.None);
         try
@@ -80,10 +87,16 @@ internal sealed partial class RequestRuntime(
         }
     }
 
+    public void BeginShutdown()
+    {
+        closed = true;
+        dispatcher?.BeginShutdown();
+    }
+
     /// <summary>Stops dispatch, waits for handlers and records what stays unresolved for the next start.</summary>
     public async Task StopAsync(CancellationToken cancellationToken)
     {
-        dispatching = false;
+        BeginShutdown();
         await stopping.CancelAsync().ConfigureAwait(false);
         try
         {
@@ -115,6 +128,11 @@ internal sealed partial class RequestRuntime(
     {
         try
         {
+            if (closed)
+            {
+                return true;
+            }
+
             await dispatcher!.StartAsync(cancellationToken).ConfigureAwait(false);
             dispatching = true;
             return true;

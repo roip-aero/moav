@@ -35,7 +35,14 @@ internal sealed partial class GatewayLedger(IOptions<RequestOptions> options, IL
     public Task RecordLateEvidenceAsync(LateEvidence evidence, CancellationToken cancellationToken) =>
         UseAsync(async l =>
         {
-            await l.RecordLateEvidenceAsync(evidence, cancellationToken).ConfigureAwait(false);
+            // A single dispatcher serializes retries for this request. A prior attempt may have
+            // committed even if the caller never observed success.
+            var existing = await l.ReadLateEvidenceAsync(evidence.RequestId, cancellationToken).ConfigureAwait(false);
+            if (!existing.Contains(evidence))
+            {
+                await l.RecordLateEvidenceAsync(evidence, cancellationToken).ConfigureAwait(false);
+            }
+
             return true;
         });
 

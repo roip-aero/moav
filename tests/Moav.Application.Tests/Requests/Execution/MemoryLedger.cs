@@ -115,10 +115,17 @@ internal sealed class MemoryLedger : IRequestLedger, IRequestNotifications
         }
     }
 
+    public bool FailProgress { get; set; }
+
     public Task<TransitionResult> RecordProgressAsync(RequestProgressUpdate update, CancellationToken cancellationToken)
     {
         lock (sync)
         {
+            if (FailProgress)
+            {
+                throw new RequestLedgerUnavailableException();
+            }
+
             var current = Find(update.RequestId)!;
             if (current.Detail.Revision != update.ExpectedRevision)
             {
@@ -136,10 +143,17 @@ internal sealed class MemoryLedger : IRequestLedger, IRequestNotifications
         }
     }
 
+    public bool FailEvidence { get; set; }
+
     public Task RecordLateEvidenceAsync(LateEvidence late, CancellationToken cancellationToken)
     {
         lock (sync)
         {
+            if (FailEvidence)
+            {
+                throw new RequestLedgerUnavailableException();
+            }
+
             evidence.Add(late);
         }
 

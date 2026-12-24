@@ -1,0 +1,289 @@
+{
+  "milestone": "M4",
+  "notes": "M3 storage, retention, recovery and raw REST code exists, but its feasibility gate is not recorded in the roadmap. Confirm that gate before expanding history. Raw queries currently truncate without cursors. Signal delivery modes exist, while report subscriptions, replacement and automatic handle restoration remain open. Specify cursor lifetime, aggregate precision and export completion semantics in shared fixtures. Regenerate OpenAPI types after each REST change. M4 targets Gateway and SDK behavior. Demo investigation UI remains M8, and BFF checkpoint integration remains M6.",
+  "tasks": [
+    {
+      "key": "m4-history-pagination",
+      "title": "Complete filtered history pagination and stable query boundaries",
+      "wave": 1,
+      "files": [
+        "src/Moav.Contracts/History/RawHistory.cs",
+        "src/Moav.Contracts/Errors/HistoryErrors.cs",
+        "src/Moav.Application/History/Models/RawQuery.cs",
+        "src/Moav.Application/History/Queries/HistoryCursor*.cs",
+        "src/Moav.Infrastructure.Sqlite/Storage/Queries.cs",
+        "src/Moav.Gateway/Api/RawHistoryEndpoints.cs",
+        "src/Moav.Gateway/Api/HistoryCursor*.cs",
+        "src/Moav.Gateway/Api/HistoryEndpoints.cs",
+        "tests/Moav.Application.Tests/History/InMemory/MemoryQueries.cs",
+        "tests/Moav.Application.Tests/History/Reading/**",
+        "tests/Moav.Contracts.Tests/History/**",
+        "tests/Moav.Gateway.Tests/History/Api/**",
+        "contracts/fixtures/history-api/**",
+        "packages/client/src/generated/rest.ts"
+      ],
+      "needs_projects": [],
+      "needs_packages": [],
+      "depends_on": [],
+      "acceptance_criteria": [
+        "HIS-01, history.md#queries and api.md#rest-under-api-v1. Extend the existing signal and report query contracts with required and excluded flags, cursor and nextCursor. Return hasMore exactly when another page exists. Preserve existing requests and reject unsupported flags, conflicting policies, duplicate streams, invalid intervals and limits outside 1–10000 with structured 400 responses.",
+        "HIS-01, history.md#queries. Run identical in-memory and SQLite cases over multiple streams, tied timestamps and page sizes 1, 2 and 10000. Concatenated pages equal the unpaged reference ordered by chosen timestamp, durable order and stream ID. Each predecessor appears separately exactly once and counts against the existing global page limit.",
+        "HIS-01, history.md#queries. Reuse contracts/fixtures/history-api/raw.json to assert source, received and effective result identities, missing-source counts, fallback flags, exact UTC fractional timestamps and [from,to) boundaries. Exercise all three quality policies and explicit flag combinations.",
+        "HIS-01 and COV-01, history.md#queries and history.md#coverage-and-recovery. Bind opaque cursors to the canonical selection, clock, filters, lineage, initial committed boundary and continuation key. Concurrent writes including late arrivals never enter subsequent pages. Reject altered, expired, foreign-lineage and retention-invalidated cursors with distinct stable errors. Use controlled time and release the read transaction after every page.",
+        "API-01 and REC-01, api.md#rest-under-api-v1 and operations.md#resource-ceilings. Enforce the shared 16-query gateway ceiling with a blocked-reader test, actionable excess-request response and permit release on cancellation. Preserve history-disabled and unavailable responses, receipt-time coverage and hub-independent REST access. Regenerate the TypeScript REST types."
+      ],
+      "verify": [
+        "dotnet build src/Moav.Gateway/Moav.Gateway.csproj -c Release",
+        "dotnet test --project tests/Moav.Contracts.Tests/Moav.Contracts.Tests.csproj -c Release",
+        "dotnet test --project tests/Moav.Application.Tests/Moav.Application.Tests.csproj -c Release",
+        "dotnet test --project tests/Moav.Gateway.Tests/Moav.Gateway.Tests.csproj -c Release",
+        "npm run generate:openapi -w @moav/client",
+        "npm test -w @moav/client"
+      ]
+    },
+    {
+      "key": "m4-live-routing",
+      "title": "Add report routing and atomic subscription replacement to application live state",
+      "wave": 1,
+      "files": [
+        "src/Moav.Contracts/Subscriptions/**",
+        "src/Moav.Contracts/Observations/Queries.cs",
+        "src/Moav.Application/Live/**",
+        "src/Moav.Application/IngestionOptions.cs",
+        "tests/Moav.Application.Tests/LiveSubscriptionTests.cs",
+        "tests/Moav.Application.Tests/Live/**",
+        "tests/Moav.Contracts.Tests/Subscriptions/**",
+        "contracts/fixtures/delivery/**"
+      ],
+      "needs_projects": [],
+      "needs_packages": [],
+      "depends_on": [],
+      "acceptance_criteria": [
+        "SUB-01, api.md#signalr-hubs-v1-communication. Add immutable report subscription, report snapshot, report batch and full-replacement contracts with versioned examples. Preserve existing signal wire names and decimal-string sequences. Default signals to Latest at 100 ms and reports to EveryObservation.",
+        "SUB-01, api.md#signalr-hubs-v1-communication. Extend LiveState's existing commit boundary and report state to route explicit report keys independently of signals. Tests prove that identical local IDs from different origins or entities never cross subscriptions and that one accepted report produces one report occurrence regardless of its child count.",
+        "SUB-01, api.md#signalr-hubs-v1-communication. Validate replacements completely before changing registrations. A request with two invalid streams reports both, preserves old membership, revision and queued delivery, and consumes no extra registrations. A valid replacement increments revision once, removes obsolete interest and snapshots only added streams when requested.",
+        "SUB-01, api.md#signalr-hubs-v1-communication. Use FakeTimeProvider and shared timelines containing repeats, null, absence, duplicates, late data and quality changes to assert exact delivered identities for every mode and quality policy. Latest coalesces eligible current state per stream. OnChange preserves meaningful transitions. EveryObservation preserves eligible repeats.",
+        "SUB-01, api.md#signalr-hubs-v1-communication. Force commits immediately before and after snapshot capture and replacement. Assert no duplicate boundary delivery, bounded queues, explicit lost counts for discarded occurrences or transitions, isolated fast subscribers and zero residual registrations after removal. Intentional Latest coalescing does not count as loss."
+      ],
+      "verify": [
+        "dotnet build src/Moav.Application/Moav.Application.csproj -c Release",
+        "dotnet build src/Moav.Gateway/Moav.Gateway.csproj -c Release",
+        "dotnet test --project tests/Moav.Contracts.Tests/Moav.Contracts.Tests.csproj -c Release",
+        "dotnet test --project tests/Moav.Application.Tests/Moav.Application.Tests.csproj -c Release",
+        "dotnet test --project tests/Moav.Gateway.Tests/Moav.Gateway.Tests.csproj -c Release"
+      ]
+    },
+    {
+      "key": "m4-history-aggregation",
+      "title": "Implement precision-preserving buckets, transitions and historical drill-down",
+      "wave": 2,
+      "files": [
+        "src/Moav.Contracts/History/**",
+        "src/Moav.Application/History/Models/**",
+        "src/Moav.Application/History/Queries/**",
+        "src/Moav.Application/Ingestion/ExactDecimal.cs",
+        "src/Moav.Gateway/Api/RawHistoryEndpoints.cs",
+        "src/Moav.Gateway/Api/AggregateHistory*.cs",
+        "src/Moav.Gateway/Api/WireSchema.cs",
+        "tests/Moav.Contracts.Tests/History/**",
+        "tests/Moav.Application.Tests/History/Aggregation/**",
+        "tests/Moav.Gateway.Tests/History/Api/**",
+        "contracts/fixtures/history-aggregation/**",
+        "packages/client/src/generated/rest.ts"
+      ],
+      "needs_projects": [],
+      "needs_packages": [],
+      "depends_on": [
+        "m4-history-pagination"
+      ],
+      "acceptance_criteria": [
+        "HIS-02 and API-01, history.md#queries and api.md#rest-under-api-v1. Extend POST /api/v1/history/signals/query with explicit numeric bucket and state-transition modes. Define positive bucket width, UTC alignment anchored at from, clipped final bucket, deterministic tie ordering and compatible response schemas. Reject incompatible types and mode parameters with field-level ProblemDetails.",
+        "HIS-02, history.md#queries. A fixture containing values 2, 10, 4 in one bucket yields first 2, last 4, minimum 2, maximum 10, observation-weighted average 16/3 under the documented rounding rule and valid count 3. Preserve extremum timestamps and parent references. Assert total, valid and per-quality counts with additional invalid, null, absent and duplicate samples.",
+        "HIS-01 and HIS-02, history.md#queries. Apply clock, quality and flag filters before aggregation. Assert that filtered peaks disappear, empty buckets have zero counts and no fabricated values, and a bucket split across internal raw pages yields the same result as a single scan at the original high-water mark.",
+        "HIS-02, history.md#queries and contracts.md logical value representations. Preserve Int64, UInt64 and exact decimal values without binary floating-point conversion. Add shared cases above 2^53, decimal scale boundaries, tied extrema and deterministic average rounding. Boolean and enum transitions retain original time and quality across page boundaries. String events and structured values remain available unchanged through raw queries.",
+        "HIS-02 and COV-01, history.md#queries and history.md#coverage-and-recovery. Query two compatible catalog revisions in one series and resolve each selected observation through the existing parent endpoint to its original payload, descriptor and schema. Preserve coverage and pinned-boundary metadata, cancellation and bounded scan state. Regenerate and drift-check OpenAPI types."
+      ],
+      "verify": [
+        "dotnet build src/Moav.Gateway/Moav.Gateway.csproj -c Release",
+        "dotnet test --project tests/Moav.Contracts.Tests/Moav.Contracts.Tests.csproj -c Release",
+        "dotnet test --project tests/Moav.Application.Tests/Moav.Application.Tests.csproj -c Release",
+        "dotnet test --project tests/Moav.Gateway.Tests/Moav.Gateway.Tests.csproj -c Release",
+        "npm run generate:openapi -w @moav/client",
+        "npm test -w @moav/client"
+      ]
+    },
+    {
+      "key": "m4-hub-delivery",
+      "title": "Expose report subscriptions, revision changes and bounded gap recovery through SignalR",
+      "wave": 2,
+      "files": [
+        "src/Moav.Gateway/Hubs/**",
+        "src/Moav.Gateway/Composition/GatewayComposition.cs",
+        "src/Moav.Gateway/Composition/IngestionOptionsValidator.cs",
+        "src/Moav.Gateway/Runtime/GatewayRuntime.cs",
+        "tests/Moav.Gateway.Tests/BatchingTests.cs",
+        "tests/Moav.Gateway.Tests/DispatcherRaceTests.cs",
+        "tests/Moav.Gateway.Tests/HubTests.cs",
+        "tests/Moav.Gateway.Tests/HubRecorder.cs",
+        "tests/Moav.Gateway.Tests/Hubs/**",
+        "contracts/fixtures/delivery/**"
+      ],
+      "needs_projects": [],
+      "needs_packages": [],
+      "depends_on": [
+        "m4-live-routing"
+      ],
+      "acceptance_criteria": [
+        "API-01 and SUB-01, api.md#signalr-hubs-v1-communication. Expose SubscribeReports, UpdateSignalSubscription and UpdateReportSubscription on the existing JSON hub. Real hub tests verify connection-scoped IDs, matching invocation and event acknowledgements, effective policies and stable session, generation and revision fields.",
+        "SUB-01, api.md#signalr-hubs-v1-communication. Assert acknowledgement, zero or more snapshot chunks, SnapshotComplete and live batches in that order. Block a send during replacement and prove stale revisions cannot appear as current. Rejected updates preserve prior delivery and accepted updates snapshot only additions.",
+        "SUB-01, api.md#signalr-hubs-v1-communication. Test with controlled time that Latest respects its effective interval and eligible normal batches wait at most 50 ms, contain at most 500 items and serialize within 256 KiB. Deliver an individually valid maximum-size report alone with a documented bounded envelope allowance. Reject oversized invalid input explicitly.",
+        "SUB-01 and REC-01, api.md#signalr-hubs-v1-communication and api.md#recovery. Force initialization overflow and sustained blocked sends. Emit DeliveryGap with generation, revision, last batch sequence, reason, lost count and closure state before reinitialization where transport permits. Support a fresh snapshot subscription after closure, disconnect sustained slow consumers and demonstrate uninterrupted delivery to a fast peer.",
+        "REC-01, operations.md#resource-ceilings. Test the configured 30-connection, 500 interactive signal-stream and 50 report-stream defaults at the boundary and one above. Count replacements without double charging, preserve configured higher signal limits, and release registrations, loops and quotas after unsubscribe, failure and disconnect."
+      ],
+      "verify": [
+        "dotnet build src/Moav.Gateway/Moav.Gateway.csproj -c Release",
+        "dotnet test --project tests/Moav.Application.Tests/Moav.Application.Tests.csproj -c Release",
+        "dotnet test --project tests/Moav.Gateway.Tests/Moav.Gateway.Tests.csproj -c Release",
+        "dotnet test --project tests/Moav.Client.Tests/Moav.Client.Tests.csproj -c Release"
+      ]
+    },
+    {
+      "key": "m4-streaming-export",
+      "title": "Stream scoped CSV and self-contained history bundles under retention pressure",
+      "wave": 3,
+      "files": [
+        "src/Moav.Contracts/History/Export*.cs",
+        "src/Moav.Contracts/Errors/HistoryErrors.cs",
+        "src/Moav.Application/History/Export/**",
+        "src/Moav.Gateway/Api/HistoryEndpoints.cs",
+        "src/Moav.Gateway/Api/HistoryExport*.cs",
+        "src/Moav.Gateway/Api/WireSchema.cs",
+        "tests/Moav.Application.Tests/History/Export/**",
+        "tests/Moav.Application.Tests/History/Maintenance/RetentionTests.cs",
+        "tests/Moav.Gateway.Tests/History/Export/**",
+        "contracts/fixtures/history-export/**",
+        "packages/client/src/generated/rest.ts"
+      ],
+      "needs_projects": [],
+      "needs_packages": [],
+      "depends_on": [
+        "m4-history-aggregation"
+      ],
+      "acceptance_criteria": [
+        "STO-02, HIS-02 and API-01, history.md#retention-and-export and api.md#rest-under-api-v1. Add POST /api/v1/history/export for scalar CSV and ZIP, reusing validated history selection, clock, flags and a fixed committed boundary. Verify content types, filenames, disabled-history errors, invalid selection errors and rejection of structured CSV values before streaming.",
+        "HIS-02, history.md#retention-and-export. Parse CSV independently and compare exact selected rows including repeated samples, distinct null and absent availability, flags, timestamps, decimal strings, parent identities and correctly escaped commas, quotes and line breaks. Concurrent late commits do not enter the export.",
+        "HIS-02 and COV-01, history.md#retention-and-export. Open the ZIP independently and validate manifest.json, catalog.json, schemas/, reports.ndjson and signals.ndjson. Verify format version, selection, interval, clock, filters, coverage, revisions, declared parent context and every original schema reference. Include each required parent once, exclude unrelated observations and disclose any additional parent content.",
+        "STO-02 and COV-01, history.md#retention-and-export and history.md#coverage-and-recovery. Reuse controlled receipt-time retention tests for the one-hour default, minute checks, 10000-row batch ceiling, WAL accounting and simulated disk pressure. Demonstrate partial coverage after early cleanup and explicit incomplete-export behavior if retention removes required rows during a multi-page export.",
+        "STO-02 and REC-01, history.md#retention-and-export and operations.md#resource-ceilings. A blocked destination test proves output starts before the entire selection is read, read-ahead stays within a documented fixed page or byte bound, and cancellation releases readers and both export permits. A third concurrent export receives an actionable limit error. Inject a post-header failure and verify consumers can distinguish truncation from completed output. Regenerate OpenAPI types."
+      ],
+      "verify": [
+        "dotnet build src/Moav.Gateway/Moav.Gateway.csproj -c Release",
+        "dotnet test --project tests/Moav.Application.Tests/Moav.Application.Tests.csproj -c Release",
+        "dotnet test --project tests/Moav.Gateway.Tests/Moav.Gateway.Tests.csproj -c Release",
+        "npm run generate:openapi -w @moav/client",
+        "npm test -w @moav/client"
+      ]
+    },
+    {
+      "key": "m4-dotnet-sdk",
+      "title": "Deliver C# history APIs, report handles and independent reconnect recovery",
+      "wave": 4,
+      "files": [
+        "src/Moav.Client/**",
+        "tests/Moav.Client.Tests/**"
+      ],
+      "needs_projects": [],
+      "needs_packages": [],
+      "depends_on": [
+        "m4-hub-delivery",
+        "m4-streaming-export"
+      ],
+      "acceptance_criteria": [
+        "HIS-01, HIS-02, STO-02 and API-01, history.md#queries, history.md#retention-and-export and api.md#rest-under-api-v1. Expose cancellable C# signal and report pages, aggregate and transition reads, availability, original parent lookup, checkpoint recovery and streamed export through the public client. Run against Kestrel without connecting the hub and validate the shared history fixtures, exact values, cursor traversal, CSV and ZIP contents and typed error outcomes.",
+        "SUB-01, api.md#signalr-hubs-v1-communication. Support report handles and atomic signal/report updates using one hub connection. Consume shared delivery fixtures for all modes, rejected replacement and snapshot ordering. Discard obsolete generations and revisions, surface missing batch sequences and DeliveryGap, and accept nonconsecutive global ingestion sequences without reporting false loss.",
+        "REC-01, api.md#recovery. Replace unconditional handle termination on reconnect with independent restoration after compatibility, gateway session and catalog verification. A controlled reconnect with one removed stream restores the unaffected handle, reports the removed selection explicitly and never revives a disposed handle. Default restoration requests a snapshot and LiveOnly skips it.",
+        "REC-01 and COV-01, api.md#recovery and history.md#coverage-and-recovery. Implement opt-in duration-bounded HistoricalBackfill with bounded live buffering, a fixed recovery boundary, complete-occurrence checkpoint advancement, parent-reference plus signal-ID deduplication, recovered provenance and a persistence-lag recheck. Test overlap, restart with retained lineage, changed lineage, expired checkpoint, partial or unknown coverage and buffer overflow. Surface incomplete recovery and require a new snapshot on invalid checkpoints.",
+        "REC-01, operations.md#resource-ceilings and api.md#recovery. Block four concurrent history calls and prove a fifth waits cooperatively. Cancellation and disposal release permits, streams, pending recovery work and gateway registrations. Update existing lifecycle and gap tests to distinguish recoverable interruptions from terminal incompatibility."
+      ],
+      "verify": [
+        "dotnet build src/Moav.Client/Moav.Client.csproj -c Release",
+        "dotnet build src/Moav.Gateway/Moav.Gateway.csproj -c Release",
+        "dotnet test --project tests/Moav.Client.Tests/Moav.Client.Tests.csproj -c Release",
+        "dotnet test --project tests/Moav.Gateway.Tests/Moav.Gateway.Tests.csproj -c Release"
+      ]
+    },
+    {
+      "key": "m4-typescript-sdk",
+      "title": "Deliver matching TypeScript history APIs, report handles and reconnect recovery",
+      "wave": 4,
+      "files": [
+        "packages/client/src/**",
+        "packages/client/test/**",
+        "packages/client/scripts/openapi.mjs"
+      ],
+      "needs_projects": [],
+      "needs_packages": [],
+      "depends_on": [
+        "m4-hub-delivery",
+        "m4-streaming-export"
+      ],
+      "acceptance_criteria": [
+        "HIS-01, HIS-02, STO-02 and API-01, history.md#queries, history.md#retention-and-export and api.md#rest-under-api-v1. Export browser-compatible, AbortSignal-aware APIs for raw pages, aggregates, transitions, availability, parent lookup, recovery and streamed CSV/ZIP. Use generated REST types and runtime validation. Real Gateway tests run without a hub and match the same history fixtures and export contents used by C#.",
+        "HIS-02, history.md#queries and contracts.md logical value representations. Preserve fractional UTC timestamps, UInt64, exact decimals, structured JSON and quality metadata through pagination and aggregation. Reject malformed envelopes and ensure streaming export consumers can detect incomplete responses without buffering the full download.",
+        "SUB-01, api.md#signalr-hubs-v1-communication. Support report subscriptions and full replacements on the existing connection. Assert shared delivery timelines, atomic rejection, acknowledgement order and per-generation batch discontinuities. Ignore obsolete revisions and distinguish intentional Latest coalescing and global ingestion sequence jumps from lost delivery.",
+        "REC-01 and COV-01, api.md#recovery and history.md#coverage-and-recovery. Restore handles independently after verified reconnect, refresh changed catalogs and report removed streams. Exercise default snapshot, LiveOnly and opt-in duration-bounded HistoricalBackfill. Test buffered overlap, deduplication by parent and signal, complete-occurrence checkpoints, recovered provenance, lag recheck, retained-lineage restart, reset, expiry, partial coverage and overflow using controlled transport and time.",
+        "REC-01, operations.md#resource-ceilings and api.md#recovery. Enforce four concurrent historical reads per client. Abort queued and active requests independently, prevent disposed handles from reappearing and release listeners, buffers and registrations. Keep Node 20-compatible public code and preserve existing demo workspace build and tests."
+      ],
+      "verify": [
+        "dotnet build src/Moav.Gateway/Moav.Gateway.csproj -c Release",
+        "npm run typecheck -w @moav/client",
+        "npm run build -w @moav/client",
+        "npm test -w @moav/client",
+        "npm run build -w @moav/demo",
+        "npm test -w @moav/demo",
+        "npm run lint",
+        "npm run format:check"
+      ]
+    },
+    {
+      "key": "m4-exit-evidence",
+      "title": "Verify integrated SDK parity, restart recovery and record the M4 exit",
+      "wave": 5,
+      "files": [
+        "contracts/fixtures/m4-parity/**",
+        "tests/Moav.Client.Tests/M4Parity*.cs",
+        "tests/Moav.Gateway.Tests/History/Integration/**",
+        "packages/client/test/m4-parity*.ts",
+        "scripts/m4-parity.mjs",
+        "docs/implementation/m4-evidence.md",
+        "docs/implementation/roadmap.md",
+        "docs/implementation/requirements.md"
+      ],
+      "needs_projects": [],
+      "needs_packages": [],
+      "depends_on": [
+        "m4-dotnet-sdk",
+        "m4-typescript-sdk"
+      ],
+      "acceptance_criteria": [
+        "HIS-01, HIS-02, STO-02 and API-01, history.md#queries, history.md#retention-and-export and api.md#rest-under-api-v1. Add a deterministic cross-SDK parity runner using an isolated temporary SQLite database and the same Gateway dataset. Compare normalized stream identities, predecessor rows, complete page traversal, flag filters, bucket extrema and counts, transitions, parent revisions, parsed CSV rows and ZIP manifest and record contents. Fail on any unexpected difference.",
+        "SUB-01 and REC-01, api.md#signalr-hubs-v1-communication and api.md#recovery. Exercise both SDKs against equivalent deterministic delivery timelines for all modes, replacement, injected gap and reconnect. Assert the expected occurrence identities, restoration outcomes and zero leaked subscriptions. The runner exits nonzero on mismatch or timeout and shuts down spawned hosts on failure.",
+        "COV-01 and REC-01, history.md#coverage-and-recovery and api.md#recovery. Record a processed checkpoint, restart against the same database and verify strict-after recovery through a pinned boundary across compatible revisions. Repeat with retention expiry and a new database lineage. Verify explicit failure and snapshot recovery, known gaps as partial, unprovable crash windows as unknown and independently reported source activity.",
+        "DOC-01 and STO-02, roadmap.md#verification-cadence and history.md#retention-and-export. Record the applicable M3 feasibility evidence or explicitly identify any unresolved prerequisite. Document exact verification commands, observed suite counts, expected versus actual parity results, cleanup behavior, cursor lifetime, numeric rounding and export completion limitations in docs/implementation/m4-evidence.md.",
+        "DOC-01, HIS-01, HIS-02, STO-02, API-01, SUB-01, REC-01 and COV-01, roadmap.md#remaining-milestones and requirements.md#requirements. Add M4 exit notes to docs/implementation/roadmap.md and update docs/implementation/requirements.md status cells and measured .NET and Vitest suite totals, including failures and skips. Preserve earlier historical counts, link executable evidence and identify remaining M6–M9 obligations. Mark only verified behavior passed."
+      ],
+      "verify": [
+        "dotnet build src/Moav.Gateway/Moav.Gateway.csproj -c Release",
+        "dotnet test --project tests/Moav.Application.Tests/Moav.Application.Tests.csproj -c Release",
+        "dotnet test --project tests/Moav.Gateway.Tests/Moav.Gateway.Tests.csproj -c Release",
+        "dotnet test --project tests/Moav.Client.Tests/Moav.Client.Tests.csproj -c Release",
+        "dotnet test --project tests/Moav.Architecture.Tests/Moav.Architecture.Tests.csproj -c Release",
+        "npm run build",
+        "npm test",
+        "node scripts/m4-parity.mjs",
+        "powershell -NoProfile -ExecutionPolicy Bypass -File ./scripts/verify.ps1",
+        "git diff --check"
+      ]
+    }
+  ]
+}

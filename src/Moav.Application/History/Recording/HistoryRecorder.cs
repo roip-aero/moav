@@ -4,6 +4,9 @@ using Moav.Application.History.Models;
 
 namespace Moav.Application.History.Recording;
 
+public sealed class TransientStorageException(string message, Exception innerException)
+    : IOException(message, innerException);
+
 public sealed record RecordingOptions(int Capacity = 1024, int BatchSize = 100)
 {
     public int MaxAttempts { get; init; } = 3;
@@ -25,9 +28,14 @@ public sealed class HistoryRecorder : IAsyncDisposable
 {
     private readonly object gate = new();
     private readonly Queue<(AcceptedOccurrence Item, long Stamp)> queue = new();
+    private readonly HashSet<string> pending = new(StringComparer.Ordinal);
     private readonly Queue<RecordingGap> gaps = new();
     private readonly IHistoryCoverage? coverage;
-    private bool savingEvidence;
+    private DateTimeOffset? savingEvidence;
+    private DateTimeOffset? uncertainFrom;
+    private Task cancellation = Task.CompletedTask;
+    private bool finished;
+    private long admissions;
     private readonly IHistoryWriter writer;
     private readonly TimeProvider time;
     private readonly RecordingOptions options;
@@ -55,7 +63,69 @@ public sealed class HistoryRecorder : IAsyncDisposable
         this.time = time ?? throw new ArgumentNullException(nameof(time));
         this.options = options;
         var token = stop.Token;
-        worker = Task.Run(() => DrainAsync(token));
+        worker = Task.Run(() => RunAsync(token));
+    }
+
+    public Task Completion => worker;
+
+    public bool IsUncertain(ReceiptInterval interval)
+    {
+        ArgumentNullException.ThrowIfNull(interval);
+        lock (gate)
+        {
+            return uncertainFrom < interval.To;
+        }
+    }
+
+    private void MarkUncertain(DateTimeOffset receipt)
+    {
+        if (uncertainFrom is null || receipt < uncertainFrom)
+        {
+            uncertainFrom = receipt;
+        }
+        status = status with { Uncertain = true };
+    }
+
+    // The deadline bounds the host wait. This task still owns the token and any
+    // cancellation callbacks until the last storage operation has returned.
+    private async Task RunAsync(CancellationToken token)
+    {
+        try
+        {
+            await DrainAsync(token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested)
+        {
+        }
+        catch (Exception) when (token.IsCancellationRequested)
+        {
+            lock (gate)
+            {
+                status = status with { Failures = status.Failures + 1 };
+            }
+        }
+        finally
+        {
+            Task callbacks;
+            lock (gate)
+            {
+                finished = true;
+                pending.Clear();
+                callbacks = cancellation;
+            }
+            try
+            {
+                await callbacks.ConfigureAwait(false);
+            }
+            catch (AggregateException)
+            {
+                lock (gate)
+                {
+                    status = status with { Failures = status.Failures + 1 };
+                }
+            }
+            stop.Dispose();
+        }
     }
 
     private static void ValidateDelay(TimeSpan delay)
@@ -77,6 +147,49 @@ public sealed class HistoryRecorder : IAsyncDisposable
         }
     }
 
+    // The pump registers before waiting for channel space. The single processor
+    // resolves the admission only after rejection or handoff to Offer.
+    internal DateTimeOffset Admit()
+    {
+        lock (gate)
+        {
+            admissions++;
+            return time.GetUtcNow();
+        }
+    }
+
+    public void AdmissionProcessed()
+    {
+        lock (gate)
+        {
+            admissions--;
+        }
+    }
+
+    public Task CheckpointAsync(string session, RecorderEvent kind, CancellationToken token)
+    {
+        DateTimeOffset through;
+        lock (gate)
+        {
+            if (coverage is null || admissions != 0 || savingEvidence.HasValue || gaps.Count != 0 ||
+                status.Uncertain || aborted)
+            {
+                return Task.CompletedTask;
+            }
+            // Half-open coverage may advance as far as the first uncommitted receipt.
+            through = writingSince ?? (queue.TryPeek(out var head) ? head.Item.Report.ReceivedTimestamp : time.GetUtcNow());
+        }
+        return coverage.RecordLifecycleAsync(new(session, kind, through), token);
+    }
+
+    public bool IsPending(string reference)
+    {
+        lock (gate)
+        {
+            return pending.Contains(reference);
+        }
+    }
+
     public void Offer(AcceptedOccurrence item)
     {
         ArgumentNullException.ThrowIfNull(item);
@@ -85,14 +198,18 @@ public sealed class HistoryRecorder : IAsyncDisposable
             status = status with { Accepted = status.Accepted + 1 };
             if (closing)
             {
-                status = status with { Lost = status.Lost + 1, Uncertain = true };
+                MarkUncertain(item.Report.ReceivedTimestamp);
+                status = status with { Lost = status.Lost + 1 };
                 return;
             }
             if (queue.Count == options.Capacity)
             {
-                AddGap(queue.Dequeue().Item.Report.ReceivedTimestamp, "recordingOverflow");
+                var evicted = queue.Dequeue().Item.Report;
+                pending.Remove(evicted.ObservationRef);
+                AddGap(evicted.ReceivedTimestamp, "recordingOverflow");
                 status = status with { Lost = status.Lost + 1, Overflows = status.Overflows + 1 };
             }
+            pending.Add(item.Report.ObservationRef);
             queue.Enqueue((item, time.GetTimestamp()));
             status = status with { Queued = status.Queued + 1 };
             if (queue.Count == 1 || queue.Count >= options.BatchSize)
@@ -109,7 +226,7 @@ public sealed class HistoryRecorder : IAsyncDisposable
             status = status with { IngestionLost = status.IngestionLost + 1 };
             if (closing)
             {
-                status = status with { Uncertain = true };
+                MarkUncertain(received);
                 return;
             }
             AddGap(received, "ingestionOverflow");
@@ -122,7 +239,7 @@ public sealed class HistoryRecorder : IAsyncDisposable
         if (coverage is null ||
             received == DateTimeOffset.MaxValue || gaps.Count >= Math.Max(64, options.Capacity))
         {
-            status = status with { Uncertain = true };
+            MarkUncertain(received);
             return;
         }
         var start = received.ToUniversalTime();
@@ -147,7 +264,7 @@ public sealed class HistoryRecorder : IAsyncDisposable
                 {
                     evidence = gaps.ToArray();
                     gaps.Clear();
-                    savingEvidence = true;
+                    savingEvidence = evidence.Min(g => g.Interval.From);
                 }
                 var delay = queue.TryPeek(out var head)
                     ? options.FlushInterval - time.GetElapsedTime(head.Stamp)
@@ -199,13 +316,13 @@ public sealed class HistoryRecorder : IAsyncDisposable
                 {
                     lock (gate)
                     {
-                        status = status with { Uncertain = true };
+                        MarkUncertain(gap.Interval.From);
                     }
                 }
             }
             lock (gate)
             {
-                savingEvidence = false;
+                savingEvidence = null;
             }
             if (batch.IsDefault)
             {
@@ -218,16 +335,30 @@ public sealed class HistoryRecorder : IAsyncDisposable
             }, token).ConfigureAwait(false);
             lock (gate)
             {
+                foreach (var item in batch)
+                {
+                    pending.Remove(item.Report.ObservationRef);
+                }
                 if (aborted)
                 {
+                    if (position is not null)
+                    {
+                        status = status with
+                        {
+                            Committed = status.Committed + batch.Length,
+                            Position = position,
+                            Unresolved = status.Unresolved - batch.Length
+                        };
+                    }
                     return;
                 }
                 writingSince = null;
                 if (position is null)
                 {
-                    status = status with { Lost = status.Lost + batch.Length, InFlight = 0, Uncertain = true };
+                    status = status with { Lost = status.Lost + batch.Length, InFlight = 0 };
                     foreach (var item in batch)
                     {
+                        MarkUncertain(item.Report.ReceivedTimestamp);
                         AddGap(item.Report.ReceivedTimestamp, "writeFailure", uncertain: true);
                     }
                 }
@@ -294,18 +425,34 @@ public sealed class HistoryRecorder : IAsyncDisposable
         {
             lock (gate)
             {
-                if (aborted)
+                if (aborted || finished)
                 {
                     cancellationToken.ThrowIfCancellationRequested();
                     return;
                 }
                 aborted = true;
-                var pending = queue.Count + status.InFlight;
-                status = status with { Unresolved = pending, Uncertain = status.Uncertain || pending > 0 || savingEvidence || gaps.Count != 0, InFlight = 0 };
+                if (writingSince is { } writing)
+                {
+                    MarkUncertain(writing);
+                }
+                if (savingEvidence is { } saving)
+                {
+                    MarkUncertain(saving);
+                }
+                foreach (var gap in gaps)
+                {
+                    MarkUncertain(gap.Interval.From);
+                }
+                foreach (var (item, _) in queue)
+                {
+                    MarkUncertain(item.Report.ReceivedTimestamp);
+                    pending.Remove(item.Report.ObservationRef);
+                }
+                status = status with { Unresolved = queue.Count + status.InFlight, InFlight = 0 };
                 gaps.Clear();
                 queue.Clear();
                 writingSince = null;
-                _ = stop.CancelAsync();
+                cancellation = stop.CancelAsync();
             }
             if (error is OperationCanceledException)
             {
@@ -314,9 +461,5 @@ public sealed class HistoryRecorder : IAsyncDisposable
         }
     }
 
-    public async ValueTask DisposeAsync()
-    {
-        await CompleteAsync(CancellationToken.None).ConfigureAwait(false);
-        stop.Dispose();
-    }
+    public ValueTask DisposeAsync() => new(CompleteAsync(CancellationToken.None));
 }

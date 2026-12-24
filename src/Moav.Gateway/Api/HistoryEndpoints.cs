@@ -80,7 +80,7 @@ internal static partial class HistoryEndpoints
         var runtime = context.RequestServices.GetRequiredService<HistoryRuntime>();
         var coverage = await Store(context).GetCoverageAsync(interval, token).ConfigureAwait(false);
         var status = runtime.Recorder!.Status;
-        var continuity = status.Uncertain ? Continuity.Unknown : coverage.Status switch
+        var continuity = runtime.Recorder.IsUncertain(interval) ? Continuity.Unknown : coverage.Status switch
         {
             CoverageStatus.Complete => Continuity.Complete,
             CoverageStatus.Partial => Continuity.Partial,

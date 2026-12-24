@@ -1,4 +1,3 @@
-using System.Globalization;
 using Moav.Application.History.Models;
 using Moav.Application.History.Queries;
 using Moav.Contracts.Errors;
@@ -36,14 +35,14 @@ internal static partial class HistoryEndpoints
         };
     }
 
-    private static async Task<IResult> ParentAsync(HttpContext context, string observationRef, GatewayRuntime gateway,
+    private static async Task<IResult> ParentAsync(HttpContext context, string observationRef,
         HistoryRuntime runtime, CancellationToken token)
     {
         if (string.IsNullOrWhiteSpace(observationRef))
         {
             return ApiProblems.Validation(context, "Supply an observation reference.");
         }
-        var pending = AwaitingCommit(gateway, runtime, observationRef);
+        var pending = runtime.IsPending(observationRef);
         var store = Store(context);
         ResolvedParent parent;
         if (store is IParentQuery reader)
@@ -65,52 +64,5 @@ internal static partial class HistoryEndpoints
             ParentStatus.Unknown when !pending => ApiProblems.Create(context, 404, HistoryErrors.Unknown, "Unknown parent.", "No such observation is known."),
             _ => ApiProblems.Create(context, 409, HistoryErrors.Pending, "Parent pending.", "Retry after recording catches up.")
         };
-    }
-
-    // Live publication precedes Offer. Check the session's contiguous queue suffix
-    // before opening the durable snapshot, which always wins a race with a flush.
-    private static bool AwaitingCommit(GatewayRuntime gateway, HistoryRuntime runtime, string reference)
-    {
-        if (gateway.Data is not { } data)
-        {
-            return false;
-        }
-        var prefix = $"occ-{gateway.GatewaySessionId}-";
-        if (!reference.StartsWith(prefix, StringComparison.Ordinal) ||
-            !long.TryParse(reference.AsSpan(prefix.Length), NumberStyles.None, CultureInfo.InvariantCulture, out var sequence) ||
-            reference != prefix + sequence.ToString(CultureInfo.InvariantCulture))
-        {
-            return false;
-        }
-        var highest = data.Live.CommittedSequence;
-        if (sequence <= 0 || sequence > highest)
-        {
-            return false;
-        }
-        var status = runtime.Recorder!.Status;
-        if (data.Processor.Counters.Rejected == 0)
-        {
-            // Evictions can separate the in-flight batch from the queued suffix.
-            return sequence > status.Accepted - status.Depth ||
-                (status.Lost == 0 && sequence > status.Committed);
-        }
-        if (sequence == highest && (status.Depth > 0 || status.InFlight > 0 && status.Lost == 0))
-        {
-            return true;
-        }
-        if (status.Lost != 0 || status.Depth + status.InFlight == 0)
-        {
-            return false;
-        }
-        var manifest = data.Catalog.Manifest;
-        foreach (var report in manifest.Reports)
-        {
-            bool Matches(string? entity) => data.Live.QueryReportArrival(report.ProviderId, entity, report.Id)?.ObservationRef == reference;
-            if (report.EntityScoped ? manifest.Entities.Any(e => e.ProviderId == report.ProviderId && Matches(e.Id)) : Matches(null))
-            {
-                return true;
-            }
-        }
-        return false;
     }
 }

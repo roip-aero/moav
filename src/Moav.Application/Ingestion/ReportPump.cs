@@ -1,4 +1,5 @@
 using System.Threading.Channels;
+using Moav.Application.History.Recording;
 using Moav.Provider.Abstractions;
 
 namespace Moav.Application.Ingestion;
@@ -14,14 +15,14 @@ public static class ReportPump
     /// Return null for unconfirmed sessions. Never infer a restart from a change of ID alone.
     /// </summary>
     public static async Task RunAsync(IReportSource source, ChannelWriter<AdmittedReport> writer, TimeProvider time,
-        CancellationToken cancellationToken, Func<string, string, long?>? confirmedGeneration = null)
+        CancellationToken cancellationToken, Func<string, string, long?>? confirmedGeneration = null, HistoryRecorder? recorder = null)
     {
         ArgumentNullException.ThrowIfNull(source);
         ArgumentNullException.ThrowIfNull(writer);
         ArgumentNullException.ThrowIfNull(time);
         await foreach (var report in source.ReadAsync(cancellationToken).ConfigureAwait(false))
         {
-            var admitted = new AdmittedReport(report, time.GetUtcNow())
+            var admitted = new AdmittedReport(report, recorder?.Admit() ?? time.GetUtcNow())
             {
                 SyntheticSessionGeneration = report.SourceSessionId is { Length: > 0 } session
                     ? confirmedGeneration?.Invoke(report.ProviderId, session)

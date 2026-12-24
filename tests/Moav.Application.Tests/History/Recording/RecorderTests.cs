@@ -174,6 +174,30 @@ public class RecorderTests
         Assert.Equal(0, recorder.Status.Depth);
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Shutdown_observes_late_writer_and_reconciles_commit(bool fault)
+    {
+        writer.IgnoreCancellation = true;
+        writer.FailuresRemaining = fault ? 1 : 0;
+        var options = new RecordingOptions(BatchSize: 1);
+        var recorder = new HistoryRecorder(writer, fixture.Time, options);
+        var report = Processor(recorder).Process(TestFixture.Make("unit-a", 1, TestFixture.Start)).Report!;
+        await writer.Entered.Task.WaitAsync(Token);
+        var shutdown = recorder.DisposeAsync();
+        fixture.Time.Advance(options.ShutdownTimeout);
+        await shutdown;
+        Assert.Equal(1, recorder.Status.Unresolved);
+        Assert.False(recorder.Completion.IsCompleted);
+        writer.Release.SetResult();
+        await recorder.Completion.WaitAsync(Token);
+        Assert.False(recorder.IsPending(report.ObservationRef));
+        Assert.Equal(fault ? 1 : 0, recorder.Status.Failures);
+        Assert.Equal(fault ? 1 : 0, recorder.Status.Unresolved);
+        Assert.Equal(fault ? 0 : 1, recorder.Status.Committed);
+    }
+
     [Fact]
     public async Task Missing_receipt_interval_marks_uncertainty_without_inventing_a_gap()
     {
@@ -212,6 +236,7 @@ public class RecorderTests
     private sealed class Writer : IHistoryWriter, IHistoryCoverage
     {
         public int FailuresRemaining;
+        public bool IgnoreCancellation;
         public readonly TaskCompletionSource Entered = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public readonly TaskCompletionSource Release = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public readonly List<RecordingGap> Gaps = [];
@@ -230,7 +255,7 @@ public class RecorderTests
         public async Task<StoragePosition> WriteBatchAsync(ImmutableArray<AcceptedOccurrence> batch, CancellationToken cancellationToken)
         {
             Entered.TrySetResult();
-            await Release.Task.WaitAsync(cancellationToken);
+            await Release.Task.WaitAsync(IgnoreCancellation ? CancellationToken.None : cancellationToken);
             if (FailuresRemaining-- > 0)
             {
                 throw new IOException("synthetic unavailable store");

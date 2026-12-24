@@ -16,22 +16,39 @@ public sealed partial class HistoryExport(IHistoryStore store, RawQuery<StreamKe
     // One raw page per pass. No prefetch or open reader across writes.
     public const int PageSize = 256;
 
-    private async Task CheckAsync(CancellationToken token)
+    private RawPage<StreamKey, SignalObservation>? firstPage;
+    private long expected;
+
+    // Establish the selection before starting the response. No database resources
+    // remain open while even the header is blocked on a slow destination.
+    public async Task PrepareAsync(CancellationToken token)
     {
-        token.ThrowIfCancellationRequested();
-        if (generation != await store.GetRetentionGenerationAsync(token).ConfigureAwait(false))
+        var page = await store.QuerySignalsAsync(query with { CountMatches = true }, token).ConfigureAwait(false);
+        if (page.Status != PositionStatus.Available || page.Boundary != query.Boundary ||
+            generation != await store.GetRetentionGenerationAsync(token).ConfigureAwait(false))
         {
-            throw new InvalidDataException("History retention interrupted the export. Retry with the available interval.");
+            throw new InvalidDataException("Retention raced export initialization.");
         }
+        expected = page.MatchingRows ?? throw new InvalidDataException("Missing export count.");
+        firstPage = page;
     }
 
     private async IAsyncEnumerable<HistoryItem<SignalObservation>> RowsAsync(RawQuery<StreamKey> selection,
         [EnumeratorCancellation] CancellationToken token)
     {
+        var fullPass = selection == query;
+        long emitted = 0;
         while (true)
         {
-            var page = await store.QuerySignalsAsync(selection, token).ConfigureAwait(false);
-            await CheckAsync(token).ConfigureAwait(false);
+            var page = fullPass ? firstPage : null;
+            if (page != null)
+            {
+                firstPage = null;
+            }
+            else
+            {
+                page = await store.QuerySignalsAsync(selection, token).ConfigureAwait(false);
+            }
             if (page.Status != PositionStatus.Available || page.Boundary != query.Boundary)
             {
                 throw new InvalidDataException("Export boundary unavailable.");
@@ -41,11 +58,16 @@ public sealed partial class HistoryExport(IHistoryStore store, RawQuery<StreamKe
                 foreach (var item in series.Items)
                 {
                     token.ThrowIfCancellationRequested();
+                    emitted++;
                     yield return item;
                 }
             }
             if (!page.Truncated)
             {
+                if (fullPass && emitted != expected)
+                {
+                    throw new InvalidDataException("Selected rows expired during export.");
+                }
                 yield break;
             }
             selection = selection with { After = page.Next ?? throw new InvalidDataException("Missing continuation.") };
@@ -93,6 +115,5 @@ public sealed partial class HistoryExport(IHistoryStore store, RawQuery<StreamKe
                 s.Value is { ValueKind: JsonValueKind.String } value ? value.GetString() : s.Value?.GetRawText()];
             await destination.WriteAsync(Encoding.UTF8.GetBytes(string.Join(',', fields.Select(Quote)) + "\r\n"), token).ConfigureAwait(false);
         }
-        await CheckAsync(token).ConfigureAwait(false);
     }
 }

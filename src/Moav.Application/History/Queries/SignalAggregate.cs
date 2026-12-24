@@ -32,7 +32,7 @@ public sealed class SignalAggregate(SignalKey key, DateTimeOffset from, DateTime
     }
 
     /// <summary>Returns true when a previous observation or a transition consumes an output slot.</summary>
-    public bool Add(HistoryItem<SignalObservation> row, SignalDescriptor descriptor, bool isPrevious)
+    public bool Add(HistoryItem<SignalObservation> row, SignalDescriptor descriptor, bool isPrevious, CancellationToken token)
     {
         var observation = row.Observation;
         var item = new RawItem<SignalObservation>(observation, new(row.Position.Lineage, row.Position.Token),
@@ -44,7 +44,7 @@ public sealed class SignalAggregate(SignalKey key, DateTimeOffset from, DateTime
         }
         if (widthTicks > 0)
         {
-            buckets[(row.Timestamp - from).Ticks / widthTicks].Add(item, descriptor);
+            buckets[(row.Timestamp - from).Ticks / widthTicks].Add(item, descriptor, token);
             return false;
         }
         var prior = (transitions.LastOrDefault() ?? previous)?.Observation;

@@ -114,13 +114,21 @@ public sealed partial class HistoryExport
                 await JsonSerializer.SerializeAsync(output, schema.Schema, MoavJson.Options, token).ConfigureAwait(false);
             }
         }
-        await CheckAsync(token).ConfigureAwait(false);
+        var origins = selected.Select(k => k.ProviderId).ToHashSet(StringComparer.Ordinal);
+        metadata = metadata with
+        {
+            ReceiptCoverage = metadata.ReceiptCoverage with
+            {
+                Gaps = [.. metadata.ReceiptCoverage.Gaps.Where(g => g.ProviderId is null || origins.Contains(g.ProviderId))]
+            }
+        };
         await using var manifest = await EntryAsync("manifest.json").ConfigureAwait(false);
         await JsonSerializer.SerializeAsync(manifest, new
         {
             formatVersion = "1.0",
             complete = true,
             selection = request,
+            coverageScope = "Recorder-wide continuity and availability. Gap details include only global losses and selected providers.",
             metadata,
             revisions = revisions.Keys,
             schemas,

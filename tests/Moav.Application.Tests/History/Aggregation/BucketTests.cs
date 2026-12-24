@@ -20,6 +20,26 @@ public sealed class BucketTests
             availability == Availability.Absent ? null : JsonSerializer.SerializeToElement(text), availability, validity, flags),
             new("lineage", id), Start, false);
 
+    [Theory]
+    [InlineData(LogicalValueType.Float64, "1e-10000", "0")]
+    [InlineData(LogicalValueType.Float32, "16777217", "16777216")]
+    public void StatisticsUseDeclaredFloatingPrecision(LogicalValueType type, string literal, string expected)
+    {
+        var bucket = new NumericAccumulator();
+        var point = Point(null, "sample");
+        bucket.Add(point with { Observation = point.Observation with { Value = JsonElement.Parse(literal) } }, Descriptor(type), TestContext.Current.CancellationToken);
+        Assert.Equal(expected, bucket.Finish(Start, Start.AddSeconds(1)).Average);
+    }
+
+    [Fact]
+    public void ExcessiveDecimalPrecisionFailsExplicitly()
+    {
+        var bucket = new NumericAccumulator();
+        var cancelled = new CancellationToken(true);
+        Assert.Throws<OperationCanceledException>(() => bucket.Add(Point("1", "sample"), Descriptor(LogicalValueType.Decimal), cancelled));
+        Assert.Throws<OverflowException>(() => bucket.Add(Point(new string('9', 513), "sample"), Descriptor(LogicalValueType.Decimal), TestContext.Current.CancellationToken));
+    }
+
     [Fact]
     public void AverageRoundsOnceAndTiedExtremaKeepEarliestParents()
     {
@@ -28,10 +48,10 @@ public sealed class BucketTests
         {
             var descriptor = Descriptor(Enum.Parse<LogicalValueType>(row[0].GetString()!));
             var bucket = new NumericAccumulator();
-            bucket.Add(Point(row[1].GetString(), "first"), descriptor);
-            bucket.Add(Point(row[2].GetString(), "peak"), descriptor);
-            bucket.Add(Point(row[1].GetString(), "repeat"), descriptor);
-            bucket.Add(Point(row[2].GetString(), "last"), descriptor);
+            bucket.Add(Point(row[1].GetString(), "first"), descriptor, TestContext.Current.CancellationToken);
+            bucket.Add(Point(row[2].GetString(), "peak"), descriptor, TestContext.Current.CancellationToken);
+            bucket.Add(Point(row[1].GetString(), "repeat"), descriptor, TestContext.Current.CancellationToken);
+            bucket.Add(Point(row[2].GetString(), "last"), descriptor, TestContext.Current.CancellationToken);
             var result = bucket.Finish(Start, Start.AddSeconds(1));
             Assert.Equal(row[3].GetString(), result.Average);
             Assert.Equal("first", result.Minimum!.Observation.ObservationRef);
@@ -45,13 +65,13 @@ public sealed class BucketTests
     {
         var descriptor = Descriptor(LogicalValueType.Int64);
         var bucket = new NumericAccumulator();
-        bucket.Add(Point("2", "a"), descriptor);
-        bucket.Add(Point("10", "b", flags: ObservationFlags.OutsideExpectedRange), descriptor);
-        bucket.Add(Point("4", "c"), descriptor);
-        bucket.Add(Point("90", "d", Validity.Invalid), descriptor);
-        bucket.Add(Point(null, "e", availability: Availability.Null), descriptor);
-        bucket.Add(Point(null, "f", availability: Availability.Absent), descriptor);
-        bucket.Add(Point("10", "g", flags: ObservationFlags.Duplicate), descriptor);
+        bucket.Add(Point("2", "a"), descriptor, TestContext.Current.CancellationToken);
+        bucket.Add(Point("10", "b", flags: ObservationFlags.OutsideExpectedRange), descriptor, TestContext.Current.CancellationToken);
+        bucket.Add(Point("4", "c"), descriptor, TestContext.Current.CancellationToken);
+        bucket.Add(Point("90", "d", Validity.Invalid), descriptor, TestContext.Current.CancellationToken);
+        bucket.Add(Point(null, "e", availability: Availability.Null), descriptor, TestContext.Current.CancellationToken);
+        bucket.Add(Point(null, "f", availability: Availability.Absent), descriptor, TestContext.Current.CancellationToken);
+        bucket.Add(Point("10", "g", flags: ObservationFlags.Duplicate), descriptor, TestContext.Current.CancellationToken);
         var result = bucket.Finish(Start, Start.AddMinutes(1));
         Assert.Equal(7, result.TotalCount);
         Assert.Equal(3, result.ValidCount);

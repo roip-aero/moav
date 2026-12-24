@@ -297,6 +297,49 @@ public sealed class DispatcherRaceTests
             live.SubscriptionCount == 0 && live.InterestedStreamCount == 0, "disconnect and cleanup after a failed send");
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ClosingGapRejectsUpdates(bool reports)
+    {
+        await using var factory = new ScriptedGatewayFactory(new(Fixtures.Catalog()), new() { ["Ingestion:SubscriptionQueueCapacity"] = "1" });
+        await factory.WaitUntilReadyAsync();
+        var dispatcher = factory.Dispatcher;
+        dispatcher.Connect("closing", () => { });
+        var client = new BlockingClient(HubNames.SubscriptionAck);
+        var report = new ReportKey(ProviderA, "unit-a", "a.overview");
+        var gap = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        dispatcher.SendHookForTests = (name, _) => name == HubNames.DeliveryGap && gap.TrySetResult() ? release.Task : Task.CompletedTask;
+        Task subscribe = reports
+            ? dispatcher.SubscribeReportsAsync("closing", new("id", [report]), client, Ct)
+            : dispatcher.SubscribeAsync("closing", new("id", [LevelA], DeliveryMode.EveryObservation), client, Ct);
+        await client.Entered.Task.WaitAsync(ProviderGatewayFactory.HangGuard, Ct);
+        var template = Fixtures.Report("valid-unit-a-1");
+        factory.Provider.Emit(template);
+        factory.Provider.Emit(At(template, 1, "second"));
+        await Eventually.TrueAsync(() => factory.Runtime.Data!.Processor.Counters.Accepted == 2, "overflow");
+        client.Resume.SetResult();
+        await subscribe;
+        await gap.Task.WaitAsync(ProviderGatewayFactory.HangGuard, Ct);
+        try
+        {
+            factory.Provider.Emit(At(template, 2, "sealed"));
+            await Eventually.TrueAsync(() => factory.Runtime.Data!.Processor.Counters.Accepted == 3, "sealed arrival");
+            var caller = new BlockingClient("unused");
+            Task Update() => reports
+                ? dispatcher.UpdateReportsAsync("closing", new("id", [report]), caller, Ct)
+                : dispatcher.UpdateSignalsAsync("closing", new("id", [LevelA]), caller, Ct);
+            var error = await Assert.ThrowsAsync<HubException>(Update);
+            Assert.Contains(ErrorCodes.NotFound, error.Message, StringComparison.Ordinal);
+        }
+        finally
+        {
+            release.TrySetResult();
+            await dispatcher.DisconnectAsync("closing");
+        }
+    }
+
     [Fact]
     public async Task Stale_gap_cleanup_never_removes_a_replacement_that_reuses_the_id()
     {

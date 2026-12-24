@@ -101,9 +101,11 @@ public sealed class HistoryCancellationTests
     }
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task AggregateScanPinsFirstBoundaryAndHonorsCancellation(bool cancel)
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(false, true, true)]
+    public async Task AggregateScanPinsFirstBoundaryAndHonorsCancellation(bool cancel, bool trim, bool unrelated = false)
     {
         var directory = Directory.CreateTempSubdirectory();
         try
@@ -121,12 +123,16 @@ public sealed class HistoryCancellationTests
                 return ready.IsSuccessStatusCode;
             }, "gateway readiness");
             await sqlite.SaveCatalogAsync(HistoryApiTests.Catalog("r1"), token);
-            var boundary = await sqlite.WriteBatchAsync([HistoryApiTests.Sample(1), HistoryApiTests.Sample(2)], token);
+            if (unrelated)
+            {
+                await sqlite.WriteBatchAsync([HistoryApiTests.Sample(1)], token);
+            }
+            var boundary = await sqlite.WriteBatchAsync([HistoryApiTests.Sample(unrelated ? 4 : 1), HistoryApiTests.Sample(2)], token);
             using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(token);
             var request = client.PostAsJsonAsync(new Uri("/api/v1/history/signals/query", UriKind.Relative), new
             {
                 streams = new[] { new { providerId = "test.one", entityId = "a", signalId = "test.number" } },
-                from = "1970-01-01T00:00:00Z",
+                from = unrelated ? "1970-01-01T00:00:02Z" : "1970-01-01T00:00:00Z",
                 to = "1970-01-01T00:00:08Z",
                 mode = "numericBuckets",
                 bucketWidthMs = 8000,
@@ -141,8 +147,17 @@ public sealed class HistoryCancellationTests
                 return;
             }
             await sqlite.WriteBatchAsync([HistoryApiTests.Sample(3)], token);
+            if (trim)
+            {
+                await sqlite.ApplyRetentionAsync(new(DateTimeOffset.UnixEpoch.AddSeconds(2)), token);
+            }
             store.Resume.SetResult();
             using var response = await request;
+            if (trim && !unrelated)
+            {
+                Assert.Equal(HttpStatusCode.Gone, response.StatusCode);
+                return;
+            }
             response.EnsureSuccessStatusCode();
             var result = (await response.Content.ReadFromJsonAsync<JsonNode>(token))!;
             Assert.Equal(boundary.Token, result["metadata"]!["committedPosition"]!["token"]!.ToString());

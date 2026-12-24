@@ -42,11 +42,12 @@ internal static partial class HistoryEndpoints
             return TooMany();
         }
 
+        var generation = await store.GetRetentionGenerationAsync(token).ConfigureAwait(false);
+        var metadata = await MetadataAsync(context, new(raw.From, raw.To), token).ConfigureAwait(false);
+        var position = metadata.CommittedPosition;
+        long? expected = null;
         for (int attempt = 0; attempt < 3; attempt++)
         {
-            var generation = await store.GetRetentionGenerationAsync(token).ConfigureAwait(false);
-            var metadata = await MetadataAsync(context, new(raw.From, raw.To), token).ConfigureAwait(false);
-            var position = metadata.CommittedPosition;
             var query = raw with { Boundary = new(position.Lineage, position.Token), Limit = Math.Min(raw.Limit, 1024) };
             var series = request.Streams.Select(key => new SignalAggregate(key, raw.From, raw.To, width, (int)count)).ToArray();
             var remaining = raw.Limit - (int)count * series.Length;
@@ -56,13 +57,26 @@ internal static partial class HistoryEndpoints
             do
             {
                 token.ThrowIfCancellationRequested();
-                var page = await store.QuerySignalsAsync(query, token).ConfigureAwait(false);
+                var page = await store.QuerySignalsAsync(query with { CountMatches = query.After is null }, token).ConfigureAwait(false);
                 token.ThrowIfCancellationRequested();
                 if (page.Status != PositionStatus.Available)
                 {
                     return RetentionProblem(context);
                 }
 
+                if (query.After is null)
+                {
+                    if (expected is null && generation != await store.GetRetentionGenerationAsync(token).ConfigureAwait(false))
+                    {
+                        return RetentionProblem(context);
+                    }
+                    var matches = page.MatchingRows + page.MissingSourceCount;
+                    expected ??= matches;
+                    if (matches is null || expected != matches)
+                    {
+                        return RetentionProblem(context);
+                    }
+                }
                 missing = page.MissingSourceCount;
                 for (int i = 0; i < series.Length; i++)
                 {
@@ -95,17 +109,26 @@ internal static partial class HistoryEndpoints
                             return Incompatible(i);
                         }
 
-                        if (target.Add(row, descriptor, ReferenceEquals(row, part.Previous)) && --remaining < 0)
+                        try
                         {
-                            return TooMany();
+                            if (target.Add(row, descriptor, ReferenceEquals(row, part.Previous), token) && --remaining < 0)
+                            {
+                                return TooMany();
+                            }
+                        }
+                        catch (OverflowException ex)
+                        {
+                            return Field(context, $"streams[{i}]", ex.Message);
                         }
                     }
                 }
                 query = query with { After = page.Next };
             } while (query.After != null);
 
-            if (generation != await store.GetRetentionGenerationAsync(token).ConfigureAwait(false))
+            var current = await store.GetRetentionGenerationAsync(token).ConfigureAwait(false);
+            if (generation != current)
             {
+                generation = current;
                 continue;
             }
 

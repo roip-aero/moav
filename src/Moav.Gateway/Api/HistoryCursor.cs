@@ -3,12 +3,13 @@ using System.Security.Cryptography;
 using System.Text.Json;
 using Microsoft.AspNetCore.DataProtection;
 using Moav.Application.History.Models;
+using Moav.Contracts.History;
 
 namespace Moav.Gateway.Api;
 
 // Short-lived query cursors share a process key. Durable recovery uses storage positions.
 internal sealed record HistoryCursor(string Selection, StoragePosition Boundary, long Generation,
-    HistoryKey After, DateTimeOffset Expires)
+    HistoryKey After, DateTimeOffset Expires, HistoryAvailability Metadata)
 {
     private static readonly IDataProtector Protector =
         new EphemeralDataProtectionProvider().CreateProtector("Moav.History.Raw.v1");
@@ -36,7 +37,7 @@ internal sealed record HistoryCursor(string Selection, StoragePosition Boundary,
 
     public static HistoryCursor? Decode(string text)
     {
-        if (text.Length is 0 or > 4096)
+        if (text.Length is 0 or > 2 * 1024 * 1024)
         {
             return null;
         }

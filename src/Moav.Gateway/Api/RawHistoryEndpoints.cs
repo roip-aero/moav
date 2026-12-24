@@ -88,9 +88,9 @@ internal static partial class HistoryEndpoints
         for (int attempt = 0; attempt < 3; attempt++)
         {
             var generation = await store.GetRetentionGenerationAsync(token).ConfigureAwait(false);
-            var metadata = await MetadataAsync(context, new(from, to), token).ConfigureAwait(false);
+            var metadata = cursor?.Metadata ?? await MetadataAsync(context, new(from, to), token).ConfigureAwait(false);
             var position = metadata.CommittedPosition;
-            if (cursor != null && position.Lineage != cursor.Boundary.Lineage)
+            if (cursor != null && (await store.GetPositionAsync(token).ConfigureAwait(false)).Lineage != cursor.Boundary.Lineage)
             {
                 return ApiProblems.Create(context, 409, HistoryErrors.ForeignCursor, "Storage lineage changed.", "Start a new query.");
             }
@@ -113,12 +113,12 @@ internal static partial class HistoryEndpoints
                 return ApiProblems.Create(context, 503, HistoryErrors.Unavailable, "History boundary unavailable.", "Retry with a new query.");
             }
             var next = page.Next == null ? null : new HistoryCursor(cursor?.Selection ?? HistoryCursor.Fingerprint(query),
-                boundary, generation, page.Next, cursor?.Expires ?? now.AddMinutes(15)).Encode();
+                boundary, generation, page.Next, cursor?.Expires ?? now.AddMinutes(15), metadata).Encode();
             static RawItem<T> Item(HistoryItem<T> item) => new(item.Observation, Position(item.Position), item.Timestamp, item.UsedReceiptFallback);
             return Results.Ok(new HistoryResult<TKey, T>(
                 [.. page.Series.Select((s, index) => new RawSeries<TKey, T>(request.Streams[index],
                     [.. s.Items.Select(Item)], s.Previous is null ? null : Item(s.Previous)))],
-                metadata with { CommittedPosition = Position(boundary) }, page.Truncated, page.MissingSourceCount, next));
+                metadata, page.Truncated, page.MissingSourceCount, next));
         }
         return ApiProblems.Create(context, 503, HistoryErrors.Unavailable, "History changed during retention.", "Retry with a new query.");
     }

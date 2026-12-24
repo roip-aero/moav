@@ -17,8 +17,9 @@ public sealed class NumericAccumulator
     private int scale = 28;
     private int total, valid, conforming, invalid, present, explicitNull, duplicate, late, outside, missingTime;
 
-    public void Add(Point item, SignalDescriptor descriptor)
+    public void Add(Point item, SignalDescriptor descriptor, CancellationToken token = default)
     {
+        token.ThrowIfCancellationRequested();
         var o = item.Observation;
         total++;
         if (o.Validity == Validity.Valid)
@@ -63,9 +64,24 @@ public sealed class NumericAccumulator
 
         if (o.Validity != Validity.Valid || o.Availability != Availability.Present ||
             (o.Flags & (ObservationFlags.Duplicate | ObservationFlags.OutOfOrder)) != 0 ||
-            o.Value is not { } value || !SignalValueValidator.TryGetExactNumber(descriptor, value, out var number))
+            o.Value is not { } value)
         {
             return;
+        }
+
+        // Round-trip the declared IEEE type before expanding any exponent.
+        ExactDecimal number;
+        var parsed = descriptor.ValueType switch
+        {
+            LogicalValueType.Float32 => ExactDecimal.TryParse(value.GetSingle().ToString("R", CultureInfo.InvariantCulture), out number),
+            LogicalValueType.Float64 => ExactDecimal.TryParse(value.GetDouble().ToString("R", CultureInfo.InvariantCulture), out number),
+            _ => SignalValueValidator.TryGetExactNumber(descriptor, value, out number)
+        };
+        token.ThrowIfCancellationRequested();
+        if (!parsed || number.Digits.Length > 512 || number.PointPosition > 512 ||
+            number.Digits.Length - number.PointPosition > 512)
+        {
+            throw new OverflowException("Numeric buckets support up to 512 significant, integer and fractional digits each.");
         }
 
         first ??= item;

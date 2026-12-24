@@ -79,7 +79,7 @@ public sealed class HistoryApiTests
         {
             using var ready = await client.GetAsync(new Uri("/health/ready", UriKind.Relative), Token);
             return ready.IsSuccessStatusCode;
-        }, "gateway readiness");
+        }, "gateway readiness", ProviderGatewayFactory.StartupGuard);
         var query = JsonNode.Parse("""
             {"streams":[{"providerId":"test.one","entityId":"a","signalId":"test.number"}],
              "from":"1970-01-01T00:00:01Z","to":"1970-01-01T00:00:05Z","mode":"numericBuckets","bucketWidthMs":3000}

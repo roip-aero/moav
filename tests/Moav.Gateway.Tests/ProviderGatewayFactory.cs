@@ -25,7 +25,14 @@ public class ProviderGatewayFactory : WebApplicationFactory<Program>
     /// <summary>Upper bound for any single wait in these tests.</summary>
     public static readonly TimeSpan HangGuard = TimeSpan.FromSeconds(10);
 
+    /// <summary>
+    /// Upper bound for startup. The first host that loads a catalog compiles its schemas under a process-wide lock, and
+    /// every host starting meanwhile waits for that too, which outlasts <see cref="HangGuard"/> on a loaded machine.
+    /// </summary>
+    public static readonly TimeSpan StartupGuard = TimeSpan.FromSeconds(60);
+
     private readonly Dictionary<string, string?> settings;
+    private readonly HostFiles files = new();
 
     public ProviderGatewayFactory()
         : this([])
@@ -34,13 +41,11 @@ public class ProviderGatewayFactory : WebApplicationFactory<Program>
 
     protected ProviderGatewayFactory(Dictionary<string, string?> overrides)
     {
-        settings = new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase)
-        {
-            ["History:Enabled"] = "false",
-            ["Provider:Type"] = "SyntheticUavA",
-            ["Provider:IntervalMs"] = IntervalMs.ToString(System.Globalization.CultureInfo.InvariantCulture),
-            ["Provider:Seed"] = "7",
-        };
+        settings = files.Settings();
+        settings["History:Enabled"] = "false";
+        settings["Provider:Type"] = "SyntheticUavA";
+        settings["Provider:IntervalMs"] = IntervalMs.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        settings["Provider:Seed"] = "7";
         foreach (var (key, value) in overrides)
         {
             settings[key] = value;
@@ -59,7 +64,16 @@ public class ProviderGatewayFactory : WebApplicationFactory<Program>
         {
             using var response = await client.GetAsync(new Uri("/health/ready", UriKind.Relative), TestContext.Current.CancellationToken);
             return response.StatusCode == HttpStatusCode.OK;
-        }, "gateway readiness");
+        }, "gateway readiness", StartupGuard);
+    }
+
+    protected override void Dispose(bool disposing)
+    {
+        base.Dispose(disposing);
+        if (disposing)
+        {
+            files.Dispose();
+        }
     }
 
     /// <summary>Creates a hub connection over the in-memory server's WebSocket transport using the Moav wire contract.</summary>

@@ -73,7 +73,7 @@ public sealed class ScriptedProviderTests
             using var body = JsonDocument.Parse(await response.Content.ReadAsStringAsync(Ct));
             var provider = body.RootElement.GetProperty("entries").GetProperty("provider");
             return response.StatusCode == HttpStatusCode.ServiceUnavailable && provider.GetProperty("description").GetString() == "catalog invalid";
-        }, "readiness to report an invalid catalog");
+        }, "readiness to report an invalid catalog", ProviderGatewayFactory.StartupGuard);
 
         using var live = await client.GetAsync(new Uri("/health/live", UriKind.Relative), Ct);
         Assert.Equal(HttpStatusCode.OK, live.StatusCode);

@@ -32,7 +32,7 @@ public sealed class HistoryCancellationTests
             {
                 using var ready = await client.GetAsync(new Uri("/health/ready", UriKind.Relative), token);
                 return ready.IsSuccessStatusCode;
-            }, "gateway readiness");
+            }, "gateway readiness", ProviderGatewayFactory.StartupGuard);
             using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(token);
             var route = new Uri("/api/v1/history/availability", UriKind.Relative);
             var blocked = Enumerable.Range(0, 16).Select(_ => client.GetAsync(route, cancellation.Token)).ToArray();
@@ -81,7 +81,7 @@ public sealed class HistoryCancellationTests
             {
                 using var ready = await client.GetAsync(new Uri("/health/ready", UriKind.Relative), token);
                 return ready.IsSuccessStatusCode;
-            }, "gateway readiness");
+            }, "gateway readiness", ProviderGatewayFactory.StartupGuard);
             await sqlite.SaveCatalogAsync(HistoryApiTests.Catalog("r1"), token);
             await sqlite.SaveCatalogAsync(HistoryApiTests.Catalog("r2"), token);
             await sqlite.WriteBatchAsync([.. HistoryApiTests.Golden()], token);
@@ -121,7 +121,7 @@ public sealed class HistoryCancellationTests
             {
                 using var ready = await client.GetAsync(new Uri("/health/ready", UriKind.Relative), token);
                 return ready.IsSuccessStatusCode;
-            }, "gateway readiness");
+            }, "gateway readiness", ProviderGatewayFactory.StartupGuard);
             await sqlite.SaveCatalogAsync(HistoryApiTests.Catalog("r1"), token);
             if (unrelated)
             {

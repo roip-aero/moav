@@ -1,4 +1,4 @@
-// The optional subscribed cache (sdk.md). It holds the latest delivered observation of streams that have a live
+// The optional subscribed cache (sdk.md). It holds the latest eligible observation of streams that have a live
 // subscription; it never answers or replaces an authoritative REST read.
 import { identity } from './history-validation.js';
 import type { ReportKey, ReportObservation, SignalObservation, StreamKey } from './types.js';
@@ -31,6 +31,7 @@ interface Entry {
   readonly observation: Observation;
   readonly origin: CacheOrigin;
   stale: boolean;
+  detached?: { count: number };
 }
 
 export class ObservationCache implements SubscribedCache {
@@ -38,6 +39,9 @@ export class ObservationCache implements SubscribedCache {
   readonly #entries = new Map<string, Entry>();
   /** The streams each live subscription is interested in. */
   readonly #owners = new Map<object, ReadonlySet<string>>();
+
+  // Count interests per stale entry without retaining disconnected handles or evicted observations.
+  readonly #detached = new WeakMap<object, Map<string, { count: number }>>();
 
   constructor(
     readonly capacity: number,
@@ -79,11 +83,27 @@ export class ObservationCache implements SubscribedCache {
 
   /** The connection that carried this subscription is gone: keep what it delivered, as stale. */
   detach(owner: object): void {
-    for (const key of this.#owners.get(owner) ?? []) {
+    const keys = this.#owners.get(owner);
+    if (!keys) return;
+    const held = new Map<string, { count: number }>();
+    this.#detached.set(owner, held);
+    for (const key of keys) {
       const entry = this.#entries.get(key);
-      if (entry) entry.stale = true;
+      if (!entry) continue;
+      entry.stale = true;
+      entry.detached ??= { count: 0 };
+      entry.detached.count++;
+      held.set(key, entry.detached);
     }
     this.#owners.delete(owner);
+  }
+
+  releaseDetached(owner: object): void {
+    const held = this.#detached.get(owner);
+    if (!held) return;
+    this.#detached.delete(owner);
+    for (const counter of held.values()) counter.count--;
+    this.#evictUnowned(held.keys());
   }
 
   markStale(): void {
@@ -102,6 +122,7 @@ export class ObservationCache implements SubscribedCache {
     const owned = this.#owners.get(owner);
     if (!owned) return;
     for (const observation of observations) {
+      if (observation.flags.includes('duplicate') || observation.flags.includes('outOfOrder')) continue;
       const key = identity(observation);
       if (!owned.has(key)) continue;
       const current = this.#entries.get(key);
@@ -133,8 +154,9 @@ export class ObservationCache implements SubscribedCache {
     this.#owners.clear();
   }
 
-  #evictUnowned(keys: ReadonlySet<string>): void {
+  #evictUnowned(keys: Iterable<string>): void {
     for (const key of keys) {
+      if (this.#entries.get(key)?.detached?.count) continue;
       if (![...this.#owners.values()].some((owned) => owned.has(key))) this.#entries.delete(key);
     }
   }

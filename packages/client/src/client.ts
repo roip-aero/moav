@@ -7,6 +7,7 @@ import { compileSchema, type SchemaCheck } from './json-schema.js';
 import {
   assertSchema,
   checked,
+  checkedSignal,
   matchesSchema,
   reportDescriptor,
   reportGuard,
@@ -640,17 +641,16 @@ export class CommunicationClient {
     const latest = state?.latest;
     if (!latest) return { outcome: 'unavailable' };
     // A value recorded under another catalog revision has no verifiable schema version.
-    if (latest.catalogRevision !== catalog.revision) return { outcome: 'schemaMismatch' };
-    if (latest.availability === 'present') {
-      return { outcome: 'value', value: checked(contract, latest.value, 'typed signal'), observation: latest };
-    }
     const last = state.lastValid;
+    if (latest.catalogRevision !== catalog.revision || (last && last.catalogRevision !== catalog.revision))
+      return { outcome: 'schemaMismatch' };
+    if (latest.availability === 'present') {
+      return { outcome: 'value', value: checkedSignal(contract, latest), observation: latest };
+    }
     return {
       outcome: latest.availability,
       observation: latest,
-      ...(last && last.catalogRevision === catalog.revision
-        ? { lastValid: checked(contract, last.value, 'typed signal') }
-        : {}),
+      ...(last ? { lastValid: checkedSignal(contract, last) } : {}),
     };
   }
 
@@ -665,11 +665,13 @@ export class CommunicationClient {
     if (report && !matchesSchema(contract, report)) {
       return { outcome: 'schemaMismatch', actualVersion: report.schemaVersion, actualSchemaId: report.schemaId };
     }
-    const check = report && (await this.#schemaCheck(report, options));
+    const check =
+      report && (await this.#schemaCheck(report, { signal: options.signal, catalogRevision: catalog.revision }));
     const result = await this.queryCurrentReports([key], options);
     if (!check) throw new MoavValidationError('typed report', '', 'the stream is not in the catalog');
     const observation = result.items[0]?.latest;
     if (!observation) return { outcome: 'unavailable' };
+    if (observation.catalogRevision !== catalog.revision) return { outcome: 'schemaMismatch' };
     if (observation.schemaVersion !== contract.schemaVersion) {
       return { outcome: 'schemaMismatch', actualVersion: observation.schemaVersion };
     }
@@ -746,13 +748,17 @@ export class CommunicationClient {
     if (!report || !matchesSchema(contract, report)) {
       throw new MoavValidationError('typed report', '', 'no stream matches the requested schema (schema mismatch)');
     }
-    const guard = reportGuard(contract, report.schemaId, await this.#schemaCheck(report, options));
+    const guard = reportGuard(
+      contract,
+      report.schemaId,
+      await this.#schemaCheck(report, { signal: options.signal, catalogRevision: catalog.revision }),
+    );
     guard.verify(catalog, options.streams);
     return (await this.#subscribe(options, true, guard)) as unknown as TypedReportSubscription<T>;
   }
 
-  async #schemaCheck(report: ReportDescriptor, options: CallOptions): Promise<SchemaCheck> {
-    const schema = await this.getSchema(report.schemaId, report.schemaVersion, { signal: options.signal });
+  async #schemaCheck(report: ReportDescriptor, options: SchemaOptions): Promise<SchemaCheck> {
+    const schema = await this.getSchema(report.schemaId, report.schemaVersion, options);
     let check = this.#checks.get(schema);
     if (!check) {
       try {

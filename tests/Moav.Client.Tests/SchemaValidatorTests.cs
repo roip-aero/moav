@@ -55,6 +55,24 @@ public sealed class SchemaValidatorTests
         Assert.Throws<MoavResourceException>(() => Validate(schema, instance));
     }
 
+    [Fact]
+    public void Shared_formats_match_the_gateway()
+    {
+        var fixture = File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "Fixtures", "validation-parity.json"));
+        foreach (var row in JsonSerializer.Deserialize<JsonElement>(fixture).GetProperty("formats").EnumerateArray())
+        {
+            var format = row[0].GetString();
+            var schema = $$"""{"format":"{{format}}"}""";
+            var gateway = ReportSchema.TryPrepare("format-" + format, 1, JsonSerializer.Deserialize<JsonElement>(schema), 32, []);
+            Assert.NotNull(gateway);
+            foreach (var index in new[] { 1, 2 })
+            {
+                Assert.Equal(index == 1, gateway.Validate(row[index]) is null);
+                Assert.Equal(index == 1, Validate(schema, row[index].GetRawText()) is null);
+            }
+        }
+    }
+
     // The gateway asserts 'format', so strict validation must reach the same verdict on the same value.
     [Theory]
     [InlineData("date-time", "\"2026-01-01T10:00:00Z\"", "\"2026-01-01T10:00:00.1234567+02:30\"", "\"2026-01-01t10:00:00z\"",

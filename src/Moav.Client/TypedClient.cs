@@ -47,7 +47,9 @@ public sealed partial class CommunicationClient
 
         var result = await QueryCurrentSignalsAsync([stream], cancellationToken).ConfigureAwait(false);
         var state = result.Items[0];
-        return Reading(stream, contract, verified.Signal!, state.Latest, state.LastValid);
+        return verified.Covers(state.Latest, state.LastValid)
+            ? Reading(stream, contract, verified.Signal!, state.Latest, state.LastValid)
+            : new(stream, TypedReadOutcome.SchemaMismatch, null, null, null);
     }
 
     /// <inheritdoc />
@@ -66,7 +68,7 @@ public sealed partial class CommunicationClient
             return new(stream, TypedReadOutcome.Unavailable, null);
         }
 
-        return latest.SchemaVersion != contract.Schema.Version
+        return latest.CatalogRevision != verified.Revision || latest.SchemaVersion != contract.Schema.Version
             ? new(stream, TypedReadOutcome.SchemaMismatch, null)
             : new(stream, TypedReadOutcome.Value, Typed(stream, contract, verified, latest));
     }
@@ -171,7 +173,12 @@ public sealed partial class CommunicationClient
         }
     }
 
-    private sealed record VerifiedSignal(string Revision, SignalDescriptor? Signal, TypedReadOutcome? Mismatch);
+    private sealed record VerifiedSignal(string Revision, SignalDescriptor? Signal, TypedReadOutcome? Mismatch)
+    {
+        public bool Covers(SignalObservation? latest, SignalObservation? lastValid) =>
+            (latest is null || latest.CatalogRevision == Revision)
+            && (lastValid is null || lastValid.CatalogRevision == Revision);
+    }
 
     private sealed record VerifiedReport(string Revision, SchemaDescriptor Schema, IReadOnlyList<SignalDescriptor> Signals);
 
@@ -215,7 +222,7 @@ public sealed partial class CommunicationClient
                 foreach (var (latest, lastValid) in items)
                 {
                     // A reconnect may have brought another catalog: verify the contract again before trusting it.
-                    if (latest is not null && latest.CatalogRevision != verified.Revision)
+                    if (!verified.Covers(latest, lastValid))
                     {
                         var next = await client.VerifyAsync(stream, contract, cancellationToken).ConfigureAwait(false);
                         if (next.Mismatch is { } mismatch)
@@ -223,8 +230,12 @@ public sealed partial class CommunicationClient
                             throw new MoavCompatibilityException($"Signal '{stream.Id}' no longer fits the contract: {mismatch}.");
                         }
 
-                        // Restored observations keep their own, older revision.
-                        verified = next with { Revision = latest.CatalogRevision };
+                        if (!next.Covers(latest, lastValid))
+                        {
+                            throw new MoavCompatibilityException($"Signal '{stream.Id}' has an unverified catalog revision.");
+                        }
+
+                        verified = next;
                     }
 
                     result.Add(Reading(stream, contract, verified.Signal!, latest, lastValid));
@@ -278,7 +289,12 @@ public sealed partial class CommunicationClient
                     {
                         var next = await client.VerifyAsync(stream, contract.Schema, cancellationToken).ConfigureAwait(false)
                             ?? throw new MoavCompatibilityException($"Report '{stream.ReportId}' no longer has the contract's schema.");
-                        verified = next with { Revision = observation.CatalogRevision };
+                        if (next.Revision != observation.CatalogRevision)
+                        {
+                            throw new MoavCompatibilityException($"Report '{stream.ReportId}' has an unverified catalog revision.");
+                        }
+
+                        verified = next;
                     }
 
                     result.Add(Typed(stream, contract, verified, observation));

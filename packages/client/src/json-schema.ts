@@ -1,7 +1,7 @@
 // Strict JSON Schema Draft 2020-12 assertion for report payloads. It evaluates the output of parseJson directly:
 // numbers (including LosslessNumber) are compared as exact decimals, never through a double, and no code is generated
-// at runtime (no eval, so it works under a strict CSP). `format` and the content keywords are annotations, as in the
-// default 2020-12 dialect. References resolve within the schema document only; nothing is ever fetched.
+// at runtime (no eval, so it works under a strict CSP). Formats follow gateway assertions; content keywords are annotations.
+// References resolve within the schema document only; nothing is ever fetched.
 import { canonicalDecimal, isLosslessNumber, type Decimal } from './json.js';
 
 /** Why an instance does not satisfy a schema. */
@@ -134,6 +134,9 @@ export function compileSchema(schema: unknown): SchemaCheck {
   }
 
   function checkKeywords(node: Record<string, unknown>): void {
+    const format = node['format'];
+    if (format !== undefined && (typeof format !== 'string' || unsupportedFormats.has(format)))
+      bad(`unsupported format '${String(format)}'`);
     const type = node['type'];
     if (type !== undefined && !(Array.isArray(type) ? type : [type]).every((t) => TYPES.includes(t as string)))
       bad('unknown type');
@@ -251,6 +254,7 @@ export function compileSchema(schema: unknown): SchemaCheck {
 
     if (isNumber(value)) {
       const actual = decimal(value);
+      if (!numericFormat(node['format'], actual)) fail('format');
       const against = (key: string) => (node[key] === undefined ? undefined : compare(actual, decimal(node[key])));
       if ((against('minimum') ?? 0) < 0) fail('minimum');
       if ((against('maximum') ?? 0) > 0) fail('maximum');
@@ -261,6 +265,7 @@ export function compileSchema(schema: unknown): SchemaCheck {
 
     if (typeof value === 'string') {
       const length = node['minLength'] !== undefined || node['maxLength'] !== undefined ? [...value].length : 0;
+      if (!textFormat(node['format'], value)) fail('format');
       if (node['minLength'] !== undefined && length < (node['minLength'] as number)) fail('minLength');
       if (node['maxLength'] !== undefined && length > (node['maxLength'] as number)) fail('maxLength');
       if (node['pattern'] !== undefined && !regex(node['pattern'] as string).test(value)) fail('pattern');
@@ -380,6 +385,81 @@ function hasType(value: unknown, type: string): boolean {
     }
     default:
       return typeof value === type;
+  }
+}
+
+// Formats asserted by the gateway for which the SDK has no equivalent evaluator.
+// Reject during preparation so a failed assertion cannot turn into success under 'not'.
+const unsupportedFormats = new Set([
+  'duration',
+  'email',
+  'idn-email',
+  'hostname',
+  'idn-hostname',
+  'ipv6',
+  'uri',
+  'uri-reference',
+  'iri',
+  'iri-reference',
+  'uri-template',
+  'json-pointer',
+  'relative-json-pointer',
+  'regex',
+  'half',
+]);
+
+function numericFormat(format: unknown, value: Decimal): boolean {
+  if (typeof format !== 'string') return true;
+  if (format === 'decimal')
+    return compare({ ...value, negative: false }, canonicalDecimal('79228162514264337593543950335')) <= 0;
+  const integer = /^(u?)int(16|32|64|128)$/.exec(format);
+  if (!integer && format !== 'byte' && format !== 'sbyte') return true;
+  if (value.digits === '0') return true;
+  if (value.exponent < 0) return false;
+  const unsigned = integer ? integer[1] === 'u' : format === 'byte';
+  const bits = integer ? Number(integer[2]) : 8;
+  const limit = 1n << BigInt(unsigned ? bits : bits - 1);
+  return (
+    compare(value, canonicalDecimal(unsigned ? '0' : String(-limit))) >= 0 &&
+    compare(value, canonicalDecimal(String(limit))) < 0
+  );
+}
+
+function validDate(value: string): boolean {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+  const date = new Date(value + 'T00:00:00Z');
+  return Number.isFinite(date.getTime()) && date.toISOString().slice(0, 10) === value;
+}
+
+function validTime(value: string, withDate: boolean): boolean {
+  const parts = /^([01]\d|2[0-3]):([0-5]\d):([0-5]\d|60)(?:\.\d+)?(?:[Zz]|([+-])([01]\d|2[0-3]):([0-5]\d))$/.exec(
+    value,
+  );
+  if (!parts) return false;
+  if (parts[3] !== '60') return true;
+  const local = Number(parts[1]) * 60 + Number(parts[2]);
+  const offset = parts[4] ? (parts[4] === '-' ? -1 : 1) * (Number(parts[5]) * 60 + Number(parts[6])) : 0;
+  if ((local - offset + 1440) % 1440 !== 1439) return false;
+  if (withDate) throw new TypeError('Unsupported date-time leap second');
+  return true;
+}
+
+function textFormat(format: unknown, value: string): boolean {
+  switch (format) {
+    case 'date':
+      return validDate(value);
+    case 'time':
+      return validTime(value, false);
+    case 'date-time':
+      return (
+        (value[10] === 'T' || value[10] === 't') && validDate(value.slice(0, 10)) && validTime(value.slice(11), true)
+      );
+    case 'uuid':
+      return /^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i.test(value);
+    case 'ipv4':
+      return /^(?:(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\.){3}(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)$/.test(value);
+    default:
+      return true;
   }
 }
 

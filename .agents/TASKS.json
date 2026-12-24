@@ -2690,10 +2690,48 @@
         "npm run format:check",
         "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/verify.ps1"
       ]
+    },
+    {
+      "id": "T-60",
+      "key": "m4-aggregate-cancellation",
+      "milestone": "M4",
+      "title": "Fix aggregate scan cancellation after the T-45 merge",
+      "owner": "codex",
+      "reviewer": "gemini",
+      "reviewer_fallback": "claude",
+      "depends_on": [
+        "T-45"
+      ],
+      "status": "pending",
+      "retries": 0,
+      "wave": 2,
+      "branch": "agent/T-60-m4-aggregate-cancellation",
+      "worktree": "../wt-T-60",
+      "adr_refs": [
+        "docs/decisions/README.md"
+      ],
+      "files": [
+        "src/Moav.Gateway/Api/**",
+        "src/Moav.Application/History/**",
+        "src/Moav.Infrastructure.Sqlite/**",
+        "tests/Moav.Gateway.Tests/History/**",
+        "tests/Moav.Application.Tests/History/**"
+      ],
+      "acceptance_criteria": [
+        "Fix the finding in C:/Workspaces/moav/.agents/reviews/T-60-findings.md without changing the failing test",
+        "No regression: all verify commands pass (tests 3 times); build 0 warnings; dotnet format clean",
+        "Do not edit Moav.slnx or Directory.Packages.props"
+      ],
+      "verify": [
+        "dotnet build src/Moav.Gateway/Moav.Gateway.csproj -c Release",
+        "dotnet test --project tests/Moav.Gateway.Tests/Moav.Gateway.Tests.csproj -c Release",
+        "dotnet test --project tests/Moav.Application.Tests/Moav.Application.Tests.csproj -c Release"
+      ]
     }
   ],
   "open_items": [
-    "CI: verify on ubuntu-latest + Node 24 failed once (exit 2, likely one .NET test) on the first run; logs need an authenticated gh"
+    "CI: verify on ubuntu-latest + Node 24 failed once (exit 2, likely one .NET test) on the first run; logs need an authenticated gh",
+    "Main 4bd7590 (T-45 merged) fails AggregateScanPinsFirstBoundaryAndHonorsCancellation(cancel: True) deterministically; fix in T-60; main not pushed until the gate passes"
   ],
   "current_milestone": "M4",
   "roadmap_run": ".agents/ROADMAP-RUN.md",

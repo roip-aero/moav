@@ -1,14 +1,11 @@
 [codex] implementing T-48 in C:/Workspaces/wt-T-48
-WARN T-48: Codex hit the usage limit after making changes: usage limit. Upgrade to Pro (https://chatgpt.com/explore/pro), visit https://chatgpt.com/settings/usage to purchase more credits or try again at 2:34 PM
+[codex] T-48 finished with exit 0
 [0] dotnet build src/Moav.Client/Moav.Client.csproj -c Release ::     0 Error(s)     0 Warning(s) 
 [0] dotnet build src/Moav.Gateway/Moav.Gateway.csproj -c Release ::     0 Error(s)     0 Warning(s) 
-[2] dotnet test --project tests/Moav.Client.Tests/Moav.Client.Tests.csproj -c Release ::   failed: 2   total: 265 
-failed Moav.Client.Tests.HubFaultTests.Verification_finishes_old_handles_even_when_loss_processing_is_delayed (91ms)
-  Assert.Equal() Failure: Values differ
-failed Moav.Client.Tests.HubFaultTests.A_delayed_snapshot_failure_cannot_release_a_replacement_after_reconnect (108ms)
-    at Moav.Client.Tests.HubFaultTests.A_delayed_snapshot_failure_cannot_release_a_replacement_after_reconnect() in C:\Workspaces\wt-T-48\tests\Moav.Client.Tests\HubFaultTests.cs:357
-    at Moav.Client.Tests.HubFaultTests.A_delayed_snapshot_failure_cannot_release_a_replacement_after_reconnect() in C:\Workspaces\wt-T-48\tests\Moav.Client.Tests\HubFaultTests.cs:361
-C:\Workspaces\wt-T-48\tests\Moav.Client.Tests\bin\Release\net10.0\Moav.Client.Tests.dll (net10.0|x64) failed with 2 error(s) (19s 392ms)
+[2] dotnet test --project tests/Moav.Client.Tests/Moav.Client.Tests.csproj -c Release ::   failed: 1   total: 279 
+failed Moav.Client.Tests.HistoryTests.RecordedHistoryIsAccessibleWithoutAHub (3s 062ms)
+  Xunit.MicrosoftTestingPlatform.XunitException: Moav.Client.MoavApiException : The gateway returned 400 BadRequest (VALIDATION_FAILED): Narrow the interval or increase the limit to fit all results..
+C:\Workspaces\wt-T-48\tests\Moav.Client.Tests\bin\Release\net10.0\Moav.Client.Tests.dll (net10.0|x64) failed with 1 error(s) (19s 225ms)
         Failed to invoke hub method 'SubscribeSignals'.
         Microsoft.AspNetCore.SignalR.HubException: VALIDATION_FAILED: The subscription request is invalid.
         Failed to invoke hub method 'SubscribeSignals'.
@@ -18,15 +15,11 @@ C:\Workspaces\wt-T-48\tests\Moav.Client.Tests\bin\Release\net10.0\Moav.Client.Te
         Failed to invoke hub method 'SubscribeSignals'.
         System.InvalidOperationException: Synthetic failure after registration
            at Moav.Client.Tests.HubFaultTests.<>c.<Failure_after_registration_releases_the_subscription_without_disconnect>b__13_0(SubscriptionAck _) in C:\Workspaces\wt-T-48\tests\Moav.Client.Tests\HubFaultTests.cs:line 81
-[0] dotnet test --project tests/Moav.Gateway.Tests/Moav.Gateway.Tests.csproj -c Release ::   failed: 0   total: 178 C:\Workspaces\wt-T-48\tests\Moav.Gateway.Tests\bin\Release\net10.0\Moav.Gateway.Tests.dll (net10.0|x64) passed (10s 634ms) 
-[0] dotnet test --project tests/Moav.Gateway.Tests/Moav.Gateway.Tests.csproj -c Release ::   failed: 0   total: 178 C:\Workspaces\wt-T-48\tests\Moav.Gateway.Tests\bin\Release\net10.0\Moav.Gateway.Tests.dll (net10.0|x64) passed (11s 248ms) 
-[0] dotnet test --project tests/Moav.Gateway.Tests/Moav.Gateway.Tests.csproj -c Release ::   failed: 0   total: 178 C:\Workspaces\wt-T-48\tests\Moav.Gateway.Tests\bin\Release\net10.0\Moav.Gateway.Tests.dll (net10.0|x64) passed (11s 157ms) 
-warning: in the working copy of 'src/Moav.Client/CommunicationClient.cs', CRLF will be replaced by LF the next time Git touches it
-warning: in the working copy of 'src/Moav.Client/ISignalSubscription.cs', CRLF will be replaced by LF the next time Git touches it
-warning: in the working copy of 'src/Moav.Client/Internal/SignalSubscription.cs', CRLF will be replaced by LF the next time Git touches it
-warning: in the working copy of 'tests/Moav.Client.Tests/LifecycleTests.cs', CRLF will be replaced by LF the next time Git touches it
+        Failed to invoke hub method 'Unsubscribe'.
+        Microsoft.AspNetCore.SignalR.HubException: INTERNAL_ERROR: simulated unsubscribe failure
+Test run summary: Failed!
+[0] dotnet test --project tests/Moav.Gateway.Tests/Moav.Gateway.Tests.csproj -c Release ::   failed: 0   total: 178 C:\Workspaces\wt-T-48\tests\Moav.Gateway.Tests\bin\Release\net10.0\Moav.Gateway.Tests.dll (net10.0|x64) passed (10s 819ms) 
+[0] dotnet test --project tests/Moav.Gateway.Tests/Moav.Gateway.Tests.csproj -c Release ::   failed: 0   total: 178 C:\Workspaces\wt-T-48\tests\Moav.Gateway.Tests\bin\Release\net10.0\Moav.Gateway.Tests.dll (net10.0|x64) passed (10s 756ms) 
+[0] dotnet test --project tests/Moav.Gateway.Tests/Moav.Gateway.Tests.csproj -c Release ::   failed: 0   total: 178 C:\Workspaces\wt-T-48\tests\Moav.Gateway.Tests\bin\Release\net10.0\Moav.Gateway.Tests.dll (net10.0|x64) passed (10s 698ms) 
 warning: in the working copy of 'tests/Moav.Client.Tests/Moav.Client.Tests.csproj', CRLF will be replaced by LF the next time Git touches it
-warning: in the working copy of 'src/Moav.Client/Internal/Selection.cs', CRLF will be replaced by LF the next time Git touches it
-warning: in the working copy of 'src/Moav.Client/Selections.cs', CRLF will be replaced by LF the next time Git touches it
-warning: in the working copy of 'tests/Moav.Client.Tests/HistoryTests.cs', CRLF will be replaced by LF the next time Git touches it
-DIFF T-48:  13 files changed, 618 insertions(+), 69 deletions(-)
+DIFF T-48:  16 files changed, 1245 insertions(+), 81 deletions(-)

@@ -1,3 +1,4 @@
+export { HistoryClient } from './history.js';
 export { CommunicationClient, parseHubError } from './client.js';
 export type {
   CallOptions,
@@ -7,6 +8,7 @@ export type {
   IterateOptions,
   PageOptions,
   SubscribeSignalsOptions,
+  SubscribeReportsOptions,
 } from './client.js';
 export {
   MoavApiError,
@@ -56,6 +58,7 @@ export type {
   ErrorCallback,
   OverflowPolicy,
   SignalSubscription,
+  ReportSubscription,
   SubscriptionCloseInfo,
   SubscriptionState,
 } from './subscription.js';

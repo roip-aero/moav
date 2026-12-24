@@ -35,24 +35,23 @@ export type DeliveryMode = 'everyObservation' | 'onChange' | 'latest';
 export type QualityPolicy = 'allObservations' | 'excludeDuplicates' | 'validMeasurements';
 
 /** One admitted report occurrence. */
-export interface ReportObservation {
-  readonly providerId: string;
-  readonly entityId?: string;
-  readonly reportId: string;
-  readonly catalogRevision: string;
-  readonly schemaVersion: number;
-  readonly sourceSessionId?: string;
-  readonly observationId?: string;
-  readonly gatewaySessionId: string;
-  readonly ingestionSequence: Int64String;
-  readonly observationRef: string;
-  readonly sourceTimestamp?: TimestampString;
-  readonly receivedTimestamp: TimestampString;
-  readonly data: unknown;
-  readonly validity: Validity;
-  readonly flags: readonly ObservationFlag[];
-}
-
+export type ReportObservation = Rest['ReportObservation'];
+export type ReportKey = Rest['ReportKey'];
+export type CurrentReportState = ReportKey & { readonly latest?: ReportObservation };
+export type ReportBatch = Omit<SignalBatch, 'observations'> & { readonly observations: readonly ReportObservation[] };
+export type SignalHistoryQuery = Rest['HistoryQueryOfSignalKey'];
+export type ReportHistoryQuery = Rest['HistoryQueryOfReportKey'];
+export type SignalHistoryPage = Rest['HistoryResultOfSignalKeyAndSignalObservation'];
+export type ReportHistoryPage = Rest['HistoryResultOfReportKeyAndReportObservation'];
+export type HistoryPosition = Rest['HistoryPosition'];
+export type HistoryAvailability = Rest['HistoryAvailability'];
+export type HistoryOccurrence = Rest['HistoryOccurrence'];
+export type HistoryParent = Rest['HistoryParent'];
+export type RecoveryQuery = Rest['RecoveryQuery'];
+export type RecoveryResult = Rest['RecoveryResult'];
+export type ExportRequest = Rest['ExportRequest'];
+export type ReceiptRange = Rest['ReceiptRange'];
+export type NumericBucket = Rest['NumericBucket'];
 /** Body of the `SubscribeSignals` hub invocation. */
 export interface SubscribeSignalsRequest {
   readonly subscriptionId: string;
@@ -65,7 +64,7 @@ export interface SubscribeSignalsRequest {
 
 /** Reason one stream of a request was rejected. */
 export interface StreamRejection {
-  readonly stream: StreamKey;
+  readonly stream: StreamKey | ReportKey;
   readonly code: string;
   readonly detail: string;
 }
@@ -108,8 +107,15 @@ export interface SnapshotComplete {
   readonly boundarySequence: Int64String;
 }
 
-/** `SignalBatch` hub event. `batchSequence` increases by one per batch within a generation. */
+/** Reconnect policy. Backfill starts after the supplied checkpoint or the committed position at subscription time. */
+export type RecoveryPolicy =
+  | 'snapshot'
+  | 'liveOnly'
+  | { readonly mode: 'historicalBackfill'; readonly durationMs: number; readonly after?: HistoryPosition };
+/** Live sequence numbers belong to a registration. Recovered batches use sequence zero and carry a durable position. */
 export interface SignalBatch {
+  readonly recovered?: boolean;
+  readonly position?: HistoryPosition;
   readonly gatewaySessionId: string;
   readonly generation: Int64String;
   readonly subscriptionId: string;

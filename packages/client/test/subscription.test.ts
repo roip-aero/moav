@@ -13,6 +13,7 @@ import {
   ack,
   batch,
   FakeFetch,
+  catalogOf,
   hubFactory,
   json,
   KEY,
@@ -444,15 +445,19 @@ describe('unsubscribe, abort and disposal', () => {
   });
 
   it('marks handles interrupted when the connection starts reconnecting', async () => {
-    const { client, hub } = await connected();
+    const { client, hub, fake } = await connected();
     onSubscribe(hub, (id) => ack(id));
     const handle = await client.subscribeSignals({ streams: [KEY], includeSnapshot: false });
-    const iteration = take(handle, 10);
     hub.simulateReconnecting();
-    await expect(iteration).rejects.toBeInstanceOf(MoavConnectionError);
     expect(handle.state).toBe('interrupted');
     expect(client.connectionState).toBe('reconnecting');
-    expect(client.activeSubscriptionCount).toBe(0);
+    expect(client.activeSubscriptionCount).toBe(1);
+    fake.respond(json(catalogOf([{ id: KEY.signalId, valueType: 'int32' }])));
+    hub.simulateReconnected();
+    await client.connect();
+    await tick();
+    expect(handle.state).toBe('initializing');
+    await handle.dispose();
   });
 
   it('fails a pending subscribe when the connection closes', async () => {

@@ -1,3 +1,7 @@
+import { backfill } from './recovery.js';
+import type { ReportKey, RecoveryPolicy } from './types.js';
+import type { Selection, ReportSubscription } from './subscription.js';
+import { HistoryClient } from './history.js';
 import { abortReason, delay, linkSignals, raceAbort, throwIfAborted } from './abort.js';
 import {
   MoavApiError,
@@ -29,7 +33,6 @@ import type {
   SignalObservation,
   StreamKey,
   StreamRejection,
-  SubscribeSignalsRequest,
   SubscriptionAck,
   SystemInfo,
 } from './types.js';
@@ -94,7 +97,11 @@ export interface IterateOptions extends CallOptions {
   readonly pageSize?: number | undefined;
 }
 
+export type SubscribeReportsOptions = Omit<SubscribeSignalsOptions, 'streams'> & {
+  readonly streams: readonly ReportKey[];
+};
 export interface SubscribeSignalsOptions {
+  readonly recovery?: RecoveryPolicy | undefined;
   /** Explicit signal stream keys. */
   readonly streams: readonly StreamKey[];
   /** Delivery mode, passed through unchanged. The gateway default for signals is `latest`. */
@@ -143,6 +150,7 @@ export class CommunicationClient {
   readonly baseUrl: string;
   readonly applicationId: string | undefined;
 
+  readonly history: HistoryClient;
   readonly #rest: RestTransport;
   readonly #logger: MoavLogger | undefined;
   readonly #factory: HubConnectionFactory;
@@ -216,6 +224,7 @@ export class CommunicationClient {
       random: Math.random,
       logger: this.#logger,
     });
+    this.history = new HistoryClient(this.#rest, this.#lifetime.signal, this.#inspect);
   }
 
   /** Real-time connection state. REST works in every state except `disposed`. */
@@ -411,7 +420,13 @@ export class CommunicationClient {
    * `signal.reason` when aborted. Requires `connect()` first. Whenever the call fails after the gateway accepted (by the
    * `SubscriptionAck` event or the invocation result), that acceptance is released exactly once.
    */
-  async subscribeSignals(options: SubscribeSignalsOptions): Promise<SignalSubscription> {
+  subscribeSignals(options: SubscribeSignalsOptions): Promise<SignalSubscription> {
+    return this.#subscribe(options, false) as Promise<SignalSubscription>;
+  }
+  subscribeReports(options: SubscribeReportsOptions): Promise<ReportSubscription> {
+    return this.#subscribe(options, true) as Promise<ReportSubscription>;
+  }
+  async #subscribe(options: Selection, reports: boolean) {
     this.#ensureNotDisposed();
     const { signal } = options;
     throwIfAborted(signal);
@@ -422,6 +437,13 @@ export class CommunicationClient {
     if (!Array.isArray(options.streams) || options.streams.length === 0) {
       throw new TypeError('streams must list at least one stream key.');
     }
+    const recovery = options.recovery;
+    if (typeof recovery === 'object' && (!Number.isSafeInteger(recovery.durationMs) || recovery.durationMs <= 0))
+      throw new RangeError('durationMs must be a positive integer');
+    const baseline =
+      typeof recovery === 'object'
+        ? (recovery.after ?? (await this.history.availability(undefined, { signal })).committedPosition)
+        : undefined;
     // Descriptors for value validation must be at hand before events can arrive (routing is synchronous).
     await this.#ensureDescriptors(signal);
     throwIfAborted(signal);
@@ -449,7 +471,9 @@ export class CommunicationClient {
       release: (h) => this.#releaseOnServer(connection, h),
       logger: this.#logger,
       gatewaySessionId: session,
-      streams: options.streams,
+      selection: copySelection(options),
+      reports,
+      update: (h, o) => this.#update(connection, h, o),
       inspect: this.#inspect,
     });
     // Route events by the client-generated ID before invoking: the SubscriptionAck event, snapshot events and live
@@ -457,19 +481,13 @@ export class CommunicationClient {
     this.#subscriptions.set(subscriptionId, handle);
     this.#routes.set(wireId, handle);
 
-    const request: SubscribeSignalsRequest = {
-      subscriptionId: wireId,
-      streams: options.streams.map(wireKey),
-      includeSnapshot,
-      ...(options.delivery !== undefined ? { delivery: options.delivery } : {}),
-      ...(options.intervalMs !== undefined ? { intervalMs: options.intervalMs } : {}),
-      ...(options.qualityPolicy !== undefined ? { qualityPolicy: options.qualityPolicy } : {}),
-    };
+    handle.checkpoint = baseline;
+    const request = requestFor(handle.selection, wireId, includeSnapshot);
     let invocation: Promise<unknown> | undefined;
 
     let result: unknown;
     try {
-      invocation = connection.invoke<unknown>('SubscribeSignals', request);
+      invocation = connection.invoke<unknown>(reports ? 'SubscribeReports' : 'SubscribeSignals', request);
       result = await raceAbort(invocation, signal);
     } catch (error) {
       if (invocation && signal?.aborted) {
@@ -487,7 +505,7 @@ export class CommunicationClient {
 
     let ack: SubscriptionAck;
     try {
-      ack = validateSubscriptionAck(result);
+      ack = validateSubscriptionAck(result, reports);
       checkConfirmation(ack, wireId, session, handle);
     } catch (error) {
       this.#abandon(connection, handle, result, error as Error);
@@ -522,6 +540,10 @@ export class CommunicationClient {
       signal.addEventListener('abort', onAbort, { once: true });
       void handle.closed.then(() => signal.removeEventListener('abort', onAbort));
     }
+    handle.established = true;
+    void handle.closed.then(() => {
+      if (!this.#releasing.has(handle)) this.#forget(handle);
+    });
     return handle;
   }
 
@@ -839,7 +861,14 @@ export class CommunicationClient {
   }
 
   #wire(connection: HubConnectionLike): void {
-    for (const kind of ['SubscriptionAck', 'Snapshot', 'SnapshotComplete', 'SignalBatch', 'DeliveryGap'] as const) {
+    for (const kind of [
+      'SubscriptionAck',
+      'Snapshot',
+      'SnapshotComplete',
+      'SignalBatch',
+      'ReportBatch',
+      'DeliveryGap',
+    ] as const) {
       connection.on(kind, (payload: unknown) => {
         if (this.#connection !== connection) return;
         const id = envelopeSubscriptionId(payload);
@@ -878,13 +907,15 @@ export class CommunicationClient {
       this.#cancelVerification();
       this.#setState('reconnecting');
       this.#reconnectWait ??= deferred();
-      // Gateway subscriptions are connection-scoped and M1 does not restore them: end every handle as interrupted.
-      this.#closeAll(
-        'interrupted',
-        new MoavConnectionError('The real-time connection was interrupted; subscriptions are not recovered in M1.', {
-          cause: error,
-        }),
-      );
+      this.#routes.clear();
+      for (const h of this.#subscriptions.values()) {
+        if (h.established && !h.isTerminal) h.interrupt();
+        else {
+          h.claimRelease();
+          h.terminate('interrupted', new MoavConnectionError('Connection interrupted', { cause: error }));
+          this.#forget(h);
+        }
+      }
     });
     connection.onreconnected(() => {
       if (this.#connection !== connection || this.#isDisposed()) {
@@ -984,6 +1015,20 @@ export class CommunicationClient {
       this.#gatewaySessionId = info.gatewaySessionId;
       this.#resetCatalog(info.catalogRevision, info.adapterInstanceId);
       this.#setState('connected');
+      const handles = [...this.#subscriptions.values()].filter((h) => h.state === 'interrupted');
+      if (handles.length) {
+        const refresh = this.#descriptors ? undefined : this.getCatalog({ signal });
+        if (refresh) {
+          // Concurrent new subscriptions share the refreshed descriptors.
+          const load = refresh.then(
+            () => undefined,
+            () => undefined,
+          );
+          this.#descriptorLoad = load;
+          void load.then(() => this.#clearLoad(load));
+        }
+        for (const handle of handles) void this.#restore(connection, handle, info, refresh);
+      }
       const wait = this.#reconnectWait;
       this.#reconnectWait = undefined;
       wait?.resolve();
@@ -991,6 +1036,118 @@ export class CommunicationClient {
     }
   }
 
+  async #update(connection: HubConnectionLike, h: SubscriptionHandle, o: Selection) {
+    throwIfAborted(o.signal);
+    if (!o.streams.length) throw new TypeError('Expected streams');
+    if (h.replacing || h.state !== 'live' || this.#routes.get(h.wireId) !== h)
+      throw new MoavConnectionError('Subscription is not ready for replacement');
+    const generation = h.controller.signal;
+    const prior = h.ack;
+    const next = copySelection({ ...o, recovery: h.selection.recovery });
+    h.replacing = next;
+    const work = async () => {
+      try {
+        const result = await connection.invoke<unknown>(
+          h.reports ? 'UpdateReportSubscription' : 'UpdateSignalSubscription',
+          requestFor(next, h.wireId, o.includeSnapshot ?? true),
+        );
+        throwIfAborted(generation);
+        const ack = validateSubscriptionAck(result, h.reports);
+        if (!ack.accepted && h.ack === prior) throw rejectionError(h.subscriptionId, ack.rejections);
+        checkConfirmation(ack, h.wireId, this.#gatewaySessionId, h);
+        if (h.ack === prior) throw new MoavProtocolError('update', '$', 'missing acknowledgement event');
+        return h.ack;
+      } catch (e) {
+        if (generation.aborted) throw e;
+        if (e instanceof MoavProtocolError || h.ack !== prior) h.fault(e instanceof Error ? e : new Error(String(e)));
+        throw e instanceof MoavError ? e : this.#mapInvokeError(e, h.subscriptionId, connection);
+      } finally {
+        if (h.replacing === next) h.replacing = undefined;
+      }
+    };
+    return raceAbort(raceAbort(work(), generation), o.signal);
+  }
+  async #restore(
+    connection: HubConnectionLike,
+    h: SubscriptionHandle,
+    info: SystemInfo,
+    refresh: Promise<CatalogManifest> | undefined,
+  ) {
+    const policy = h.selection.recovery ?? 'snapshot';
+    let snapshot = policy === 'snapshot';
+    h.resume(randomId(), info.gatewaySessionId, snapshot);
+    const signal = h.controller.signal;
+    h.recoveryError = undefined;
+    try {
+      if (refresh) {
+        const catalog = await raceAbort(refresh, signal);
+        throwIfAborted(signal);
+        if (catalog.revision !== info.catalogRevision || catalog.adapterInstanceId !== info.adapterInstanceId)
+          throw new MoavProtocolError('catalog', '$', 'unexpected catalog revision');
+        const removed = h.selection.streams.filter((k) =>
+          'signalId' in k
+            ? !catalog.signals.some((s) => s.providerId === k.providerId && s.id === k.signalId)
+            : !catalog.reports.some((s) => s.providerId === k.providerId && s.id === k.reportId),
+        );
+        if (removed.length)
+          throw rejectionError(
+            h.subscriptionId,
+            removed.map((stream) => ({ stream, code: 'STREAM_REMOVED', detail: 'Stream removed from catalog' })),
+          );
+      }
+      for (;;) {
+        throwIfAborted(signal);
+        const wire = h.wireId;
+        this.#routes.set(wire, h);
+        const invocation = connection.invoke<unknown>(
+          h.reports ? 'SubscribeReports' : 'SubscribeSignals',
+          requestFor(h.selection, wire, snapshot),
+        );
+        let result: unknown;
+        try {
+          result = await raceAbort(invocation, signal);
+        } catch (e) {
+          if (signal.aborted && h.isTerminal && !h.isAcknowledged && this.#connection === connection) {
+            const route = { wireId: wire, subscriptionId: h.subscriptionId };
+            this.#routes.set(wire, route);
+            this.#watchCancelled(connection, route, invocation);
+          }
+          throw e;
+        }
+        throwIfAborted(signal);
+        const ack = validateSubscriptionAck(result, h.reports);
+        checkConfirmation(ack, wire, info.gatewaySessionId, h);
+        if (!ack.accepted) throw rejectionError(h.subscriptionId, ack.rejections);
+        if (!h.isAcknowledged) throw new MoavProtocolError('reconnect', '$', 'missing acknowledgement event');
+        if (typeof policy === 'object' && !snapshot) {
+          try {
+            await backfill(this.history, h, policy.durationMs, signal);
+          } catch (e) {
+            throwIfAborted(signal);
+            h.recoveryError = e instanceof Error ? e : new Error(String(e));
+            const removed = await connection.invoke<unknown>('Unsubscribe', wire);
+            throwIfAborted(signal);
+            if (typeof removed !== 'boolean')
+              throw new MoavProtocolError('Unsubscribe', '$', 'unconfirmed recovery release');
+            this.#routes.delete(wire);
+            snapshot = true;
+            h.resetForSnapshot(randomId());
+            continue;
+          }
+        }
+        throwIfAborted(signal);
+        h.finishRecovery();
+        return;
+      }
+    } catch (e) {
+      if (signal.aborted) return;
+      const error = e instanceof MoavError ? e : this.#mapInvokeError(e, h.subscriptionId, connection);
+      h.recoveryError = error;
+      if (!h.isAcknowledged && this.#routes.get(h.wireId) === h && e instanceof MoavProtocolError)
+        void this.#releaseOnServer(connection, h).catch(() => undefined);
+      h.fault(error);
+    }
+  }
   async #disconnect(): Promise<void> {
     const reason = this.#isDisposed()
       ? new MoavDisposedError()
@@ -1284,7 +1441,9 @@ function deferred(): Deferred {
 function rejectionError(subscriptionId: string, rejections: readonly StreamRejection[]): MoavSubscriptionError {
   const first = rejections[0];
   const code = first && rejections.every((r) => r.code === first.code) ? first.code : 'VALIDATION_FAILED';
-  const reasons = rejections.map((r) => `${streamKeyToString(r.stream)}: ${r.code}`).join('; ');
+  const reasons = rejections
+    .map((r) => `${'signalId' in r.stream ? streamKeyToString(r.stream) : r.stream.reportId}: ${r.code}`)
+    .join('; ');
   return new MoavSubscriptionError(
     code,
     `Subscription '${subscriptionId}' was rejected${reasons ? ` (${reasons})` : ''}.`,
@@ -1323,4 +1482,26 @@ function randomId(): string {
   bytes[8] = ((bytes[8] ?? 0) & 0x3f) | 0x80;
   const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+}
+
+function copySelection(o: Selection): Selection {
+  return {
+    ...o,
+    streams: o.streams.map((key) =>
+      'signalId' in key
+        ? wireKey(key)
+        : { providerId: key.providerId, reportId: key.reportId, ...(key.entityId ? { entityId: key.entityId } : {}) },
+    ),
+  } as Selection;
+}
+function requestFor(o: Selection, subscriptionId: string, includeSnapshot: boolean) {
+  const { streams, delivery, intervalMs, qualityPolicy } = o;
+  return {
+    streams,
+    subscriptionId,
+    includeSnapshot,
+    ...(delivery !== undefined ? { delivery } : {}),
+    ...(intervalMs !== undefined ? { intervalMs } : {}),
+    ...(qualityPolicy !== undefined ? { qualityPolicy } : {}),
+  };
 }

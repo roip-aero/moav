@@ -1,3 +1,4 @@
+import { inflateRawSync } from 'node:zlib';
 // Runs the SDK against the real gateway with synthetic provider A. Skip with MOAV_SKIP_INTEGRATION=1.
 // Fixture identities appear only here, in test code; the SDK itself discovers them.
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -66,6 +67,92 @@ describe.skipIf(skip)('integration with the real gateway', { timeout: 60_000 }, 
     await gateway?.stop();
   }, 30_000);
 
+  it('reads recorded parents, aggregates and exports without connecting', async () => {
+    const client = newClient();
+    const from = new Date(Date.now() - 60000).toISOString();
+    const after = (await client.history.availability()).committedPosition;
+    const page = await until(
+      async () => {
+        const p = await client.history.recovery({ after, limit: 1 });
+        return p.items.length ? p : undefined;
+      },
+      10000,
+      'recording',
+    );
+    const first = page.items[0];
+    if (!first) throw new Error('missing occurrence');
+    const ref = first.report.observationRef;
+    expect((await client.history.parent(ref)).item.report.observationRef).toBe(ref);
+    const q = { from, to: new Date(Date.now() + 1000).toISOString(), streams: [LEVEL], timeBasis: 'received' as const };
+
+    const transitions = await client.history.signals({
+      ...q,
+      streams: [{ ...LEVEL, signalId: 'a.available' }],
+      mode: 'stateTransitions',
+    });
+    expect(transitions.items[0]?.items[0]?.observation.value).toBeTypeOf('boolean');
+    const reports = await client.history.reports({
+      ...q,
+      streams: [{ providerId: LEVEL.providerId, entityId: 'unit-a', reportId: 'a.overview' }],
+    });
+    const raw = await client.history.signals(q);
+    const sample = raw.items[0]?.items[0];
+    if (!sample) throw new Error('empty history');
+    expect(
+      (await client.history.signals({ ...q, mode: 'numericBuckets', bucketWidthMs: 1000 })).items[0]?.buckets?.length,
+    ).toBeGreaterThan(0);
+
+    expect(reports.items[0]?.items[0]?.observation.observationRef).toBe(sample.observation.observationRef);
+    const paged = [];
+    for await (const p of client.history.signalPages({ ...q, limit: 1 })) paged.push(...(p.items[0]?.items ?? []));
+    expect(paged[0]).toEqual(sample);
+    for (const format of ['csv', 'zip'] as const) {
+      const bytes: Uint8Array[] = [];
+      for await (const part of client.history.export({ ...q, format })) bytes.push(part);
+
+      const archive = Buffer.concat(bytes);
+      const text = archive.toString();
+      if (format === 'zip') {
+        const entries = new Map<string, string>();
+        for (let i = archive.readUInt32LE(archive.length - 6); archive.readUInt32LE(i) === 0x02014b50;) {
+          const nameLength = archive.readUInt16LE(i + 28);
+          const name = archive.toString('utf8', i + 46, i + 46 + nameLength);
+          const local = archive.readUInt32LE(i + 42);
+          const start = local + 30 + archive.readUInt16LE(local + 26) + archive.readUInt16LE(local + 28);
+          const data = archive.subarray(start, start + archive.readUInt32LE(i + 20));
+          entries.set(name, (archive.readUInt16LE(i + 10) === 8 ? inflateRawSync(data) : data).toString());
+          i += 46 + nameLength + archive.readUInt16LE(i + 30) + archive.readUInt16LE(i + 32);
+        }
+        for (const name of ['signals.ndjson', 'reports.ndjson'])
+          expect(entries.get(name)).toContain(sample.observation.observationRef);
+        expect(entries.get('catalog.json')).toContain(LEVEL.signalId);
+        expect([...entries.keys()].some((k) => k.startsWith('schemas/'))).toBe(true);
+      }
+      expect(text).toContain(format === 'csv' ? sample.observation.observationRef : 'manifest.json');
+    }
+    expect(client.connectionState).toBe('disconnected');
+  });
+  it('shares a connection and replaces reports atomically', async () => {
+    const client = newClient();
+    await client.connect();
+    const stream = { providerId: LEVEL.providerId, entityId: 'unit-a', reportId: 'a.overview' };
+    const h = await client.subscribeReports({ streams: [stream] });
+    expect((await h.snapshot)[0]?.reportId).toBe(stream.reportId);
+    const s = await client.subscribeSignals({ streams: [LEVEL] });
+    expect(h.ack.generation).toBe(s.ack.generation);
+    await expect(h.update({ streams: [{ ...stream, reportId: 'missing' }] })).rejects.toBeInstanceOf(
+      MoavSubscriptionError,
+    );
+    expect(h.ack.revision).toBe(1);
+    await h.update({ streams: [stream], includeSnapshot: false });
+    expect(h.ack.revision).toBe(2);
+    for await (const batch of h) {
+      expect(batch.observations[0]?.reportId).toBe(stream.reportId);
+      break;
+    }
+    await s.update({ streams: [LEVEL], includeSnapshot: false });
+    expect(s.ack.revision).toBe(2);
+  });
   it('discovers system info, catalog and descriptors', async () => {
     const client = newClient();
     const info = await client.getSystemInfo();

@@ -1,3 +1,6 @@
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { execFileSync, spawn } from 'node:child_process';
 import type { ChildProcess } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
@@ -20,6 +23,7 @@ const LISTENING = /Now listening on:\s*(http:\/\/127\.0\.0\.1:\d+)/;
  * Only the started process tree is ever killed; a process-exit hook kills it if the test run ends abruptly.
  */
 export async function startGateway(timeoutMs = 90_000): Promise<GatewayProcess> {
+  const directory = mkdtempSync(join(tmpdir(), 'moav-test-'));
   const child = spawn(
     'dotnet',
     ['run', '--project', 'src/Moav.Gateway/Moav.Gateway.csproj', '-c', 'Release', '--no-launch-profile'],
@@ -30,6 +34,8 @@ export async function startGateway(timeoutMs = 90_000): Promise<GatewayProcess> 
         ASPNETCORE_URLS: 'http://127.0.0.1:0',
         ASPNETCORE_ENVIRONMENT: 'Production',
         Provider__Type: 'SyntheticUavA',
+        History__Enabled: 'true',
+        History__Path: join(directory, 'test.sqlite'),
         Provider__IntervalMs: '100',
         DOTNET_CLI_TELEMETRY_OPTOUT: '1',
         DOTNET_NOLOGO: '1',
@@ -56,6 +62,7 @@ export async function startGateway(timeoutMs = 90_000): Promise<GatewayProcess> 
       kill();
       await Promise.race([exited, new Promise((resolve) => setTimeout(resolve, 10_000))]);
     }
+    rmSync(directory, { recursive: true, force: true, maxRetries: 5 });
   };
 
   try {

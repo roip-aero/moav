@@ -15,4 +15,13 @@ If C:/Workspaces/moav/.agents/reviews/T-72-findings.md exists (absolute path, ou
 Write tests first where the docs require it. Use only invented synthetic data.
 Before finishing run: dotnet build and dotnet test for your projects (-c Release, warnings are errors), dotnet format <csproj> --verify-no-changes, and for npm work: npm run lint, npm run format:check, npm test. Fix failures. Do NOT commit; leave changes in the working tree. End with a short summary of files changed and test results.
 
-Work only inside C:/Workspaces/wt-T-72. Do not commit, push, or change git branches. End with a concise summary per acceptance criterion.
+ADDITIONAL INSTRUCTIONS (this round):
+Round 2 for T-72. Your implementation is in this worktree; do not revert it.
+- The verify list now builds `examples/dotnet/Moav.Examples.Console/Moav.Examples.Console.csproj`, your path.
+- The verify commands call `scripts/m6-package-smoke.mjs` with `--packages <dir> --suite all|isolation-negative [--output <file>]`, and `scripts/m6-browser-smoke.mjs` with `--packages <dir> --browser chromium`. Both currently throw ERR_PARSE_ARGS_UNKNOWN_OPTION. Support exactly these arguments.
+- The example and probe projects consume packed packages, so they stay out of `Moav.slnx` on purpose. Make sure the scripts build and run them themselves.
+- Run every verify command exactly as listed, in order, and make each pass.
+
+Work only inside C:/Workspaces/wt-T-72. Do not commit, push, or change git branches.
+The orchestrator runs the task verify commands EXACTLY as listed (same paths, same script arguments). Before finishing, run every one of them yourself and make each pass; do not rename projects or change script interfaces away from them.
+End with a concise summary per acceptance criterion.

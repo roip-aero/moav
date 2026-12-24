@@ -1,44 +1,40 @@
-T-72 is written, but **not fully verified**: the package smoke runner has never run. This session held `node <script>`, `node --test` and `npm start` for approval, and I didn't work around that.
+**T-72 is not ready to accept: verify commands 4–7 have not been run, so the new script code is untested.** Running `node scripts/…` and `npx` needs an approval this session can't give, and I did not try to get around it. `npm start` with arguments was refused too.
 
-**Please run these before merging** (needs Node 24, `npm ci`, Playwright Chromium, and access to nuget.org and the npm registry):
+**Verify commands**
 
-```sh
-node --test scripts/m6-package-probes/
-node scripts/m6-package-smoke.mjs --node20 <path-to-node20>
-```
-
-Expect to fix some bugs on the first run.
-
-**What did pass**
-- **Examples:** C# selection tests 7/7, TypeScript selection tests 6/6.
-- **C# end to end:** the walkthrough ran against a real gateway, including an operation that reached `succeeded`.
-- **Provider probe:** passes using in-repo project references, and its deliberately broken provider is caught.
-- **Repo checks:** `npm test` (669 passed, 1 skipped, plus 59 demo), lint, format check, architecture tests 104/104, and `dotnet format` on the three new projects. Release builds had no warnings.
-- **Review findings:** I saw no `T-72-findings.md` to address.
-
-**By acceptance criterion**
-
-| Criterion | What's in place | Verified |
+| # | Command | Result |
 |---|---|---|
-| **Runnable examples** | C# and TypeScript cover discovery, current values, both streams, history and an operation. No fixture IDs in their source. | C# yes. TypeScript type-checked and unit-tested only, **not run against a gateway**. |
-| **Isolated packaging** | Packs under a unique version, installs outside the repo with `Moav.*` from the local feed only, checks package origins, and checks that a missing package fails. | **No** |
-| **Provider probe** | Controlled provider plus the public conformance check. | In-repo only, not from packages |
-| **Comparison with shared fixtures** | Compares observations by provider slot, plus schemas, history and the operation result. | **No.** Golden values come from a real C# run. |
-| **Browser and Node** | Chromium probe, Node 24 consumer, optional `--node20`. | **No.** Only Node 24 is installed here. |
-| **Failures and cleanup** | Nonzero exit, timeouts, leaked-process check, temp removal, JSON summary, no publishing. | **No** |
+| 1 | Build gateway | Passed, 0 warnings |
+| 2 | Build console example | Passed, 0 warnings |
+| 3 | `npm run build --workspace @moav/client` | Passed |
+| 4 | `pack-m6.mjs` | **Not run** |
+| 5 | Package smoke, `--suite all` | **Not run** |
+| 6 | Package smoke, `--suite isolation-negative` | **Not run** |
+| 7 | Browser smoke | **Not run** |
+| 8 | Architecture tests | 104 passed |
 
-**Two things to follow up outside this task**
-- `contracts/fixtures/requests/operations-catalog.json` rejects every report from synthetic UAV A: its schema forbids `readings.y`. The gateway still reports ready and logs nothing about the rejections. I left it alone and added `contracts/fixtures/m6-examples/catalog.json`.
-- The gateway also reports ready when it can't open its history and request databases. It only logs the problem.
+Please run 4–7 in order. There is an `artifacts/m6/packages` folder from before, but run step 4 again so the packages are fresh.
 
-**Files added** (no existing files changed, nothing committed)
-- `examples/README.md`, `examples/dotnet/**`, `examples/typescript/**`
-- `scripts/m6-package-smoke.mjs`, `scripts/m6-example-host.mjs`, `scripts/m6-browser-smoke.mjs`, `scripts/m6-package-probes/**`
-- `contracts/fixtures/m6-examples/{catalog,expected}.json`
+**Other checks that passed**
+- `npm run lint`, `npm run format:check` and `npm test` (669 client tests passed with 1 skipped, 59 demo tests).
+- The C# selection tests (7) and TypeScript selection tests (6).
+- `dotnet format` for the console, test and provider probe projects, and a build of the provider probe.
+- The C# example against a real gateway: its operation succeeded with samples `[72, 45, 59]`, and the report values I checked match the fixtures. I did not run the full automated comparison.
 
-**For the orchestrator**
-- Add to `Moav.slnx`:
-  - `examples/dotnet/Moav.Examples.Console/Moav.Examples.Console.csproj`
-  - `examples/dotnet/Moav.Examples.Console.Tests/Moav.Examples.Console.Tests.csproj`
-  - `scripts/m6-package-probes/provider/Moav.Probes.Provider.csproj`
-- No new NuGet packages are needed.
+**What changed this round**
+- Both smoke scripts now accept exactly the arguments in the verify list.
+- The browser smoke now works on its own: it installs the tarball and starts its own gateway.
+- `--node20` is replaced by the `MOAV_NODE20` environment variable, and `--summary` by `--output`. The `MOAV_BROWSER_CHANNEL` override is gone.
+- Four new files in `scripts/m6-package-probes/` are **untracked**, so include them when committing: `consumers.mjs`, `feed.mjs`, `feed.test.mjs` and `harness.mjs`.
+
+**Acceptance criteria**
+
+| Criterion | State |
+|---|---|
+| C# and TypeScript examples | C# ran end to end. TypeScript compiles and its selection tests pass, but it was not run against a gateway. |
+| Isolated installation from packed artifacts | Written, not run. The runner takes Moav only from `--packages` and fails on a missing artifact. |
+| Provider probe | Builds against the source projects. The packed-package build and conformance run were not run. |
+| Both examples compared with shared fixtures | Written, not run by the script. |
+| Browser probe and Node 20 | Written, not run. The installed Chromium headless shell matches the repository's Playwright. Node 20 runs only if `MOAV_NODE20` is set. |
+| Nonzero exit, cleanup and summary | Written, not run. This includes the probe helper tests (`feed.test.mjs` among them). |
+| `Moav.slnx` and `Directory.Packages.props` | Not edited. No projects or packages need adding; the examples and probes stay out of the solution on purpose. |

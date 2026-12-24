@@ -4,7 +4,7 @@ namespace Moav.Application.Catalog;
 
 /// <summary>
 /// Detects whether a schema explicitly names null: <c>type</c>, <c>const</c> or <c>enum</c>, directly or through
-/// <c>anyOf</c>, <c>oneOf</c> or a local <c>$ref</c>. Validity itself is still decided by the prepared validator.
+/// <c>allOf</c>, <c>anyOf</c>, <c>oneOf</c> or a local <c>$ref</c>. Validity itself is still decided by the prepared validator.
 /// </summary>
 internal static class NullDeclaration
 {
@@ -35,7 +35,7 @@ internal static class NullDeclaration
                 return true;
             }
 
-            foreach (var keyword in (ReadOnlySpan<string>)["anyOf", "oneOf"])
+            foreach (var keyword in (ReadOnlySpan<string>)["allOf", "anyOf", "oneOf"])
             {
                 if (node.TryGetProperty(keyword, out var branches) && branches.ValueKind == JsonValueKind.Array)
                 {

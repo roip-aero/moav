@@ -2,6 +2,7 @@ using System.Text;
 using System.Text.Json;
 using Moav.Application.Catalog;
 using Moav.Application.Requests.Abstractions;
+using Moav.Application.Requests.Admission;
 using Moav.Contracts.Errors;
 using Moav.Contracts.Requests;
 using Moav.Provider.Abstractions;
@@ -47,6 +48,8 @@ internal static class ExecutionOutcomes
         {
             problem = Encoding.UTF8.GetByteCount(output.GetRawText()) > maximumOutputBytes
                 ? "The output exceeds the size limit."
+                : SubmissionEnvelope.IsDeeperThan(output, SubmissionEnvelope.MaximumInputDepth)
+                ? "The output exceeds the nesting limit."
                 : plan.ValidateOutput(output) is null ? null : "The output does not conform to its schema.";
         }
         catch (Exception)

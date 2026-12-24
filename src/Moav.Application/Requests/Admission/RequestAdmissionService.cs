@@ -1,3 +1,4 @@
+using System.Runtime.CompilerServices;
 using Moav.Application.Catalog;
 using Moav.Application.Requests.Abstractions;
 using Moav.Application.Requests.Execution;
@@ -18,6 +19,23 @@ public sealed class RequestAdmissionService(
     TimeProvider time,
     RequestExecutionOptions options)
 {
+    // Associate the clock with the individual offer through forwarding stores. Direct ledger
+    // callers can still supply fixed timestamps, e.g. when seeding recovery scenarios.
+    private static readonly ConditionalWeakTable<NewRequest, TimeProvider> Clocks = new();
+
+    /// <summary>Stamp a validated offer once key and capacity checks have passed inside the writer transaction.</summary>
+    public static NewRequest StampAcceptance(NewRequest request)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        if (!Clocks.TryGetValue(request, out var clock))
+        {
+            return request;
+        }
+
+        var accepted = clock.GetUtcNow();
+        return request with { AcceptedAt = accepted, Deadline = accepted + (request.Deadline - request.AcceptedAt) };
+    }
+
     /// <summary>Accepts, replays or rejects the submission in <paramref name="body"/>.</summary>
     public async Task<AdmissionOutcome> SubmitAsync(ReadOnlyMemory<byte> body, CancellationToken cancellationToken)
     {
@@ -90,10 +108,9 @@ public sealed class RequestAdmissionService(
             return ProviderUnavailable(submission);
         }
 
-        var result = await store.AdmitAsync(
-            new NewRequest($"req-{Guid.CreateVersion7():n}", submission, fingerprint, Context(catalog, plan), now, deadline),
-            options.MaximumPending,
-            cancellationToken).ConfigureAwait(false);
+        var offer = new NewRequest($"req-{Guid.CreateVersion7():n}", submission, fingerprint, Context(catalog, plan), now, deadline);
+        Clocks.Add(offer, time);
+        var result = await store.AdmitAsync(offer, options.MaximumPending, cancellationToken).ConfigureAwait(false);
         switch (result.Disposition)
         {
             case AdmissionDisposition.Accepted:

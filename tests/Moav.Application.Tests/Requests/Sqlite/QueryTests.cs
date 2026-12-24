@@ -1,10 +1,30 @@
 using Moav.Application.Requests.Abstractions;
+using Moav.Application.Requests.Queries;
 using Moav.Contracts.Requests;
 
 namespace Moav.Application.Tests.Requests.Sqlite;
 
 public sealed class QueryTests : LedgerFixture
 {
+    [Fact]
+    public async Task Summary_pages_never_decode_stored_payloads()
+    {
+        var running = await MoveAsync(await AdmitAsync(Request("done")), RequestStatus.Running, Start);
+        await MoveAsync(running, RequestStatus.Succeeded, Start, Json("null"));
+        await AdmitAsync(Request("pending"));
+        // Make either payload unreadable so decoding it fails deterministically.
+        Execute("UPDATE requests SET input='invalid', result=CASE WHEN result IS NOT NULL THEN 'invalid' END");
+
+        var service = new RequestQueryService(Ledger);
+        var first = await service.ListAsync(new(Limit: 1), Token);
+        Assert.False(Assert.Single(first.Items).HasResult);
+        var second = await service.ListAsync(new(Limit: 1, Cursor: first.NextCursor), Token);
+        var summary = Assert.Single(second.Items);
+        Assert.Equal("done", summary.RequestId);
+        Assert.True(summary.HasResult);
+        Assert.Null(second.NextCursor);
+    }
+
     private async Task<string[]> IdsAsync(RequestQuery query) =>
         [.. (await Ledger.QueryAsync(query, Token)).Items.Select(r => r.Detail.RequestId)];
 

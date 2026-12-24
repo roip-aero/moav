@@ -4,6 +4,7 @@ using System.Globalization;
 using System.Text;
 using Microsoft.Data.Sqlite;
 using Moav.Application.Requests.Abstractions;
+using Moav.Application.Requests.Queries;
 using Moav.Contracts.Requests;
 
 namespace Moav.Infrastructure.Sqlite.Requests;
@@ -64,10 +65,16 @@ public sealed partial class SqliteRequestLedger
         }
 
         var where = conditions.Count == 0 ? string.Empty : "WHERE " + string.Join(" AND ", conditions);
+        var clauses = where + " ORDER BY accepted_at DESC, sequence DESC LIMIT $limit";
+        if (RequestQueryService.SummaryDestination(query) is { } summaries)
+        {
+            return Read(transaction => ReadSummaries(transaction, clauses, [.. parameters], query.Limit, summaries),
+                cancellationToken);
+        }
+
         return Read(
             transaction => Page(
-                ReadRequests(transaction, where + " ORDER BY accepted_at DESC, sequence DESC LIMIT $limit",
-                    [.. parameters]),
+                ReadRequests(transaction, clauses, [.. parameters]),
                 query.Limit,
                 last => Encode(last.Detail.AcceptedAt.UtcTicks, last.Sequence)),
             cancellationToken);
@@ -120,6 +127,33 @@ public sealed partial class SqliteRequestLedger
                 return evidence.ToImmutable();
             },
             cancellationToken);
+    }
+
+    private static RequestLedgerPage<StoredRequest> ReadSummaries(SqliteTransaction transaction, string clauses,
+        (string Name, object? Value)[] parameters, int limit, ICollection<RequestSummary> summaries)
+    {
+        const string Select = """
+            SELECT sequence, request_id, provider_id, operation_id, operation_version, status, revision,
+                   accepted_at, updated_at, result IS NOT NULL AS has_result, entity_id, correlation_id,
+                   application_id, client_id FROM requests
+            """;
+        using var command = Command(transaction, Select + " " + clauses, parameters);
+        using var row = command.ExecuteReader();
+        while (row.Read())
+        {
+            var accepted = Number(row, "accepted_at");
+            summaries.Add(new(Required(row, "request_id"), Required(row, "provider_id"), Required(row, "operation_id"),
+                Small(row, "operation_version"), (RequestStatus)Small(row, "status"), Number(row, "revision"),
+                Time(accepted), Time(Number(row, "updated_at")), Number(row, "has_result") != 0,
+                Text(row, "entity_id"), Text(row, "correlation_id"), Text(row, "application_id"), Text(row, "client_id")));
+            if (summaries.Count == limit)
+            {
+                var sequence = Number(row, "sequence");
+                return new([], row.Read() ? Encode(accepted, sequence) : null);
+            }
+        }
+
+        return new([], null);
     }
 
     private static RequestLedgerPage<RequestEvent>? Events(SqliteTransaction transaction, string requestId, int limit,

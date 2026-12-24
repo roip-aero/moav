@@ -30,7 +30,7 @@ public sealed partial class RequestDispatcher : IAsyncDisposable
     private readonly Dictionary<string, Execution> executions = new(StringComparer.Ordinal);
 
     // Outcomes observed while the ledger could not store them; the next pass writes them.
-    private readonly ConcurrentDictionary<string, Func<StoredRequest, RequestTransition?>> unwritten = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, Func<Task>> unwritten = new(StringComparer.Ordinal);
     private readonly SemaphoreSlim passGate = new(1, 1);
     private readonly Channel<bool> wake = Channel.CreateBounded<bool>(
         new BoundedChannelOptions(1) { FullMode = BoundedChannelFullMode.DropWrite });
@@ -163,7 +163,7 @@ public sealed partial class RequestDispatcher : IAsyncDisposable
                 return now >= DeadlineOf(current) ? ExecutionOutcomes.TimedOut(current, now)
                     : ExecutionOutcomes.Move(
                         current, status == RequestStatus.Accepted ? RequestStatus.Cancelled : RequestStatus.CancellationRequested, now);
-            }, cancellationToken).ConfigureAwait(false);
+            }, cancellationToken, execution).ConfigureAwait(false);
         }
         finally
         {
@@ -184,11 +184,38 @@ public sealed partial class RequestDispatcher : IAsyncDisposable
                 executions.TryGetValue(requestId, out execution);
             }
 
-            _ = execution?.Cancellation.CancelAsync();
+            if (execution is not null)
+            {
+                _ = CancelHandlerAsync(execution);
+            }
+
             Signal();
         }
 
         return new CancellationOutcome(disposition, applied.Request);
+    }
+
+    private async Task CancelHandlerAsync(Execution execution)
+    {
+        try
+        {
+            await execution.Cancellation.CancelAsync().ConfigureAwait(false);
+        }
+        catch (Exception exception)
+        {
+            onFault?.Invoke(exception);
+        }
+    }
+
+    /// <summary>Closes scheduling synchronously, before provider shutdown or any asynchronous drain.</summary>
+    public void BeginShutdown()
+    {
+        lock (sync)
+        {
+            stopping = true;
+        }
+
+        Signal();
     }
 
     /// <summary>
@@ -197,7 +224,7 @@ public sealed partial class RequestDispatcher : IAsyncDisposable
     /// </summary>
     public async Task StopAsync(CancellationToken cancellationToken)
     {
-        stopping = true;
+        BeginShutdown();
         await stopLoop.CancelAsync().ConfigureAwait(false);
         Execution[] active;
         lock (sync)
@@ -207,7 +234,7 @@ public sealed partial class RequestDispatcher : IAsyncDisposable
 
         foreach (var execution in active)
         {
-            _ = execution.Cancellation.CancelAsync();
+            _ = CancelHandlerAsync(execution);
         }
 
         try
@@ -241,7 +268,7 @@ public sealed partial class RequestDispatcher : IAsyncDisposable
             {
                 try
                 {
-                    await ApplyAsync(entry.Key, entry.Value, cancellationToken).ConfigureAwait(false);
+                    await entry.Value().ConfigureAwait(false);
                     // Keeps an outcome that replaced this one meanwhile.
                     unwritten.TryRemove(entry);
                 }
@@ -273,11 +300,17 @@ public sealed partial class RequestDispatcher : IAsyncDisposable
                 {
                     onFault?.Invoke(exception);
                     retry = true;
+                    // Avoid polling a busy ledger every millisecond for an already overdue request.
+                    if (DeadlineOf(request) <= time.GetUtcNow())
+                    {
+                        blocked.Add(key);
+                        continue;
+                    }
                 }
 
                 blocked.Add(key);
                 var deadline = DeadlineOf(request);
-                if (request.Detail.Status == RequestStatus.Accepted && deadline > time.GetUtcNow() &&
+                if (request.Detail.Status == RequestStatus.Accepted &&
                     (nextWake is null || deadline < nextWake))
                 {
                     nextWake = deadline;
@@ -299,6 +332,11 @@ public sealed partial class RequestDispatcher : IAsyncDisposable
             try
             {
                 await wake.Reader.ReadAsync(stopLoop.Token).ConfigureAwait(false);
+                if (stopping)
+                {
+                    return;
+                }
+
                 await DispatchAsync(stopLoop.Token).ConfigureAwait(false);
             }
             catch (OperationCanceledException) when (stopping)
@@ -398,9 +436,15 @@ public sealed partial class RequestDispatcher : IAsyncDisposable
         return request.Detail.Deadline < ceiling ? request.Detail.Deadline : ceiling;
     }
 
+    private DateTimeOffset RevisionTime(StoredRequest current)
+    {
+        var now = time.GetUtcNow();
+        return now < current.Detail.UpdatedAt ? current.Detail.UpdatedAt : now;
+    }
+
     /// <summary>Writes the transition chosen for the current state, deciding again whenever another writer got there first.</summary>
     private async Task<Applied> ApplyAsync(
-        string requestId, Func<StoredRequest, RequestTransition?> decide, CancellationToken cancellationToken)
+        string requestId, Func<StoredRequest, RequestTransition?> decide, CancellationToken cancellationToken, Execution? execution = null)
     {
         while (true)
         {
@@ -408,6 +452,20 @@ public sealed partial class RequestDispatcher : IAsyncDisposable
             if (current is null || RequestLifecycle.IsTerminal(current.Detail.Status) || decide(current) is not { } transition)
             {
                 return new Applied(false, current);
+            }
+
+            // The ledger accepts progress only before terminal state. Persist the reserved final
+            // update under the same write gate, then decide again against its committed revision.
+            if (RequestLifecycle.IsTerminal(transition.Status) && execution?.CloseProgress() is { } progress)
+            {
+                await WriteProgressAsync(requestId, progress).ConfigureAwait(false);
+                execution.ConfirmProgress(progress);
+                continue;
+            }
+
+            if (transition.OccurredAt < current.Detail.UpdatedAt)
+            {
+                transition = transition with { OccurredAt = current.Detail.UpdatedAt };
             }
 
             var result = await ledger.TransitionAsync(transition, cancellationToken).ConfigureAwait(false);

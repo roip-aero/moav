@@ -61,7 +61,11 @@ internal sealed partial class ProviderHostedService(
     public Task StartAsync(CancellationToken cancellationToken)
     {
         // Hub connections and delivery loops are closed as soon as stopping begins, before the server waits for them.
-        stoppingRegistration = lifetime.ApplicationStopping.Register(static state => ((SubscriptionDispatcher)state!).BeginShutdown(), dispatcher);
+        stoppingRegistration = lifetime.ApplicationStopping.Register(() =>
+        {
+            requests.BeginShutdown();
+            dispatcher.BeginShutdown();
+        });
         if (!runtime.IsConfigured)
         {
             LogNoProvider(logger);
@@ -134,6 +138,7 @@ internal sealed partial class ProviderHostedService(
         }
 
         stopping = true;
+        requests.BeginShutdown();
         runtime.MarkStopping();
         await startupCts.CancelAsync().ConfigureAwait(false);
         await WaitBoundedAsync(startup, cancellationToken).ConfigureAwait(false);

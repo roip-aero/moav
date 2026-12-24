@@ -34,6 +34,11 @@ public enum QualityPolicy
 /// <summary>Hub method names and server-to-client event names for <c>/hubs/v1/communication</c>.</summary>
 public static class HubNames
 {
+    public const string SubscribeReports = "SubscribeReports";
+    public const string UpdateSignalSubscription = "UpdateSignalSubscription";
+    public const string UpdateReportSubscription = "UpdateReportSubscription";
+    public const string ReportBatch = "ReportBatch";
+
     /// <summary>Hub route.</summary>
     public const string Route = "/hubs/v1/communication";
 

@@ -24,6 +24,8 @@ public sealed class IngestionOptions
     /// <summary>Maximum signal streams in one subscription (interactive profile).</summary>
     public int MaxSignalStreamsPerSubscription { get; set; } = 500;
 
+    public int MaxReportStreamsPerSubscription { get; set; } = 50;
+
     /// <summary>Capacity of one subscription's outbound queue. Overflow drops the oldest item and records a gap.</summary>
     public int SubscriptionQueueCapacity { get; set; } = 10_000;
 
@@ -44,6 +46,7 @@ public sealed class IngestionOptions
         Positive(MaxReportBytes, nameof(MaxReportBytes));
         Positive(MaxDepth, nameof(MaxDepth));
         Positive(MaxSignalStreamsPerSubscription, nameof(MaxSignalStreamsPerSubscription));
+        Positive(MaxReportStreamsPerSubscription, nameof(MaxReportStreamsPerSubscription));
         Positive(SubscriptionQueueCapacity, nameof(SubscriptionQueueCapacity));
     }
 }

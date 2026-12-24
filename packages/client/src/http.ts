@@ -32,6 +32,7 @@ export interface RestRequest {
   readonly path: string;
   readonly query?: Readonly<Record<string, string | number | undefined>>;
   readonly body?: unknown;
+  readonly serializedBody?: string;
   readonly headers?: Readonly<Record<string, string>>;
   /** Safe to repeat: retried on transient failures. */
   readonly idempotent: boolean;
@@ -114,7 +115,7 @@ export class RestTransport {
   }
   async send<T>(request: RestRequest): Promise<RestResponse<T>> {
     const { retry } = this.#options;
-    const attempts = request.idempotent ? Math.max(1, retry.maxAttempts) : 1;
+    const attempts = request.idempotent ? Math.min(3, Math.max(1, retry.maxAttempts || 1)) : 1;
     for (let attempt = 1; ; attempt++) {
       throwIfAborted(request.signal);
       let failure: MoavApiError | MoavConnectionError;
@@ -168,9 +169,9 @@ export class RestTransport {
       headers[APPLICATION_ID_HEADER] = this.#options.applicationId;
     }
     const init: RequestInit = { method: request.method, headers, signal: linked.signal };
-    if (request.body !== undefined) {
+    if (request.body !== undefined || request.serializedBody !== undefined) {
       headers['Content-Type'] = 'application/json';
-      init.body = JSON.stringify(request.body);
+      init.body = request.serializedBody ?? JSON.stringify(request.body);
     }
     try {
       const response = await this.#options.fetch(this.url(request.path, request.query), init);

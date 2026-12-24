@@ -1,3 +1,18 @@
+export type {
+  OperationDescriptor,
+  OperationQuery,
+  SubmitRequest,
+  RequestAccepted,
+  RequestStatus,
+  RequestOutcome,
+  RequestHandle,
+  RequestDetail,
+  RequestSummary,
+  RequestEvent,
+  EventQuery,
+  RequestQuery,
+} from './requests.js';
+export type { RequestWatch, RequestFilter } from './request-watch.js';
 export { HistoryClient } from './history.js';
 export { CommunicationClient, parseHubError } from './client.js';
 export type {

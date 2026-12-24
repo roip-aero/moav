@@ -1,6 +1,6 @@
 # @moav/client
 
-TypeScript SDK for the Moav gateway: discovery, current state and live signal subscriptions. ES modules with type
+TypeScript SDK for Moav discovery, current state, history, live subscriptions and durable operations. ES modules with type
 declarations and source maps. It runs in browsers and Node.js 20 or later. The only runtime dependency is
 `@microsoft/signalr`.
 
@@ -221,11 +221,51 @@ try {
     and `closed` resolves with the error.
   - `interrupted`: after the connection drops. Iteration throws in the same way.
 
-## Known limits (M1)
+## Operations and requests
 
-- Subscriptions are not recovered after a reconnect. When the hub starts reconnecting, every handle becomes `interrupted`
-  and you must subscribe again. The `recovering` state is reserved.
-- Signal subscriptions only. Reports, history, operations and health subscriptions come in later milestones.
+Use `getOperations({ providerId, search, limit, cursor })` for discovery and `getOperation(id, { providerId })`
+for a descriptor. Resolve its schema references through `getCatalog({ view: 'full' })`. Supply a stable
+`idempotencyKey` for each logical submission. The REST transport retries transient failures with the same
+serialized body. If the response is lost, resubmit the original content with that key to recover the identity.
+Use `LosslessNumber` for exact JSON numbers outside JavaScript's precision. Admission failures throw
+`MoavApiError` with HTTP status, code and problem details.
+
+Given a configured client and a `SubmitRequest` named `submission`, use `await client.execute(submission, { signal })`
+for a terminal outcome, or keep the accepted identity with `submit`.
+
+```ts
+const handle = await client.submit(submission);
+try {
+  console.log(handle.requestId, handle.accepted.replayed);
+  const detail = await handle.wait({ signal });
+  if (detail.status === 'succeeded') {
+    const result: unknown = detail.outcome.result; // Includes explicitly declared null.
+    console.log(result);
+  } else {
+    console.log(detail.status, detail.outcome.error, detail.outcome.effectUncertain);
+  }
+} finally {
+  handle.dispose();
+}
+```
+
+Both wait paths poll authoritative REST detail every 500 ms and work without a hub connection.
+The other terminal statuses are `failed`, `cancelled`, `timedOut` and `indeterminate`. Aborting a wait,
+disposing a handle or disconnecting leaves accepted work intact. Only `handle.cancel()` or
+`client.cancelRequest(requestId)` asks the gateway to cancel. Running work can finish after cancellation
+is requested. Use `getRequest(requestId)` to resume inspection, `listRequests({ correlationId })` to find
+requests and `getRequestEvents(requestId, { cursor })` to page through committed events.
+
+After `await client.connect()`, call `await client.watchRequests({ requestIds: [requestId] }, onDetail)`.
+Choose one filter per watch, including `{ correlationIds: [correlationId] }` or `{ all: true }`.
+Each watch reads matching retained requests on registration and after automatic reconnect. Broad filters
+can require many REST reads. Notifications trigger fresh detail reads and callbacks receive increasing
+revisions, which can skip intermediate progress. Use event history for those transitions. Inspect
+`watch.state` and `watch.error` for failures. Use `await watch.dispose()` to release just that registration.
+
+## Known limits
+
+- Explicit disconnect closes request watches. Register new watches after connecting again.
 - Node 20 is the declared floor but is not yet exercised in CI. Development and tests use Node 24.
 
 ## Development

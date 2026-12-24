@@ -1,0 +1,25 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    A third-party-style provider built against the packed provider packages (-p:MoavPackageVersion=<version>).
+    Inside the repository it builds against the source projects.
+  -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+  </PropertyGroup>
+
+  <ItemGroup Condition="'$(MoavPackageVersion)' == ''">
+    <ProjectReference Include="..\..\..\src\Moav.Provider.Abstractions\Moav.Provider.Abstractions.csproj" />
+    <ProjectReference Include="..\..\..\src\Moav.Provider.Testing\Moav.Provider.Testing.csproj" />
+  </ItemGroup>
+
+  <ItemGroup Condition="'$(MoavPackageVersion)' != ''">
+    <PackageReference Include="Moav.Provider.Abstractions" Version="[$(MoavPackageVersion)]" />
+    <PackageReference Include="Moav.Provider.Testing" Version="[$(MoavPackageVersion)]" />
+  </ItemGroup>
+
+</Project>

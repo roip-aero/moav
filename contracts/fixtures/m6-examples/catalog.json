@@ -1,0 +1,146 @@
+{
+  "revision": "demo-a-m6-r1",
+  "sources": [
+    {
+      "providerId": "demo.uav-a",
+      "displayName": "Synthetic UAV A",
+      "revision": "a-m6-r1",
+      "capabilities": ["entities", "sourceTime", "sourceSession", "observationIdentity", "operations"]
+    }
+  ],
+  "entities": [
+    { "providerId": "demo.uav-a", "id": "unit-a", "displayName": "Unit A", "entityType": "fictional-vehicle" },
+    { "providerId": "demo.uav-a", "id": "unit-a2", "displayName": "Unit A2", "entityType": "fictional-vehicle" }
+  ],
+  "reports": [
+    {
+      "providerId": "demo.uav-a",
+      "id": "a.overview",
+      "displayName": "Overview",
+      "schemaId": "a.overview",
+      "schemaVersion": 1,
+      "entityScoped": true,
+      "expectedIntervalMs": 1000,
+      "categoryPath": ["Overview"],
+      "tags": ["sample"],
+      "description": "Invented periodic overview of a fictional unit."
+    }
+  ],
+  "signals": [
+    {
+      "providerId": "demo.uav-a",
+      "id": "a.level",
+      "reportId": "a.overview",
+      "valuePath": "/sampleLevel",
+      "valueType": "int32",
+      "displayName": "Sample level",
+      "unit": "count",
+      "expectedRange": { "minimum": 0, "maximum": 100 },
+      "expectedIntervalMs": 1000,
+      "staleAfterMs": 5000,
+      "categoryPath": ["Overview"],
+      "tags": ["sample", "comparable"]
+    },
+    {
+      "providerId": "demo.uav-a",
+      "id": "a.reading-x",
+      "reportId": "a.overview",
+      "valuePath": "/readings/x",
+      "valueType": "float64",
+      "displayName": "Reading X",
+      "unit": "unit",
+      "expectedIntervalMs": 1000,
+      "staleAfterMs": 5000,
+      "categoryPath": ["Overview", "Readings"],
+      "tags": ["sample"]
+    },
+    {
+      "providerId": "demo.uav-a",
+      "id": "a.available",
+      "reportId": "a.overview",
+      "valuePath": "/available",
+      "valueType": "boolean",
+      "displayName": "Available",
+      "expectedIntervalMs": 1000,
+      "staleAfterMs": 5000,
+      "categoryPath": ["Overview"],
+      "tags": ["sample"]
+    },
+    {
+      "providerId": "demo.uav-a",
+      "id": "a.phase",
+      "reportId": "a.overview",
+      "valuePath": "/phase",
+      "valueType": "enum",
+      "displayName": "Phase",
+      "enumValues": ["idle", "survey", "return"],
+      "expectedIntervalMs": 1000,
+      "staleAfterMs": 5000,
+      "categoryPath": ["Overview"],
+      "tags": ["sample"]
+    }
+  ],
+  "schemas": [
+    {
+      "schemaId": "a.overview",
+      "version": 1,
+      "schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["sampleLevel", "readings", "available", "phase"],
+        "properties": {
+          "sampleLevel": { "type": "integer", "minimum": 0, "maximum": 1000 },
+          "readings": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["x"],
+            "properties": { "x": { "type": ["number", "null"] }, "y": { "type": "number" } }
+          },
+          "available": { "type": "boolean" },
+          "phase": { "type": "string", "enum": ["idle", "survey", "return"] }
+        }
+      }
+    },
+    {
+      "schemaId": "a.generate-sample.input",
+      "version": 1,
+      "schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["count"],
+        "properties": { "count": { "type": "integer", "minimum": 1, "maximum": 20 } }
+      }
+    },
+    {
+      "schemaId": "a.generate-sample.output",
+      "version": 1,
+      "schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["samples"],
+        "properties": {
+          "samples": { "type": "array", "maxItems": 20, "items": { "type": "integer", "minimum": 0, "maximum": 100 } }
+        }
+      }
+    }
+  ],
+  "operations": [
+    {
+      "providerId": "demo.uav-a",
+      "id": "a.generate-sample",
+      "version": 1,
+      "description": "Returns invented sample levels for one fictional unit.",
+      "category": "sampling",
+      "capabilities": ["simulation", "sampleGeneration"],
+      "inputSchema": { "schemaId": "a.generate-sample.input", "version": 1 },
+      "outputSchema": { "schemaId": "a.generate-sample.output", "version": 1 },
+      "target": { "requirement": "required", "entityTypes": ["fictional-vehicle"] },
+      "timeout": { "minimumMs": 100, "defaultMs": 30000, "maximumMs": 120000 },
+      "supportsProgress": false,
+      "cancellable": false
+    }
+  ]
+}

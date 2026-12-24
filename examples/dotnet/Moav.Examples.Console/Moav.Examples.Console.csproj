@@ -1,0 +1,25 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    Console walkthrough of the public C# SDK. Inside the repository it builds against the source projects. With
+    -p:MoavPackageVersion=<version> (a copy outside the repository) it consumes the Moav.Client package instead.
+    The settings below are repeated here so that the copy builds without the repository's Directory.Build.props.
+  -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+  </PropertyGroup>
+
+  <ItemGroup Condition="'$(MoavPackageVersion)' == ''">
+    <ProjectReference Include="..\..\..\src\Moav.Client\Moav.Client.csproj" />
+    <ProjectReference Include="..\..\..\src\Moav.Contracts\Moav.Contracts.csproj" />
+  </ItemGroup>
+
+  <ItemGroup Condition="'$(MoavPackageVersion)' != ''">
+    <PackageReference Include="Moav.Client" Version="[$(MoavPackageVersion)]" />
+  </ItemGroup>
+
+</Project>

@@ -20,10 +20,15 @@ public sealed class RequestWatch : IAsyncDisposable
     private RequestSubscriptionAck? ack;
     private long sequence;
 
-    internal RequestWatch(HubConnection connection, SubscribeRequestsRequest filter)
+    private readonly TimeSpan cleanupTimeout;
+    private readonly TimeProvider clock;
+
+    internal RequestWatch(HubConnection connection, SubscribeRequestsRequest filter, TimeSpan timeout, TimeProvider clock)
     {
         Connection = connection;
         Filter = filter;
+        cleanupTimeout = timeout == Timeout.InfiniteTimeSpan ? CommunicationClientOptions.DefaultRequestTimeout : timeout;
+        this.clock = clock;
     }
 
     public ChannelReader<RequestUpdate> Updates => queue.Reader;
@@ -90,10 +95,17 @@ public sealed class RequestWatch : IAsyncDisposable
         stop.Dispose();
     }
 
-    public ValueTask DisposeAsync()
+    public async ValueTask DisposeAsync()
     {
         Close();
-        return new(Worker);
+        try
+        {
+            await Worker.WaitAsync(cleanupTimeout, clock).ConfigureAwait(false);
+        }
+        catch (TimeoutException)
+        {
+            // The client still owns the worker until release or connection loss.
+        }
     }
 }
 
@@ -123,7 +135,7 @@ public sealed partial class CommunicationClient
             {
                 throw new MoavConnectionException("Connection lost before request subscription.");
             }
-            watch = new RequestWatch(connection, new(id, requestIds, correlationIds, all));
+            watch = new RequestWatch(connection, new(id, requestIds, correlationIds, all), options.RequestTimeout, time);
             watches[id] = watch;
             watch.Worker = RunWatchAsync(watch);
         }

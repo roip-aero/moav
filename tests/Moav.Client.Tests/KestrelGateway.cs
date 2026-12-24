@@ -39,6 +39,10 @@ public sealed class KestrelGateway : WebApplicationFactory<Program>, IAsyncLifet
 
     internal KestrelGateway(HubSeams faults) : this() => this.faults = faults;
 
+    internal string? InvocationLog { get; init; }
+
+    internal ConcurrentQueue<string> Invocations { get; } = new();
+
     internal bool Operations { get; init; }
 
     internal string? HistoryPath { get; init; }
@@ -149,6 +153,17 @@ public sealed class KestrelGateway : WebApplicationFactory<Program>, IAsyncLifet
         builder.ConfigureServices(services =>
         {
             services.TryAddSingleton(TimeProvider.System);
+            if (Operations)
+            {
+                Gateway.Tests.Requests.Subscriptions.InvocationProbe.Install(services, id =>
+                {
+                    Invocations.Enqueue(id);
+                    if (InvocationLog != null)
+                    {
+                        File.AppendAllText(InvocationLog, id + Environment.NewLine);
+                    }
+                });
+            }
             services.Configure<HubOptions>(hub =>
             {
                 hub.AddFilter(connections);

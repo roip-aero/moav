@@ -73,7 +73,10 @@ function progress(o: Json, path: string) {
 }
 export function readError(value: unknown, path: string) {
   const e = r.object(value, path);
-  return { code: r.string(e, 'code', path), message: r.string(e, 'message', path) };
+  const code = r.string(e, 'code', path);
+  const message = r.string(e, 'message', path);
+  if (!code.trim() || !message.trim()) r.fail(path, 'expected nonempty code and message');
+  return { code, message };
 }
 export function detail(value: unknown, id: string) {
   const o = identity(value, '$', id);

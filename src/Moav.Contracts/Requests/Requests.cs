@@ -87,8 +87,8 @@ public sealed record RequestError(string Code, string Message);
 /// <param name="Result">Present only for success. An explicit JSON null is a result and differs from a missing property.</param>
 /// <param name="Error">Failure detail.</param>
 public sealed record RequestOutcome(
-    DateTimeOffset CompletedAt,
-    bool EffectUncertain,
+    [property: JsonRequired] DateTimeOffset CompletedAt,
+    [property: JsonRequired] bool EffectUncertain,
     JsonElement? Result = null,
     RequestError? Error = null)
 {

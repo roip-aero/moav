@@ -8,12 +8,14 @@
   <ItemGroup>
     <None Include="../../contracts/fixtures/value-semantics/*.json;../../contracts/fixtures/quality/timeline.json;../../contracts/fixtures/history-api/*.json;../../contracts/fixtures/delivery/v1.json;../../contracts/fixtures/requests/*.json"
           Link="Fixtures/%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="../../packages/client/test/malformed-outcomes.json" Link="Fixtures/malformed-outcomes.json" CopyToOutputDirectory="PreserveNewest" />
     <PackageReference Include="Microsoft.AspNetCore.Mvc.Testing" />
     <PackageReference Include="Microsoft.Extensions.TimeProvider.Testing" />
   </ItemGroup>
 
   <ItemGroup>
     <ProjectReference Include="..\..\src\Moav.Client\Moav.Client.csproj" />
+    <ProjectReference Include="../Moav.Gateway.Tests/Moav.Gateway.Tests.csproj" />
     <!-- Hosted in-process on a real loopback socket so the SDK's own HttpClient and SignalR transport run unmodified. -->
     <ProjectReference Include="..\..\src\Moav.Gateway\Moav.Gateway.csproj" />
   </ItemGroup>

@@ -18,6 +18,18 @@ public sealed class RequestTests
     private static SubmitRequest Submission => Wire.GetProperty("submit").Deserialize<SubmitRequest>(MoavJson.Options)!;
 
     [Fact]
+    public async Task ServeTypeScriptReplayTest()
+    {
+        var directory = Environment.GetEnvironmentVariable("MOAV_REPLAY_DIRECTORY");
+        Assert.SkipWhen(string.IsNullOrEmpty(directory), "Started by the TypeScript replay test.");
+        var token = TestContext.Current.CancellationToken;
+        await using var gateway = new KestrelGateway { Operations = true, InvocationLog = Path.Combine(directory!, "invocations") };
+        await gateway.InitializeAsync();
+        await File.WriteAllTextAsync(Path.Combine(directory!, "address"), gateway.BaseAddress.AbsoluteUri, token);
+        await Eventually.TrueAsync(() => File.Exists(Path.Combine(directory!, "stop")), "TypeScript test completed", TimeSpan.FromMinutes(2));
+    }
+
+    [Fact]
     public async Task LostAcknowledgementReplaysCommittedWorkBeforeConnect()
     {
         var token = TestContext.Current.CancellationToken;
@@ -41,6 +53,7 @@ public sealed class RequestTests
         Assert.Equal(handle.RequestId, Assert.Single(page.Items).RequestId);
         var events = await client.GetRequestEventsAsync(handle.RequestId, cancellationToken: token);
         Assert.Single(events.Items, item => item.Status == RequestStatus.Running);
+        Assert.Equal(handle.RequestId, Assert.Single(gateway.Invocations));
         var error = await Assert.ThrowsAsync<MoavApiException>(() => client.SubmitAsync(request with { TimeoutMs = 30000 }, token));
         Assert.Equal("IDEMPOTENCY_KEY_CONFLICT", error.Code);
     }
@@ -96,6 +109,37 @@ public sealed class RequestTests
         Assert.Equal("REQUEST_NOT_CANCELLABLE", error.Code);
         Assert.Equal("/api/v1/requests/req-0001/cancel", handler.Requests.Last().Uri.AbsolutePath);
         Assert.Null(handler.Requests.Last().Body);
+    }
+
+    [Fact]
+    public async Task DisposalReturnsAtTimeoutAndRetriesUntilConfirmed()
+    {
+        var token = TestContext.Current.CancellationToken;
+        var faults = new HubSeams();
+        faults.FailNextUnsubscribe(100);
+        var clock = new FakeTimeProvider();
+        var timeout = TimeSpan.FromSeconds(2);
+        await using var gateway = new KestrelGateway(faults);
+        await gateway.InitializeAsync();
+        await using var client = gateway.CreateSdkClient(o =>
+        {
+            o.TimeProvider = clock;
+            o.RequestTimeout = timeout;
+        });
+        await client.ConnectAsync(token);
+        var watch = await client.WatchRequestsAsync(all: true, cancellationToken: token);
+        var disposal = watch.DisposeAsync().AsTask();
+        await Eventually.TrueAsync(() => faults.UnsubscribeInvocations > 0, "release attempted");
+        clock.Advance(timeout);
+        await disposal.WaitAsync(TimeSpan.FromSeconds(2), token);
+        Assert.Equal(1, client.ActiveSubscriptionCount);
+        faults.FailNextUnsubscribe(0);
+        await Eventually.TrueAsync(() =>
+        {
+            clock.Advance(timeout);
+            return client.ActiveSubscriptionCount == 0;
+        }, "release confirmed");
+        Assert.Equal(0, gateway.Services.GetRequiredService<RequestNotificationBroker>().Count);
     }
 
     [Fact]
@@ -283,6 +327,24 @@ public sealed class RequestTests
                 Interlocked.Increment(ref Reads);
             }
             return response;
+        }
+    }
+
+    [Fact]
+    public async Task RejectsMalformedTerminalOutcomes()
+    {
+        var cases = JsonElement.Parse(File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "Fixtures", "malformed-outcomes.json")));
+        foreach (var item in cases.EnumerateArray())
+        {
+            var body = System.Text.Json.Nodes.JsonNode.Parse(Wire.GetProperty("details").GetProperty("accepted").GetRawText())!;
+            foreach (var field in item.EnumerateObject())
+            {
+                body[field.Name] = System.Text.Json.Nodes.JsonNode.Parse(field.Value.GetRawText());
+            }
+            using var handler = new FakeHandler((_, _) => FakeHandler.Json(HttpStatusCode.OK, body.ToJsonString()));
+            using var http = new HttpClient(handler);
+            await using var client = new CommunicationClient(new() { BaseAddress = new Uri("http://localhost") }, http);
+            await Assert.ThrowsAsync<MoavConnectionException>(() => client.GetRequestAsync("req-0001", TestContext.Current.CancellationToken));
         }
     }
 

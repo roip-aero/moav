@@ -1,0 +1,2133 @@
+OpenAI Codex v0.179.0
+--------
+workdir: C:\Workspaces\wt-T-45
+model: gpt-6.3-astra
+provider: openai
+approval: on-request
+sandbox: workspace-write [workdir, /tmp, $TMPDIR] (network access enabled)
+reasoning effort: medium
+reasoning summaries: none
+session id: 01a2a74e-12aa-7250-ad59-2fc60be69d4e
+--------
+user
+Implement task T-45: Implement precision-preserving buckets, transitions and historical drill-down.
+You are working in an isolated git worktree of the Moav repository on branch agent/T-45-m4-history-aggregation.
+Read C:/Workspaces/moav/.agents/GOAL.md and C:/Workspaces/moav/.agents/context/architecture.md (absolute paths in the main checkout; the "Orchestrator decisions" section is binding and newer than any copy in this worktree), and these ADR/spec references: docs/decisions/README.md, .agents/context/architecture.md, .agents/context/roadmap-map.md#milestone-m4.
+Files you own (do not touch anything else): src/Moav.Contracts/History/**, src/Moav.Application/History/Models/**, src/Moav.Application/History/Queries/**, src/Moav.Application/Ingestion/ExactDecimal.cs, src/Moav.Gateway/Api/RawHistoryEndpoints.cs, src/Moav.Gateway/Api/AggregateHistory*.cs, src/Moav.Gateway/Api/WireSchema.cs, tests/Moav.Contracts.Tests/History/**, tests/Moav.Application.Tests/History/Aggregation/**, tests/Moav.Gateway.Tests/History/Api/**, contracts/fixtures/history-aggregation/**, packages/client/src/generated/rest.ts.
+NEVER edit Moav.slnx or Directory.Packages.props: build/test your projects by path (dotnet build <csproj>, dotnet test <csproj>); if you need a NuGet package not centrally declared, use VersionOverride on the PackageReference.
+Acceptance criteria:
+- HIS-02 and API-01, history.md#queries and api.md#rest-under-api-v1. Extend POST /api/v1/history/signals/query with explicit numeric bucket and state-transition modes. Define positive bucket width, UTC alignment anchored at from, clipped final bucket, deterministic tie ordering and compatible response schemas. Reject incompatible types and mode parameters with field-level ProblemDetails.
+- HIS-02, history.md#queries. A fixture containing values 2, 10, 4 in one bucket yields first 2, last 4, minimum 2, maximum 10, observation-weighted average 16/3 under the documented rounding rule and valid count 3. Preserve extremum timestamps and parent references. Assert total, valid and per-quality counts with additional invalid, null, absent and duplicate samples.
+- HIS-01 and HIS-02, history.md#queries. Apply clock, quality and flag filters before aggregation. Assert that filtered peaks disappear, empty buckets have zero counts and no fabricated values, and a bucket split across internal raw pages yields the same result as a single scan at the original high-water mark.
+- HIS-02, history.md#queries and contracts.md logical value representations. Preserve Int64, UInt64 and exact decimal values without binary floating-point conversion. Add shared cases above 2^53, decimal scale boundaries, tied extrema and deterministic average rounding. Boolean and enum transitions retain original time and quality across page boundaries. String events and structured values remain available unchanged through raw queries.
+- HIS-02 and COV-01, history.md#queries and history.md#coverage-and-recovery. Query two compatible catalog revisions in one series and resolve each selected observation through the existing parent endpoint to its original payload, descriptor and schema. Preserve coverage and pinned-boundary metadata, cancellation and bounded scan state. Regenerate and drift-check OpenAPI types.
+- Do not edit Moav.slnx or Directory.Packages.props: list needed projects/packages in the summary (the orchestrator adds them)
+If C:/Workspaces/moav/.agents/reviews/T-45-findings.md exists (absolute path, outside this worktree), fix every listed blocker in it first.
+Write tests first where the docs require it. Use only invented synthetic data.
+Before finishing run: dotnet build and dotnet test for your projects (-c Release, warnings are errors), dotnet format <csproj> --verify-no-changes, and for npm work: npm run lint, npm run format:check, npm test. Fix failures. Do NOT commit; leave changes in the working tree. End with a short summary of files changed and test results.
+
+codex
+I’ll check the binding decisions and review findings first, then use the repository’s `tdd` skill to test the history behavior before implementing it.
+exec
+"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command '$p='"'C:/Workspaces/moav/.agents'; if(Test-Path \""'$p/reviews/T-45-findings.md"){Get-Content "$p/reviews/T-45-findings.md"}; Get-Content .agents/skills/tdd/SKILL.md; Get-Content "$p/GOAL.md","$p/context/architecture.md",docs/decisions/README.md,.agents/context/architecture.md | Select-String '"'("'^#|history|T-45|test|precision|aggregate)'"' ; Select-String 'milestone-m4|Milestone M4' .agents/context/roadmap-map.md -Context 0,12; rg --files | rg '(history.md|api.md|RawHistory|History/Queries|History/Models|Contracts/History|WireSchema|ExactDecimal)'" in C:\Workspaces\wt-T-45
+ succeeded in 423ms:
+---
+name: tdd
+description: Test-driven development. Use when the user wants to build features or fix bugs test-first, mentions "red-green-refactor", or wants integration tests.
+---
+
+# Test-Driven Development
+
+TDD is the red â†’ green loop. This skill is the reference that makes that loop produce tests worth keeping: what a good test is, where tests go, the anti-patterns, and the rules of the loop. Every section applies on every cycle: consult them before and during the loop, not after.
+
+When exploring the codebase, read `GLOSSARY.md` (if it exists) so test names and interface vocabulary match the project's domain language, and respect ADRs in the area you're touching.
+
+## What a good test is
+
+Tests verify behavior through public interfaces, not implementation details. Code can change entirely; tests shouldn't. A good test reads like a specification: "user can checkout with valid cart" tells you exactly what capability exists, and it survives refactors because it doesn't care about internal structure.
+
+See [tests.md](tests.md) for examples and [mocking.md](mocking.md) for mocking guidelines.
+
+## Seams: where tests go
+
+A **seam** is the public boundary you test at: the interface where you observe behavior without reaching inside. Tests live at seams, never against internals.
+
+**Test only at pre-agreed seams.** Before writing any test, write down the seams under test and confirm them with the user. No test is written at an unconfirmed seam. You can't test everything, so agreeing the seams up front is how testing effort lands on the critical paths and complex logic instead of every edge case.
+
+Ask: "What's the public interface, and which seams should we test?" Give each proposed seam a one-line note on what it catches and what it misses.
+
+When the shape of that interface is itself in question (how deep the module is, where the seam belongs, what the interface should expose), call the Skill tool with "codebase-design" for the vocabulary. It is the shared source of the module, interface, depth, seam, adapter, leverage and locality terms, and it is a reference to consult, not a session to run.
+
+## Anti-patterns
+
+- **Implementation-coupled**: mocks internal collaborators, tests private methods, or verifies through a side channel (querying the database instead of using the interface). The tell: the test breaks when you refactor but behavior hasn't changed.
+- **Tautological**: the assertion recomputes the expected value the way the code does (`expect(add(a, b)).toBe(a + b)`, a snapshot derived by hand the same way, a constant asserted equal to itself), so it passes by construction and can never disagree with the code. Expected values must come from an independent source of truth: a known-good literal, a worked example, the spec.
+- **Mock drift**: a boundary mock returns, raises or writes something the real dependency never would, so the test passes against behaviour that doesn't exist. Take the mock's behaviour from an independent source of truth too: a recorded response, the dependency's docs or types, a contract test.
+- **Horizontal slicing**: writing all tests first, then all implementation. Bulk tests verify _imagined_ behavior: you test the _shape_ of things rather than user-facing behavior, the tests go insensitive to real changes, and you commit to test structure before understanding the implementation. Work in **vertical slices** instead: one test â†’ one implementation â†’ repeat, each test a **tracer bullet** that responds to what the last cycle taught you.
+
+## Rules of the loop
+
+- **Red before green.** Write the failing test first, then only enough code to pass it. Don't anticipate future tests or add speculative features.
+- **One slice at a time.** One seam, one test, one minimal implementation per cycle.
+- **Refactoring is not part of the loop.** It belongs to the review stage (see the `code-review` skill), not the red â†’ green implementation cycle.
+
+# Goal Â· Implement roadmap M0 (Foundation) and M1 (First working vertical slice)
+## Done means
+observe a traced HTTP request, and shut down cleanly. Fast tests pass with no distributed
+## Scope
+   snapshot and cancellation tests first. Test doubles use manually controlled time (TimeProvider).
+   SnapshotComplete, SignalBatch). Test: an observation arriving during snapshot initialization is
+6. Startup instructions, trace evidence, end-to-end smoke test. No history, operations, scenarios
+## Constraints
+## Retry-cap policy (user decision, 2026-12-21)
+## Advisory Gemini review (user decision, 2026-12-21)
+## Token budget (user decision, 2026-12-21)
+# Architecture context for M0 + M1
+## Target layout
+## ADR map
+## Contracts in scope
+## Toolchain and commands
+- **Verification**: `dotnet build`, `dotnet test`, `npm test`, `scripts/verify.*` (fast verification script).
+## Test obligations
+- **TDD-First**: Failing schema, stream-identity, and cancellation tests must precede implementation.
+- **Snapshot Race**: Explicit test for observations arriving during snapshot initialization.
+## Conflicts, ambiguities and risks
+- **Schema Dialect**: `contracts.md` proposes JSON Schema Draft 2020-12. **Risk**: Cross-language validator parity (C# 
+vs TS). **Resolution**: M1 uses a strictly tested subset of Draft 2020-12 as specified in `VAL-01`.
+## Orchestrator decisions (Claude, binding for all tasks)
+- **Shared-file ownership (agent workflow only).** `Moav.slnx` and `Directory.Packages.props` are created by T-01 and 
+afterwards edited ONLY by the orchestrator at merge time. A task adding a project builds/tests it by path; the 
+orchestrator adds it to `Moav.slnx` in the merge commit. If a task needs a NuGet package not in 
+`Directory.Packages.props`, it uses `VersionOverride` on its `PackageReference`; the orchestrator centralizes it on 
+merge. `package.json` (root) workspaces are `packages/*` and `apps/*`, so npm tasks never edit the root file. This is 
+a rule for concurrent agent tasks, not a repository convention: `docs/development.md` documents the permanent human 
+workflow (add projects to `Moav.slnx`, versions to `Directory.Packages.props`) and must NOT mention agent ownership.
+- **Toolchain.** .NET SDK 10.0.405 is installed and pinned (`rollForward: latestFeature`). TFM `net10.0`. Node 24 LTS 
+for development. The Node 20 compatibility floor applies to published/consumed packages (`@moav/client` declares 
+`engines.node >= 20` and must avoid APIs newer than Node 20.0); the private root dev workspace may require newer Node 
+for its tooling (`>= 20.19`, required by ESLint 9 dependencies). Testing on Node 20 is a separate matrix job scheduled 
+for M9 (roadmap verification cadence) and is recorded as a known limit until then. Test framework: xUnit v3 + 
+`Microsoft.Extensions.TimeProvider.Testing` (FakeTimeProvider). Packages shipped with the .NET 10 runtime/ASP.NET Core 
+(Microsoft.AspNetCore.*, Microsoft.Extensions.* from dotnet/runtime) stay on 10.0.x. Packages from dotnet/extensions 
+(Http.Resilience, ServiceDiscovery, TimeProvider.Testing, Diagnostics.Testing) use their own 10.N line, which targets 
+net10.0. JSON Schema validation uses Corvus.Json.Validator (Apache-2.0, Draft 2020-12); JsonSchema.Net is excluded 
+because of its OSMF EULA licence.
+- **Verification commands** (all tasks must leave these green): `dotnet build Moav.slnx -c Release`, `dotnet test 
+Moav.slnx -c Release`, `dotnet format Moav.slnx --verify-no-changes`, `npm run lint`, `npm run format:check`, `npm 
+test` â€” wrapped by `scripts/verify.sh` / `scripts/verify.ps1`.
+- **Fixture names.** Only provider, fixture and test code may mention `demo.uav-a`, `unit-a`, `a.overview`. Gateway 
+core, SDKs and the Vue app must discover them.
+- **Test runner.** `dotnet test` runs in Microsoft.Testing.Platform mode (`global.json`). Use `dotnet test --project 
+<csproj>` for one project and `dotnet test --solution Moav.slnx` for all. Test projects (name ends in `.Tests`) get 
+xunit.v3 automatically; use `TestContext.Current.CancellationToken` and `FakeTimeProvider`.
+- **JSON Schema runtime compilation.** Corvus.Json.Validator compiles validators with Roslyn at runtime. Every entry 
+project that loads catalogs through `Moav.Application` (Gateway, its test projects, any host) MUST set 
+`<PreserveCompilationContext>true</PreserveCompilationContext>`; otherwise schema preparation fails with "type or 
+namespace 'System' could not be found". Schema preparation is serialized and happens once per schema at catalog load 
+(~0.5 s each).
+### Decisions after the T-05/T-06/T-07 Codex reviews (2026-12-20, binding)
+- **Delivery modes.** `Latest` routes only observations that changed current state; `OnChange` delivers when value, 
+availability, validity or quality flags (excluding duplicate) change per stream; `EveryObservation` delivers every 
+eligible occurrence.
+- **Report state** (latest eligible occurrence per origin/entity/report) is maintained alongside signal state; REST 
+exposure is a later milestone.
+### Decision after the T-09 round-3 review: OpenAPI-generated TS REST types are deferred
+- Follow-up after M1: the gateway publishes an OpenAPI document (Microsoft.AspNetCore.OpenApi, with a checked-in 
+`contracts/openapi/v1.json` and a drift test), and the TS SDK generates its REST wire types from it, with a 
+drift-check script. Reviewers must not block M1 tasks on this.
+## Update (2026-12-23): OpenAPI deferral reversed
+T-22 implemented the deferred follow-up. The gateway now publishes `/openapi/v1.json`, generated at build time with 
+Microsoft.AspNetCore.OpenApi. `packages/client/src/generated/rest.ts` is generated from it with openapi-typescript and 
+replaces the hand-written REST types; runtime validation stays. `npm test` (`node scripts/openapi.mjs --check`) fails 
+when the gateway document and the checked-in types diverge.
+# Architecture decision records
+Accepted V1 design decisions. The composition strategy in ADR-004 implements the final demonstration requirement and 
+should be checked during the first integration test. These records describe design consequences, not completed code.
+# Architecture context for M0 + M1
+## Target layout
+## ADR map
+## Contracts in scope
+## Toolchain and commands
+- **Verification**: `dotnet build`, `dotnet test`, `npm test`, `scripts/verify.*` (fast verification script).
+## Test obligations
+- **TDD-First**: Failing schema, stream-identity, and cancellation tests must precede implementation.
+- **Snapshot Race**: Explicit test for observations arriving during snapshot initialization.
+## Conflicts, ambiguities and risks
+- **Schema Dialect**: `contracts.md` proposes JSON Schema Draft 2020-12. **Risk**: Cross-language validator parity (C# 
+vs TS). **Resolution**: M1 uses a strictly tested subset of Draft 2020-12 as specified in `VAL-01`.
+## Orchestrator decisions (Claude, binding for all tasks)
+- **Shared-file ownership (agent workflow only).** `Moav.slnx` and `Directory.Packages.props` are created by T-01 and 
+afterwards edited ONLY by the orchestrator at merge time. A task adding a project builds/tests it by path; the 
+orchestrator adds it to `Moav.slnx` in the merge commit. If a task needs a NuGet package not in 
+`Directory.Packages.props`, it uses `VersionOverride` on its `PackageReference`; the orchestrator centralizes it on 
+merge. `package.json` (root) workspaces are `packages/*` and `apps/*`, so npm tasks never edit the root file. This is 
+a rule for concurrent agent tasks, not a repository convention: `docs/development.md` documents the permanent human 
+workflow (add projects to `Moav.slnx`, versions to `Directory.Packages.props`) and must NOT mention agent ownership.
+- **Toolchain.** .NET SDK 10.0.405 is installed and pinned (`rollForward: latestFeature`). TFM `net10.0`. Node 24 LTS 
+for development. The Node 20 compatibility floor applies to published/consumed packages (`@moav/client` declares 
+`engines.node >= 20` and must avoid APIs newer than Node 20.0); the private root dev workspace may require newer Node 
+for its tooling (`>= 20.19`, required by ESLint 9 dependencies). Testing on Node 20 is a separate matrix job scheduled 
+for M9 (roadmap verification cadence) and is recorded as a known limit until then. Test framework: xUnit v3 + 
+`Microsoft.Extensions.TimeProvider.Testing` (FakeTimeProvider). Packages shipped with the .NET 10 runtime/ASP.NET Core 
+(Microsoft.AspNetCore.*, Microsoft.Extensions.* from dotnet/runtime) stay on 10.0.x. Packages from dotnet/extensions 
+(Http.Resilience, ServiceDiscovery, TimeProvider.Testing, Diagnostics.Testing) use their own 10.N line, which targets 
+net10.0. JSON Schema validation uses Corvus.Json.Validator (Apache-2.0, Draft 2020-12); JsonSchema.Net is excluded 
+because of its OSMF EULA licence.
+- **Verification commands** (all tasks must leave these green): `dotnet build Moav.slnx -c Release`, `dotnet test 
+Moav.slnx -c Release`, `dotnet format Moav.slnx --verify-no-changes`, `npm run lint`, `npm run format:check`, `npm 
+test` â€” wrapped by `scripts/verify.sh` / `scripts/verify.ps1`.
+- **Fixture names.** Only provider, fixture and test code may mention `demo.uav-a`, `unit-a`, `a.overview`. Gateway 
+core, SDKs and the Vue app must discover them.
+- **Test runner.** `dotnet test` runs in Microsoft.Testing.Platform mode (`global.json`). Use `dotnet test --project 
+<csproj>` for one project and `dotnet test --solution Moav.slnx` for all. Test projects (name ends in `.Tests`) get 
+xunit.v3 automatically; use `TestContext.Current.CancellationToken` and `FakeTimeProvider`.
+- **JSON Schema runtime compilation.** Corvus.Json.Validator compiles validators with Roslyn at runtime. Every entry 
+project that loads catalogs through `Moav.Application` (Gateway, its test projects, any host) MUST set 
+`<PreserveCompilationContext>true</PreserveCompilationContext>`; otherwise schema preparation fails with "type or 
+namespace 'System' could not be found". Schema preparation is serialized and happens once per schema at catalog load 
+(~0.5 s each).
+### Decisions after the T-05/T-06/T-07 Codex reviews (2026-12-20, binding)
+- **Delivery modes.** `Latest` routes only observations that changed current state; `OnChange` delivers when value, 
+availability, validity or quality flags (excluding duplicate) change per stream; `EveryObservation` delivers every 
+eligible occurrence.
+- **Report state** (latest eligible occurrence per origin/entity/report) is maintained alongside signal state; REST 
+exposure is a later milestone.
+### Decision after the T-09 round-3 review: OpenAPI-generated TS REST types are deferred
+- Follow-up after M1: the gateway publishes an OpenAPI document (Microsoft.AspNetCore.OpenApi, with a checked-in 
+`contracts/openapi/v1.json` and a drift test), and the TS SDK generates its REST wire types from it, with a 
+drift-check script. Reviewers must not block M1 tasks on this.
+## Update (2026-12-23): OpenAPI deferral reversed
+T-22 implemented the deferred follow-up. The gateway now publishes `/openapi/v1.json`, generated at build time with 
+Microsoft.AspNetCore.OpenApi. `packages/client/src/generated/rest.ts` is generated from it with openapi-typescript and 
+replaces the hand-written REST types; runtime validation stays. `npm test` (`node scripts/openapi.mjs --check`) fails 
+when the gateway document and the checked-in types diverge.
+> .agents\context\roadmap-map.md:60:## Milestone M4 · Historical Investigation, Aggregation, Export & Delivery Modes
+  .agents\context\roadmap-map.md:61:
+  .agents\context\roadmap-map.md:62:### 1. Requirements & Roadmap Exit Evidence
+  .agents\context\roadmap-map.md:63:- **Requirements Satisfied:** HIS-01 (Q62–67), HIS-02 (Q68–74), STO-02 (Q58–61), 
+API-01 (REST parts), SUB-01 (parts), REC-01 (parts), COV-01 (Q251–253).
+  .agents\context\roadmap-map.md:64:- **Roadmap Exit Evidence:** Aggregation, export, pagination, filtering, 
+mode-specific delivery, gaps and recovery verified in both SDKs.
+  .agents\context\roadmap-map.md:65:
+  .agents\context\roadmap-map.md:66:### 2. Specification Sections
+  .agents\context\roadmap-map.md:67:- `docs/specification/history.md#queries`
+  .agents\context\roadmap-map.md:68:- `docs/specification/history.md#retention-and-export`
+  .agents\context\roadmap-map.md:69:- `docs/specification/api.md#rest-under-api-v1`
+  .agents\context\roadmap-map.md:70:- `docs/specification/api.md#signalr-hubs-v1-communication`
+  .agents\context\roadmap-map.md:71:- `docs/specification/api.md#recovery`
+  .agents\context\roadmap-map.md:72:
+docs\specification\history.md
+docs\specification\api.md
+src\Moav.Application\Ingestion\ExactDecimal.cs
+src\Moav.Gateway\Api\WireSchema.cs
+src\Moav.Gateway\Api\RawHistoryEndpoints.cs
+src\Moav.Contracts\History\RawHistory.cs
+
+
+
+exec
+"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command "Get-Content docs/specification/history.md,src/Moav.Contracts/History/RawHistory.cs,src/Moav.Gateway/Api/RawHistoryEndpoints.cs; rg --files src/Moav.Application/History tests/Moav.Gateway.Tests/History; rg 'history|bucket' docs/specification/api.md; git status -sb" in C:\Workspaces\wt-T-45
+ succeeded in 436ms:
+# Historical storage and investigation
+
+## Persistence contract
+
+Define IHistoryWriter.WriteBatchAsync, IHistoryReader.QuerySignalsAsync and QueryReportsAsync, plus IHistoryMaintenance.ApplyRetentionAsync with cancellation. Expose query and result models only. Provide an in-memory test adapter and a Microsoft.Data.Sqlite adapter. No SQL, connections, ORM objects or IQueryable cross this boundary.
+
+Start with compact relational rows, parameterized prepared statements, one serialized batch writer, separate read connections, WAL, timeouts and versioned migrations. A single transaction commits report payloads, all declared signal occurrences, original schema references and committed positions together. Preserve explicit nulls, absence information, flags, repeated values, duplicates and late arrivals. Invalid reports use bounded diagnostics. Keep catalog snapshots as long as referenced. Index stream plus source or receipt time and deterministic occurrence order. Reassess layout at M3.
+
+| Logical records | Required keys and content |
+| --- | --- |
+| Catalog and schema revisions | Source, revision, descriptor and schema versions, immutable definitions |
+| Report occurrences | Unique observationRef, source/session/entity, schema, both timestamps, gateway order, payload, quality |
+| Signal occurrences | Parent reference and signal ID, typed value or availability, time and flags |
+| Coverage and checkpoints | Storage lineage, committed order, covered intervals, known gaps, uncertainty |
+| Diagnostics | Bounded reasons and correlation context without unrestricted payloads |
+
+Maintain independent publication and persistence. A live parent reference may be pending. Expose committed position, lag and coverage. Retry transient errors with bounded backoff. On buffer exhaustion keep live delivery active, record losses when possible and mark uncertainty when evidence is unavailable.
+
+## Queries
+
+Query one or more explicit streams over UTC [from,to). Return separate series without automatic alignment. Source time is default and excludes missing source times. Received selects gateway time. Effective uses source then receipt and flags fallback. Disclose omissions where determinable. includePrevious returns the boundary observation separately and does not imply freshness.
+
+Raw defaults to AllObservations. Also offer ExcludeDuplicates, ValidMeasurements (eligible non-null, no duplicates) and explicit flag filters. Reject unsupported filters. Preserve original identity and revision. Limit a page to 10,000 observations across series. Sort by chosen timestamp, durable order and stream ID. Bind opaque cursors to canonical query, storage lineage and first committed high-water mark. Exclude later commits, including late arrivals. Detect expiration and retention loss explicitly without holding a transaction across requests.
+
+Numeric buckets return first, last, minimum and maximum with timestamps, observation-weighted average, total and valid counts and quality counts. Preserve precision rules. Filter before aggregating. Empty buckets stay empty. Provide state transitions for booleans and enums with original time and quality. Preserve string events and structured values. Never interpolate. Permit exact drill-down to a parent report even across compatible revisions.
+
+## Coverage and recovery
+
+Return complete, partial or unknown coverage for a declared scope, available interval, gap intervals with reasons, storage lineage and a committed position. Complete requires positive evidence of recorder continuity. Mark retention truncation or known overflow partial. Mark unprovable intervals unknown, including crash windows that lack reliable markers. A silent source can coexist with continuous recording. Report source activity separately. Express recording gaps in receipt time, even for source-time queries.
+
+A storage position is an opaque committed boundary within a lineage. Keep positions stable across restarts and never reuse them after retention. Recovery reads strictly after a stored position up to a fixed committed boundary, in commit order. Advance only after processing complete occurrences. A BFF commits its local application records and checkpoint atomically. Deduplicate by parent reference and signal ID. A changed lineage or expired checkpoint requires explicit recovery failure and a new snapshot. A cursor paginates one query and cannot replace a checkpoint. No guarantee of lossless ingestion.
+
+## Retention and export
+
+Use receipt time, one hour rolling by default. Check every minute, remove oldest occurrences incrementally in batches initially capped at 10,000, and include WAL and reusable file space in accounting. Treat 10 GiB as a provisional disk budget. Apply earlier cleanup under pressure, surface the shortened interval and protect request storage. History can be disabled globally. No per-stream sampling or pinned intervals.
+
+Stream CSV for scalar investigations and a ZIP with manifest.json, catalog.json, schemas/, reports.ndjson, signals.ndjson and optional diagnostics.ndjson. Describe selected sources, interval, clock, filters, schema revisions, coverage, related parent content and format version. Export only selected data and disclosed context. Bound memory, support cancellation, and report incomplete exports. Interactive replay remains deferred.
+using System.Text.Json.Serialization;
+using Moav.Contracts.Quality;
+using Moav.Contracts.Subscriptions;
+
+namespace Moav.Contracts.History;
+
+public enum TimeBasis { Source, Received, Effective }
+public enum QueryMode { Raw }
+
+[JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
+public sealed record SignalKey(string ProviderId, string? EntityId, string SignalId);
+
+[JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
+public sealed record ReportKey(string ProviderId, string? EntityId, string ReportId);
+
+[JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
+public sealed record HistoryQuery<TKey>(IReadOnlyList<TKey> Streams, string From, string To,
+    TimeBasis TimeBasis = TimeBasis.Source, QueryMode Mode = QueryMode.Raw,
+    QualityPolicy QualityPolicy = QualityPolicy.AllObservations, bool IncludePrevious = false, int Limit = 10_000,
+    string? Cursor = null)
+{
+    public ObservationFlags RequiredFlags { get; init; }
+    public ObservationFlags ExcludedFlags { get; init; }
+}
+
+public sealed record RawItem<T>(T Observation, HistoryPosition Position, DateTimeOffset Timestamp, bool UsedReceiptFallback);
+public sealed record RawSeries<TKey, T>(TKey Stream, IReadOnlyList<RawItem<T>> Items, RawItem<T>? Previous);
+public sealed record HistoryResult<TKey, T>(IReadOnlyList<RawSeries<TKey, T>> Items, HistoryAvailability Metadata,
+    bool HasMore, int MissingSourceCount, string? NextCursor = null);
+using Moav.Application.History.Models;
+using Moav.Contracts.Errors;
+using Moav.Contracts.History;
+using Moav.Contracts.Identity;
+using Moav.Contracts.Observations;
+
+namespace Moav.Gateway.Api;
+
+internal static partial class HistoryEndpoints
+{
+    private static void MapRaw(RouteGroupBuilder history)
+    {
+        const string description = "Raw UTC [from,to) by explicit stream. Previous observations count toward the global limit of 10000. If hasMore, repeat the query with nextCursor as cursor within 15 minutes of the first page. Restart the query after gateway restart or retention. Coverage always uses receipt time. 503 HISTORY_DISABLED or HISTORY_UNAVAILABLE.";
+        history.MapPost("/signals/query", (HttpContext context, HistoryQuery<SignalKey> query, CancellationToken token) =>
+            ReadAsync<SignalKey, StreamKey, SignalObservation>(context, query,
+                k => new(k.ProviderId, k.EntityId, k.SignalId), Store(context).QuerySignalsAsync, token))
+            .Produces<HistoryResult<SignalKey, SignalObservation>>().ProducesProblem(400).ProducesProblem(409).ProducesProblem(410).ProducesProblem(415).ProducesProblem(429).ProducesProblem(503)
+            .WithDescription(description);
+        history.MapPost("/reports/query", (HttpContext context, HistoryQuery<ReportKey> query, CancellationToken token) =>
+            ReadAsync<ReportKey, ReportStreamKey, ReportObservation>(context, query,
+                k => new(k.ProviderId, k.EntityId, k.ReportId), Store(context).QueryReportsAsync, token))
+            .Produces<HistoryResult<ReportKey, ReportObservation>>().ProducesProblem(400).ProducesProblem(409).ProducesProblem(410).ProducesProblem(415).ProducesProblem(429).ProducesProblem(503)
+            .WithDescription(description);
+    }
+
+    private static async Task<IResult> ReadAsync<TKey, TStream, T>(HttpContext context, HistoryQuery<TKey> request,
+        Func<TKey, TStream> key, Func<RawQuery<TStream>, CancellationToken, Task<RawPage<TStream, T>>> read,
+        CancellationToken token) where TStream : notnull
+    {
+        if (!Utc(request.From, out var from) || !Utc(request.To, out var to) || from >= to)
+        {
+            return InvalidInterval(context);
+        }
+        if (request.Streams is not { Count: > 0 and <= 10000 } || request.Streams.Any(k => k is null))
+        {
+            return ApiProblems.Validation(context, "Specify between 1 and 10000 explicit streams.");
+        }
+        var clock = request.TimeBasis switch
+        {
+            TimeBasis.Source => HistoryClock.Source,
+            TimeBasis.Received => HistoryClock.Received,
+            TimeBasis.Effective => HistoryClock.Effective,
+            _ => throw new InvalidOperationException()
+        };
+        var query = new RawQuery<TStream>([.. request.Streams.Select(key)], from, to, clock,
+            QualityPolicy: request.QualityPolicy, IncludePrevious: request.IncludePrevious, Limit: request.Limit,
+            Required: request.RequiredFlags, Excluded: request.ExcludedFlags);
+        try
+        {
+            query.Validate();
+        }
+        catch (ArgumentException)
+        {
+            return ApiProblems.Validation(context, "Specify distinct valid stream keys, compatible flag filters and a limit from 1 to 10000.");
+        }
+
+        var time = context.RequestServices.GetRequiredService<TimeProvider>();
+        var now = time.GetUtcNow();
+        HistoryCursor? cursor = null;
+        if (request.Cursor != null)
+        {
+            cursor = HistoryCursor.Decode(request.Cursor);
+            if (cursor == null || cursor.Selection != HistoryCursor.Fingerprint(query))
+            {
+                return ApiProblems.Validation(context, "Use the unchanged cursor and original query.", HistoryErrors.InvalidCursor);
+            }
+            if (cursor.Expires <= now)
+            {
+                return ApiProblems.Create(context, 410, HistoryErrors.ExpiredCursor, "Cursor expired.", "Start a new query.");
+            }
+        }
+
+        var store = Store(context);
+        for (int attempt = 0; attempt < 3; attempt++)
+        {
+            var generation = await store.GetRetentionGenerationAsync(token).ConfigureAwait(false);
+            var metadata = await MetadataAsync(context, new(from, to), token).ConfigureAwait(false);
+            var position = metadata.CommittedPosition;
+            if (cursor != null && position.Lineage != cursor.Boundary.Lineage)
+            {
+                return ApiProblems.Create(context, 409, HistoryErrors.ForeignCursor, "Storage lineage changed.", "Start a new query.");
+            }
+            if (cursor != null && cursor.Generation != generation)
+            {
+                return RetentionProblem(context);
+            }
+            var boundary = cursor?.Boundary ?? new StoragePosition(position.Lineage, position.Token);
+            var page = await read(query with { Boundary = boundary, After = cursor?.After }, token).ConfigureAwait(false);
+            if (generation != await store.GetRetentionGenerationAsync(token).ConfigureAwait(false))
+            {
+                if (cursor != null)
+                {
+                    return RetentionProblem(context);
+                }
+                continue;
+            }
+            if (page.Status != PositionStatus.Available)
+            {
+                return ApiProblems.Create(context, 503, HistoryErrors.Unavailable, "History boundary unavailable.", "Retry with a new query.");
+            }
+            var next = page.Next == null ? null : new HistoryCursor(cursor?.Selection ?? HistoryCursor.Fingerprint(query),
+                boundary, generation, page.Next, cursor?.Expires ?? now.AddMinutes(15)).Encode();
+            static RawItem<T> Item(HistoryItem<T> item) => new(item.Observation, Position(item.Position), item.Timestamp, item.UsedReceiptFallback);
+            return Results.Ok(new HistoryResult<TKey, T>(
+                [.. page.Series.Select((s, index) => new RawSeries<TKey, T>(request.Streams[index],
+                    [.. s.Items.Select(Item)], s.Previous is null ? null : Item(s.Previous)))],
+                metadata with { CommittedPosition = Position(boundary) }, page.Truncated, page.MissingSourceCount, next));
+        }
+        return ApiProblems.Create(context, 503, HistoryErrors.Unavailable, "History changed during retention.", "Retry with a new query.");
+    }
+
+    private static IResult RetentionProblem(HttpContext context) =>
+        ApiProblems.Create(context, 410, HistoryErrors.CursorRetention, "Retention invalidated the cursor.", "Start a new query.");
+}
+tests/Moav.Gateway.Tests/History\Hosting\HistoryHostingTests.cs
+tests/Moav.Gateway.Tests/History\Api\HistoryCancellationTests.cs
+tests/Moav.Gateway.Tests/History\Api\HistoryApiTests.cs
+src/Moav.Application/History\Restoration\CurrentStateRestoration.cs
+src/Moav.Application/History\Recording\HistoryRecorder.cs
+src/Moav.Application/History\Queries\ResolvedParent.cs
+src/Moav.Application/History\Queries\CheckpointRecovery.cs
+src/Moav.Application/History\Models\Recording.cs
+src/Moav.Application/History\Models\RawQuery.cs
+src/Moav.Application/History\Models\Occurrences.cs
+src/Moav.Application/History\Maintenance\HistoryMaintenance.cs
+src/Moav.Application/History\Contracts\IHistoryReader.cs
+src/Moav.Application/History\Contracts\HistoryPorts.cs
+| POST | /history/signals/query, /history/reports/query | Read-only [time and quality queries](history.md) including coverage |
+| GET | /history/reports/{observationRef}, /history/availability | Parent lookup or available ranges. Distinguish pending, expired and unknown |
+| POST | /history/recovery/query, /history/export | Checkpoint-based recovery and streaming export |
+| GET | /requests, /requests/{requestId}, /requests/{requestId}/events | Filtered history, authoritative detail and lifecycle events |
+Unversioned /health/live and /health/ready are process probes. REST works without a hub. Example history body follows.
+After reconnect verify compatibility, session and revision. Refresh catalog if changed. Revalidate and restore each handle independently. Report removed streams explicitly. Default to snapshot. LiveOnly skips previous values. HistoricalBackfill is opt-in and duration-bounded. Buffer incoming live observations while scanning committed history, deduplicate overlaps, recheck persistence lag and expose recovered provenance. Signal incomplete recovery on expiry, loss, incompatible lineage or buffer overflow. Never promise exactly-once delivery.
+## agent/T-45-m4-history-aggregation
+
+exec
+"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command "Get-Content src/Moav.Application/History/Models/RawQuery.cs,src/Moav.Application/Ingestion/ExactDecimal.cs,src/Moav.Gateway/Api/WireSchema.cs,tests/Moav.Gateway.Tests/History/Api/HistoryApiTests.cs; rg 'record SignalObservation|enum Logical|record SignalDescriptor|record SignalValue|enum ObservationFlags|class ApiProblems' src; rg 'decimal|Int64' docs/specification/contracts.md; Test-Path node_modules" in C:\Workspaces\wt-T-45
+ succeeded in 395ms:
+using System.Collections.Immutable;
+using Moav.Contracts.Identity;
+using Moav.Contracts.Quality;
+using Moav.Contracts.Subscriptions;
+
+namespace Moav.Application.History.Models;
+
+public sealed record ReportStreamKey(string ProviderId, string? EntityId, string ReportId);
+public enum HistoryClock { Source, Received, Effective }
+public enum HistoryMode { Raw }
+
+/// <summary>UTC [From, To). Required flags must all be present, excluded flags must all be absent.</summary>
+public sealed record RawQuery<TKey>(
+    ImmutableArray<TKey> Streams, DateTimeOffset From, DateTimeOffset To,
+    HistoryClock TimeBasis = HistoryClock.Source, HistoryMode Mode = HistoryMode.Raw,
+    QualityPolicy QualityPolicy = QualityPolicy.AllObservations, bool IncludePrevious = false,
+    StoragePosition? Boundary = null, int Limit = 10_000,
+    ObservationFlags Required = ObservationFlags.None, ObservationFlags Excluded = ObservationFlags.None, HistoryKey? After = null)
+    where TKey : notnull
+{
+    public const int MaximumItems = 10_000;
+
+    public void Validate()
+    {
+        if (Streams.IsDefaultOrEmpty || Streams.Any(key => key switch
+        {
+            StreamKey signal => !signal.IsValid,
+            ReportStreamKey report => !new StreamKey(report.ProviderId, report.EntityId, report.ReportId).IsValid,
+            _ => true,
+        }) || Streams.Distinct().Count() != Streams.Length)
+        {
+            throw new ArgumentException("Specify distinct, valid stream keys.", nameof(Streams));
+        }
+        if (From.Offset != TimeSpan.Zero || To.Offset != TimeSpan.Zero || From >= To)
+        {
+            throw new ArgumentException("Expected a nonempty UTC interval.", nameof(From));
+        }
+        if (!Enum.IsDefined(TimeBasis))
+        {
+            throw new ArgumentOutOfRangeException(nameof(TimeBasis));
+        }
+        if (Mode != HistoryMode.Raw)
+        {
+            throw new ArgumentOutOfRangeException(nameof(Mode));
+        }
+        if (!Enum.IsDefined(QualityPolicy))
+        {
+            throw new ArgumentOutOfRangeException(nameof(QualityPolicy));
+        }
+        const ObservationFlags supported = ObservationFlags.Duplicate | ObservationFlags.OutOfOrder |
+            ObservationFlags.SourceTimeUnavailable | ObservationFlags.OutsideExpectedRange;
+        if (((Required | Excluded) & ~supported) != 0 || (Required & Excluded) != 0 ||
+            (QualityPolicy != QualityPolicy.AllObservations && Required.HasFlag(ObservationFlags.Duplicate)) ||
+            (QualityPolicy == QualityPolicy.ValidMeasurements && Required.HasFlag(ObservationFlags.OutOfOrder)))
+        {
+            throw new ArgumentException("Unsupported or conflicting flag filters.", nameof(Required));
+        }
+        ArgumentOutOfRangeException.ThrowIfLessThan(Limit, 1);
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(Limit, MaximumItems);
+    }
+}
+
+public sealed record HistoryItem<T>(T Observation, StoragePosition Position, DateTimeOffset Timestamp, bool UsedReceiptFallback);
+public sealed record HistorySeries<TKey, T>(TKey Stream, ImmutableArray<HistoryItem<T>> Items, HistoryItem<T>? Previous);
+
+/// <summary>Series follow request order. Previous items count against the global limit.
+/// MissingSourceCount counts otherwise matching omissions received within the requested interval.</summary>
+public sealed record RawPage<TKey, T>(PositionStatus Status, StoragePosition Boundary, ImmutableArray<HistorySeries<TKey, T>> Series,
+    bool Truncated, int MissingSourceCount, HistoryKey? Next = null);
+
+public sealed record HistoryKey(long Ticks, long Order, string Id)
+{
+    public bool Precedes(long ticks, long order, string id) =>
+        Ticks < ticks || (Ticks == ticks && (Order < order || (Order == order && string.CompareOrdinal(Id, id) < 0)));
+}
+using System.Globalization;
+using System.Numerics;
+
+namespace Moav.Application.Ingestion;
+
+/// <summary>
+/// An exact decimal number for comparisons without rounding: <c>0.Digits Ã— 10^PointPosition</c>, with
+/// <see cref="Digits"/> free of leading and trailing zeros (empty for zero). Parsed from JSON number or invariant decimal
+/// text and built exactly from <see cref="double"/> bounds, so values beyond IEEE 754's exact range compare correctly.
+/// </summary>
+internal readonly struct ExactDecimal : IComparable<ExactDecimal>, IEquatable<ExactDecimal>
+{
+    // Exponents are clamped: any finite double bound lies within 10^Â±400, so this keeps every comparison exact.
+    private const long ExponentClamp = 1_000_000;
+
+    private ExactDecimal(bool negative, string digits, long pointPosition)
+    {
+        Digits = digits;
+        Negative = negative && digits.Length > 0;
+        PointPosition = digits.Length > 0 ? pointPosition : 0;
+    }
+
+    /// <summary>Significant digits without leading or trailing zeros; empty for zero.</summary>
+    public string Digits => field ?? string.Empty;
+
+    /// <summary>True for a value below zero.</summary>
+    public bool Negative { get; }
+
+    /// <summary>Position of the decimal point relative to the first significant digit.</summary>
+    public long PointPosition { get; }
+
+    /// <summary>Compares two values.</summary>
+    public static bool operator <(ExactDecimal left, ExactDecimal right) => left.CompareTo(right) < 0;
+
+    /// <summary>Compares two values.</summary>
+    public static bool operator >(ExactDecimal left, ExactDecimal right) => left.CompareTo(right) > 0;
+
+    /// <summary>Compares two values.</summary>
+    public static bool operator <=(ExactDecimal left, ExactDecimal right) => left.CompareTo(right) <= 0;
+
+    /// <summary>Compares two values.</summary>
+    public static bool operator >=(ExactDecimal left, ExactDecimal right) => left.CompareTo(right) >= 0;
+
+    /// <summary>Equality.</summary>
+    public static bool operator ==(ExactDecimal left, ExactDecimal right) => left.Equals(right);
+
+    /// <summary>Inequality.</summary>
+    public static bool operator !=(ExactDecimal left, ExactDecimal right) => !left.Equals(right);
+
+    /// <summary>
+    /// Parses JSON number grammar (<c>-?int(.frac)?([eE][+-]?digits)?</c>), which includes the invariant decimal strings
+    /// of int64, uint64 and decimal values.
+    /// </summary>
+    public static bool TryParse(string? text, out ExactDecimal value)
+    {
+        value = default;
+        if (string.IsNullOrEmpty(text))
+        {
+            return false;
+        }
+
+        var i = 0;
+        var negative = text[0] == '-';
+        if (negative)
+        {
+            i++;
+        }
+
+        var intStart = i;
+        while (i < text.Length && char.IsAsciiDigit(text[i]))
+        {
+            i++;
+        }
+
+        var integer = text[intStart..i];
+        if (integer.Length == 0)
+        {
+            return false;
+        }
+
+        var fraction = string.Empty;
+        if (i < text.Length && text[i] == '.')
+        {
+            var fracStart = ++i;
+            while (i < text.Length && char.IsAsciiDigit(text[i]))
+            {
+                i++;
+            }
+
+            fraction = text[fracStart..i];
+            if (fraction.Length == 0)
+            {
+                return false;
+            }
+        }
+
+        long exponent = 0;
+        if (i < text.Length && (text[i] == 'e' || text[i] == 'E'))
+        {
+            i++;
+            var expNegative = false;
+            if (i < text.Length && (text[i] == '+' || text[i] == '-'))
+            {
+                expNegative = text[i] == '-';
+                i++;
+            }
+
+            var expStart = i;
+            while (i < text.Length && char.IsAsciiDigit(text[i]))
+            {
+                exponent = Math.Min(exponent * 10 + (text[i] - '0'), ExponentClamp);
+                i++;
+            }
+
+            if (i == expStart)
+            {
+                return false;
+            }
+
+            exponent = expNegative ? -exponent : exponent;
+        }
+
+        if (i != text.Length)
+        {
+            return false;
+        }
+
+        value = Normalize(negative, integer + fraction, integer.Length + exponent);
+        return true;
+    }
+
+    /// <summary>The exact value of a finite <see cref="double"/>.</summary>
+    public static ExactDecimal FromDouble(double number)
+    {
+        if (!double.IsFinite(number))
+        {
+            throw new ArgumentOutOfRangeException(nameof(number), "Only finite values have an exact decimal form.");
+        }
+
+        if (number == 0)
+        {
+            return default;
+        }
+
+        var bits = BitConverter.DoubleToInt64Bits(number);
+        var negative = bits < 0;
+        var biased = (int)((bits >> 52) & 0x7FF);
+        var mantissa = bits & 0xF_FFFF_FFFF_FFFFL;
+        int binaryExponent;
+        if (biased == 0)
+        {
+            binaryExponent = -1074; // Subnormal.
+        }
+        else
+        {
+            mantissa |= 1L << 52;
+            binaryExponent = biased - 1075;
+        }
+
+        // m Ã— 2^e: for e < 0 it equals (m Ã— 5^-e) Ã— 10^e exactly.
+        BigInteger coefficient;
+        long decimalExponent;
+        if (binaryExponent >= 0)
+        {
+            coefficient = new BigInteger(mantissa) << binaryExponent;
+            decimalExponent = 0;
+        }
+        else
+        {
+            coefficient = new BigInteger(mantissa) * BigInteger.Pow(5, -binaryExponent);
+            decimalExponent = binaryExponent;
+        }
+
+        var digits = coefficient.ToString(CultureInfo.InvariantCulture);
+        return Normalize(negative, digits, digits.Length + decimalExponent);
+    }
+
+    /// <inheritdoc/>
+    public int CompareTo(ExactDecimal other)
+    {
+        var sign = Sign;
+        if (sign != other.Sign)
+        {
+            return sign.CompareTo(other.Sign);
+        }
+
+        if (sign == 0)
+        {
+            return 0;
+        }
+
+        var magnitude = PointPosition != other.PointPosition
+            ? PointPosition.CompareTo(other.PointPosition)
+            : Math.Sign(string.CompareOrdinal(Digits, other.Digits)); // No trailing zeros: a proper prefix is smaller.
+        return sign > 0 ? magnitude : -magnitude;
+    }
+
+    /// <inheritdoc/>
+    public bool Equals(ExactDecimal other) => CompareTo(other) == 0;
+
+    /// <inheritdoc/>
+    public override bool Equals(object? obj) => obj is ExactDecimal other && Equals(other);
+
+    /// <inheritdoc/>
+    public override int GetHashCode() => HashCode.Combine(Negative, Digits, PointPosition);
+
+    /// <inheritdoc/>
+    public override string ToString() => Digits.Length == 0
+        ? "0"
+        : string.Create(CultureInfo.InvariantCulture, $"{(Negative ? "-" : string.Empty)}0.{Digits}e{PointPosition}");
+
+    private int Sign => Digits.Length == 0 ? 0 : Negative ? -1 : 1;
+
+    private static ExactDecimal Normalize(bool negative, string digits, long pointPosition)
+    {
+        var start = 0;
+        while (start < digits.Length && digits[start] == '0')
+        {
+            start++;
+        }
+
+        var end = digits.Length;
+        while (end > start && digits[end - 1] == '0')
+        {
+            end--;
+        }
+
+        return new ExactDecimal(negative, digits[start..end], Math.Clamp(pointPosition - start, -2 * ExponentClamp, 2 * ExponentClamp));
+    }
+}
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.OpenApi;
+using Microsoft.OpenApi;
+using Moav.Contracts.History;
+using Moav.Contracts.Observations;
+using Moav.Contracts.Quality;
+
+namespace Moav.Gateway.Api;
+
+/// <summary>Describes the converters and null omission policy applied by MoavJson.</summary>
+internal static class WireSchema
+{
+    // ASP.NET wraps nullable references in oneOf after schema transformers have run.
+    public static Task FinalizeAsync(OpenApiDocument document, OpenApiDocumentTransformerContext context, CancellationToken cancellationToken)
+    {
+        foreach (var schema in document.Components!.Schemas!.Values)
+        {
+            if (schema.Properties is not { } properties)
+            {
+                continue;
+            }
+
+            foreach (var (name, field) in properties)
+            {
+                if (field.OneOf is [{ Type: JsonSchemaType.Null }, OpenApiSchemaReference value])
+                {
+                    properties[name] = value;
+                }
+            }
+        }
+
+        return Task.CompletedTask;
+    }
+
+    public static Task TransformAsync(OpenApiSchema schema, OpenApiSchemaTransformerContext context, CancellationToken cancellationToken)
+    {
+        var info = context.JsonTypeInfo;
+        var type = Nullable.GetUnderlyingType(info.Type) ?? info.Type;
+        if (type == typeof(long) || type == typeof(ulong) || type == typeof(decimal))
+        {
+            schema.Type = JsonSchemaType.String;
+            schema.Format = null;
+        }
+        else if (type == typeof(DateTimeOffset))
+        {
+            schema.Type = JsonSchemaType.String;
+            schema.Format = "date-time";
+        }
+        else if (type == typeof(ObservationFlags))
+        {
+            schema.Type = JsonSchemaType.Array;
+            schema.Items = new OpenApiSchema
+            {
+                Type = JsonSchemaType.String,
+                Enum = [.. Enum.GetValues<ObservationFlags>().Where(flag => flag != ObservationFlags.None)
+                    .Select(flag => JsonValue.Create(JsonNamingPolicy.CamelCase.ConvertName(flag.ToString())))],
+            };
+        }
+
+        if (schema.Properties is { } properties)
+        {
+            foreach (var property in info.Properties.Where(p => p.IsGetNullable))
+            {
+                schema.Required?.Remove(property.Name);
+                if (properties.TryGetValue(property.Name, out var child) && child is OpenApiSchema field)
+                {
+                    field.Type &= ~JsonSchemaType.Null;
+                }
+            }
+
+            var definition = type.IsGenericType ? type.GetGenericTypeDefinition() : type;
+            if (definition == typeof(RawItem<>))
+            {
+                schema.Required!.Add("observation");
+            }
+            else if (definition == typeof(RawSeries<,>))
+            {
+                schema.Required!.Add("stream");
+            }
+            else if (definition == typeof(HistoryQuery<>) || type == typeof(RecoveryQuery))
+            {
+                // openapi-typescript treats fields with defaults as required on input.
+                properties["limit"] = new OpenApiSchema
+                {
+                    Type = JsonSchemaType.Integer,
+                    Minimum = "1",
+                    Maximum = "10000",
+                    Description = "Defaults to 10000."
+                };
+                if (definition == typeof(HistoryQuery<>))
+                {
+                    properties["includePrevious"] = new OpenApiSchema { Type = JsonSchemaType.Boolean, Description = "Defaults to false." };
+                    foreach (var name in new[] { "from", "to" })
+                    {
+                        properties[name] = new OpenApiSchema { Type = JsonSchemaType.String, Format = "date-time", Pattern = @"(Z|\+00:00)$" };
+                    }
+                    if (properties["streams"] is OpenApiSchema streams)
+                    {
+                        streams.MinItems = 1;
+                        streams.MaxItems = 10000;
+                        streams.UniqueItems = true;
+                    }
+                }
+            }
+            else if (type == typeof(SignalObservation))
+            {
+                properties["value"] = new OpenApiSchema
+                {
+                    Description = "Dynamic JSON by descriptor. int64, uint64 and decimal use strings. Explicit null is preserved, absent values are omitted.",
+                };
+            }
+            else if (type == typeof(ProblemDetails))
+            {
+                properties["code"] = new OpenApiSchema { Type = JsonSchemaType.String };
+                properties["traceId"] = new OpenApiSchema { Type = JsonSchemaType.String };
+                properties["errors"] = new OpenApiSchema();
+                schema.AdditionalProperties = new OpenApiSchema();
+            }
+        }
+
+        return Task.CompletedTask;
+    }
+}
+using System.Net;
+using System.Net.Http.Json;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Time.Testing;
+using Moav.Application.History.Contracts;
+using Moav.Application.History.Models;
+using Moav.Contracts.Catalog;
+using Moav.Contracts.Observations;
+using Moav.Contracts.Quality;
+
+namespace Moav.Gateway.Tests.History.Api;
+
+public sealed class HistoryApiTests
+{
+    private static CancellationToken Token => TestContext.Current.CancellationToken;
+    private static Uri Route(string path) => new("/api/v1/history/" + path, UriKind.Relative);
+
+    [Theory]
+    [InlineData("false", "HISTORY_DISABLED")]
+    [InlineData("true", "HISTORY_UNAVAILABLE")]
+    public async Task InactiveStorageReturnsProblem(string enabled, string code)
+    {
+        await using var host = new ScriptedGatewayFactory(new(Fixtures.Catalog()), new()
+        {
+            ["History:Enabled"] = enabled,
+            ["History:Path"] = Path.TrimEndingDirectorySeparator(Path.GetTempPath())
+        });
+        await host.WaitUntilReadyAsync();
+        using var client = host.CreateClient();
+        using var response = await client.GetAsync(Route("availability"), Token);
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, response.StatusCode);
+        var problem = await response.Content.ReadFromJsonAsync<JsonObject>(Token);
+        Assert.Equal(code, problem!["code"]!.ToString());
+        Assert.NotNull(problem["traceId"]);
+        host.Provider.Emit(Fixtures.Report("valid-unit-a-1"));
+        await Eventually.TrueAsync(() => host.Runtime.Data!.Live.CommittedSequence == 1, "live delivery");
+        using var current = await client.PostAsJsonAsync(new Uri("/api/v1/current/signals/query", UriKind.Relative),
+            new { streams = new[] { new { providerId = "demo.uav-a", entityId = "unit-a", signalId = "a.reading-x" } } }, Token);
+        current.EnsureSuccessStatusCode();
+        Assert.NotNull((await current.Content.ReadFromJsonAsync<JsonNode>(Token))!["items"]![0]!["latest"]);
+    }
+
+    [Fact]
+    public async Task ProbeOnlyHostDoesNotMapHistory()
+    {
+        await using var host = new ScriptedGatewayFactory(new(Fixtures.Catalog()), new() { ["Provider:Type"] = "None" });
+        using var client = host.CreateClient();
+        using var response = await client.GetAsync(Route("availability"), Token);
+        Assert.Equal(HttpStatusCode.NotFound, response.StatusCode);
+    }
+
+    private static readonly DateTimeOffset Start = DateTimeOffset.UnixEpoch;
+
+    private static AcceptedOccurrence Sample(int index)
+    {
+        var time = Start.AddSeconds(index);
+        var report = new ReportObservation("test.one", "a", "test.packet", "r1", 1, "run", $"id-{index}", "gateway",
+            index, $"ref-{index}", time, time, JsonElement.Parse("""{"n":"18446744073709551615"}"""), Validity.Valid, ObservationFlags.None);
+        return Occurrence(report);
+    }
+
+    private static AcceptedOccurrence Occurrence(ReportObservation report)
+    {
+        var present = report.Data.TryGetProperty("n", out var n);
+        var availability = !present ? Availability.Absent : n.ValueKind == JsonValueKind.Null ? Availability.Null : Availability.Present;
+        var signal = new SignalObservation(report.ProviderId, report.EntityId, "test.number", report.ReportId, report.ObservationRef,
+            report.CatalogRevision, report.GatewaySessionId, report.IngestionSequence, report.SourceTimestamp, report.ReceivedTimestamp,
+            report.SourceTimestamp ?? report.ReceivedTimestamp, present ? n : null, availability, report.Validity, report.Flags);
+        return new(report, [signal], 7);
+    }
+
+    internal static IEnumerable<AcceptedOccurrence> Golden()
+    {
+        var path = Path.Combine(AppContext.BaseDirectory, "fixtures", "history", "accepted.json");
+        var index = 0;
+        foreach (var row in JsonElement.Parse(File.ReadAllText(path)).EnumerateArray())
+        {
+            var report = Sample(++index).Report with
+            {
+                ProviderId = row[0].GetString()!,
+                EntityId = row[1].GetString(),
+                CatalogRevision = row[2].GetString()!,
+                ObservationId = row[3].GetString(),
+                SourceTimestamp = row[4].ValueKind == JsonValueKind.Null ? null : Start.AddSeconds(row[4].GetInt32()),
+                Flags = Enum.Parse<ObservationFlags>(row[5].GetString()!),
+                Data = row[6],
+                GatewaySessionId = index > 5 ? "restart" : "gateway",
+                IngestionSequence = index > 5 ? index - 5 : index,
+            };
+            yield return Occurrence(report);
+        }
+    }
+
+    internal static CatalogManifest Catalog(string revision)
+    {
+        string[] origins = ["test.one", "test.two"];
+        return new("1.0", revision, "test.adapter",
+            [.. origins.Select(p => new SourceDescriptor(p, p, revision, []))],
+            [new("test.one", "a", "A"), new("test.one", "b", "B"), new("test.two", "a", "A")],
+            [.. origins.Select(p => new ReportDescriptor(p, "test.packet", "Packet", "test.schema", 1, true, null, [], []))],
+            [.. origins.Select(p => new SignalDescriptor(p, "test.number", "test.packet", "/n",
+                p == "test.two" ? LogicalValueType.Decimal : LogicalValueType.UInt64,
+                "Count", null, null, null, null, null, null, [], []))],
+            [new("test.schema", 1, JsonElement.Parse("""{"type":"object","properties":{"n":{"type":["string","null"]}}}"""))]);
+    }
+
+    private static ScriptedGatewayFactory Open(string path) => new(new(Fixtures.Catalog()), new()
+    {
+        ["History:Path"] = path,
+        ["History:Enabled"] = "true",
+        ["History:FlushIntervalMs"] = "60000",
+    })
+    { Clock = new FakeTimeProvider(Start.AddSeconds(10)) };
+
+    private static async Task<JsonNode> PostAsync(HttpClient client, string route, object body, HttpStatusCode status = HttpStatusCode.OK)
+    {
+        using var response = await client.PostAsJsonAsync(Route(route + "/query"), body, Token);
+        Assert.Equal(status, response.StatusCode);
+        return (await response.Content.ReadFromJsonAsync<JsonNode>(Token))!;
+    }
+
+    [Fact]
+    public async Task RawQueriesPreserveOriginalStreamsClocksAndValues()
+    {
+        var directory = Directory.CreateTempSubdirectory();
+        try
+        {
+            await using var host = Open(Path.Combine(directory.FullName, "raw.sqlite"));
+            await host.WaitUntilReadyAsync();
+            var store = host.Services.GetRequiredService<IHistoryStore>();
+            await store.SaveCatalogAsync(Catalog("r1"), Token);
+            await store.SaveCatalogAsync(Catalog("r2"), Token);
+            var position = await store.WriteBatchAsync([.. Golden()], Token);
+            await store.RecordLossAsync(new(new(Start.AddSeconds(4), Start.AddSeconds(5)), "overflow", false, 2), Token);
+            using var client = host.CreateClient();
+            var fixture = JsonNode.Parse(File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "fixtures", "history-api", "raw.json")))!;
+            var query = fixture["query"]!;
+            var result = await PostAsync(client, "signals", query);
+            var expected = JsonNode.Parse(File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "fixtures", "history-api", "response.json")));
+            Assert.True(JsonNode.DeepEquals(expected, JsonNode.Parse(result.ToJsonString().Replace(position.Lineage, "example", StringComparison.Ordinal))));
+            var series = result["items"]!;
+            Assert.Equal(position.Lineage, result["metadata"]!["committedPosition"]!["lineage"]!.ToString());
+            var metadata = result["metadata"]!;
+            Assert.Equal("1970-01-01T00:00:01.0000000Z", metadata["available"]!["from"]!.ToString());
+            Assert.Equal("partial", metadata["receiptCoverage"]!["status"]!.ToString());
+            Assert.Equal("overflow", metadata["receiptCoverage"]!["gaps"]![0]!["reason"]!.ToString());
+            Assert.True(JsonNode.DeepEquals(metadata,
+                await GetAsync(client, "availability?from=1970-01-01T00:00:02Z&to=1970-01-01T00:00:08Z")));
+            Assert.Equal(1, result["missingSourceCount"]!.GetValue<int>());
+            Assert.Equal("r2", series[0]!["previous"]!["observation"]!["catalogRevision"]!.ToString());
+            Assert.Equal("0", series[1]!["items"]![0]!["observation"]!["value"]!.ToString());
+            Assert.Equal("9007199254740993.000000000001", series[2]!["items"]![0]!["observation"]!["value"]!.ToString());
+            fixture["first"]!["position"]!["lineage"] = position.Lineage;
+            Assert.True(JsonNode.DeepEquals(fixture["first"], series[0]!["items"]![0]));
+            foreach (var clock in new[] { "source", "received", "effective" })
+            {
+                query["timeBasis"] = clock;
+                var page = await PostAsync(client, "signals", query);
+                var items = page["items"]![0]!["items"]!.AsArray();
+                Assert.Equal(fixture[clock]!.AsArray().Select(i => i!.ToString()), items.Select(i => i!["observation"]!["observationRef"]!.ToString()));
+                Assert.Equal(clock == "effective", items.Last()!["usedReceiptFallback"]!.GetValue<bool>());
+            }
+            query["requiredFlags"] = new JsonArray("duplicate");
+            query["excludedFlags"] = new JsonArray("outOfOrder");
+            var filtered = await PostAsync(client, "signals", query);
+            Assert.Equal("ref-5", Assert.Single(filtered["items"]![0]!["items"]!.AsArray())!["observation"]!["observationRef"]!.ToString());
+            query["qualityPolicy"] = "excludeDuplicates";
+            await PostAsync(client, "signals", query, HttpStatusCode.BadRequest);
+            query["requiredFlags"] = new JsonArray();
+            Assert.Equal(3, (await PostAsync(client, "signals", query))["items"]![0]!["items"]!.AsArray().Count);
+            query["qualityPolicy"] = "validMeasurements";
+            Assert.Equal(2, (await PostAsync(client, "signals", query))["items"]![0]!["items"]!.AsArray().Count);
+            query["streams"] = JsonNode.Parse("""[{"providerId":"test.one","entityId":"a","reportId":"test.packet"}]""");
+            query["to"] = "1970-01-01T00:00:03Z";
+            var reports = await PostAsync(client, "reports", query);
+            Assert.Equal("ref-1", Assert.Single(reports["items"]![0]!["items"]!.AsArray())!["observation"]!["observationRef"]!.ToString());
+            var duplicate = query.DeepClone();
+            duplicate["streams"]!.AsArray().Add(query["streams"]![0]!.DeepClone());
+            Assert.Equal("VALIDATION_FAILED", (await PostAsync(client, "reports", duplicate, HttpStatusCode.BadRequest))["code"]!.ToString());
+            foreach (var (name, value) in new (string, JsonNode)[] { ("mode", "average"), ("flags", "invalid"), ("limit", 10001),
+                ("from", "1970-01-01T00:00:03Z"), ("from", "1970-01-01T00:00:02+01:00"), ("limit", 0), ("requiredFlags", new JsonArray("unknown")) })
+            {
+                var invalid = query.DeepClone();
+                invalid[name] = value;
+                var problem = await PostAsync(client, "reports", invalid, HttpStatusCode.BadRequest);
+                Assert.Equal("VALIDATION_FAILED", problem["code"]!.ToString());
+            }
+        }
+        finally
+        {
+            directory.Delete(true);
+        }
+    }
+
+    [Fact]
+    public async Task CursorPinsBoundaryAndDistinguishesInvalidForeignTrimmedAndExpired()
+    {
+        var directory = Directory.CreateTempSubdirectory();
+        try
+        {
+            await using var host = Open(Path.Combine(directory.FullName, "pages.sqlite"));
+            await host.WaitUntilReadyAsync();
+            using var client = host.CreateClient();
+            var store = host.Services.GetRequiredService<IHistoryStore>();
+            await store.SaveCatalogAsync(Catalog("r1"), Token);
+            var end = await store.WriteBatchAsync([Sample(1), Sample(2), Sample(3)], Token);
+            var query = JsonNode.Parse("""
+                {"streams":[{"providerId":"test.one","entityId":"a","reportId":"test.packet"}],
+                 "from":"1970-01-01T00:00:01Z","to":"1970-01-01T00:00:03Z","limit":1}
+                """)!;
+            var first = await PostAsync(client, "reports", query);
+            var cursor = first["nextCursor"]!.ToString();
+            query["cursor"] = cursor + "A";
+            Assert.Equal("CURSOR_INVALID", (await PostAsync(client, "reports", query, HttpStatusCode.BadRequest))["code"]!.ToString());
+            query["cursor"] = cursor;
+            query["timeBasis"] = "received";
+            Assert.Equal("CURSOR_INVALID", (await PostAsync(client, "reports", query, HttpStatusCode.BadRequest))["code"]!.ToString());
+            query["timeBasis"] = "source";
+            query["from"] = "1970-01-01T00:00:01.0000000Z";
+            await store.WriteBatchAsync([Occurrence(Sample(4).Report with { SourceTimestamp = Start.AddSeconds(1).AddTicks(1) })], Token);
+            var last = await PostAsync(client, "reports", query);
+            Assert.Equal(end.Token, last["metadata"]!["committedPosition"]!["token"]!.ToString());
+            Assert.Equal("ref-2", Assert.Single(last["items"]![0]!["items"]!.AsArray())!["observation"]!["observationRef"]!.ToString());
+            Assert.False(last["hasMore"]!.GetValue<bool>());
+            var fractional = query.DeepClone();
+            fractional["cursor"] = null;
+            fractional["from"] = "1970-01-01T00:00:01.0000001Z";
+            fractional["to"] = "1970-01-01T00:00:02.0000000Z";
+            var narrow = await PostAsync(client, "reports", fractional);
+            Assert.Equal("1970-01-01T00:00:01.0000001Z", Assert.Single(narrow["items"]![0]!["items"]!.AsArray())!["timestamp"]!.ToString());
+            Assert.False(narrow["hasMore"]!.GetValue<bool>());
+            await using var other = Open(Path.Combine(directory.FullName, "foreign.sqlite"));
+            await other.WaitUntilReadyAsync();
+            using var foreign = other.CreateClient();
+            Assert.Equal("CURSOR_FOREIGN", (await PostAsync(foreign, "reports", query, HttpStatusCode.Conflict))["code"]!.ToString());
+            await store.ApplyRetentionAsync(new(Start.AddSeconds(2)), Token);
+            Assert.Equal("CURSOR_RETENTION", (await PostAsync(client, "reports", query, HttpStatusCode.Gone))["code"]!.ToString());
+            ((FakeTimeProvider)host.Clock).Advance(TimeSpan.FromMinutes(15));
+            Assert.Equal("CURSOR_EXPIRED", (await PostAsync(client, "reports", query, HttpStatusCode.Gone))["code"]!.ToString());
+        }
+        finally
+        {
+            directory.Delete(true);
+        }
+    }
+
+    private static async Task<JsonNode> GetAsync(HttpClient client, string path, HttpStatusCode status = HttpStatusCode.OK)
+    {
+        using var response = await client.GetAsync(Route(path), Token);
+        Assert.Equal(status, response.StatusCode);
+        return (await response.Content.ReadFromJsonAsync<JsonNode>(Token))!;
+    }
+
+    [Fact]
+    public async Task ParentTransitionsFromPendingToDurableThenExpired()
+    {
+        var directory = Directory.CreateTempSubdirectory();
+        try
+        {
+            var path = Path.Combine(directory.FullName, "parents.sqlite");
+            string parent;
+            await using (var host = Open(path))
+            {
+                await host.WaitUntilReadyAsync();
+                using var client = host.CreateClient();
+                var first = Fixtures.Report("valid-unit-a-1");
+                host.Provider.Emit(first);
+                var live = host.Runtime.Data!.Live;
+                await Eventually.TrueAsync(() => host.Runtime.Data!.Processor.Counters.Accepted == 1, "live before flush");
+                parent = "reports/" + live.QueryReportArrival(first.ProviderId, first.EntityId, first.ReportId)!.ObservationRef;
+                var clock = (FakeTimeProvider)host.Clock;
+                clock.Advance(TimeSpan.FromSeconds(1));
+                Assert.Equal("PARENT_PENDING", (await GetAsync(client, parent, HttpStatusCode.Conflict))["code"]!.ToString());
+                Assert.Equal("PARENT_UNKNOWN", (await GetAsync(client, "reports/missing", HttpStatusCode.NotFound))["code"]!.ToString());
+                Assert.Equal(1000, (await GetAsync(client, "availability"))["recordingLagMs"]!.GetValue<double>());
+                clock.Advance(TimeSpan.FromSeconds(61));
+                var store = host.Services.GetRequiredService<IHistoryStore>();
+                await Eventually.TrueAsync(async () => (await store.LookupParentAsync(parent[8..], Token)).Status == ParentStatus.Committed, "flush");
+                Assert.NotNull((await GetAsync(client, parent))["schema"]);
+            }
+            await using var restarted = Open(path);
+            await restarted.WaitUntilReadyAsync();
+            using var second = restarted.CreateClient();
+            Assert.Equal(parent[8..], (await GetAsync(second, parent))["item"]!["report"]!["observationRef"]!.ToString());
+            await restarted.Services.GetRequiredService<IHistoryStore>().ApplyRetentionAsync(new(Start.AddSeconds(11)), Token);
+            Assert.Equal("PARENT_EXPIRED", (await GetAsync(second, parent, HttpStatusCode.Gone))["code"]!.ToString());
+            var empty = await PostAsync(second, "reports", new
+            {
+                streams = new[] { new { providerId = "demo.uav-a", entityId = "unit-a", reportId = "a.overview" } },
+                from = "1970-01-01T00:00:00Z",
+                to = "1970-01-01T00:00:12Z"
+            });
+            Assert.Empty(empty["items"]![0]!["items"]!.AsArray());
+            Assert.Equal("partial", empty["metadata"]!["receiptCoverage"]!["status"]!.ToString());
+        }
+        finally
+        {
+            directory.Delete(true);
+        }
+    }
+
+    [Fact]
+    public async Task RecoveryPinsCommittedBoundaryAndRejectsUnusablePositions()
+    {
+        var directory = Directory.CreateTempSubdirectory();
+        try
+        {
+            await using var host = Open(Path.Combine(directory.FullName, "recovery.sqlite"));
+            await host.WaitUntilReadyAsync();
+            using var client = host.CreateClient();
+            var store = host.Services.GetRequiredService<IHistoryStore>();
+            await store.SaveCatalogAsync(Catalog("r1"), Token);
+            var after = await store.WriteBatchAsync([Sample(1)], Token);
+            var end = await store.WriteBatchAsync([Sample(2), Sample(3)], Token);
+            var first = await PostAsync(client, "recovery", new { after, limit = 1 });
+            Assert.True(first["hasMore"]!.GetValue<bool>());
+            Assert.Equal(end.Token, first["through"]!["token"]!.ToString());
+            var item = Assert.Single(first["items"]!.AsArray())!;
+            Assert.Equal("ref-2", item["report"]!["observationRef"]!.ToString());
+            Assert.Equal("ref-2", Assert.Single(item["signals"]!.AsArray())!["observationRef"]!.ToString());
+            await store.WriteBatchAsync([Sample(4)], Token);
+            var next = await PostAsync(client, "recovery", new { after = item["position"], through = first["through"] });
+            Assert.False(next["hasMore"]!.GetValue<bool>());
+            Assert.Equal("ref-3", Assert.Single(next["items"]!.AsArray())!["report"]!["observationRef"]!.ToString());
+            var foreign = await PostAsync(client, "recovery", new { after = after with { Lineage = "other" } }, HttpStatusCode.Conflict);
+            Assert.Equal("CHECKPOINT_FOREIGN", foreign["code"]!.ToString());
+            await PostAsync(client, "recovery", new { cursor = "abc" }, HttpStatusCode.BadRequest);
+            await PostAsync(client, "recovery", new { after, cursor = "abc" }, HttpStatusCode.BadRequest);
+            await store.ApplyRetentionAsync(new(Start.AddSeconds(2)), Token);
+            var expired = await PostAsync(client, "recovery", new { after }, HttpStatusCode.Gone);
+            Assert.Equal("CHECKPOINT_EXPIRED", expired["code"]!.ToString());
+        }
+        finally
+        {
+            directory.Delete(true);
+        }
+    }
+
+    [Fact]
+    public async Task GlobalCeilingPaginatesAcrossStreams()
+    {
+        var directory = Directory.CreateTempSubdirectory();
+        try
+        {
+            await using var host = Open(Path.Combine(directory.FullName, "ceiling.sqlite"));
+            await host.WaitUntilReadyAsync();
+            var store = host.Services.GetRequiredService<IHistoryStore>();
+            await store.SaveCatalogAsync(Catalog("r1"), Token);
+            var fixture = JsonNode.Parse(File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "fixtures", "history-api", "raw.json")))!;
+            var maximum = fixture["maximum"]!.GetValue<int>();
+            await store.WriteBatchAsync([.. Enumerable.Range(1, maximum).Select(i =>
+                i % 2 == 0 ? Sample(i) : Occurrence(Sample(i).Report with { EntityId = "b" }))], Token);
+            await store.WriteBatchAsync([Sample(maximum + 1)], Token);
+            using var client = host.CreateClient();
+            var query = fixture["query"]!;
+            query["from"] = "1970-01-01T00:00:00Z";
+            query["to"] = "1970-01-02T00:00:00Z";
+            var page = await PostAsync(client, "signals", query);
+            Assert.True(page["hasMore"]!.GetValue<bool>());
+            query["cursor"] = page["nextCursor"]!.ToString();
+            var last = await PostAsync(client, "signals", query);
+            Assert.False(last["hasMore"]!.GetValue<bool>());
+            Assert.Null(last["nextCursor"]);
+            Assert.Equal("ref-10001", Assert.Single(last["items"]![0]!["items"]!.AsArray())!["observation"]!["observationRef"]!.ToString());
+            Assert.Equal(5000, page["items"]![0]!["items"]!.AsArray().Count);
+            Assert.Equal(5000, page["items"]![1]!["items"]!.AsArray().Count);
+        }
+        finally
+        {
+            directory.Delete(true);
+        }
+    }
+}
+src\Moav.Contracts\Observations\Observations.cs:public sealed record SignalObservation(
+src\Moav.Contracts\Catalog\LogicalValueType.cs:public enum LogicalValueType
+src\Moav.Contracts\Catalog\Descriptors.cs:public sealed record SignalDescriptor(
+src\Moav.Contracts\Quality\QualityModel.cs:public enum ObservationFlags
+src\Moav.Gateway\Api\ApiProblems.cs:internal static class ApiProblems
+| Int64, UInt64, exact decimal | Invariant decimal string, checked for range and precision |
+True
+
+exec
+"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command "Get-Content src/Moav.Application/History/Contracts/IHistoryReader.cs,src/Moav.Contracts/Catalog/LogicalValueType.cs,src/Moav.Contracts/Quality/QualityModel.cs,src/Moav.Gateway/Api/ApiProblems.cs; rg 'Catalog|Descriptor' src/Moav.Gateway/Api/*History* src/Moav.Application/History/Contracts; rg 'ValidMeasurements|IsEligible' src/Moav* -g '*.cs' | Select-Object -First 20; Get-Content C:/Workspaces/moav/.agents/GOAL.md,docs/decisions/README.md; rg 'QueryMode|HistoryResultOfSignal' packages/client/src" in C:\Workspaces\wt-T-45
+ succeeded in 425ms:
+using Moav.Application.History.Models;
+using Moav.Contracts.Identity;
+using Moav.Contracts.Observations;
+
+namespace Moav.Application.History.Contracts;
+
+public interface IHistoryReader
+{
+    Task<RawPage<StreamKey, SignalObservation>> QuerySignalsAsync(RawQuery<StreamKey> query, CancellationToken cancellationToken);
+    Task<RawPage<ReportStreamKey, ReportObservation>> QueryReportsAsync(RawQuery<ReportStreamKey> query, CancellationToken cancellationToken);
+}
+using System.Text.Json.Serialization;
+
+namespace Moav.Contracts.Catalog;
+
+/// <summary>Logical value types and their wire representation (contracts.md "Value semantics").</summary>
+[global::System.Diagnostics.CodeAnalysis.SuppressMessage("Naming", "CA1720:Identifier contains type name", Justification = "Members name the logical wire types defined by the specification.")]
+public enum LogicalValueType
+{
+    /// <summary>JSON true or false.</summary>
+    Boolean,
+
+    /// <summary>JSON string.</summary>
+    String,
+
+    /// <summary>Symbolic enum carried as a JSON string from <see cref="SignalDescriptor.EnumValues"/>.</summary>
+    Enum,
+
+    /// <summary>Range-checked JSON number.</summary>
+    Int32,
+
+    /// <summary>Range-checked JSON number.</summary>
+    [JsonStringEnumMemberName("uint32")]
+    UInt32,
+
+    /// <summary>Finite, range-checked JSON number.</summary>
+    Float32,
+
+    /// <summary>Finite JSON number.</summary>
+    Float64,
+
+    /// <summary>Invariant decimal string.</summary>
+    Int64,
+
+    /// <summary>Invariant decimal string.</summary>
+    [JsonStringEnumMemberName("uint64")]
+    UInt64,
+
+    /// <summary>Exact decimal as an invariant decimal string.</summary>
+    Decimal,
+
+    /// <summary>ISO 8601 UTC string preserving fractional precision.</summary>
+    Timestamp,
+
+    /// <summary>Schema-validated JSON array.</summary>
+    Array,
+
+    /// <summary>Schema-validated JSON object.</summary>
+    Object,
+}
+namespace Moav.Contracts.Quality;
+
+/// <summary>Whether an observation conformed to its schema (contracts.md "Quality and restoration").</summary>
+public enum Validity
+{
+    /// <summary>Validity has not been established.</summary>
+    Unknown = 0,
+
+    /// <summary>Conforms to the report schema.</summary>
+    Valid,
+
+    /// <summary>Violates the report schema. Invalid reports never update state or normal history.</summary>
+    Invalid,
+}
+
+/// <summary>Presence of a measurement in the latest eligible report.</summary>
+public enum Availability
+{
+    /// <summary>A value is present.</summary>
+    Present = 0,
+
+    /// <summary>The source sent an explicit, schema-permitted JSON null.</summary>
+    Null,
+
+    /// <summary>The optional property was missing. Distinct from zero, false and null.</summary>
+    Absent,
+}
+
+/// <summary>Freshness computed from elapsed receipt time and the descriptor threshold.</summary>
+public enum Freshness
+{
+    /// <summary>Observed, but the descriptor declares no staleness threshold.</summary>
+    Unknown = 0,
+
+    /// <summary>Within the staleness threshold.</summary>
+    Fresh,
+
+    /// <summary>Older than the staleness threshold.</summary>
+    Stale,
+
+    /// <summary>No eligible measurement has been received.</summary>
+    NeverReceived,
+}
+
+/// <summary>Independent quality flags. Serialized as an array of camelCase names.</summary>
+[Flags]
+[global::System.Diagnostics.CodeAnalysis.SuppressMessage("Naming", "CA1711:Identifiers should not have incorrect suffix", Justification = "'Flags' is the specification term for these quality markers.")]
+public enum ObservationFlags
+{
+    /// <summary>No flags.</summary>
+    None = 0,
+
+    /// <summary>Repeat of an already admitted source observation identity. Cannot refresh current state.</summary>
+    Duplicate = 1,
+
+    /// <summary>Effective time earlier than the newest eligible observation of the stream.</summary>
+    OutOfOrder = 2,
+
+    /// <summary>Valid value outside the descriptor's expected range.</summary>
+    OutsideExpectedRange = 4,
+
+    /// <summary>No source time was supplied; effective time falls back to receipt time.</summary>
+    SourceTimeUnavailable = 8,
+}
+using System.Diagnostics;
+using Moav.Contracts.Errors;
+
+namespace Moav.Gateway.Api;
+
+/// <summary>
+/// RFC 9457 problem responses with the stable <c>code</c> and <c>traceId</c> extensions. Never contains exception details.
+/// </summary>
+internal static class ApiProblems
+{
+    /// <summary>Trace identifier of the current request: the W3C activity ID when tracing, else the request identifier.</summary>
+    public static string TraceId(HttpContext context) => Activity.Current?.Id ?? context.TraceIdentifier;
+
+    public static IResult Create(HttpContext context, int status, string code, string title, string? detail = null, object? errors = null)
+    {
+        ArgumentNullException.ThrowIfNull(context);
+        var extensions = new Dictionary<string, object?>(StringComparer.Ordinal)
+        {
+            [ProblemExtensions.Code] = code,
+            [ProblemExtensions.TraceId] = TraceId(context),
+        };
+        if (errors is not null)
+        {
+            extensions[ProblemExtensions.Errors] = errors;
+        }
+
+        return TypedResults.Problem(detail, statusCode: status, title: title, extensions: extensions);
+    }
+
+    public static IResult Validation(HttpContext context, string detail, string code = ErrorCodes.ValidationFailed, object? errors = null) =>
+        Create(context, StatusCodes.Status400BadRequest, code, "The request is invalid.", detail, errors);
+
+    public static IResult NotFound(HttpContext context, string detail) =>
+        Create(context, StatusCodes.Status404NotFound, ErrorCodes.NotFound, "The resource was not found.", detail);
+
+    public static IResult ProviderUnavailable(HttpContext context) =>
+        Create(
+            context,
+            StatusCodes.Status503ServiceUnavailable,
+            ErrorCodes.ProviderUnavailable,
+            "The data service is unavailable.",
+            "No provider catalog is available. Check /health/ready.");
+
+    /// <summary>
+    /// Fills in <c>code</c> and <c>traceId</c> for problem responses produced by the framework (status code pages, the
+    /// exception handler) so every problem response carries both extensions.
+    /// </summary>
+    public static void Customize(ProblemDetailsContext context)
+    {
+        ArgumentNullException.ThrowIfNull(context);
+        var extensions = context.ProblemDetails.Extensions;
+        var status = context.ProblemDetails.Status ?? context.HttpContext.Response.StatusCode;
+        extensions.TryAdd(ProblemExtensions.Code, DefaultCode(status));
+        if (status == StatusCodes.Status405MethodNotAllowed)
+        {
+            context.ProblemDetails.Detail ??= "The requested HTTP method is not supported for this resource.";
+        }
+
+        if (!extensions.ContainsKey(ProblemExtensions.TraceId))
+        {
+            extensions[ProblemExtensions.TraceId] = TraceId(context.HttpContext);
+        }
+    }
+
+    private static string DefaultCode(int status) => status switch
+    {
+        StatusCodes.Status400BadRequest or StatusCodes.Status415UnsupportedMediaType => ErrorCodes.ValidationFailed,
+        StatusCodes.Status404NotFound => ErrorCodes.NotFound,
+        StatusCodes.Status405MethodNotAllowed => "METHOD_NOT_ALLOWED",
+        >= StatusCodes.Status500InternalServerError => ErrorCodes.InternalError,
+        _ => "HTTP_ERROR",
+    };
+}
+rg: src/Moav.Gateway/Api/*History*: The filename, directory name, or volume label syntax is incorrect. (os error 123)
+src/Moav.Application/History/Contracts\HistoryPorts.cs:using Moav.Contracts.Catalog;
+src/Moav.Application/History/Contracts\HistoryPorts.cs:public interface IHistoryCatalog
+src/Moav.Application/History/Contracts\HistoryPorts.cs:    Task SaveCatalogAsync(CatalogManifest catalog, CancellationToken cancellationToken);
+src/Moav.Application/History/Contracts\HistoryPorts.cs:    Task<CatalogManifest?> GetCatalogAsync(string revision, CancellationToken cancellationToken);
+src/Moav.Application/History/Contracts\HistoryPorts.cs:    IHistoryParents, IHistoryCoverage, IHistoryRestoration, IHistoryCatalog;
+rg: src/Moav*: IO error for operation on src/Moav*: The filename, directory name, or volume label syntax is incorrect. (os error 123)
+# Goal Â· Implement roadmap M0 (Foundation) and M1 (First working vertical slice)
+
+Source of truth: `docs/implementation/roadmap.md` (M0, M1), `docs/architecture/overview.md`,
+`docs/specification/*.md`, `docs/decisions/README.md` (ADR-001â€¦ADR-015), `GLOSSARY.md`.
+Where this file and the docs disagree, the docs win.
+
+## Done means
+
+**M0 exit** Â· A clean checkout can restore, build deterministically, lint/format-check, start the
+Gateway natively and through the Aspire AppHost, inspect `/health/live` and `/health/ready`,
+observe a traced HTTP request, and shut down cleanly. Fast tests pass with no distributed
+infrastructure and no OTLP exporter configured.
+
+**M1 exit** Â· One generated observation from synthetic provider A reaches the C# SDK, the
+TypeScript SDK and the Vue visualization with matching providerId, entityId, timestamp and value.
+One provider only (`demo.uav-a`). The three-source demo is M7â€“M8 and out of scope here.
+
+## Scope
+
+M0
+1. `global.json` pinning the .NET 10 SDK, `Moav.slnx`, `Directory.Build.props` (nullable,
+   deterministic, analyzers, warnings as errors), `Directory.Packages.props` (central versions),
+   `.editorconfig`, root `package.json` npm workspace with one lockfile, strict TypeScript,
+   ESLint, Prettier.
+2. `src/Moav.ServiceDefaults`, `src/Moav.Gateway`, `src/Moav.AppHost`: liveness, readiness,
+   structured logging, metrics, tracing, safe HTTP defaults. Before a provider exists the gateway
+   exposes only host probes and clearly reports data services as unavailable.
+3. Fast repository verification script (`scripts/verify.*`), project dependency-direction checks,
+   documented prerequisites and exact commands. No empty future projects.
+
+M1
+1. Shared JSON fixture (`synthetic/` or `contracts/fixtures/`) for `a.overview`: two fictional A
+   entities, two numeric measurements, one boolean, one enum. Failing schema, stream-identity,
+   snapshot and cancellation tests first. Test doubles use manually controlled time (TimeProvider).
+2. Minimal immutable contracts (`Moav.Contracts`), provider ports (`Moav.Provider.Abstractions`),
+   deterministic source A (`providers/Moav.Provider.SyntheticUavA`). Validate the catalog and
+   prepare JSON Pointer extraction paths. Atomic rejection of an invalid report; independent
+   current state per entity.
+3. Bounded channel, single ordered processor, snapshot store (`Moav.Domain`/`Moav.Application`).
+   REST: `/api/v1/system/info`, `/api/v1/catalog`, `/api/v1/signals`, `/api/v1/current/signals/query`.
+   Thin SignalR hub `/hubs/v1/communication` (SubscribeSignals, Unsubscribe, Snapshot,
+   SnapshotComplete, SignalBatch). Test: an observation arriving during snapshot initialization is
+   neither lost nor applied twice.
+4. Minimal C# (`Moav.Client`) and TypeScript (`packages/client`, `@moav/client`) SDKs: discovery,
+   connect, subscribe, unsubscribe, dispose. Both run against a real local gateway with the same
+   fixtures. Zero leaked subscriptions.
+5. Vue 3 + Vite + TS app (`apps/demo`) consuming `@moav/client` through the workspace only.
+   Discover a numeric stream, show live values. Browser automation (Playwright) verifies a changed
+   descriptor is discoverable and disconnect is visible.
+6. Startup instructions, trace evidence, end-to-end smoke test. No history, operations, scenarios
+   or station controls.
+
+## Constraints
+
+- All data invented. No restricted ICDs, real logs, production addresses or network bridges (spec README "Scope and trust").
+- Gateway core, SDKs and consumers never branch on fixture names (`demo.uav-a`, `unit-a`, â€¦).
+- Dependency direction per `docs/architecture/overview.md` "Proposed repository" table.
+- Keep every increment runnable. Update `docs/implementation/requirements.md` / roadmap exit notes with actual evidence and known limits.
+
+## Retry-cap policy (user decision, 2026-12-21)
+When a task reaches its 3-fix-round cap with blockers left, it gets ONE extra fix round. After that round, run Codex once more, then merge unless the review finds a crash or a data-correctness bug. Any other remaining findings go into the final report as follow-ups. This applies to T-05 (approved rounds 4â€“6), T-09 (round 4) and any later task that hits the cap (T-06, T-07, T-08, T-10, T-11).
+
+## Advisory Gemini review (user decision, 2026-12-21)
+Every Codex review also runs Gemini (`gemini-3.5-flash-lite`, because the default model returns 503 for high demand) in parallel. Its output goes to `.agents/reviews/<id>-gemini-advisory.md`. The orchestrator triages Gemini's findings, but only Codex's verdict decides a merge. Set `ADVISORY_GEMINI=0` to skip it.
+
+## Token budget (user decision, 2026-12-21)
+To save Claude tokens, Gemini (`gemini-3.5-flash-lite`, via `.agents/bin/gemini-impl.sh`) implements T-11 and handles the remaining mechanical fix work. Codex reviews all of it. Claude only orchestrates: it dispatches work, triages findings, merges, and makes short verification runs. Claude subagents already in flight (T-06/T-07, T-08, T-09) finish their current round; any further rounds on those tasks go to Gemini, falling back to Codex when Gemini can't converge.
+
+Update: Gemini free tier (250k input tokens/min) cannot sustain implementation sessions (T-06 r4 attempt hit 429 and made no changes). Implementation rounds therefore go to Codex (`codex-impl.sh <id> <instructions>`). The Codex reviewer then confirms its own findings are resolved, and Gemini gives the independent advisory review. Gemini remains the advisory reviewer.
+# Architecture decision records
+
+Accepted V1 design decisions. The composition strategy in ADR-004 implements the final demonstration requirement and should be checked during the first integration test. These records describe design consequences, not completed code.
+
+| ID | Decision and reason | Consequence |
+| --- | --- | --- |
+| ADR-001 | Modular monolith with ports and adapters keeps deployment local | Single gateway writer and process per deployment |
+| ADR-002 | Reports preserve observation context. Stable signals support independent consumers | Each signal has one owning report and an explicit path |
+| ADR-003 | JSON Schema supports unknown payloads without consumer rebuilds | Validate dynamic boundaries and preserve old schemas |
+| ADR-004 | Fixed synthetic composition brings two UAVs and a station into one catalog | Keep one configured adapter and SDK connection. Preserve origin, fairness, independent failures and standalone startup. General multi-provider routing stays deferred |
+| ADR-005 | Bounded channels contain resource use | Backpressure controllable inputs and disclose uncontrollable loss |
+| ADR-006 | Independent live publication limits database-induced delay | Recent data may be uncommitted or lost |
+| ADR-007 | SQLite minimizes deployment requirements | Individual rows and indexes require an early measured feasibility gate |
+| ADR-008 | REST handles queries and actions, SignalR handles live events | Reconcile notifications from authoritative state |
+| ADR-009 | Durable asynchronous acceptance resolves ambiguous submission retries | Persist before 202 and avoid automatic reexecution |
+| ADR-010 | Framework-independent SDKs allow diverse consumers | Share wire fixtures and enforce behavioral parity |
+| ADR-011 | Support direct applications and application-owned BFFs | Domain logic, downstream sessions and long-term records belong to consumers |
+| ADR-012 | Aspire and OpenTelemetry standardize service development | Native and Compose paths remain independent of AppHost |
+| ADR-013 | Synthetic-only, trusted development deployments | No production inputs or network bridge. Shared clients have equal access |
+| ADR-014 | Recoverable delivery with explicit gaps keeps resources bounded | Durable positions, coverage and idempotent backfill, without lossless guarantees |
+| ADR-015 | Separate data validation from presentation | Generic JSON operation inputs and outputs. No provider UI or JSONForms |
+packages/client/src\generated\rest.ts:            readonly 'application/json': components['schemas']['HistoryResultOfSignalKeyAndSignalObservation'];
+packages/client/src\generated\rest.ts:      readonly mode?: components['schemas']['QueryMode'];
+packages/client/src\generated\rest.ts:      readonly mode?: components['schemas']['QueryMode'];
+packages/client/src\generated\rest.ts:    readonly HistoryResultOfSignalKeyAndSignalObservation: {
+packages/client/src\generated\rest.ts:    readonly QueryMode: 'raw';
+
+exec
+"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command "rg 'ValidMeasurements|IsEligible' src | Select-Object -First 20; Get-Content src/Moav.Application/History/Queries/ResolvedParent.cs; rg 'Catalog|Runtime|Parent' src/Moav.Gateway/Api/HistoryEndpoints.cs; rg 'ValueType|Logical' src/Moav.Contracts/Catalog/Descriptors.cs; rg 'bucket|transition' GLOSSARY.md; Get-Content tests/Moav.Application.Tests/Moav.Application.Tests.csproj; rg 'Previous|After' src -g '*Raw*.cs'" in C:\Workspaces\wt-T-45
+ succeeded in 499ms:
+src\Moav.Application\Live\LiveState.cs:        QualityPolicy.ValidMeasurements => !flags.HasFlag(ObservationFlags.Duplicate) &&
+src\Moav.Application\History\Models\RawQuery.cs:            (QualityPolicy == QualityPolicy.ValidMeasurements && Required.HasFlag(ObservationFlags.OutOfOrder)))
+src\Moav.Contracts\Subscriptions\Subscriptions.cs:    ValidMeasurements,
+src\Moav.Infrastructure.Sqlite\Storage\Queries.cs:        if (query.QualityPolicy == QualityPolicy.ValidMeasurements)
+using Moav.Application.History.Models;
+using Moav.Contracts.Catalog;
+
+namespace Moav.Application.History.Queries;
+
+public interface IParentQuery
+{
+    Task<ResolvedParent> ResolveParentAsync(string observationRef, CancellationToken cancellationToken);
+}
+
+public sealed record ResolvedParent(ParentStatus Status, CommittedOccurrence? Item = null,
+    ReportDescriptor? Definition = null, SchemaDescriptor? Schema = null)
+{
+    public static ResolvedParent From(CommittedOccurrence item, CatalogManifest catalog)
+    {
+        var report = item.Occurrence.Report;
+        var definition = catalog.Reports.SingleOrDefault(d =>
+            d.ProviderId == report.ProviderId && d.Id == report.ReportId && d.SchemaVersion == report.SchemaVersion);
+        var schema = catalog.Schemas?.SingleOrDefault(s =>
+            s.SchemaId == definition?.SchemaId && s.Version == report.SchemaVersion);
+        if (catalog.Revision != report.CatalogRevision || definition is null || schema is null)
+        {
+            throw new InvalidDataException("Missing original report definition or schema.");
+        }
+        return new(ParentStatus.Committed, item, definition, schema);
+    }
+}
+using Moav.Gateway.Runtime;
+        history.MapGet("/reports/{observationRef}", ParentAsync)
+            .Produces<HistoryParent>().ProducesProblem(400).ProducesProblem(404).ProducesProblem(409).ProducesProblem(410).ProducesProblem(429).ProducesProblem(503)
+            if (context.RequestServices.GetRequiredService<HistoryRuntime>().Recorder is not null)
+            LogReadFailure(context.RequestServices.GetRequiredService<ILogger<HistoryRuntime>>(), ex);
+        var runtime = context.RequestServices.GetRequiredService<HistoryRuntime>();
+/// <param name="ValueType">Logical value type.</param>
+/// <param name="EnumValues">Allowed symbols when <paramref name="ValueType"/> is <see cref="LogicalValueType.Enum"/>.</param>
+    LogicalValueType ValueType,
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <!-- Corvus.Json.Validator compiles schema validators with Roslyn at runtime and needs the compile context in the entry assembly. -->
+    <PreserveCompilationContext>true</PreserveCompilationContext>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\Moav.Application\Moav.Application.csproj" />
+    <ProjectReference Include="../../src/Moav.Infrastructure.Sqlite/Moav.Infrastructure.Sqlite.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <PackageReference Include="Microsoft.Extensions.TimeProvider.Testing" />
+  </ItemGroup>
+  <ItemGroup>
+    <None Include="..\..\contracts\fixtures\**\*.json" LinkBase="fixtures" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+</Project>
+src\Moav.Contracts\History\RawHistory.cs:    QualityPolicy QualityPolicy = QualityPolicy.AllObservations, bool IncludePrevious = false, int Limit = 10_000,
+src\Moav.Contracts\History\RawHistory.cs:public sealed record RawSeries<TKey, T>(TKey Stream, IReadOnlyList<RawItem<T>> Items, RawItem<T>? Previous);
+src\Moav.Application\History\Models\RawQuery.cs:    QualityPolicy QualityPolicy = QualityPolicy.AllObservations, bool IncludePrevious = false,
+src\Moav.Application\History\Models\RawQuery.cs:    ObservationFlags Required = ObservationFlags.None, ObservationFlags Excluded = ObservationFlags.None, HistoryKey? After = null)
+src\Moav.Application\History\Models\RawQuery.cs:public sealed record HistorySeries<TKey, T>(TKey Stream, ImmutableArray<HistoryItem<T>> Items, HistoryItem<T>? Previous);
+src\Moav.Application\History\Models\RawQuery.cs:/// <summary>Series follow request order. Previous items count against the global limit.
+src\Moav.Gateway\Api\RawHistoryEndpoints.cs:        const string description = "Raw UTC [from,to) by explicit stream. Previous observations count toward the global limit of 10000. If hasMore, repeat the query with nextCursor as cursor within 15 minutes of the first page. Restart the query after gateway restart or retention. Coverage always uses receipt time. 503 HISTORY_DISABLED or HISTORY_UNAVAILABLE.";
+src\Moav.Gateway\Api\RawHistoryEndpoints.cs:            QualityPolicy: request.QualityPolicy, IncludePrevious: request.IncludePrevious, Limit: request.Limit,
+src\Moav.Gateway\Api\RawHistoryEndpoints.cs:            var page = await read(query with { Boundary = boundary, After = cursor?.After }, token).ConfigureAwait(false);
+src\Moav.Gateway\Api\RawHistoryEndpoints.cs:                    [.. s.Items.Select(Item)], s.Previous is null ? null : Item(s.Previous)))],
+
+exec
+"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command "rg 'ValidMeasurements|After|Previous' src/Moav.Infrastructure.Sqlite/Storage/Queries.cs -C 4; rg 'Data.*Catalog|\\.Catalog\\.Signals' src/Moav.Gateway; Get-Content src/Moav.Contracts/Observations/Observations.cs | Select-Object -Last 35; Get-Content scripts/openapi.mjs | Select-Object -First 50; rg 'HistoryPosition' src/Moav.Contracts" in C:\Workspaces\wt-T-45
+ succeeded in 584ms:
+            FROM {table} JOIN identities i USING(position)
+            WHERE {alias}.provider=$provider AND {alias}.entity IS $entity AND {(signal ? "s.signal" : "r.report")}=$id
+            AND {alias}.position<=$end AND ({alias}.flags & $required)=$required AND ({alias}.flags & $excluded)=0
+            """;
+        if (query.QualityPolicy == QualityPolicy.ValidMeasurements)
+        {
+            excluded |= ObservationFlags.OutOfOrder;
+            filter += " AND r.validity=" + (int)Validity.Valid;
+            if (signal)
+--
+            }
+        }
+        SqliteCommand Build(string sql) => Query(tx, sql, ("$provider", null), ("$entity", null), ("$id", null), ("$end", end),
+            ("$required", (int)query.Required), ("$excluded", (int)excluded), ("$from", query.From.UtcTicks), ("$to", query.To.UtcTicks), ("$limit", query.Limit + 1),
+            ("$ticks", query.After?.Ticks), ("$order", query.After?.Order), ("$lastId", query.After?.Id));
+        string select = $"SELECT {columns}, {clock}, {alias}.source {filter}";
+        string seek = query.After == null ? "" : $" AND ({clock},{alias}.position,$id)>($ticks,$order,$lastId)";
+        string rangeSql = $"{select} AND {clock}>=$from AND {clock}<$to{seek} ORDER BY {clock},{alias}.position LIMIT $limit";
+        // Keep one indexed cursor per stream for bounded receipt-time pages. Only
+        // decode winners, avoiding repeated materialization of discarded prefixes.
+        // Larger requests use the single-cursor path to bound statement memory.
+        if (query.TimeBasis == HistoryClock.Received && !query.IncludePrevious && query.Streams.Length is > 1 and <= 256)
+        {
+            // MergeReceived decodes only the winners, in global order.
+            HistoryKey? tail = null;
+            T Record(SqliteDataReader row)
+--
+            var merged = MergeReceived(query, boundary, key, Record, () => Build(rangeSql), token);
+            return merged.Truncated ? merged with { Next = tail } : merged;
+        }
+        using var range = Build(rangeSql);
+        using var previous = query.IncludePrevious ? Build($"{select} AND {clock}<$from ORDER BY {clock} DESC,{alias}.position DESC LIMIT 1") : null;
+        using var omitted = query.TimeBasis == HistoryClock.Source ?
+            Build($"SELECT count(*) {filter} AND {alias}.source IS NULL AND {alias}.received>=$from AND {alias}.received<$to") : null;
+
+        // Merge sorted stream prefixes, keeping at most one page plus a truncation sentinel.
+--
+                    token.ThrowIfCancellationRequested();
+                    long ticks = row.GetInt64(row.FieldCount - 2);
+                    long order = row.GetInt64(0);
+                    // Seek after selecting the true predecessor, never substitute an older row.
+                    if (command == previous && query.After != null && !query.After.Precedes(ticks, order, id))
+                    {
+                        continue;
+                    }
+                    bool fallback = query.TimeBasis == HistoryClock.Effective && row.IsDBNull(row.FieldCount - 1);
+src/Moav.Gateway\Runtime\GatewayRuntime.cs:internal sealed record RuntimeData(CompiledCatalog Catalog, LiveState Live, IngestionProcessor Processor);
+    [property: JsonConverter(typeof(Int64StringJsonConverter))] long IngestionSequence,
+    DateTimeOffset? SourceTimestamp,
+    DateTimeOffset ReceivedTimestamp,
+    DateTimeOffset EffectiveTimestamp,
+    JsonElement? Value,
+    Availability Availability,
+    Validity Validity,
+    ObservationFlags Flags)
+{
+    /// <summary>Historical admission, omitted for live observations.</summary>
+    public RestoredFrom? RestoredFrom { get; init; }
+
+    /// <summary>Immutable snapshot.</summary>
+    [JsonConverter(typeof(NullPreservingJsonElementConverter))]
+    public JsonElement? Value { get; init => field = Snapshot.OptionalJson(value); } = Snapshot.OptionalJson(Value);
+}
+
+/// <summary>
+/// Current state of one signal stream: latest eligible observation, last valid measurement and freshness.
+/// </summary>
+/// <param name="ProviderId">Originating source.</param>
+/// <param name="EntityId">Entity, if any.</param>
+/// <param name="SignalId">Signal ID.</param>
+/// <param name="Latest">Latest eligible observation, or null when never received.</param>
+/// <param name="LastValid">Last observation with a present, valid value. Retained when a newer explicit null arrives.</param>
+/// <param name="Freshness">Freshness at <paramref name="EvaluatedAt"/>.</param>
+/// <param name="EvaluatedAt">Gateway time at which freshness was computed.</param>
+public sealed record CurrentSignalState(
+    string ProviderId,
+    string? EntityId,
+    string SignalId,
+    SignalObservation? Latest,
+    SignalObservation? LastValid,
+    Freshness Freshness,
+    DateTimeOffset EvaluatedAt);
+Get-Content : Cannot find path 'C:\Workspaces\wt-T-45\scripts\openapi.mjs' because it does not exist.
+At line:2 char:237
++ ... .cs | Select-Object -Last 35; Get-Content scripts/openapi.mjs | Selec ...
++                                   ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : ObjectNotFound: (C:\Workspaces\w...pts\openapi.mjs:String) [Get-Content], ItemNotFoundEx 
+   ception
+    + FullyQualifiedErrorId : PathNotFound,Microsoft.PowerShell.Commands.GetContentCommand
+ 
+src/Moav.Contracts\History\Recovery.cs:public sealed record RecoveryQuery(HistoryPosition After, HistoryPosition? Through = null, int Limit = 10_000);
+src/Moav.Contracts\History\Recovery.cs:public sealed record HistoryOccurrence(HistoryPosition Position, ReportObservation Report, IReadOnlyList<SignalObservation> Signals);
+src/Moav.Contracts\History\Recovery.cs:public sealed record RecoveryResult(HistoryPosition Through, IReadOnlyList<HistoryOccurrence> Items, bool HasMore);
+src/Moav.Contracts\History\Availability.cs:public sealed record HistoryPosition(string Lineage, string Token);
+src/Moav.Contracts\History\Availability.cs:public sealed record HistoryAvailability(HistoryPosition CommittedPosition, double RecordingLagMs, bool Degraded,
+src/Moav.Contracts\History\RawHistory.cs:public sealed record RawItem<T>(T Observation, HistoryPosition Position, DateTimeOffset Timestamp, bool UsedReceiptFallback);
+
+codex
+There’s no T-45 findings file. I’ll test through the signal query and parent endpoints, and use the existing raw reader for filtering, ordering, and pinned pagination. I’ll document the rounding rule in the API description.
+exec
+"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command "Get-Content packages/client/scripts/openapi.mjs | Select-Object -First 45; rg 'Manifest|Signals' src/Moav.Application -g 'CompiledCatalog.cs'; rg 'record SignalDescriptor' src/Moav.Contracts/Catalog/Descriptors.cs -A 15; Get-Content src/Moav.Contracts/History/Availability.cs; rg 'decimal' src/Moav.Application -g '*Value*.cs'" in C:\Workspaces\wt-T-45
+ succeeded in 419ms:
+import { execFileSync } from 'node:child_process';
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { fileURLToPath, URL } from 'node:url';
+import ts from 'typescript';
+import openapiTS, { astToString } from 'openapi-typescript';
+import { format, resolveConfig } from 'prettier';
+
+const gateway = new URL('../../../src/Moav.Gateway/', import.meta.url);
+const output = new URL('../src/generated/rest.ts', import.meta.url);
+// The MSBuild target tracks only the gateway DLL, not changes in referenced contracts.
+rmSync(new URL('obj/Moav.Gateway.OpenApiFiles.cache', gateway), { force: true });
+const env = { ...process.env, Provider__Type: 'SyntheticUavA' };
+delete env.Provider__CatalogPath;
+execFileSync('dotnet', ['build', '-c', 'Release', '-p:OpenApiGenerateDocuments=true'], {
+  cwd: gateway,
+  env,
+  stdio: 'inherit',
+});
+
+const ast = await openapiTS(new URL('obj/Moav.Gateway.json', gateway), {
+  immutable: true,
+  inject: "import type { LosslessNumber } from '../json.js';",
+  // The SDK preserves tokens that cannot round-trip through a JS number.
+  transform(schema) {
+    if (schema.type === 'number' && schema.format === 'double') {
+      return ts.factory.createUnionTypeNode([
+        ts.factory.createKeywordTypeNode(ts.SyntaxKind.NumberKeyword),
+        ts.factory.createTypeReferenceNode('LosslessNumber'),
+      ]);
+    }
+  },
+});
+const filepath = fileURLToPath(output);
+const generated = await format(
+  '// Generated by npm run generate:openapi -w @moav/client. Do not edit.\n' + astToString(ast),
+  {
+    ...(await resolveConfig(filepath)),
+    filepath,
+  },
+);
+if (process.argv.includes('--check')) {
+  if (!existsSync(output) || readFileSync(output, 'utf8').replaceAll('\r\n', '\n') !== generated) {
+    throw new Error('REST types are stale. Run npm run generate:openapi -w @moav/client.');
+  }
+} else {
+src/Moav.Application\Catalog\CompiledCatalog.cs:public sealed record ReportPlan(ReportDescriptor Descriptor, ReportSchema Schema, IReadOnlyList<SignalPlan> Signals, string SourceRevision);
+src/Moav.Application\Catalog\CompiledCatalog.cs:        CatalogManifest manifest,
+src/Moav.Application\Catalog\CompiledCatalog.cs:        Manifest = manifest;
+src/Moav.Application\Catalog\CompiledCatalog.cs:        signals = reportList.SelectMany(r => r.Signals).ToFrozenDictionary(s => (s.Descriptor.ProviderId, s.Descriptor.Id));
+src/Moav.Application\Catalog\CompiledCatalog.cs:    public CatalogManifest Manifest { get; }
+src/Moav.Application\Catalog\CompiledCatalog.cs:    public string Revision => Manifest.Revision;
+public sealed record SignalDescriptor(
+    string ProviderId,
+    string Id,
+    string ReportId,
+    string ValuePath,
+    LogicalValueType ValueType,
+    string DisplayName,
+    string? Unit,
+    string? TimestampPath,
+    IReadOnlyList<string>? EnumValues,
+    ExpectedRange? ExpectedRange,
+    int? ExpectedIntervalMs,
+    int? StaleAfterMs,
+    IReadOnlyList<string> CategoryPath,
+    IReadOnlyList<string> Tags,
+    string? Description = null)
+using System.Text.Json.Serialization;
+
+namespace Moav.Contracts.History;
+
+[JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
+public sealed record HistoryPosition(string Lineage, string Token);
+public sealed record ReceiptRange(DateTimeOffset From, DateTimeOffset To);
+public sealed record HistoryGap(ReceiptRange Interval, string Reason, bool Uncertain, string? LostCount, string? ProviderId);
+public enum Continuity { Unknown, Partial, Complete }
+
+/// <summary>Recorder-wide receipt-time coverage. Available describes retained receipts, independent of continuity.</summary>
+public sealed record HistoryAvailability(HistoryPosition CommittedPosition, double RecordingLagMs, bool Degraded,
+    ReceiptRange? Available, ReceiptCoverage ReceiptCoverage);
+
+public sealed record ReceiptCoverage(ReceiptRange Requested, Continuity Status,
+    IReadOnlyList<HistoryGap> Gaps, IReadOnlyList<ReceiptRange> Covered);
+src/Moav.Application\Ingestion\SignalValueValidator.cs:/// <para>Int64, UInt64 and exact decimal are invariant decimal strings, range-checked exactly, and are delivered unchanged.</para>
+src/Moav.Application\Ingestion\SignalValueValidator.cs:    /// Exact numeric value of a valid number or precision-sensitive decimal string, from its original text (never via
+
+exec
+"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command "Get-Content src/Moav.Application/Ingestion/SignalValueValidator.cs; rg 'class GatewayRuntime' src; Get-Content src/Moav.Contracts/History/Parent*.cs" in C:\Workspaces\wt-T-45
+ exited 1 in 305ms:
+using System.Globalization;
+using System.Text.Json;
+using System.Text.RegularExpressions;
+using Moav.Contracts.Catalog;
+using Moav.Contracts.Serialization;
+
+namespace Moav.Application.Ingestion;
+
+/// <summary>
+/// Checks that a present (non-null) signal value matches its descriptor's logical type on the wire (contracts.md "Value
+/// semantics"), using the original representation and never rounding. Explicit null is handled by the caller as
+/// availability null and never reaches this check.
+/// </summary>
+/// <remarks>
+/// <para>Int32 and UInt32 are JSON numbers written as plain integer literals: a fraction or exponent form (<c>3.0</c>,
+/// <c>1e2</c>) is rejected even when its value is integral, because accepting it would require numeric normalization that
+/// the cross-language SDKs do not share.</para>
+/// <para>Int64, UInt64 and exact decimal are invariant decimal strings, range-checked exactly, and are delivered unchanged.</para>
+/// </remarks>
+internal static partial class SignalValueValidator
+{
+    public static bool IsValid(SignalDescriptor descriptor, JsonElement value) => descriptor.ValueType switch
+    {
+        LogicalValueType.Int32 => value.ValueKind == JsonValueKind.Number && IsPlainInteger(value) && value.TryGetInt32(out _),
+        LogicalValueType.UInt32 => value.ValueKind == JsonValueKind.Number && IsPlainInteger(value) && value.TryGetUInt32(out _),
+        LogicalValueType.Int64 => TryGetString(value, out var i64) && SignedInteger().IsMatch(i64) &&
+            long.TryParse(i64, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out _),
+        LogicalValueType.UInt64 => TryGetString(value, out var u64) && UnsignedInteger().IsMatch(u64) &&
+            ulong.TryParse(u64, NumberStyles.None, CultureInfo.InvariantCulture, out _),
+        LogicalValueType.Decimal => TryGetString(value, out var dec) && InvariantDecimal().IsMatch(dec),
+        LogicalValueType.Float64 => value.ValueKind == JsonValueKind.Number && value.TryGetDouble(out var d) && double.IsFinite(d),
+        LogicalValueType.Float32 => value.ValueKind == JsonValueKind.Number && value.TryGetDouble(out var f) && float.IsFinite((float)f),
+        LogicalValueType.Boolean => value.ValueKind is JsonValueKind.True or JsonValueKind.False,
+        LogicalValueType.String => value.ValueKind == JsonValueKind.String,
+        LogicalValueType.Timestamp => value.ValueKind == JsonValueKind.String && UtcTimestamp.TryParse(value.GetString(), out _),
+        LogicalValueType.Enum => value.ValueKind == JsonValueKind.String && descriptor.EnumValues is { } members &&
+            members.Contains(value.GetString()!, StringComparer.Ordinal),
+        LogicalValueType.Array => value.ValueKind == JsonValueKind.Array,
+        LogicalValueType.Object => value.ValueKind == JsonValueKind.Object,
+        _ => false,
+    };
+
+    /// <summary>
+    /// Exact numeric value of a valid number or precision-sensitive decimal string, from its original text (never via
+    /// <see cref="double"/>), for expected-range flags.
+    /// </summary>
+    public static bool TryGetExactNumber(SignalDescriptor descriptor, JsonElement value, out ExactDecimal number)
+    {
+        number = default;
+        return value.ValueKind switch
+        {
+            JsonValueKind.Number => ExactDecimal.TryParse(value.GetRawText(), out number),
+            JsonValueKind.String when descriptor.ValueType is LogicalValueType.Int64 or LogicalValueType.UInt64 or LogicalValueType.Decimal =>
+                ExactDecimal.TryParse(value.GetString(), out number),
+            _ => false,
+        };
+    }
+
+    private static bool IsPlainInteger(JsonElement value) => SignedInteger().IsMatch(value.GetRawText());
+
+    private static bool TryGetString(JsonElement value, out string text)
+    {
+        text = value.ValueKind == JsonValueKind.String ? value.GetString()! : string.Empty;
+        return value.ValueKind == JsonValueKind.String;
+    }
+
+    [GeneratedRegex(@"^(0|-?[1-9][0-9]*)\z", RegexOptions.CultureInvariant)]
+    private static partial Regex SignedInteger();
+
+    [GeneratedRegex(@"^(0|[1-9][0-9]*)\z", RegexOptions.CultureInvariant)]
+    private static partial Regex UnsignedInteger();
+
+    [GeneratedRegex(@"^-?(0|[1-9][0-9]*)(\.[0-9]+)?\z", RegexOptions.CultureInvariant)]
+    private static partial Regex InvariantDecimal();
+}
+src\Moav.Gateway\Runtime\GatewayRuntime.cs:internal sealed class GatewayRuntime
+Get-Content : An object at the specified path src/Moav.Contracts/History/Parent*.cs does not exist, or has been 
+filtered by the -Include or -Exclude parameter.
+At line:2 char:100
++ ... atewayRuntime' src; Get-Content src/Moav.Contracts/History/Parent*.cs
++                         ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : ObjectNotFound: (System.String[]:String[]) [Get-Content], Exception
+    + FullyQualifiedErrorId : ItemNotFound,Microsoft.PowerShell.Commands.GetContentCommand
+ 
+
+exec
+"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command '$p='"'tests/Moav.Gateway.Tests/History/Api/HistoryApiTests.cs'
+"'$s=@'"'
+    [Fact]
+    public async Task BucketsRetainOriginalParentsAndCoverage()
+    {
+        using var directory = new TempHistoryDirectory();
+        await using var host = Open(Path.Combine(directory.Path, \"aggregate.sqlite\"));
+        await host.WaitUntilReadyAsync();
+        var store = host.Services.GetRequiredService<IHistoryStore>();
+        await store.SaveCatalogAsync(Catalog(\"r1\"), Token);
+        await store.SaveCatalogAsync(Catalog(\"r2\"), Token);
+        var end = await store.WriteBatchAsync([.. new[] { \"2\", \"10\", \"4\" }.Select((n, i) =>
+            Occurrence(Sample(i + 1).Report with
+            {
+                CatalogRevision = i == 1 ? \"r2\" : \"r1\",
+                Data = JsonSerializer.SerializeToElement(new { n })
+            }))], Token);
+        using var client = host.CreateClient();
+        var query = JsonNode.Parse(\"\"\"
+            {\"streams\":[{\"providerId\":\"test.one\",\"entityId\":\"a\",\"signalId\":\"test.number\"}],
+             \"from\":\"1970-01-01T00:00:01Z\",\"to\":\"1970-01-01T00:00:05Z\",\"mode\":\"numericBuckets\",\"bucketWidthMs\":3000}
+            \"\"\")"'!;
+        var result = await PostAsync(client, "signals", query);
+        Assert.Equal(end.Token, result["metadata"]!["committedPosition"]!["token"]!.ToString());
+        Assert.NotNull(result["metadata"]!["receiptCoverage"]);
+        var buckets = result["items"]![0]!["buckets"]!;
+        var first = buckets[0]!;
+        Assert.Equal("5.3333333333333333333333333333", first["average"]!.ToString());
+        Assert.Equal(3, first["validCount"]!.GetValue<int>());
+        foreach (var (field, index, value) in new[] { ("first", 1, "2"), ("minimum", 1, "2"), ("maximum", 2, "10"), ("last", 3, "4") })
+        {
+            var point = first[field]!;
+            Assert.Equal(Start.AddSeconds(index), point["timestamp"]!.GetValue<DateTimeOffset>());
+            var observation = point["observation"]!;
+            Assert.Equal(value, observation["value"]!.ToString());
+            var parent = await GetAsync(client, "reports/" + observation["observationRef"]);
+            Assert.Equal(value, parent["item"]!["report"]!["data"]!["n"]!.ToString());
+            Assert.Equal(index == 2 ? "r2" : "r1", parent["item"]!["report"]!["catalogRevision"]!.ToString());
+            Assert.NotNull(parent["definition"]);
+            Assert.NotNull(parent["schema"]);
+        }
+        Assert.Equal(Start.AddSeconds(5), buckets[1]!["to"]!.GetValue<DateTimeOffset>());
+        Assert.Equal(0, buckets[1]!["totalCount"]!.GetValue<int>());
+        Assert.Null(buckets[1]!["first"]);
+        Assert.Null(buckets[1]!["average"]);
+        foreach (var (field, value) in new (string, JsonNode)[] { ("bucketWidthMs", 0), ("mode", "raw"), ("cursor", "opaque") })
+        {
+            var invalid = query.DeepClone();
+            invalid[field] = value;
+            var problem = await PostAsync(client, "signals", invalid, HttpStatusCode.BadRequest);
+            Assert.NotNull(problem["errors"]![field == "mode" ? "bucketWidthMs" : field]);
+        }
+        query["mode"] = "stateTransitions";
+        query.AsObject().Remove("bucketWidthMs");
+        Assert.NotNull((await PostAsync(client, "signals", query, HttpStatusCode.BadRequest))["errors"]!["streams[0]"]);
+    }
+
+    private sealed class TempHistoryDirectory : IDisposable
+    {
+        private readonly DirectoryInfo directory = Directory.CreateTempSubdirectory();
+        public string Path => directory.FullName;
+        public void Dispose() => directory.Delete(true);
+    }
+
+'"'@
+"'$f=Get-Item $p
+[IO.File]::WriteAllText($f.FullName,([IO.File]::ReadAllText($f.FullName).Replace('"'    private static AcceptedOccurrence Sample',"'$s+"'"\\n    private static AcceptedOccurrence Sample\")).Replace('\\n    private static AcceptedOccurrence Sample',\""'`n    private static AcceptedOccurrence Sample"))
+rg '"'record HistoryParent' src -A 3
+dotnet test --project tests/Moav.Gateway.Tests/Moav.Gateway.Tests.csproj -c Release -- --filter-method \"*HistoryApiTests.Buckets*\"" in C:\Workspaces\wt-T-45
+ exited 1 in 5665ms:
+src\Moav.Contracts\History\Recovery.cs:public sealed record HistoryParent(HistoryOccurrence Item, ReportDescriptor Definition, SchemaDescriptor Schema);
+Build failed with exit code: 1.
+
+exec
+"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command 'dotnet build tests/Moav.Gateway.Tests/Moav.Gateway.Tests.csproj -c Release | Select-Object -Last 15' in C:\Workspaces\wt-T-45
+ exited 1 in 5560ms:
+  Determining projects to restore...
+
+Build FAILED.
+    0 Warning(s)
+    0 Error(s)
+
+Time Elapsed 00:00:04.89
+
+exec
+"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command 'dotnet build tests/Moav.Gateway.Tests/Moav.Gateway.Tests.csproj -c Release -m:1 -v:n | Select-Object -Last 20; dotnet --version; Get-ChildItem src/Moav.Gateway/obj | Select-Object Name' in C:\Workspaces\wt-T-45
+ succeeded in 19129ms:
+  --- End of stack trace from previous location ---
+     at System.Threading.ExecutionContext.RunFromThreadPoolDispatchLoop(Thread threadPoolThread, ExecutionContext executionContext, ContextCallback callback, Object state)
+     at System.Threading.Tasks.Task.ExecuteWithThreadLocal(Task& currentTaskSlot, Thread threadPoolThread)
+  --- End of stack trace from previous location ---
+     at Microsoft.CodeAnalysis.CommandLine.BuildServerConnection.TryConnectToServerAsync(String pipeName, Int32 timeoutMs, ICompilerServerLogger logger, CancellationToken cancellationToken)
+  
+  CompilerServer: server failed - cannot connect to the server - Moav.Gateway.Tests (net10.0)
+C:\Workspaces\wt-T-45\tests\Moav.Gateway.Tests\History\Api\HistoryApiTests.cs(65,51): error CA1861: Prefer 'static readonly' fields over constant array arguments if the called method is called repeatedly and is not mutating the passed array (https://learn.microsoft.com/dotnet/fundamentals/code-analysis/quality-rules/ca1861) [C:\Workspaces\wt-T-45\tests\Moav.Gateway.Tests\Moav.Gateway.Tests.csproj]
+Done Building Project "C:\Workspaces\wt-T-45\tests\Moav.Gateway.Tests\Moav.Gateway.Tests.csproj" (default targets) -- FAILED.
+
+Build FAILED.
+
+"C:\Workspaces\wt-T-45\tests\Moav.Gateway.Tests\Moav.Gateway.Tests.csproj" (default target) (1:7) ->
+(CoreCompile target) -> 
+  C:\Workspaces\wt-T-45\tests\Moav.Gateway.Tests\History\Api\HistoryApiTests.cs(65,51): error CA1861: Prefer 'static readonly' fields over constant array arguments if the called method is called repeatedly and is not mutating the passed array (https://learn.microsoft.com/dotnet/fundamentals/code-analysis/quality-rules/ca1861) [C:\Workspaces\wt-T-45\tests\Moav.Gateway.Tests\Moav.Gateway.Tests.csproj]
+
+    0 Warning(s)
+    1 Error(s)
+
+Time Elapsed 00:00:18.29
+10.0.405
+
+Name                                 
+----                                 
+Release                              
+Moav.Gateway.csproj.nuget.dgspec.json
+Moav.Gateway.csproj.nuget.g.props    
+Moav.Gateway.csproj.nuget.g.targets  
+project.assets.json                  
+project.nuget.cache                  
+
+
+
+exec
+"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command "Get-ChildItem src/Moav.Gateway/obj | Select-Object Name; Get-Content src/Moav.Gateway/Api/HistoryEndpoints.cs | Select-Object -Last 60; rg 'record StreamKey' src; Get-Content src/Moav.Application/Catalog/CompiledCatalog.cs | Select-Object -Last 30" in C:\Workspaces\wt-T-45
+ succeeded in 403ms:
+
+src\Moav.Contracts\Identity\StreamKey.cs:public sealed record StreamKey(string ProviderId, string? EntityId, [property: JsonPropertyName("signalId")] string Id)
+Name                                 
+----                                 
+Release                              
+Moav.Gateway.csproj.nuget.dgspec.json
+Moav.Gateway.csproj.nuget.g.props    
+Moav.Gateway.csproj.nuget.g.targets  
+project.assets.json                  
+project.nuget.cache                  
+                {
+                    return await next(invocation).ConfigureAwait(false);
+                }
+                finally
+                {
+                    permits.Release();
+                }
+            }
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException && !context.RequestAborted.IsCancellationRequested)
+        {
+            LogReadFailure(context.RequestServices.GetRequiredService<ILogger<HistoryRuntime>>(), ex);
+        }
+        return ApiProblems.Create(context, 503, HistoryErrors.Unavailable, "History is unavailable.", "The recorder could not start or storage could not be read.");
+    }
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "History read failed")]
+    private static partial void LogReadFailure(ILogger logger, Exception exception);
+
+    private static bool Utc(string? text, out DateTimeOffset result) =>
+        UtcTimestamp.TryParse(text, out result) && (text!.EndsWith('Z') || text.EndsWith("+00:00", StringComparison.Ordinal));
+
+    private static async Task<IResult> AvailabilityAsync(HttpContext context, TimeProvider time,
+        IOptions<HistoryOptions> options, string? from, string? to, CancellationToken token)
+    {
+        var end = time.GetUtcNow();
+        var start = end.AddMinutes(-options.Value.RetentionMinutes);
+        if ((from is not null || to is not null) && (!Utc(from, out start) || !Utc(to, out end) || start >= end))
+        {
+            return InvalidInterval(context);
+        }
+        return Results.Ok(await MetadataAsync(context, new(start, end), token).ConfigureAwait(false));
+    }
+
+    private static IResult InvalidInterval(HttpContext context) =>
+        ApiProblems.Validation(context, "Provide UTC from and to with from strictly before to.");
+
+    private static IHistoryStore Store(HttpContext context) => context.RequestServices.GetRequiredService<IHistoryStore>();
+    private static HistoryPosition Position(StoragePosition position) => new(position.Lineage, position.Token);
+    private static ReceiptRange Range(ReceiptInterval interval) => new(interval.From, interval.To);
+
+    private static async Task<HistoryAvailability> MetadataAsync(HttpContext context, ReceiptInterval interval, CancellationToken token)
+    {
+        var runtime = context.RequestServices.GetRequiredService<HistoryRuntime>();
+        var coverage = await Store(context).GetCoverageAsync(interval, token).ConfigureAwait(false);
+        var status = runtime.Recorder!.Status;
+        var continuity = runtime.Recorder.IsUncertain(interval) ? Continuity.Unknown : coverage.Status switch
+        {
+            CoverageStatus.Complete => Continuity.Complete,
+            CoverageStatus.Partial => Continuity.Partial,
+            _ => Continuity.Unknown
+        };
+        return new(Position(coverage.Boundary), status.Lag.TotalMilliseconds, runtime.Degraded,
+            coverage.Available is null ? null : Range(coverage.Available),
+            new(Range(coverage.Requested), continuity,
+                [.. coverage.Gaps.Select(g => new HistoryGap(Range(g.Interval), g.Reason, g.Uncertain,
+                    g.LostCount?.ToString(CultureInfo.InvariantCulture), g.ProviderId))],
+                [.. coverage.Covered.Select(Range)]));
+    }
+}
+        {
+            return (Contracts.Errors.ErrorCodes.InvalidIdentifier, $"'{stream}' contains a malformed identifier.");
+        }
+
+        if (!TryGetSignal(stream.ProviderId, stream.Id, out var signal))
+        {
+            return (Contracts.Errors.ErrorCodes.UnknownStream, $"Signal '{stream.Id}' is not declared by '{stream.ProviderId}'.");
+        }
+
+        var report = reports[(stream.ProviderId, signal.Descriptor.ReportId)];
+        if (report.Descriptor.EntityScoped)
+        {
+            if (stream.EntityId is null)
+            {
+                return (Contracts.Errors.ErrorCodes.AmbiguousTarget, $"Signal '{stream.Id}' is entity-scoped; an entityId is required.");
+            }
+
+            if (!HasEntity(stream.ProviderId, stream.EntityId))
+            {
+                return (Contracts.Errors.ErrorCodes.UnknownStream, $"Entity '{stream.EntityId}' is not declared by '{stream.ProviderId}'.");
+            }
+        }
+        else if (stream.EntityId is not null)
+        {
+            return (Contracts.Errors.ErrorCodes.UnknownStream, $"Signal '{stream.Id}' is not entity-scoped; entityId must be omitted.");
+        }
+
+        return null;
+    }
+}
+
+
+
+exec
+"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command 'dotnet test --project tests/Moav.Gateway.Tests/Moav.Gateway.Tests.csproj -c Release -- --filter-method "*HistoryApiTests.Buckets*" ' in C:\Workspaces\wt-T-45
+ exited 1 in 5477ms:
+Build failed with exit code: 1.
+
+exec
+"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command '$p=Get-Item tests/Moav.Gateway.Tests/History/Api/HistoryApiTests.cs; [IO.File]::WriteAllText($p.FullName,[IO.File]::ReadAllText($p.FullName).Replace('"'var end = await store.WriteBatchAsync([.. new[] { \"2\", \"10\", \"4\" }.Select','string[] values = [\"2\", \"10\", \"4\"];"'`n        var end = await store.WriteBatchAsync([.. values.Select'"').Replace('"'`n        var end'"',\""'`n        var end")); dotnet build tests/Moav.Gateway.Tests/Moav.Gateway.Tests.csproj -c Release -m:1 -p:UseSharedCompilation=false; dotnet test --project tests/Moav.Gateway.Tests/Moav.Gateway.Tests.csproj --no-build -c Release -- --filter-method "Moav.Gateway.Tests.History.Api.HistoryApiTests.Buckets*"' in C:\Workspaces\wt-T-45

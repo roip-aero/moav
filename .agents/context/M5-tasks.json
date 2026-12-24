@@ -1,0 +1,274 @@
+{
+  "milestone": "M5",
+  "notes": "The checkout has partial M4 infrastructure, including report subscriptions and history recovery, but no operation registry or request ledger. Reuse existing SQLite, Corvus, SignalR and OpenAPI infrastructure. Keep requests.db independent of optional history. Specify canonicalization, replay response shape and cancellation race precedence in shared fixtures before parallel work. Use an opt-in synthetic operation fixture so existing catalog revisions remain valid. OPS-03 remains partial until M7 provider-wide scenarios. The generic demo operations UI belongs to APP-02 in M8, so M5 has no apps/demo changes.",
+  "tasks": [
+    {
+      "key": "m5-operation-contracts",
+      "title": "Define operation discovery, request contracts and application ports",
+      "wave": 1,
+      "files": [
+        "src/Moav.Contracts/**",
+        "src/Moav.Provider.Abstractions/**",
+        "src/Moav.Application/Catalog/**",
+        "src/Moav.Application/Requests/Abstractions/**",
+        "src/Moav.Domain/Requests/**",
+        "providers/Moav.Provider.SyntheticUavA/**",
+        "contracts/fixtures/requests/**",
+        "tests/Moav.Contracts.Tests/**",
+        "tests/Moav.Domain.Tests/Requests/**",
+        "tests/Moav.Application.Tests/Requests/Catalog/**",
+        "tests/Moav.Provider.SyntheticUavA.Tests/**",
+        "packages/client/src/generated/rest.ts"
+      ],
+      "needs_projects": [],
+      "needs_packages": [],
+      "depends_on": [],
+      "acceptance_criteria": [
+        "OPS-01, requests.md opening descriptor definition and §Admission and idempotency. Extend ProviderCatalog and CatalogManifest with immutable optional operation descriptors covering identity, version, description, category, capabilities, schema references, target policy, entity types, timeout bounds, progress, cancellation and concurrency. Existing operation-free fixtures deserialize and compile unchanged.",
+        "OPS-01, requests.md §Admission and idempotency. Catalog compilation prepares input and output validators once using the existing Corvus infrastructure. Tests reject duplicate identities, unknown origins, missing schemas, invalid timeout ranges and unsupported target definitions. Operation schemas permit explicitly declared null outputs without weakening report validation.",
+        "OPS-01, requests.md opening descriptor definition. Introduce an optional provider execution port and an allowlisted, deterministic synthetic operation catalog selectable through the existing catalog override. Include controllable success, progress, failure and invalid-output cases. Read-only providers remain valid and arbitrary scripts, destinations and presentation metadata are excluded.",
+        "OPS-02, requests.md §Transitions. Define immutable submission, detail, event, progress, cancellation and outcome contracts, plus application ports for atomic admission, revision-checked transitions, queries, recovery, retention and committed notifications. Table-driven tests cover every allowed and forbidden state pair, including immutable terminal states.",
+        "OPS-01 and OPS-03, api.md §REST under /api/v1 and §SignalR /hubs/v1/communication. Shared JSON fixtures establish exact wire names, status values, revision representation, accepted and replay responses, errors, nullable results, subscription filters and RequestChanged envelopes. Regenerate catalog-related TypeScript REST types and pass drift checks."
+      ],
+      "verify": [
+        "dotnet build src/Moav.Application/Moav.Application.csproj -c Release",
+        "dotnet build providers/Moav.Provider.SyntheticUavA/Moav.Provider.SyntheticUavA.csproj -c Release",
+        "dotnet test --project tests/Moav.Contracts.Tests/Moav.Contracts.Tests.csproj -c Release",
+        "dotnet test --project tests/Moav.Domain.Tests/Moav.Domain.Tests.csproj -c Release",
+        "dotnet test --project tests/Moav.Application.Tests/Moav.Application.Tests.csproj -c Release",
+        "dotnet test --project tests/Moav.Provider.SyntheticUavA.Tests/Moav.Provider.SyntheticUavA.Tests.csproj -c Release",
+        "dotnet test --project tests/Moav.Provider.Conformance.Tests/Moav.Provider.Conformance.Tests.csproj -c Release",
+        "npm run generate:openapi -w @moav/client",
+        "npm test -w @moav/client"
+      ]
+    },
+    {
+      "key": "m5-request-ledger",
+      "title": "Implement transactional SQLite request storage and retention",
+      "wave": 2,
+      "files": [
+        "src/Moav.Infrastructure.Sqlite/Requests/**",
+        "tests/Moav.Application.Tests/Requests/Sqlite/**"
+      ],
+      "needs_projects": [],
+      "needs_packages": [],
+      "depends_on": [
+        "m5-operation-contracts"
+      ],
+      "acceptance_criteria": [
+        "OPS-01, requests.md §Admission and idempotency. Implement the ledger port using Microsoft.Data.Sqlite and a separately initialized requests.db with versioned schema, unique idempotency keys and indexed request/event queries. It works with observation history disabled.",
+        "OPS-01, requests.md §Admission and idempotency. A single transaction commits the key, canonical fingerprint, immutable execution context, schema references, Accepted revision, acceptance time, deadline and first event. Injected failures before commit leave none of these rows visible after reopening.",
+        "OPS-01, requests.md §Admission and idempotency. Barrier-synchronized concurrent submissions of 32 equivalent requests produce one identity and one Accepted event. Conflicting content cannot overwrite the winner. Existing keys resolve even when new-work capacity is exhausted.",
+        "OPS-02, requests.md §Transitions. Revision-checked writes atomically update state, progress or result and append the corresponding event. Competing writers cannot both commit the same next revision. Reopening the database preserves ordered events, explicit null results, recovery context and separately recorded late evidence.",
+        "OPS-03, requests.md §Transitions and api.md §REST under /api/v1. Integration tests cover filtering by application, client, correlation, time, operation and state, stable bounded pagination with tied timestamps, and event ordering without duplicates.",
+        "OPS-01 and OPS-03, requests.md §Admission and idempotency and §Transitions. Controlled-time tests retain keys for at least 24 hours and throughout unresolved work, retain terminal data for 24 hours by default, and purge eligible records and dependent events together without touching history or unresolved requests."
+      ],
+      "verify": [
+        "dotnet build src/Moav.Infrastructure.Sqlite/Moav.Infrastructure.Sqlite.csproj -c Release",
+        "dotnet test --project tests/Moav.Application.Tests/Moav.Application.Tests.csproj -c Release",
+        "dotnet test --project tests/Moav.Architecture.Tests/Moav.Architecture.Tests.csproj -c Release"
+      ]
+    },
+    {
+      "key": "m5-request-execution",
+      "title": "Implement bounded dispatch, cancellation, deadlines and restart recovery",
+      "wave": 2,
+      "files": [
+        "src/Moav.Application/Requests/Execution/**",
+        "tests/Moav.Application.Tests/Requests/Execution/**"
+      ],
+      "needs_projects": [],
+      "needs_packages": [],
+      "depends_on": [
+        "m5-operation-contracts"
+      ],
+      "acceptance_criteria": [
+        "OPS-02, requests.md §Transitions. Use the ledger port, FakeTimeProvider and gated provider doubles to prove that only committed Accepted work is eligible and Running commits before the first provider call. A failed Running write results in zero provider calls.",
+        "OPS-02, requests.md §Transitions. Four workers and 100 pending requests are the defaults. Tests demonstrate one concurrent execution per operation by default, shared concurrency groups, FIFO order within each group and progress for an independent group while another is blocked.",
+        "OPS-02, requests.md §Transitions. Enforce a total deadline from acceptance, default 30 seconds and maximum 120 seconds. Expired queued work never executes. A running timeout requests cooperative cancellation, persists TimedOut and retains the worker and group slot until an ignoring handler exits. Late evidence cannot change terminal state.",
+        "OPS-02, requests.md §Transitions. Queued cancellation commits Cancelled immediately. Running cancellable work enters CancellationRequested until confirmed. Noncancellable running work conflicts and repeated cancellation returns current state. Barrier-controlled races against success, failure and timeout produce exactly one terminal revision.",
+        "OPS-02 and OPS-03, requests.md §Transitions. Validate output against the pinned schema and 1 MiB limit. Explicitly permitted null succeeds, invalid output produces Failed with PROVIDER_OUTPUT_INVALID and uncertain effect, and provider exceptions become bounded failures. Persist progress at most four times per second per request and publish only committed revisions.",
+        "OPS-02, requests.md §Transitions. Restart tests resume only compatible, demonstrably undispatched, unexpired Accepted records, expire overdue work, fail incompatible work and convert unresolved Running or CancellationRequested records to Indeterminate. Repeating recovery never executes an uncertain request."
+      ],
+      "verify": [
+        "dotnet build src/Moav.Application/Moav.Application.csproj -c Release",
+        "dotnet test --project tests/Moav.Application.Tests/Moav.Application.Tests.csproj -c Release",
+        "dotnet test --project tests/Moav.Domain.Tests/Moav.Domain.Tests.csproj -c Release"
+      ]
+    },
+    {
+      "key": "m5-admission-rest",
+      "title": "Implement idempotent admission and authoritative operation and request REST APIs",
+      "wave": 3,
+      "files": [
+        "src/Moav.Application/Requests/Admission/**",
+        "src/Moav.Application/Requests/Queries/**",
+        "src/Moav.Gateway/Api/**",
+        "tests/Moav.Application.Tests/Requests/Admission/**",
+        "tests/Moav.Gateway.Tests/Requests/Api/**",
+        "packages/client/src/generated/rest.ts"
+      ],
+      "needs_projects": [],
+      "needs_packages": [],
+      "depends_on": [
+        "m5-operation-contracts",
+        "m5-request-ledger",
+        "m5-request-execution"
+      ],
+      "acceptance_criteria": [
+        "OPS-01, requests.md §Admission and idempotency. Resolve valid existing keys before checking new-work availability or capacity. Canonical fingerprints cover adapter, origin, operation, version, target, input and execution options. Shared vectors prove equivalent reordered nested objects replay, changed array order or execution options conflict, and exact numeric values survive comparison.",
+        "OPS-01, requests.md §Admission and idempotency and operations.md §Resource ceilings. Validate required keys, registry membership, source ownership, operation version, none/optional/required target policies, entity type, schema, timeout and input limits. Test 256 KiB input, depth 32 and identifier length 256 boundaries.",
+        "OPS-01, requests.md §Admission and idempotency. REST tests assert 400 for malformed envelopes or missing keys, 404 for unknown operations, 409 for version/key conflicts, 422 for schema/target failures, 429 for capacity and 503 for unavailable provider or ledger. Each rejection returns bounded ProblemDetails and creates no accepted record.",
+        "OPS-01, api.md §REST under /api/v1. Implement searchable, source-filtered GET /operations and GET /operations/{id}, plus POST /requests. A new submission returns 202 with Location and requestId only after commit. Concurrent equivalent submissions resolve to the same durable identity and current status.",
+        "OPS-02 and OPS-03, api.md §REST under /api/v1 and requests.md §Transitions. Implement POST /requests/{requestId}/cancel and GET /requests, /requests/{requestId} and /requests/{requestId}/events. Verify current-state cancellation responses, conflict handling, all six query dimensions, bounded cursor pages and authoritative result retrieval without a hub connection.",
+        "OPS-01 and OPS-03, api.md §REST under /api/v1. Publish concrete OpenAPI response and error schemas for every new route, regenerate rest.ts through the existing npm script, and pass the drift check. Exercise endpoints through a test host with explicitly supplied request services so this task is independent of production hosting changes."
+      ],
+      "verify": [
+        "dotnet build src/Moav.Gateway/Moav.Gateway.csproj -c Release",
+        "dotnet test --project tests/Moav.Application.Tests/Moav.Application.Tests.csproj -c Release",
+        "dotnet test --project tests/Moav.Gateway.Tests/Moav.Gateway.Tests.csproj -c Release",
+        "npm run generate:openapi -w @moav/client",
+        "npm run build -w @moav/client",
+        "npm test -w @moav/client"
+      ]
+    },
+    {
+      "key": "m5-host-and-events",
+      "title": "Compose the durable runtime and deliver filtered request notifications",
+      "wave": 4,
+      "files": [
+        "src/Moav.Gateway/Composition/**",
+        "src/Moav.Gateway/Runtime/**",
+        "src/Moav.Gateway/Hubs/**",
+        "src/Moav.Gateway/Health/**",
+        "src/Moav.Gateway/Diagnostics/**",
+        "src/Moav.Gateway/appsettings*.json",
+        "src/Moav.Application/Requests/Notifications/**",
+        "tests/Moav.Gateway.Tests/Requests/Hosting/**",
+        "tests/Moav.Gateway.Tests/Requests/Subscriptions/**"
+      ],
+      "needs_projects": [],
+      "needs_packages": [],
+      "depends_on": [
+        "m5-request-ledger",
+        "m5-request-execution",
+        "m5-admission-rest"
+      ],
+      "acceptance_criteria": [
+        "OPS-01 and OPS-02, requests.md §Admission and idempotency and §Transitions, operations.md §Configuration and startup. Compose the optional provider port, independent request ledger, admission service, workers and maintenance through existing Gateway composition. Validate typed Requests settings and reject invalid values with their option paths in --validate-config without starting workers.",
+        "OPS-01, requests.md §Admission and idempotency. A configured read-only provider continues serving existing telemetry with empty operation discovery. An unavailable ledger rejects new work with 503 while unaffected telemetry stays usable. No-provider mode still exposes only probes.",
+        "OPS-02, requests.md §Transitions. Initialize and reconcile durable work before normal dispatch. Shutdown stops admission and dispatch, respects the existing 15-second shutdown deadline, accounts for unresolved work and permits recovery on subsequent startup. Tests exercise real temporary SQLite files.",
+        "OPS-03, api.md §SignalR /hubs/v1/communication and requests.md §Transitions. Add SubscribeRequests to the existing communication hub, supporting request IDs, correlation IDs and all requests. Validate filters atomically, enforce connection-scoped subscription identities and limits, and release registrations on Unsubscribe and disconnect.",
+        "OPS-03, requests.md §Transitions. Two simultaneous clients receive only matching committed RequestChanged events with requestId, operationId, correlationId, revision, timestamp, status, hasResult and optional progress. Notifications omit input and result bodies. A REST read during notification handling observes at least the notified revision.",
+        "OPS-03, api.md §SignalR /hubs/v1/communication and §Recovery. A blocked consumer cannot stall execution or another subscriber. Force bounded queue overflow and verify explicit discontinuity and REST reconciliation. Existing signal and report subscriptions continue functioning. Request metrics distinguish acceptance, rejection, duration, timeout and indeterminate outcomes without logging arbitrary payloads."
+      ],
+      "verify": [
+        "dotnet build src/Moav.Gateway/Moav.Gateway.csproj -c Release",
+        "dotnet test --project tests/Moav.Gateway.Tests/Moav.Gateway.Tests.csproj -c Release",
+        "dotnet test --project tests/Moav.Architecture.Tests/Moav.Architecture.Tests.csproj -c Release",
+        "dotnet run --project src/Moav.Gateway/Moav.Gateway.csproj -c Release --no-build --no-launch-profile -- --validate-config --Provider:Type=SyntheticUavA",
+        "npm test -w @moav/client"
+      ]
+    },
+    {
+      "key": "m5-csharp-requests",
+      "title": "Expose operation execution and recoverable request handles in the C# SDK",
+      "wave": 5,
+      "files": [
+        "src/Moav.Client/**",
+        "tests/Moav.Client.Tests/**"
+      ],
+      "needs_projects": [],
+      "needs_packages": [],
+      "depends_on": [
+        "m5-host-and-events"
+      ],
+      "acceptance_criteria": [
+        "OPS-01 and OPS-03, sdk.md Operations and Requests service rows and api.md §REST under /api/v1. Extend ICommunicationClient and CommunicationClient with operation discovery, submit-to-handle, execute-and-await, request get/list/events, explicit cancel and watch APIs. REST methods work before ConnectAsync.",
+        "OPS-01, requests.md §Admission and idempotency and sdk.md retry rules. Simulate a lost acknowledgement after commit. Any submission retry reuses the original key and execution content, resolves to the existing request and produces one provider execution. Structured admission errors remain distinct from terminal outcomes.",
+        "OPS-02, requests.md §Transitions. Shared fixtures cover every terminal outcome, explicit null success, uncertain invalid output and cancellation conflict. Cancelling a CancellationToken for a local wait or disposing a watch never sends a server cancellation.",
+        "OPS-03, requests.md §Transitions and api.md §Recovery. Tests inject terminal-before-ack, duplicate and out-of-order notifications, revision gaps and reconnects. The handle never regresses, reconciles via authoritative REST and retrieves the terminal result exactly once per completed wait.",
+        "OPS-03, api.md §SignalR /hubs/v1/communication. Real Kestrel tests exercise request-ID, correlation and all-request filters over the existing shared connection. Disposing one handle leaves other interests intact. Repeated disposal and disconnect leave zero request registrations and no pending callbacks."
+      ],
+      "verify": [
+        "dotnet build src/Moav.Client/Moav.Client.csproj -c Release",
+        "dotnet test --project tests/Moav.Client.Tests/Moav.Client.Tests.csproj -c Release",
+        "dotnet test --project tests/Moav.Architecture.Tests/Moav.Architecture.Tests.csproj -c Release"
+      ]
+    },
+    {
+      "key": "m5-typescript-requests",
+      "title": "Expose operation execution and recoverable request handles in the TypeScript SDK",
+      "wave": 5,
+      "files": [
+        "packages/client/src/**",
+        "packages/client/test/**",
+        "packages/client/README.md"
+      ],
+      "needs_projects": [],
+      "needs_packages": [],
+      "depends_on": [
+        "m5-host-and-events"
+      ],
+      "acceptance_criteria": [
+        "OPS-01 and OPS-03, sdk.md Operations and Requests service rows and api.md §REST under /api/v1. Export browser-compatible and Node-compatible operation discovery, submit, execute, get, list, events, cancel and watch APIs. Consume generated REST types, validate incoming envelopes at runtime and expose discriminated terminal outcomes with unknown dynamic payloads.",
+        "OPS-01, requests.md §Admission and idempotency and sdk.md retry rules. Test a dropped 202 response followed by same-key replay. Preserve exact JSON numeric representations, use one retry owner and produce a single durable identity and execution.",
+        "OPS-02, requests.md §Transitions. Use the shared request fixtures to distinguish every terminal outcome, declared null, missing result, invalid output and structured admission failure. Aborting a local wait through AbortSignal or releasing a handle leaves server work intact.",
+        "OPS-03, requests.md §Transitions and api.md §Recovery. Inject terminal-before-ack, duplicate, stale and skipped revisions, connection interruption and reconnect. Reconcile through REST, prevent state regression and recover terminal results even when the live notification was missed.",
+        "OPS-03, api.md §SignalR /hubs/v1/communication. Real gateway integration tests verify request-ID, correlation and all-request filters on the existing shared connection, independent handle cleanup and no callbacks after disposal. Update the SDK README to describe the implemented operation surface and its cancellation semantics."
+      ],
+      "verify": [
+        "npm run typecheck -w @moav/client",
+        "npm run build -w @moav/client",
+        "npm test -w @moav/client",
+        "npm run lint",
+        "npm run format:check"
+      ]
+    },
+    {
+      "key": "m5-exit-evidence",
+      "title": "Verify crash boundaries and cross-SDK behavior, then record M5 exit evidence",
+      "wave": 6,
+      "files": [
+        "tests/Moav.Gateway.Tests/Requests/Crash/**",
+        "tests/Moav.Gateway.Tests/Requests/Integration/**",
+        "tests/Moav.Client.Tests/Requests/Parity/**",
+        "packages/client/test/requests-parity.test.ts",
+        "scripts/requests/**",
+        "docs/implementation/evidence/m5/**",
+        "docs/implementation/roadmap.md",
+        "docs/implementation/requirements.md"
+      ],
+      "needs_projects": [],
+      "needs_packages": [],
+      "depends_on": [
+        "m5-csharp-requests",
+        "m5-typescript-requests"
+      ],
+      "acceptance_criteria": [
+        "OPS-01 and OPS-02, requests.md §Admission and idempotency and §Transitions. Add a deterministic child-process crash harness using temporary requests.db files and explicit synchronization barriers. Terminate before acceptance commit, after acceptance commit, after Running commit, during CancellationRequested and after terminal commit. Restart against the same database and assert the expected durable identity, state, event sequence and provider invocation count at each boundary.",
+        "OPS-02, requests.md §Transitions. Process-level checks prove that uncommitted work disappears, eligible Accepted work executes once, uncertain work becomes Indeterminate without reexecution and terminal records remain immutable. Include overdue and incompatible Accepted recovery cases. Use bounded waits and clean up owned child processes and temporary storage.",
+        "OPS-01 and OPS-03, api.md §REST under /api/v1 and §SignalR /hubs/v1/communication. Run C# and TypeScript parity cases against the same synthetic operation definitions and expected fixture outcomes. Verify equivalent submission replay, filtered progress, authoritative results, explicit cancellation, timeout, invalid output, missed-notification reconciliation and independent client disposal.",
+        "OPS-02 and OPS-03, verification.md lifecycle and integration checks. Record a transition coverage table linking each legal transition, forbidden terminal rewrite, race and crash boundary to executable tests. Record measured coverage when available and explicitly identify any unmeasured target.",
+        "OPS-01, OPS-02, OPS-03 and DOC-01, roadmap.md §Verification cadence and requirements.md §Requirements. Run the full repository verification gate. Add an M5 verification section with actual per-project .NET and per-workspace Vitest pass, failure and skip counts, totals, commands, environment and evidence links. Preserve historical milestone counts.",
+        "OPS-01, OPS-02, OPS-03 and DOC-01, requests.md §Transitions and roadmap.md M5 exit evidence. Update roadmap.md with M5 exit notes and remaining limitations. Update requirements.md status cells from measured evidence, marking OPS-01 and OPS-02 passed only if their gates pass, OPS-03 partial pending M7 provider-wide scenario changes, and DOC-01 with the new evidence link. Leave unrelated M4, M6 and M8 gates unchanged."
+      ],
+      "verify": [
+        "dotnet build src/Moav.Gateway/Moav.Gateway.csproj -c Release",
+        "dotnet test --project tests/Moav.Contracts.Tests/Moav.Contracts.Tests.csproj -c Release",
+        "dotnet test --project tests/Moav.Domain.Tests/Moav.Domain.Tests.csproj -c Release",
+        "dotnet test --project tests/Moav.Application.Tests/Moav.Application.Tests.csproj -c Release",
+        "dotnet test --project tests/Moav.Provider.SyntheticUavA.Tests/Moav.Provider.SyntheticUavA.Tests.csproj -c Release",
+        "dotnet test --project tests/Moav.Provider.Conformance.Tests/Moav.Provider.Conformance.Tests.csproj -c Release",
+        "dotnet test --project tests/Moav.Gateway.Tests/Moav.Gateway.Tests.csproj -c Release",
+        "dotnet test --project tests/Moav.Client.Tests/Moav.Client.Tests.csproj -c Release",
+        "dotnet test --project tests/Moav.Architecture.Tests/Moav.Architecture.Tests.csproj -c Release",
+        "npm run build",
+        "npm test",
+        "npm run lint",
+        "npm run format:check",
+        "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/verify.ps1"
+      ]
+    }
+  ]
+}

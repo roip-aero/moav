@@ -1,0 +1,316 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:moav:synthetic:schema:dataset:1",
+  "title": "Synthetic dataset definition",
+  "$comment": "The loader also enforces cross-member rules: ordered bounds, unique IDs, resolvable targets and behavior order.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["datasetRevision", "providerId", "entities", "scenarios"],
+  "properties": {
+    "$schema": { "type": "string" },
+    "datasetRevision": { "type": "string", "minLength": 1 },
+    "providerId": { "$ref": "#/$defs/name" },
+    "entities": { "type": "array", "minItems": 1, "maxItems": 1000, "items": { "$ref": "#/$defs/entity" } },
+    "scenarios": { "type": "array", "maxItems": 100, "items": { "$ref": "#/$defs/scenario" } }
+  },
+  "$defs": {
+    "name": { "type": "string", "pattern": "^[A-Za-z0-9._-]{1,64}$" },
+    "number": { "type": "number", "minimum": -1000000000000, "maximum": 1000000000000 },
+    "nonNegative": { "type": "number", "minimum": 0, "maximum": 1000000000000 },
+    "positive": { "type": "number", "exclusiveMinimum": 0, "maximum": 1000000000000 },
+    "decimals": { "type": "integer", "minimum": 0, "maximum": 10 },
+    "milliseconds": { "type": "integer", "minimum": 1, "maximum": 86400000 },
+    "count": { "type": "integer", "minimum": 1, "maximum": 2147483647 },
+    "entity": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "reports"],
+      "properties": {
+        "id": { "$ref": "#/$defs/name" },
+        "reports": { "type": "array", "minItems": 1, "maxItems": 1000, "items": { "$ref": "#/$defs/report" } }
+      }
+    },
+    "report": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "schemaVersion", "periodMs", "data"],
+      "properties": {
+        "id": { "$ref": "#/$defs/name" },
+        "schemaVersion": { "$ref": "#/$defs/count" },
+        "periodMs": { "$ref": "#/$defs/milliseconds" },
+        "data": {
+          "$ref": "#/$defs/generator",
+          "type": "object",
+          "properties": { "type": { "const": "object" } }
+        }
+      }
+    },
+    "generator": {
+      "oneOf": [
+        { "$ref": "#/$defs/constant" },
+        { "$ref": "#/$defs/uniform" },
+        { "$ref": "#/$defs/boundedWalk" },
+        { "$ref": "#/$defs/periodic" },
+        { "$ref": "#/$defs/ramp" },
+        { "$ref": "#/$defs/counter" },
+        { "$ref": "#/$defs/toggle" },
+        { "$ref": "#/$defs/weightedEnum" },
+        { "$ref": "#/$defs/sequence" },
+        { "$ref": "#/$defs/timestamp" },
+        { "$ref": "#/$defs/array" },
+        { "$ref": "#/$defs/object" },
+        { "$ref": "#/$defs/null" }
+      ]
+    },
+    "constant": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type", "id", "value"],
+      "properties": { "type": { "const": "constant" }, "id": { "$ref": "#/$defs/name" }, "value": true }
+    },
+    "uniform": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type", "id", "min", "max"],
+      "properties": {
+        "type": { "const": "uniform" },
+        "id": { "$ref": "#/$defs/name" },
+        "min": { "$ref": "#/$defs/number" },
+        "max": { "$ref": "#/$defs/number" },
+        "decimals": { "$ref": "#/$defs/decimals" }
+      }
+    },
+    "boundedWalk": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type", "id", "min", "max", "maxStep"],
+      "properties": {
+        "type": { "const": "boundedWalk" },
+        "id": { "$ref": "#/$defs/name" },
+        "min": { "$ref": "#/$defs/number" },
+        "max": { "$ref": "#/$defs/number" },
+        "maxStep": { "$ref": "#/$defs/positive" },
+        "start": { "$ref": "#/$defs/number" },
+        "decimals": { "$ref": "#/$defs/decimals" }
+      }
+    },
+    "periodic": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type", "id", "amplitude", "periodSamples"],
+      "properties": {
+        "type": { "const": "periodic" },
+        "id": { "$ref": "#/$defs/name" },
+        "amplitude": { "$ref": "#/$defs/nonNegative" },
+        "periodSamples": { "type": "integer", "minimum": 2, "maximum": 1000000000 },
+        "offset": { "$ref": "#/$defs/number" },
+        "phaseSamples": { "type": "integer", "minimum": 0, "maximum": 1000000000 },
+        "noise": { "$ref": "#/$defs/nonNegative" },
+        "waveform": { "enum": ["sine", "square", "triangle"] },
+        "decimals": { "$ref": "#/$defs/decimals" }
+      }
+    },
+    "ramp": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type", "id", "from", "to", "steps"],
+      "properties": {
+        "type": { "const": "ramp" },
+        "id": { "$ref": "#/$defs/name" },
+        "from": { "$ref": "#/$defs/number" },
+        "to": { "$ref": "#/$defs/number" },
+        "steps": { "type": "integer", "minimum": 2, "maximum": 1000000000 },
+        "repeat": { "type": "boolean" },
+        "decimals": { "$ref": "#/$defs/decimals" }
+      }
+    },
+    "counter": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type", "id"],
+      "properties": {
+        "type": { "const": "counter" },
+        "id": { "$ref": "#/$defs/name" },
+        "start": { "type": "integer", "minimum": -1000000000000, "maximum": 1000000000000 },
+        "step": { "type": "integer", "minimum": -1000000, "maximum": 1000000, "not": { "const": 0 } },
+        "max": { "type": "integer", "minimum": -1000000000000, "maximum": 1000000000000 }
+      },
+      "dependentSchemas": { "max": { "properties": { "step": { "minimum": 1 } } } }
+    },
+    "toggle": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type", "id"],
+      "properties": {
+        "type": { "const": "toggle" },
+        "id": { "$ref": "#/$defs/name" },
+        "initial": { "type": "boolean" },
+        "probability": { "type": "number", "minimum": 0, "maximum": 1 }
+      }
+    },
+    "weightedEnum": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type", "id", "choices"],
+      "properties": {
+        "type": { "const": "weightedEnum" },
+        "id": { "$ref": "#/$defs/name" },
+        "choices": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 1000,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["value", "weight"],
+            "properties": { "value": true, "weight": { "$ref": "#/$defs/positive" } }
+          }
+        }
+      }
+    },
+    "sequence": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type", "id", "values"],
+      "properties": {
+        "type": { "const": "sequence" },
+        "id": { "$ref": "#/$defs/name" },
+        "values": { "type": "array", "minItems": 1, "maxItems": 10000 },
+        "repeat": { "type": "boolean" }
+      }
+    },
+    "timestamp": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type", "id"],
+      "properties": {
+        "type": { "const": "timestamp" },
+        "id": { "$ref": "#/$defs/name" },
+        "offsetMs": { "type": "integer", "minimum": -86400000, "maximum": 86400000 }
+      }
+    },
+    "array": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type", "id", "item", "minLength", "maxLength"],
+      "properties": {
+        "type": { "const": "array" },
+        "id": { "$ref": "#/$defs/name" },
+        "item": { "$ref": "#/$defs/generator" },
+        "minLength": { "type": "integer", "minimum": 0, "maximum": 1000 },
+        "maxLength": { "type": "integer", "minimum": 0, "maximum": 1000 }
+      }
+    },
+    "object": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type", "id", "properties"],
+      "properties": {
+        "type": { "const": "object" },
+        "id": { "$ref": "#/$defs/name" },
+        "properties": { "type": "object", "additionalProperties": { "$ref": "#/$defs/generator" } }
+      }
+    },
+    "null": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type", "id"],
+      "properties": { "type": { "const": "null" }, "id": { "$ref": "#/$defs/name" } }
+    },
+    "scenario": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "behaviors"],
+      "properties": {
+        "name": { "$ref": "#/$defs/name" },
+        "behaviors": { "type": "array", "maxItems": 32, "items": { "$ref": "#/$defs/behavior" } }
+      }
+    },
+    "behavior": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "type"],
+      "properties": {
+        "id": { "$ref": "#/$defs/name" },
+        "type": {
+          "enum": [
+            "silence",
+            "suppressReport",
+            "suppressField",
+            "nullValue",
+            "outOfRange",
+            "invalidType",
+            "missingRequiredField",
+            "omitSourceTime",
+            "repeatObservationId",
+            "delayOlder",
+            "burst"
+          ]
+        },
+        "target": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "providerId": { "$ref": "#/$defs/name" },
+            "entityId": { "$ref": "#/$defs/name" },
+            "reportId": { "$ref": "#/$defs/name" },
+            "generatorId": { "$ref": "#/$defs/name" }
+          }
+        },
+        "probability": { "type": "number", "minimum": 0, "maximum": 1 },
+        "startMs": { "type": "integer", "minimum": 0, "maximum": 86400000 },
+        "durationMs": { "$ref": "#/$defs/milliseconds" },
+        "repeatEveryMs": { "$ref": "#/$defs/milliseconds" },
+        "repeatCount": { "$ref": "#/$defs/count" },
+        "limit": { "$ref": "#/$defs/count" },
+        "field": { "type": "string", "pattern": "^(/([^~/]|~0|~1)*)+$" },
+        "value": { "$ref": "#/$defs/number" },
+        "delayBy": { "type": "integer", "minimum": 1, "maximum": 1000 },
+        "copies": { "type": "integer", "minimum": 2, "maximum": 1000 }
+      },
+      "dependentRequired": {
+        "repeatEveryMs": ["durationMs"],
+        "repeatCount": ["repeatEveryMs"]
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "type": { "enum": ["suppressField", "nullValue", "outOfRange", "invalidType", "missingRequiredField"] }
+            }
+          },
+          "then": {
+            "anyOf": [
+              { "required": ["field"] },
+              { "required": ["target"], "properties": { "target": { "required": ["generatorId"] } } }
+            ]
+          },
+          "else": { "not": { "required": ["field"] } }
+        },
+        {
+          "if": { "properties": { "type": { "const": "outOfRange" } } },
+          "then": { "required": ["value"] },
+          "else": { "not": { "required": ["value"] } }
+        },
+        {
+          "if": { "properties": { "type": { "const": "delayOlder" } } },
+          "then": { "required": ["delayBy"] },
+          "else": { "not": { "required": ["delayBy"] } }
+        },
+        {
+          "if": { "properties": { "type": { "const": "burst" } } },
+          "then": { "required": ["copies"] },
+          "else": { "not": { "required": ["copies"] } }
+        },
+        {
+          "if": { "properties": { "type": { "const": "silence" } } },
+          "then": {
+            "properties": {
+              "target": { "not": { "anyOf": [{ "required": ["reportId"] }, { "required": ["generatorId"] }] } }
+            }
+          }
+        }
+      ]
+    }
+  }
+}

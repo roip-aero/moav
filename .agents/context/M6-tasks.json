@@ -1,0 +1,317 @@
+{
+  "milestone": "M6",
+  "notes": "Start after M5 request SDK tasks T-57 and T-58 and their exit gate merge. The current checkout contains the gateway request implementation but lacks those SDK surfaces. Preserve existing M4 delivery, history, retry and DI implementations. Resolve the unspecified post-backfill snapshot behavior consistently in both SDKs. Reuse existing anonymous limits and verify their enforcement. Node 24 is the development baseline, with Node 20 consumer compatibility checked separately and the full CI matrix deferred to M9. M6 covers the BFF and standalone examples. The Vue investigation UI remains M8, and health subscriptions remain M7. Local package verification must never publish artifacts.",
+  "tasks": [
+    {
+      "key": "m6-gateway-contracts",
+      "title": "Complete SDK-facing current report and schema reads and verify anonymous resource ceilings",
+      "wave": 1,
+      "files": [
+        "src/Moav.Contracts/Observations/**",
+        "src/Moav.Contracts/Catalog/**",
+        "src/Moav.Contracts/Errors/**",
+        "src/Moav.Application/Live/**",
+        "src/Moav.Application/IngestionOptions.cs",
+        "src/Moav.Gateway/Api/**",
+        "src/Moav.Gateway/Hubs/**",
+        "src/Moav.Gateway/Composition/**",
+        "src/Moav.Gateway/appsettings.json",
+        "tests/Moav.Gateway.Tests/**",
+        "tests/Moav.Contracts.Tests/Observations/**",
+        "contracts/fixtures/sdk-parity/**",
+        "packages/client/src/generated/rest.ts"
+      ],
+      "needs_projects": [],
+      "needs_packages": [],
+      "depends_on": [],
+      "acceptance_criteria": [
+        "SDK-01, API-01 — docs/specification/sdk.md §SDK and consumer contracts, Catalog and Signals and Reports rows, and docs/specification/api.md §REST under /api/v1. Implement POST /current/reports/query and GET /schemas/{schemaId}/versions/{version} using existing catalog and current-state services. Test explicit provider and entity selection, unavailable state, malformed selections, unknown versions and incompatible catalog revisions.",
+        "REC-01 — docs/specification/operations.md §Resource ceilings and docs/specification/api.md §SignalR /hubs/v1/communication. Exercise the existing 30-connection, 500-signal and 50-report defaults at the boundary and one above it. Verify cumulative selections across handles, replacement without double counting, atomic rejection preserving the old revision, release on disconnect and a configured 2,000-signal BFF limit. Use small configured limits for race tests.",
+        "REC-01 — docs/specification/operations.md §Resource ceilings. Verify the existing gateway limits of 16 historical queries and two exports with controlled blocked readers. A rejected or cancelled request cannot leak a permit. Limit failures expose a stable actionable error without using application IDs as authenticated identities.",
+        "VAL-01, SDK-02 — docs/specification/sdk.md §SDK and consumer contracts. Add versioned shared fixtures defining valid and invalid typed reads, schema mismatches, exact numeric strings, timestamps, null and absent values, cache provenance and the expected snapshot after bounded historical recovery. Both languages must be able to consume the same JSON without fixture-specific production code.",
+        "API-01, SDK-01 — docs/specification/sdk.md §SDK and consumer contracts. Regenerate the checked-in TypeScript REST types from the gateway OpenAPI document. The existing drift check passes without hand-edited generated declarations."
+      ],
+      "verify": [
+        "dotnet build src/Moav.Gateway/Moav.Gateway.csproj -c Release",
+        "dotnet test --project tests/Moav.Contracts.Tests/Moav.Contracts.Tests.csproj -c Release",
+        "dotnet test --project tests/Moav.Gateway.Tests/Moav.Gateway.Tests.csproj -c Release",
+        "npm run generate:openapi --workspace @moav/client",
+        "npm test --workspace @moav/client",
+        "git diff --exit-code -- packages/client/src/generated/rest.ts"
+      ]
+    },
+    {
+      "key": "m6-package-surfaces",
+      "title": "Prepare coordinated NuGet and npm artifacts and extract the public provider testing library",
+      "wave": 1,
+      "files": [
+        "src/Moav.Contracts/Moav.Contracts.csproj",
+        "src/Moav.Contracts/README.md",
+        "src/Moav.Client/Moav.Client.csproj",
+        "src/Moav.Client/README.md",
+        "src/Moav.Client/CHANGELOG.md",
+        "src/Moav.Provider.Abstractions/Moav.Provider.Abstractions.csproj",
+        "src/Moav.Provider.Abstractions/README.md",
+        "src/Moav.Provider.Testing/**",
+        "tests/Moav.Provider.Conformance.Tests/**",
+        "tests/Moav.Architecture.Tests/**",
+        "packages/client/package.json",
+        "packages/client/tsconfig.build.json",
+        "packages/client/README.md",
+        "packages/client/CHANGELOG.md",
+        "package-lock.json",
+        "scripts/pack-m6.mjs",
+        "scripts/check-package-metadata.mjs"
+      ],
+      "needs_projects": [
+        "src/Moav.Provider.Testing/Moav.Provider.Testing.csproj"
+      ],
+      "needs_packages": [],
+      "depends_on": [],
+      "acceptance_criteria": [
+        "PKG-01, REP-01 — docs/specification/sdk.md §SDK and consumer contracts and docs/architecture/overview.md §Build and release. A single local packing command creates exactly Moav.Contracts, Moav.Client, Moav.Provider.Abstractions and Moav.Provider.Testing NuGet packages and one @moav/client tarball with coordinated versions derived from the existing 0.1.0 baseline. It performs no registry publication.",
+        "PKG-01 — docs/architecture/overview.md §Provider ports. Extract reusable, framework-independent conformance helpers from the existing provider test harness into Moav.Provider.Testing. A controlled provider passes catalog, lifecycle, cancellation and report-contract checks. Deliberately invalid providers produce deterministic diagnostics. The existing conformance suite consumes the extracted helpers.",
+        "REP-01 — docs/architecture/overview.md §Proposed repository and ADR-010. Extend dependency checks for Moav.Provider.Testing and examples. Inspect packed dependency metadata to reject gateway, storage, concrete provider, UI, Aspire and hosting dependencies from client packages. The provider testing package depends only on public provider and contract surfaces and necessary framework libraries.",
+        "SDK-01, PKG-01 — docs/specification/sdk.md §SDK and consumer contracts. Inspect the npm tarball for working ESM exports, declarations, source maps and its Node >=20 declaration. Inspect NuGet archives for net10.0 assemblies, XML documentation, README metadata and resolvable internal package dependencies. Exclude test binaries, local databases, secrets and workspace-only references.",
+        "REP-01 — docs/architecture/overview.md §Build and release. Metadata verification exits nonzero for a deliberately mismatched version or missing required package file. Keep the existing single root npm lockfile synchronized."
+      ],
+      "verify": [
+        "dotnet build src/Moav.Provider.Testing/Moav.Provider.Testing.csproj -c Release",
+        "dotnet test --project tests/Moav.Provider.Conformance.Tests/Moav.Provider.Conformance.Tests.csproj -c Release",
+        "dotnet test --project tests/Moav.Architecture.Tests/Moav.Architecture.Tests.csproj -c Release",
+        "npm run build --workspace @moav/client",
+        "node scripts/pack-m6.mjs --output artifacts/m6/packages",
+        "node scripts/check-package-metadata.mjs --input artifacts/m6/packages --self-test"
+      ]
+    },
+    {
+      "key": "m6-dotnet-parity",
+      "title": "Complete C# typed reads, bounded cache and recovery behavior",
+      "wave": 2,
+      "files": [
+        "src/Moav.Client/**",
+        "tests/Moav.Client.Tests/**"
+      ],
+      "needs_projects": [],
+      "needs_packages": [
+        "Corvus.Json.Validator"
+      ],
+      "depends_on": [
+        "m6-gateway-contracts",
+        "m6-package-surfaces"
+      ],
+      "acceptance_criteria": [
+        "SDK-01 — docs/specification/sdk.md §SDK and consumer contracts. Extend ICommunicationClient and CommunicationClient with authoritative current-report reads, lazy versioned schema retrieval, searchable catalog resolution and typed signal/report consumption. REST works before ConnectAsync. Direct construction and the existing DI extension expose the same behavior with injected HttpClient, ILogger and CancellationToken.",
+        "VAL-01, SDK-02 — docs/specification/sdk.md §SDK and consumer contracts. Execute every shared sdk-parity fixture. Checked accessors preserve exact values and UTC timestamp representations. Typed reads and subscriptions verify descriptor schema identity and version and validate runtime payloads before exposing T. Strict validation rejects schema violations. Invalid payloads never reach a typed consumer.",
+        "SDK-02 — docs/specification/sdk.md §SDK and consumer contracts. Implement an optional per-client cache with an explicit finite capacity, deterministic eviction and subscription ownership. Tests prove isolation across clients and providers, stale provenance after disconnect, refresh after recovery, release of inactive interests and no substitution for authoritative REST reads.",
+        "REC-01 — docs/specification/api.md §Recovery. HistoricalBackfill with a requested snapshot leaves the handle snapshot populated with authoritative current state. LiveOnly skips previous values. Tests cover overlapping history and live observations, changed catalog revision, one removed stream alongside a valid handle, incomplete coverage and cancellation during recovery.",
+        "SDK-02 — docs/specification/sdk.md §SDK and consumer contracts and docs/specification/operations.md §Resource ceilings. Using controlled transports and fake time, verify a maximum of three total safe REST attempts, Retry-After, caller deadlines, same-key submission retries, one shared connection attempt, the 0/1/2/5/10/30-second reconnect schedule with bounded jitter and four concurrent historical reads. Cancelling one waiter leaves others active. Repeated disposal stops timers and registrations, preserves externally owned transports and rejects reuse.",
+        "SDK-01, SDK-02 — docs/specification/sdk.md §SDK and consumer contracts. Preserve the M5 operation and request handle APIs and distinguish validation, compatibility, resource, connection and subscription failures from terminal operation outcomes. Update public XML documentation and package usage examples."
+      ],
+      "verify": [
+        "dotnet build src/Moav.Client/Moav.Client.csproj -c Release",
+        "dotnet test --project tests/Moav.Client.Tests/Moav.Client.Tests.csproj -c Release",
+        "dotnet test --project tests/Moav.Architecture.Tests/Moav.Architecture.Tests.csproj -c Release",
+        "dotnet pack src/Moav.Client/Moav.Client.csproj -c Release -o artifacts/m6/dotnet"
+      ]
+    },
+    {
+      "key": "m6-typescript-parity",
+      "title": "Complete TypeScript typed reads, bounded cache and browser and Node recovery parity",
+      "wave": 2,
+      "files": [
+        "packages/client/**",
+        "package-lock.json"
+      ],
+      "needs_projects": [],
+      "needs_packages": [
+        "ajv",
+        "ajv-formats"
+      ],
+      "depends_on": [
+        "m6-gateway-contracts",
+        "m6-package-surfaces"
+      ],
+      "acceptance_criteria": [
+        "SDK-01 — docs/specification/sdk.md §SDK and consumer contracts. Export current-report queries, lazy schema retrieval, searchable catalog resolution and typed signal/report consumption through the public ESM entry point. Use generated REST wire types and retain runtime validation. Browser and Node consumers can use REST without connecting and share concurrent connect calls.",
+        "VAL-01, SDK-02 — docs/specification/sdk.md §SDK and consumer contracts. Run the same sdk-parity fixtures as C#. Dynamic values remain unknown until checked. Typed consumers require a verified schema version and runtime validator. Strict Draft 2020-12 validation rejects invalid data before callbacks or async iteration. Preserve exact numeric strings, lossless numeric tokens, timestamps and null-versus-absent semantics.",
+        "SDK-02 — docs/specification/sdk.md §SDK and consumer contracts. Implement an optional finite per-client subscribed cache with deterministic eviction and the same ownership, stale provenance, refresh and authoritative-read behavior as C#. Test independent subscriptions, providers and client instances.",
+        "REC-01 — docs/specification/api.md §Recovery. Replace the M4 empty-snapshot expectation after HistoricalBackfill with the shared authoritative snapshot expectation when requested. Test LiveOnly, overlap deduplication, revision changes, removed streams, incomplete coverage, interrupted recovery and independent restoration of unaffected handles.",
+        "SDK-02 — docs/specification/sdk.md §SDK and consumer contracts and docs/specification/operations.md §Resource ceilings. Controlled transport and timer tests verify three total safe REST attempts, Retry-After and deadline handling, same-key submission retries, one retry owner, the 0/1/2/5/10/30-second reconnect sequence with bounded jitter and four concurrent historical reads. Aborting one waiter leaves other callers active. Repeated disposal leaves no pending callbacks, timers, reconnects or gateway registrations.",
+        "SDK-01 — docs/specification/sdk.md §SDK and consumer contracts and docs/architecture/overview.md §Build and release. Preserve M5 request outcomes and existing demo-facing exports. The public build contains ESM, declarations and source maps without mandatory reactive dependencies or Node-only runtime imports. The existing Vue consumer builds and its tests pass without application changes."
+      ],
+      "verify": [
+        "npm run build --workspace @moav/client",
+        "npm run typecheck --workspace @moav/client",
+        "npm test --workspace @moav/client",
+        "npm run build --workspace @moav/demo",
+        "npm test --workspace @moav/demo",
+        "npm run lint",
+        "npm run format:check"
+      ]
+    },
+    {
+      "key": "m6-shared-subscriptions",
+      "title": "Implement an optional reference-counted BFF subscription manager",
+      "wave": 3,
+      "files": [
+        "examples/Moav.Examples.Bff/Moav.Examples.Bff.csproj",
+        "examples/Moav.Examples.Bff/Subscriptions/**",
+        "tests/Moav.Examples.Bff.Tests/Moav.Examples.Bff.Tests.csproj",
+        "tests/Moav.Examples.Bff.Tests/Subscriptions/**",
+        "tests/Moav.Examples.Bff.Tests/Fakes/**"
+      ],
+      "needs_projects": [
+        "examples/Moav.Examples.Bff/Moav.Examples.Bff.csproj",
+        "tests/Moav.Examples.Bff.Tests/Moav.Examples.Bff.Tests.csproj"
+      ],
+      "needs_packages": [
+        "Microsoft.Extensions.TimeProvider.Testing"
+      ],
+      "depends_on": [
+        "m6-dotnet-parity"
+      ],
+      "acceptance_criteria": [
+        "BFF-01 — docs/specification/sdk.md §Reference consumers and ADR-011. Implement an optional manager outside Moav.Client using only public SDK contracts. Canonicalize equivalent stream selections independent of ordering and include stream kind, provider, entity, delivery mode, interval, quality, snapshot and recovery settings in the sharing key.",
+        "BFF-01 — docs/specification/sdk.md §Reference consumers. Two concurrent equivalent acquisitions produce exactly one upstream subscription and two independent leases. Changing any sharing-key dimension produces a separate upstream subscription. A failed first acquisition cannot poison subsequent attempts.",
+        "BFF-01, REC-01 — docs/specification/sdk.md §Reference consumers and docs/specification/api.md §Recovery. Independent bounded consumer queues preserve ordering. A blocked consumer triggers a documented local gap or closure at capacity while the healthy consumer continues. A late consumer receives a valid initialization boundary or an explicitly independent upstream subscription.",
+        "BFF-01, SDK-02 — docs/specification/sdk.md §SDK and consumer contracts and §Reference consumers. Controlled concurrency tests cover cancellation during acquisition, simultaneous release and reacquisition, upstream failure, recovery, repeated disposal and shutdown. Releasing one lease leaves the other active. Last release unsubscribes exactly once and leaves zero manager entries and queued work.",
+        "REP-01 — docs/architecture/overview.md §Proposed repository. The example project builds as a library at this stage and depends only on permitted public Moav projects. The test project exercises the manager through controlled public SDK fakes without opening a gateway database."
+      ],
+      "verify": [
+        "dotnet build examples/Moav.Examples.Bff/Moav.Examples.Bff.csproj -c Release",
+        "dotnet test --project tests/Moav.Examples.Bff.Tests/Moav.Examples.Bff.Tests.csproj -c Release",
+        "dotnet test --project tests/Moav.Architecture.Tests/Moav.Architecture.Tests.csproj -c Release"
+      ]
+    },
+    {
+      "key": "m6-isolated-examples",
+      "title": "Run public C# and TypeScript examples from isolated package installations",
+      "wave": 3,
+      "files": [
+        "examples/dotnet/**",
+        "examples/typescript/**",
+        "examples/README.md",
+        "scripts/m6-package-smoke.mjs",
+        "scripts/m6-example-host.mjs",
+        "scripts/m6-browser-smoke.mjs",
+        "scripts/m6-package-probes/**",
+        "contracts/fixtures/m6-examples/**"
+      ],
+      "needs_projects": [
+        "examples/dotnet/Moav.Examples.Console.csproj"
+      ],
+      "needs_packages": [],
+      "depends_on": [
+        "m6-dotnet-parity",
+        "m6-typescript-parity",
+        "m6-package-surfaces"
+      ],
+      "acceptance_criteria": [
+        "PKG-01, SDK-01 — docs/specification/sdk.md §Reference consumers and docs/architecture/overview.md §Build and release. Supply runnable C# and TypeScript examples covering discovery, current signals and reports, signal and report streaming, history and a discovered operation through its terminal outcome. Use public exports, capability-based selection, bounded waits and deterministic cleanup. No production example hardcodes synthetic fixture identifiers.",
+        "PKG-01 — docs/specification/sdk.md §SDK and consumer contracts. The smoke runner packs fresh artifacts, copies consumer sources into temporary directories outside the repository, uses an isolated NuGet package cache and local Moav feed, and installs the npm tarball without workspace links. Assert resolved Moav dependencies originate from the new artifacts. A missing local Moav artifact fails the smoke run instead of falling back to a registry or workspace.",
+        "PKG-01, REP-01 — docs/architecture/overview.md §Provider ports and §Build and release. An isolated provider probe references the packed Moav.Provider.Abstractions and Moav.Provider.Testing packages, implements a controlled provider and runs a public conformance check. The console consumer resolves Moav.Client and Moav.Contracts transitively or explicitly from the local feed.",
+        "SDK-01, PKG-01 — docs/specification/sdk.md §Reference consumers. Run both example suites against a script-owned SyntheticUavA gateway with temporary storage and readiness checks. Compare normalized observations, schema identity, history results and operation outcomes against shared fixtures. Exclude nondeterministic IDs and wall-clock fields from equality checks while validating their wire representations.",
+        "SDK-01 — docs/specification/sdk.md §SDK and consumer contracts. A browser smoke probe bundles the installed tarball and uses Playwright Chromium to discover the catalog, receive a live batch and dispose cleanly. The isolated Node consumer runs on Node 24 and supports an explicit Node 20 executable without requiring the development workspace tooling to run under Node 20.",
+        "PKG-01 — docs/architecture/overview.md §Build and release. The runner returns nonzero on a mismatched assertion, timeout, missing package or leaked child process. It removes owned temporary resources on success and failure, writes a machine-readable summary and never publishes packages."
+      ],
+      "verify": [
+        "dotnet build src/Moav.Gateway/Moav.Gateway.csproj -c Release",
+        "dotnet build examples/dotnet/Moav.Examples.Console.csproj -c Release",
+        "npm run build --workspace @moav/client",
+        "node scripts/pack-m6.mjs --output artifacts/m6/packages",
+        "node scripts/m6-package-smoke.mjs --packages artifacts/m6/packages --suite all --output artifacts/m6/example-results.json",
+        "node scripts/m6-package-smoke.mjs --packages artifacts/m6/packages --suite isolation-negative",
+        "node scripts/m6-browser-smoke.mjs --packages artifacts/m6/packages --browser chromium",
+        "dotnet test --project tests/Moav.Architecture.Tests/Moav.Architecture.Tests.csproj -c Release"
+      ]
+    },
+    {
+      "key": "m6-reference-bff",
+      "title": "Host the reference ASP.NET Core BFF with independent storage and recovery",
+      "wave": 4,
+      "files": [
+        "examples/Moav.Examples.Bff/**",
+        "tests/Moav.Examples.Bff.Tests/**",
+        "scripts/m6-bff-smoke.mjs"
+      ],
+      "needs_projects": [],
+      "needs_packages": [
+        "Microsoft.Data.Sqlite",
+        "Microsoft.AspNetCore.Mvc.Testing"
+      ],
+      "depends_on": [
+        "m6-shared-subscriptions",
+        "m6-gateway-contracts",
+        "m6-dotnet-parity"
+      ],
+      "acceptance_criteria": [
+        "BFF-01 — docs/specification/sdk.md §Reference consumers and docs/architecture/overview.md §Architecture and dependency model. Convert the reference project to a runnable ASP.NET Core host. Register exactly one long-lived SDK client per configured gateway instance, connect through a hosted lifecycle and shut down cleanly. Discover streams through public catalog APIs without provider-specific IDs.",
+        "BFF-01 — docs/specification/sdk.md §Reference consumers and ADR-011. Expose application-owned downstream contracts for transformed observations, local records and upstream status. A deterministic transformation test verifies the selected value, original unit, source timestamp and quality mapping. Public downstream schemas do not expose Moav subscription handles, gateway database paths or provider implementation types.",
+        "BFF-01 — docs/specification/sdk.md §Reference consumers. A real Kestrel integration test starts two independent downstream consumers with equivalent interests and observes exactly one shared upstream registration. Both receive transformed data. Disconnecting one leaves the other operational. Releasing the last interest removes the upstream registration. A separate background collector continues independently of downstream sessions.",
+        "BFF-01, REC-01 — docs/specification/sdk.md §Reference consumers and docs/specification/api.md §Recovery. Store application records and their corresponding checkpoint in one transaction in an application-owned SQLite database. Fault injection before commit leaves neither advanced. Restart and overlapping backfill produce no duplicate local records. Expired or incompatible recovery positions produce a visible incomplete-coverage state.",
+        "BFF-01, TEL-01 — docs/specification/sdk.md §Reference consumers and docs/architecture/overview.md §Architecture and dependency model. Simulated gateway interruption exposes disconnected or stale upstream state, preserves local reads and restores valid interests after reconnect. Verify a downstream request propagates trace context to the gateway and that logs omit observation and operation payloads. Full health-transition telemetry remains M7–M9.",
+        "BFF-01, REP-01 — docs/architecture/overview.md §Proposed repository. The production BFF references only permitted public Moav surfaces, uses its own configurable database location and never opens gateway storage. The smoke runner starts isolated gateway and BFF processes, verifies two-consumer behavior and terminates owned processes on failure."
+      ],
+      "verify": [
+        "dotnet build examples/Moav.Examples.Bff/Moav.Examples.Bff.csproj -c Release",
+        "dotnet test --project tests/Moav.Examples.Bff.Tests/Moav.Examples.Bff.Tests.csproj -c Release",
+        "dotnet test --project tests/Moav.Architecture.Tests/Moav.Architecture.Tests.csproj -c Release",
+        "dotnet build src/Moav.Gateway/Moav.Gateway.csproj -c Release",
+        "node scripts/m6-bff-smoke.mjs --output artifacts/m6/bff-results.json"
+      ]
+    },
+    {
+      "key": "m6-exit-evidence",
+      "title": "Integrate repeatable M6 verification and record measured exit evidence",
+      "wave": 5,
+      "files": [
+        "scripts/verify-m6.mjs",
+        "scripts/verify-m6.ps1",
+        "scripts/verify-m6.sh",
+        "docs/implementation/roadmap.md",
+        "docs/implementation/requirements.md",
+        "docs/implementation/m6-evidence.md",
+        "docs/implementation/evidence/m6/**",
+        "docs/development.md"
+      ],
+      "needs_projects": [],
+      "needs_packages": [],
+      "depends_on": [
+        "m6-gateway-contracts",
+        "m6-package-surfaces",
+        "m6-dotnet-parity",
+        "m6-typescript-parity",
+        "m6-shared-subscriptions",
+        "m6-isolated-examples",
+        "m6-reference-bff"
+      ],
+      "acceptance_criteria": [
+        "PKG-01, REP-01 — docs/architecture/overview.md §Build and release and docs/implementation/roadmap.md §Verification cadence. Provide a CI-provider-independent M6 verification command with PowerShell and shell wrappers. It builds and tests both SDKs, checks OpenAPI drift, creates fresh packages, validates metadata, runs isolated examples, browser consumption and the two-consumer BFF smoke test. Any failed stage produces a nonzero exit code.",
+        "SDK-01, SDK-02, VAL-01, REC-01 — docs/specification/sdk.md §SDK and consumer contracts and docs/specification/api.md §Recovery. Record a cross-language results table for shared fixtures, checked typed reads, cache behavior, retry budgets, cancellation, disposal, backfill snapshots and anonymous ceilings. Link each result to an executable test or captured assertion and explain any remaining differences.",
+        "BFF-01, TEL-01 — docs/specification/sdk.md §Reference consumers. Record measured upstream client and registration counts for two equivalent consumers, one release, final release, recovery and background collection. Include the application-record/checkpoint rollback evidence and distinguish completed M6 behavior from remaining M7–M9 obligations.",
+        "DOC-01, PKG-01 — docs/implementation/roadmap.md §Verification cadence and docs/architecture/overview.md §Build and release. Add M6 exit notes to roadmap.md and an M6 verification section to requirements.md with exact commands, tested runtime versions, package versions, actual per-project .NET and per-workspace npm test counts, passed, failed and skipped totals, smoke results and links to m6-evidence.md. Preserve earlier milestone counts and notes.",
+        "DOC-01, SDK-01, SDK-02, PKG-01, BFF-01, VAL-01, REC-01, REP-01, API-01, TEL-01 — docs/specification/sdk.md §SDK and consumer contracts and §Reference consumers. Update the corresponding requirements.md status cells using measured evidence. Mark incomplete requirements partial, explicitly retaining outstanding health, diagnostics, telemetry, CI and compatibility matrix work. Do not claim Node 20 execution unless the consumer probe actually ran on Node 20.",
+        "PKG-01, DOC-01 — docs/architecture/overview.md §Build and release. Document clean local package consumption and BFF startup in docs/development.md. Check in only compact sanitized evidence with reproducible commands, excluding package binaries, databases, environment-specific absolute paths and transient logs. Verify all new relative documentation links resolve."
+      ],
+      "verify": [
+        "dotnet build src/Moav.Gateway/Moav.Gateway.csproj -c Release",
+        "dotnet build examples/Moav.Examples.Bff/Moav.Examples.Bff.csproj -c Release",
+        "dotnet test --project tests/Moav.Client.Tests/Moav.Client.Tests.csproj -c Release",
+        "dotnet test --project tests/Moav.Gateway.Tests/Moav.Gateway.Tests.csproj -c Release",
+        "dotnet test --project tests/Moav.Provider.Conformance.Tests/Moav.Provider.Conformance.Tests.csproj -c Release",
+        "dotnet test --project tests/Moav.Examples.Bff.Tests/Moav.Examples.Bff.Tests.csproj -c Release",
+        "dotnet test --project tests/Moav.Architecture.Tests/Moav.Architecture.Tests.csproj -c Release",
+        "dotnet test --solution Moav.slnx -c Release",
+        "dotnet format Moav.slnx --verify-no-changes",
+        "npm run lint",
+        "npm run format:check",
+        "npm run build",
+        "npm test",
+        "node scripts/verify-m6.mjs --output artifacts/m6/verification.json",
+        "node scripts/verify-m6.mjs --check-evidence docs/implementation/m6-evidence.md --results artifacts/m6/verification.json",
+        "git diff --check"
+      ]
+    }
+  ]
+}

@@ -10,13 +10,22 @@ internal sealed class HubRecorder
 {
     private readonly ConcurrentDictionary<string, Channel<object>> events = new(StringComparer.Ordinal);
 
-    public HubRecorder(HubConnection connection)
+    public HubRecorder(HubConnection connection, bool reports = false)
     {
-        connection.On<SubscriptionAck>(HubNames.SubscriptionAck, ack => Record(ack.SubscriptionId, ack));
-        connection.On<DeliveryGap>(HubNames.DeliveryGap, gap => Record(gap.SubscriptionId, gap));
-        connection.On<SnapshotChunk>(HubNames.Snapshot, chunk => Record(chunk.SubscriptionId, chunk));
+        if (reports)
+        {
+            connection.On<ReportSubscriptionAck>(HubNames.SubscriptionAck, ack => Record(ack.SubscriptionId, ack));
+            connection.On<ReportSnapshotChunk>(HubNames.Snapshot, chunk => Record(chunk.SubscriptionId, chunk));
+            connection.On<ReportBatch>(HubNames.ReportBatch, batch => Record(batch.SubscriptionId, batch));
+        }
+        else
+        {
+            connection.On<SubscriptionAck>(HubNames.SubscriptionAck, ack => Record(ack.SubscriptionId, ack));
+            connection.On<SnapshotChunk>(HubNames.Snapshot, chunk => Record(chunk.SubscriptionId, chunk));
+            connection.On<SignalBatch>(HubNames.SignalBatch, batch => Record(batch.SubscriptionId, batch));
+        }
         connection.On<SnapshotComplete>(HubNames.SnapshotComplete, complete => Record(complete.SubscriptionId, complete));
-        connection.On<SignalBatch>(HubNames.SignalBatch, batch => Record(batch.SubscriptionId, batch));
+        connection.On<DeliveryGap>(HubNames.DeliveryGap, gap => Record(gap.SubscriptionId, gap));
     }
 
     /// <summary>Next event of <paramref name="subscriptionId"/>, which must be a <typeparamref name="T"/>.</summary>

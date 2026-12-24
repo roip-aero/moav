@@ -39,6 +39,18 @@ internal sealed class CommunicationHub(SubscriptionDispatcher dispatcher) : Hub
     public Task<SubscriptionAck> SubscribeSignals(SubscribeSignalsRequest request) =>
         dispatcher.SubscribeAsync(Context.ConnectionId, request, Clients.Caller, Context.ConnectionAborted);
 
+    [HubMethodName(HubNames.SubscribeReports)]
+    public Task<ReportSubscriptionAck> SubscribeReports(SubscribeReportsRequest request) =>
+        dispatcher.SubscribeReportsAsync(Context.ConnectionId, request, Clients.Caller, Context.ConnectionAborted);
+
+    [HubMethodName(HubNames.UpdateSignalSubscription)]
+    public Task<SubscriptionAck> UpdateSignalSubscription(UpdateSignalSubscriptionRequest request) =>
+        dispatcher.UpdateSignalsAsync(Context.ConnectionId, request, Clients.Caller, Context.ConnectionAborted);
+
+    [HubMethodName(HubNames.UpdateReportSubscription)]
+    public Task<ReportSubscriptionAck> UpdateReportSubscription(UpdateReportSubscriptionRequest request) =>
+        dispatcher.UpdateReportsAsync(Context.ConnectionId, request, Clients.Caller, Context.ConnectionAborted);
+
     /// <summary>Releases a subscription of this connection. Returns false when it was not registered.</summary>
     [HubMethodName(HubNames.Unsubscribe)]
     public bool Unsubscribe(string subscriptionId) => dispatcher.Unsubscribe(Context.ConnectionId, subscriptionId);

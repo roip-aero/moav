@@ -1,3 +1,4 @@
+using System.Text;
 using System.Text.Json;
 using Moav.Contracts.Observations;
 using Moav.Contracts.Serialization;
@@ -8,22 +9,23 @@ namespace Moav.Gateway.Hubs;
 /// <param name="BatchSequence">Sequence the batch is sent with.</param>
 /// <param name="Observations">Observations in order.</param>
 /// <param name="SerializedBytes">Exact serialized size of the whole batch, envelope included.</param>
-internal sealed record PlannedBatch(long BatchSequence, IReadOnlyList<SignalObservation> Observations, int SerializedBytes);
+internal sealed record PlannedBatch<T>(long BatchSequence, IReadOnlyList<T> Observations, int SerializedBytes);
 
 /// <summary>Batches to send, and the observation that could not be sent at all (with everything after it), if any.</summary>
 /// <param name="Batches">Batches to send in order.</param>
 /// <param name="Undeliverable">Observations from the first oversized one onward; empty when everything fits.</param>
-internal sealed record BatchPlan(IReadOnlyList<PlannedBatch> Batches, IReadOnlyList<SignalObservation> Undeliverable);
+internal sealed record BatchPlan<T>(IReadOnlyList<PlannedBatch<T>> Batches, IReadOnlyList<T> Undeliverable);
 
 /// <summary>
-/// Plans <c>SignalBatch</c> payloads from drained observations (api.md delivery limits): at most 500 items and at most
+/// Plans <c>SignalBatch</c> and <c>ReportBatch</c> payloads from drained observations (api.md delivery limits): at most 500 items and at most
 /// 256 KiB serialized, measured exactly with the real envelope (session, subscription ID, sequences) on the wire contract.
 /// </summary>
 /// <remarks>
 /// An observation that does not fit an otherwise empty batch is the bounded single-item exception: it is sent alone when
-/// its serialized size is within <c>MaxReportBytes</c> plus <see cref="ObservationEnvelopeAllowance"/> for its own
-/// metadata (the batch envelope comes on top); otherwise it and every later drained observation are undeliverable and the
-/// caller reports a delivery gap.
+/// its value fits <c>MaxReportBytes</c> plus <see cref="ObservationEnvelopeAllowance"/> for observation metadata.
+/// Reports are admitted by raw UTF-8 size. JSON escaping can expand each payload byte to at most six bytes (e.g. a
+/// less-than sign). Only the measured escaped payload gets this exception. The batch envelope is measured separately.
+/// Failure makes this and every later drained observation undeliverable and the caller reports a delivery gap.
 /// </remarks>
 internal static class BatchPlanner
 {
@@ -44,12 +46,12 @@ internal static class BatchPlanner
     /// <param name="measure">Serialized size of one observation; defaults to the wire contract.</param>
     /// <param name="maxItems">Item limit.</param>
     /// <param name="maxBytes">Size limit.</param>
-    public static BatchPlan Plan(
-        IReadOnlyList<SignalObservation> observations,
+    public static BatchPlan<T> Plan<T>(
+        IReadOnlyList<T> observations,
         long nextSequence,
         Func<long, int> envelopeBytes,
         int maxReportBytes,
-        Func<SignalObservation, int>? measure = null,
+        Func<T, int>? measure = null,
         int maxItems = MaxItems,
         int maxBytes = MaxBytes)
     {
@@ -57,14 +59,14 @@ internal static class BatchPlanner
         ArgumentNullException.ThrowIfNull(envelopeBytes);
         measure ??= SerializedSize;
         var singleItemLimit = (long)maxReportBytes + ObservationEnvelopeAllowance;
-        var batches = new List<PlannedBatch>();
-        var current = new List<SignalObservation>();
+        var batches = new List<PlannedBatch<T>>();
+        var current = new List<T>();
         var sequence = nextSequence;
         var size = envelopeBytes(sequence);
 
         void Flush()
         {
-            batches.Add(new PlannedBatch(sequence, current, size));
+            batches.Add(new PlannedBatch<T>(sequence, current, size));
             current = [];
             sequence++;
             size = envelopeBytes(sequence);
@@ -82,9 +84,13 @@ internal static class BatchPlanner
             if (current.Count == 0 && size + item > maxBytes)
             {
                 // Bounded single-item exception: alone, or not at all.
-                if (item > singleItemLimit)
+                var fits = observation is ReportObservation report
+                    ? Encoding.UTF8.GetByteCount(report.Data.GetRawText()) <= maxReportBytes &&
+                        item - SerializedSize(report.Data) <= ObservationEnvelopeAllowance
+                    : item <= singleItemLimit;
+                if (!fits)
                 {
-                    return new BatchPlan(batches, [.. observations.Skip(i)]);
+                    return new BatchPlan<T>(batches, [.. observations.Skip(i)]);
                 }
 
                 current.Add(observation);
@@ -102,11 +108,11 @@ internal static class BatchPlanner
             Flush();
         }
 
-        return new BatchPlan(batches, []);
+        return new BatchPlan<T>(batches, []);
     }
 
     /// <summary>Serialized size of one observation on the wire contract.</summary>
-    public static int SerializedSize(SignalObservation observation) => JsonSerializer.SerializeToUtf8Bytes(observation, MoavJson.Options).Length;
+    public static int SerializedSize<T>(T observation) => JsonSerializer.SerializeToUtf8Bytes(observation, MoavJson.Options).Length;
 }
 
 /// <summary>
@@ -115,10 +121,10 @@ internal static class BatchPlanner
 /// </summary>
 internal static class BatchTiming
 {
-    /// <summary>Remaining delay; zero when nothing is pending, the deadline has passed or a full batch is waiting.</summary>
-    public static TimeSpan DelayFor(DateTimeOffset? oldestPendingSince, int pendingCount, DateTimeOffset now, TimeSpan maxDelay)
+    /// <summary>Remaining delay; zero when nothing is pending, the deadline has passed or a full non-Latest batch is waiting.</summary>
+    public static TimeSpan DelayFor(DateTimeOffset? oldestPendingSince, int pendingCount, DateTimeOffset now, TimeSpan maxDelay, bool latest = false)
     {
-        if (oldestPendingSince is not { } oldest || pendingCount >= BatchPlanner.MaxItems)
+        if (oldestPendingSince is not { } oldest || (!latest && pendingCount >= BatchPlanner.MaxItems))
         {
             return TimeSpan.Zero;
         }

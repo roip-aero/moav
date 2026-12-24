@@ -12,6 +12,11 @@ using Moav.Gateway.Runtime;
 
 namespace Moav.Gateway.Hubs;
 
+internal sealed class DeliveryOptions
+{
+    public int MaxConnections { get; set; } = 30;
+}
+
 /// <summary>
 /// Application-facing side of <see cref="CommunicationHub"/>: connection generations, per-connection limits, subscription
 /// registration in <see cref="LiveState"/>, snapshot transmission and one delivery loop per subscription.
@@ -29,6 +34,7 @@ internal sealed partial class SubscriptionDispatcher(
     GatewayRuntime runtime,
     IHubContext<CommunicationHub> hub,
     IOptions<IngestionOptions> ingestionOptions,
+    IOptions<DeliveryOptions> deliveryOptions,
     TimeProvider time,
     GatewayMetrics metrics,
     ILogger<SubscriptionDispatcher> logger)
@@ -49,6 +55,8 @@ internal sealed partial class SubscriptionDispatcher(
     public const int MaxSnapshotChunkStates = 100;
 
     private readonly ConcurrentDictionary<string, ConnectionState> connections = new(StringComparer.Ordinal);
+    private readonly Lock connectionAdmission = new();
+    private static readonly TimeSpan SendTimeout = TimeSpan.FromSeconds(10);
     private long generations;
     private int activeLoops;
     private volatile bool admissionClosed;
@@ -77,23 +85,17 @@ internal sealed partial class SubscriptionDispatcher(
         ArgumentException.ThrowIfNullOrEmpty(connectionId);
         ArgumentNullException.ThrowIfNull(abort);
         var generation = Interlocked.Increment(ref generations);
-        if (shuttingDown)
+        lock (connectionAdmission)
         {
-            abort();
-            return generation;
-        }
-
-        if (connections.TryAdd(connectionId, new ConnectionState(generation, abort)))
-        {
-            metrics.ConnectionOpened();
-
-            // Shutdown may have begun between the check and the registration.
-            if (shuttingDown)
+            if (!shuttingDown && connections.Count < deliveryOptions.Value.MaxConnections &&
+                connections.TryAdd(connectionId, new ConnectionState(generation, abort)))
             {
-                abort();
+                metrics.ConnectionOpened();
+                return generation;
             }
         }
 
+        abort();
         return generation;
     }
 
@@ -104,7 +106,10 @@ internal sealed partial class SubscriptionDispatcher(
     /// </summary>
     public void BeginShutdown()
     {
-        shuttingDown = true;
+        lock (connectionAdmission)
+        {
+            shuttingDown = true;
+        }
         admissionClosed = true;
         foreach (var (_, connection) in connections)
         {
@@ -124,17 +129,46 @@ internal sealed partial class SubscriptionDispatcher(
         }
     }
 
-    /// <summary>
-    /// Validates and registers a subscription. Per-stream problems produce a rejected acknowledgement with every reason and
-    /// register nothing; request-level problems throw <see cref="HubException"/> whose message starts with the error code.
-    /// On acceptance the <c>SubscriptionAck</c> event is sent to <paramref name="caller"/> first, then (when requested)
-    /// <c>Snapshot</c> chunks and <c>SnapshotComplete</c>; only then does the delivery loop start.
-    /// </summary>
-    public async Task<SubscriptionAck> SubscribeAsync(
-        string connectionId,
-        SubscribeSignalsRequest? request,
-        IClientProxy caller,
-        CancellationToken cancellationToken)
+    public Task<SubscriptionAck> SubscribeAsync(string connectionId, SubscribeSignalsRequest? request, IClientProxy caller, CancellationToken cancellationToken) =>
+        RegisterAsync(connectionId, request?.SubscriptionId, request?.Streams, false, false, caller,
+            (live, generation) => Signals(live.Subscribe(connectionId, request!), generation, request!.SubscriptionId), cancellationToken);
+
+    public Task<SubscriptionAck> UpdateSignalsAsync(string connectionId, UpdateSignalSubscriptionRequest? request, IClientProxy caller, CancellationToken cancellationToken) =>
+        RegisterAsync(connectionId, request?.SubscriptionId, request?.Streams, false, true, caller,
+            (live, generation) => Signals(live.UpdateSignalSubscription(connectionId, request!), generation, request!.SubscriptionId), cancellationToken);
+
+    public Task<ReportSubscriptionAck> SubscribeReportsAsync(string connectionId, SubscribeReportsRequest? request, IClientProxy caller, CancellationToken cancellationToken) =>
+        RegisterAsync(connectionId, request?.SubscriptionId, request?.Streams, true, false, caller,
+            (live, generation) => Reports(live.SubscribeReports(connectionId, request!), generation, request!.SubscriptionId), cancellationToken);
+
+    public Task<ReportSubscriptionAck> UpdateReportsAsync(string connectionId, UpdateReportSubscriptionRequest? request, IClientProxy caller, CancellationToken cancellationToken) =>
+        RegisterAsync(connectionId, request?.SubscriptionId, request?.Streams, true, true, caller,
+            (live, generation) => Reports(live.UpdateReportSubscription(connectionId, request!), generation, request!.SubscriptionId), cancellationToken);
+
+    private sealed record Admission<TAck>(SubscriptionRegistration? Subscription, TAck Ack, string? Error,
+        long Boundary, IEnumerable<object> Chunks, long Discarded);
+
+    private Admission<SubscriptionAck> Signals(SubscribeOutcome result, long generation, string id)
+    {
+        var sub = result.Subscription;
+        var ack = new SubscriptionAck(runtime.GatewaySessionId, generation, id, sub?.Revision ?? 0, result.Accepted, sub?.Delivery, result.Rejections);
+        return new(sub, ack, result.Rejections.Count == 0 ? result.RejectionCode : null, result.BoundarySequence,
+            result.Snapshot.Chunk(MaxSnapshotChunkStates).DefaultIfEmpty([]).Select(states =>
+                new SnapshotChunk(ack.GatewaySessionId, generation, id, ack.Revision, result.BoundarySequence, states)), result.Discarded);
+    }
+
+    private Admission<ReportSubscriptionAck> Reports(ReportSubscribeOutcome result, long generation, string id)
+    {
+        var sub = result.Subscription;
+        var ack = new ReportSubscriptionAck(runtime.GatewaySessionId, generation, id, sub?.Revision ?? 0, result.Accepted, sub?.Delivery, result.Rejections);
+        return new(sub, ack, result.Rejections.Count == 0 ? result.RejectionCode : null, result.BoundarySequence,
+            result.Snapshot.Chunk(1).Select(states =>
+                new ReportSnapshotChunk(ack.GatewaySessionId, generation, id, ack.Revision, result.BoundarySequence, states)), result.Discarded);
+    }
+
+    private async Task<TAck> RegisterAsync<TKey, TAck>(string connectionId, string? id, IReadOnlyList<TKey>? streams,
+        bool reports, bool replace, IClientProxy caller,
+        Func<LiveState, long, Admission<TAck>> register, CancellationToken cancellationToken) where TAck : class
     {
         ArgumentNullException.ThrowIfNull(caller);
         if (!connections.TryGetValue(connectionId, out var connection))
@@ -147,7 +181,7 @@ internal sealed partial class SubscriptionDispatcher(
             throw Reject(ErrorCodes.ProviderUnavailable, "No provider data is available.");
         }
 
-        if (request is null || string.IsNullOrWhiteSpace(request.SubscriptionId) || request.Streams.Any(stream => stream is null))
+        if (streams is null || string.IsNullOrWhiteSpace(id) || streams.Any(stream => stream is null))
         {
             throw Reject(ErrorCodes.ValidationFailed, "A subscriptionId and a list of stream keys are required.");
         }
@@ -157,9 +191,10 @@ internal sealed partial class SubscriptionDispatcher(
             await admissionHook().ConfigureAwait(false);
         }
 
-        var limit = ingestionOptions.Value.MaxSignalStreamsPerSubscription;
-        var requested = request.Streams.Distinct().Count();
-        SubscribeOutcome outcome;
+        var limit = reports ? ingestionOptions.Value.MaxReportStreamsPerSubscription : ingestionOptions.Value.MaxSignalStreamsPerSubscription;
+        var requested = streams.Distinct().Count();
+        Admission<TAck> outcome;
+        Registration? previous;
         TaskCompletionSource initialized;
         CancellationTokenSource initialization;
         lock (connection.Sync)
@@ -175,55 +210,74 @@ internal sealed partial class SubscriptionDispatcher(
                 throw Reject(ErrorCodes.ValidationFailed, "The connection is closing.");
             }
 
-            if (connection.Subscriptions.ContainsKey(request.SubscriptionId))
+            connection.Subscriptions.TryGetValue(id, out previous);
+            if (previous is not null && !replace)
             {
-                throw Reject(ErrorCodes.DuplicateSubscription, $"Subscription '{request.SubscriptionId}' already exists on this connection.");
+                throw Reject(ErrorCodes.DuplicateSubscription, $"Subscription '{id}' already exists on this connection.");
+            }
+            if (replace && (previous is null || previous.IsReport != reports))
+            {
+                throw Reject(ErrorCodes.NotFound, "No matching subscription on this connection.");
             }
 
-            if (connection.StreamCount + requested > limit)
+            var other = connection.Subscriptions.Values.Where(r => r != previous && r.IsReport == reports).Sum(r => r.StreamCount);
+            if (requested > limit - other)
             {
-                throw Reject(ErrorCodes.LimitExceeded, $"A connection may select at most {limit} signal streams; {connection.StreamCount} are selected and {requested} were requested.");
+                throw Reject(ErrorCodes.LimitExceeded, $"A connection may select at most {limit} {(reports ? "report" : "signal")} streams.");
             }
 
-            outcome = data.Live.Subscribe(connectionId, request);
-            if (!outcome.Accepted)
+            outcome = register(data.Live, connection.Generation);
+            if (outcome.Error is { } code)
             {
-                if (outcome.Rejections.Count > 0)
-                {
-                    return new SubscriptionAck(runtime.GatewaySessionId, connection.Generation, request.SubscriptionId, 0, false, null, outcome.Rejections);
-                }
-
-                var code = outcome.RejectionCode ?? ErrorCodes.ValidationFailed;
-                throw Reject(code, code switch
-                {
-                    ErrorCodes.DuplicateSubscription => $"Subscription '{request.SubscriptionId}' already exists on this connection.",
-                    ErrorCodes.LimitExceeded => $"A subscription may select at most {limit} signal streams.",
-                    _ => "The subscription request is invalid.",
-                });
+                throw Reject(code, "The subscription request is invalid.");
+            }
+            if (outcome.Subscription is null)
+            {
+                return outcome.Ack;
             }
 
-            var registration = new Registration(outcome.Subscription!, requested);
+            var registration = new Registration(outcome.Subscription, requested);
             initialization = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, registration.Cancellation.Token);
             initialized = new(TaskCreationOptions.RunContinuationsAsynchronously);
             initializing.TryAdd(initialized.Task, 0);
-            connection.Subscriptions.Add(request.SubscriptionId, registration);
-            connection.StreamCount += requested;
+            connection.Subscriptions[id] = registration;
         }
 
-        // Event order (api.md): SubscriptionAck, then Snapshot* and SnapshotComplete when requested, then live batches.
-        var subscription = outcome.Subscription!;
-        var ack = new SubscriptionAck(runtime.GatewaySessionId, connection.Generation, subscription.SubscriptionId, subscription.Revision, true, subscription.Delivery, []);
+        var subscription = outcome.Subscription;
         try
         {
-            await SendAsync(caller, HubNames.SubscriptionAck, subscription.SubscriptionId, ack, initialization.Token).ConfigureAwait(false);
-            if (request.IncludeSnapshot)
+            if (previous is not null)
             {
-                await SendSnapshotAsync(caller, connection.Generation, subscription, outcome, initialization.Token).ConfigureAwait(false);
+                previous.StopDelivery();
+                if (previous.Loop is { } loop)
+                {
+                    await loop.ConfigureAwait(false);
+                }
+                // LiveState seals the old queue. The joined writer owns everything already drained from it.
+                var discarded = outcome.Discarded + previous.Undelivered;
+                if (discarded > 0)
+                {
+                    metrics.ObservationsLost(discarded);
+                    var gap = new DeliveryGap(runtime.GatewaySessionId, connection.Generation, id, previous.Subscription.Revision,
+                        previous.LastBatch, discarded, previous.GapReason ?? "revisionReplaced", Closed: true);
+                    await SendAsync(caller, HubNames.DeliveryGap, id, gap, initialization.Token).ConfigureAwait(false);
+                }
+            }
+            await SendAsync(caller, HubNames.SubscriptionAck, id, outcome.Ack, initialization.Token).ConfigureAwait(false);
+            if (subscription.Delivery.IncludeSnapshot)
+            {
+                foreach (var chunk in outcome.Chunks)
+                {
+                    await SendAsync(caller, HubNames.Snapshot, id, chunk, initialization.Token).ConfigureAwait(false);
+                }
+
+                var complete = new SnapshotComplete(runtime.GatewaySessionId, connection.Generation, id, subscription.Revision, outcome.Boundary);
+                await SendAsync(caller, HubNames.SnapshotComplete, id, complete, initialization.Token).ConfigureAwait(false);
             }
 
             initialization.Token.ThrowIfCancellationRequested();
-            StartDelivery(connectionId, connection, subscription);
-            return ack;
+            StartDelivery(connection, subscription);
+            return outcome.Ack;
         }
         catch (OperationCanceledException) when (admissionClosed)
         {
@@ -232,7 +286,7 @@ internal sealed partial class SubscriptionDispatcher(
         }
         catch
         {
-            ReleaseIfCurrent(connectionId, subscription);
+            ReleaseIfCurrent(connectionId, subscription, abortConnection: !initialization.IsCancellationRequested);
             throw;
         }
         finally
@@ -259,7 +313,6 @@ internal sealed partial class SubscriptionDispatcher(
                 return false;
             }
 
-            connection.StreamCount -= registration.StreamCount;
             runtime.Data?.Live.Unsubscribe(registration.Subscription);
         }
 
@@ -307,50 +360,28 @@ internal sealed partial class SubscriptionDispatcher(
 
     private static HubException Reject(string code, string detail) => new($"{code}: {detail}");
 
-    private static IEnumerable<SnapshotChunk> Chunk(string sessionId, long generation, LiveSubscription subscription, SubscribeOutcome outcome)
-    {
-        var states = outcome.Snapshot;
-        var offset = 0;
-        do
-        {
-            var count = Math.Min(MaxSnapshotChunkStates, states.Count - offset);
-            yield return new SnapshotChunk(
-                sessionId,
-                generation,
-                subscription.SubscriptionId,
-                subscription.Revision,
-                outcome.BoundarySequence,
-                states.Skip(offset).Take(count).ToList());
-            offset += count;
-        }
-        while (offset < states.Count);
-    }
-
     private async Task SendAsync(IClientProxy client, string eventName, string subscriptionId, object payload, CancellationToken cancellationToken)
     {
-        if (SendHookForTests is { } hook)
+        using var timeout = new CancellationTokenSource(SendTimeout, time);
+        using var send = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, timeout.Token);
+        try
         {
-            await hook(eventName, subscriptionId).ConfigureAwait(false);
-        }
+            if (SendHookForTests is { } hook)
+            {
+                await hook(eventName, subscriptionId).WaitAsync(send.Token).ConfigureAwait(false);
+            }
 
-        // A subscription released meanwhile (unsubscribe, disconnect, shutdown) sends nothing more.
-        cancellationToken.ThrowIfCancellationRequested();
-        await client.SendAsync(eventName, payload, cancellationToken).ConfigureAwait(false);
+            send.Token.ThrowIfCancellationRequested();
+            // Let an in-flight transport write unwind on replacement, but bound even a non-cooperative writer.
+            await client.SendAsync(eventName, payload, send.Token).WaitAsync(timeout.Token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException ex) when (timeout.IsCancellationRequested)
+        {
+            throw new TimeoutException("The subscriber did not accept a hub event within ten seconds.", ex);
+        }
     }
 
-    private async Task SendSnapshotAsync(IClientProxy caller, long generation, LiveSubscription subscription, SubscribeOutcome outcome, CancellationToken cancellationToken)
-    {
-        // Always at least one chunk, even when the snapshot is empty.
-        foreach (var chunk in Chunk(runtime.GatewaySessionId, generation, subscription, outcome))
-        {
-            await SendAsync(caller, HubNames.Snapshot, subscription.SubscriptionId, chunk, cancellationToken).ConfigureAwait(false);
-        }
-
-        var complete = new SnapshotComplete(runtime.GatewaySessionId, generation, subscription.SubscriptionId, subscription.Revision, outcome.BoundarySequence);
-        await SendAsync(caller, HubNames.SnapshotComplete, subscription.SubscriptionId, complete, cancellationToken).ConfigureAwait(false);
-    }
-
-    private void StartDelivery(string connectionId, ConnectionState connection, LiveSubscription subscription)
+    private void StartDelivery(ConnectionState connection, SubscriptionRegistration subscription)
     {
         lock (connection.Sync)
         {
@@ -364,21 +395,31 @@ internal sealed partial class SubscriptionDispatcher(
 
             Interlocked.Increment(ref activeLoops);
             var token = registration.Cancellation.Token;
-            registration.Loop = Task.Run(() => DeliverAsync(connectionId, connection.Generation, subscription, token), CancellationToken.None);
+            var generation = connection.Generation;
+            var session = runtime.GatewaySessionId;
+            var id = subscription.SubscriptionId;
+            var revision = subscription.Revision;
+            registration.Loop = Task.Run(() => subscription switch
+            {
+                LiveReportSubscription reports => DeliverAsync(registration, reports, generation, HubNames.ReportBatch,
+                    (sequence, items) => new ReportBatch(session, generation, id, revision, sequence, items), token),
+                LiveSubscription signals => DeliverAsync(registration, signals, generation, HubNames.SignalBatch,
+                    (sequence, items) => new SignalBatch(session, generation, id, revision, sequence, items), token),
+                _ => throw new InvalidOperationException()
+            }, CancellationToken.None);
         }
     }
 
-    private async Task DeliverAsync(string connectionId, long generation, LiveSubscription subscription, CancellationToken cancellationToken)
+    private async Task DeliverAsync<TKey, T>(Registration registration, LiveSubscription<TKey, T> subscription, long generation, string eventName,
+        Func<long, IReadOnlyList<T>, object> batch, CancellationToken cancellationToken) where TKey : notnull
     {
-        long batchSequence = 0;
+        var connectionId = subscription.ConnectionId;
         var client = hub.Clients.Client(connectionId);
         var latest = subscription.Delivery.Delivery == DeliveryMode.Latest;
         var interval = TimeSpan.FromMilliseconds(subscription.Delivery.IntervalMs ?? 100);
         var maxDelay = TimeSpan.FromMilliseconds(MaxBatchDelayMs);
         var maxReportBytes = ingestionOptions.Value.MaxReportBytes;
-        int Envelope(long sequence) => JsonSerializer.SerializeToUtf8Bytes(
-            new SignalBatch(runtime.GatewaySessionId, generation, subscription.SubscriptionId, subscription.Revision, sequence, []),
-            MoavJson.Options).Length;
+        int Envelope(long sequence) => JsonSerializer.SerializeToUtf8Bytes(batch(sequence, []), MoavJson.Options).Length;
 
         try
         {
@@ -386,16 +427,20 @@ internal sealed partial class SubscriptionDispatcher(
             {
                 // Latest coalesces for at most one interval, other modes batch for at most 50 ms; both are counted from
                 // when the oldest pending observation became pending (however late this loop runs, e.g. after a snapshot
-                // or a slow send), so an overdue observation goes out at once, as does a full batch.
-                var delay = BatchTiming.DelayFor(subscription.OldestPendingSince, subscription.PendingCount, time.GetUtcNow(), latest ? interval : maxDelay);
+                // or a slow send), so an overdue observation goes out at once. Only ordinary batches flush early when full.
+                var delay = BatchTiming.DelayFor(subscription.OldestPendingSince, subscription.PendingCount, time.GetUtcNow(), latest ? interval : maxDelay, latest);
                 if (delay > TimeSpan.Zero)
                 {
                     await Task.Delay(delay, time, cancellationToken).ConfigureAwait(false);
                 }
 
-                while (true)
+                // Freeze the eligible window. New arrivals during a long send get their own deadline.
+                var remaining = subscription.PendingCount;
+                while (remaining > 0)
                 {
-                    var drained = subscription.Drain(MaxBatchItems);
+                    var drained = subscription.Drain(Math.Min(remaining, MaxBatchItems));
+                    registration.Undelivered = drained.Observations.Count;
+                    remaining -= drained.Observations.Count;
                     if (drained.Lost > 0)
                     {
                         // Loss is never silent: seal the queue (admission stops atomically, nothing more is accepted for
@@ -403,30 +448,25 @@ internal sealed partial class SubscriptionDispatcher(
                         // subscription; the client resubscribes with a snapshot. Lost counts the dropped observations,
                         // the ones drained with the loss and everything still queued or dropped until the seal.
                         var seal = subscription.Seal();
-                        await ReportGapAsync(client, connectionId, generation, subscription, batchSequence,
+                        await ReportGapAsync(client, generation, registration,
                             drained.Lost + drained.Observations.Count + seal.Total, QueueOverflowReason, cancellationToken).ConfigureAwait(false);
                         return;
                     }
 
-                    var plan = BatchPlanner.Plan(drained.Observations, batchSequence + 1, Envelope, maxReportBytes);
+                    var plan = BatchPlanner.Plan(drained.Observations, registration.LastBatch + 1, Envelope, maxReportBytes);
                     foreach (var planned in plan.Batches)
                     {
-                        var batch = new SignalBatch(
-                            runtime.GatewaySessionId,
-                            generation,
-                            subscription.SubscriptionId,
-                            subscription.Revision,
-                            planned.BatchSequence,
-                            planned.Observations);
-                        await SendAsync(client, HubNames.SignalBatch, subscription.SubscriptionId, batch, cancellationToken).ConfigureAwait(false);
-                        batchSequence = planned.BatchSequence;
+                        await SendAsync(client, eventName, subscription.SubscriptionId,
+                            batch(planned.BatchSequence, planned.Observations), cancellationToken).ConfigureAwait(false);
+                        registration.LastBatch = planned.BatchSequence;
+                        registration.Undelivered -= planned.Observations.Count;
                         metrics.BatchSent();
                     }
 
                     if (plan.Undeliverable.Count > 0)
                     {
                         var seal = subscription.Seal();
-                        await ReportGapAsync(client, connectionId, generation, subscription, batchSequence,
+                        await ReportGapAsync(client, generation, registration,
                             plan.Undeliverable.Count + seal.Total, OversizedObservationReason, cancellationToken).ConfigureAwait(false);
                         return;
                     }
@@ -442,6 +482,21 @@ internal sealed partial class SubscriptionDispatcher(
         {
             // Unsubscribed, disconnected or shutting down.
         }
+        catch (TimeoutException ex) when (registration.Undelivered > 0 && registration.GapReason is null && !cancellationToken.IsCancellationRequested)
+        {
+            LogDeliveryFailed(logger, ex);
+            var lost = registration.Undelivered + subscription.Seal().Total;
+            try
+            {
+                await ReportGapAsync(client, generation, registration,
+                    lost, "slowConsumer", cancellationToken, abort: true).ConfigureAwait(false);
+            }
+            catch (Exception failure)
+            {
+                LogDeliveryFailed(logger, failure);
+                ReleaseIfCurrent(connectionId, subscription, abortConnection: true);
+            }
+        }
         catch (Exception ex)
         {
             LogDeliveryFailed(logger, ex);
@@ -453,21 +508,25 @@ internal sealed partial class SubscriptionDispatcher(
         }
     }
 
-    private async Task ReportGapAsync(IClientProxy client, string connectionId, long generation, LiveSubscription subscription, long lastBatch, long lost, string reason, CancellationToken cancellationToken)
+    private async Task ReportGapAsync(IClientProxy client, long generation, Registration registration, long lost, string reason, CancellationToken cancellationToken, bool abort = false)
     {
-        LogLost(logger, lost, reason);
-        metrics.ObservationsLost(lost);
-        var gap = new DeliveryGap(runtime.GatewaySessionId, generation, subscription.SubscriptionId, subscription.Revision, lastBatch, lost, reason, Closed: true);
+        var subscription = registration.Subscription;
+        registration.GapReason = reason;
+        registration.Undelivered = lost;
+        var gap = new DeliveryGap(runtime.GatewaySessionId, generation, subscription.SubscriptionId, subscription.Revision, registration.LastBatch, lost, reason, Closed: true);
         // Keep the registration current until the gap is delivered so a failed send can abort the connection.
         await SendAsync(client, HubNames.DeliveryGap, subscription.SubscriptionId, gap, cancellationToken).ConfigureAwait(false);
-        ReleaseIfCurrent(connectionId, subscription);
+        registration.Undelivered = 0;
+        LogLost(logger, lost, reason);
+        metrics.ObservationsLost(lost);
+        ReleaseIfCurrent(subscription.ConnectionId, subscription, abort);
     }
 
     /// <summary>
     /// Releases <paramref name="subscription"/> from both registries only if it is still the registered instance, so a
     /// stale delivery loop never removes a replacement subscription that reuses the ID.
     /// </summary>
-    private void ReleaseIfCurrent(string connectionId, LiveSubscription subscription, bool abortConnection = false)
+    private void ReleaseIfCurrent(string connectionId, SubscriptionRegistration subscription, bool abortConnection = false)
     {
         if (!connections.TryGetValue(connectionId, out var connection))
         {
@@ -481,7 +540,6 @@ internal sealed partial class SubscriptionDispatcher(
             if (connection.Subscriptions.TryGetValue(subscription.SubscriptionId, out var current) && ReferenceEquals(current.Subscription, subscription))
             {
                 connection.Subscriptions.Remove(subscription.SubscriptionId);
-                connection.StreamCount -= current.StreamCount;
                 registration = current;
                 connection.Closed |= abortConnection;
             }
@@ -511,7 +569,6 @@ internal sealed partial class SubscriptionDispatcher(
             connection.Closed |= closeConnection;
             released = [.. connection.Subscriptions.Values];
             connection.Subscriptions.Clear();
-            connection.StreamCount = 0;
             foreach (var registration in released)
             {
                 runtime.Data?.Live.Unsubscribe(registration.Subscription);
@@ -534,7 +591,7 @@ internal sealed partial class SubscriptionDispatcher(
     [LoggerMessage(Level = LogLevel.Warning, Message = "Subscription lost {Lost} observations ({Reason}); closed with a delivery gap")]
     private static partial void LogLost(ILogger logger, long lost, string reason);
 
-    [LoggerMessage(Level = LogLevel.Warning, Message = "Signal delivery failed; subscription released")]
+    [LoggerMessage(Level = LogLevel.Warning, Message = "Subscription delivery failed; subscription released")]
     private static partial void LogDeliveryFailed(ILogger logger, Exception exception);
 
     [LoggerMessage(Level = LogLevel.Warning, Message = "Shutdown deadline reached with {Loops} delivery loops still running")]
@@ -550,18 +607,23 @@ internal sealed partial class SubscriptionDispatcher(
 
         public Dictionary<string, Registration> Subscriptions { get; } = new(StringComparer.Ordinal);
 
-        public int StreamCount { get; set; }
-
         public bool Closed { get; set; }
     }
 
-    private sealed class Registration(LiveSubscription subscription, int streamCount)
+    private sealed class Registration(SubscriptionRegistration subscription, int streamCount)
     {
-        public LiveSubscription Subscription { get; } = subscription;
+        public bool IsReport => Subscription is LiveReportSubscription;
+        public SubscriptionRegistration Subscription { get; } = subscription;
 
         public int StreamCount { get; } = streamCount;
 
         public CancellationTokenSource Cancellation { get; } = new();
+
+        public string? GapReason { get; set; }
+
+        public long Undelivered { get; set; }
+
+        public long LastBatch { get; set; }
 
         public Task? Loop { get; set; }
 

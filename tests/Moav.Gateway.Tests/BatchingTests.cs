@@ -28,6 +28,23 @@ public sealed class BatchingTests
     private static readonly string SubscriptionId = new('s', 128);
 
     [Fact]
+    public void Escaping_a_valid_report_does_not_consume_its_metadata_allowance()
+    {
+        const int limit = 256 * 1024;
+        static ReportObservation Report(int size)
+        {
+            using var json = JsonDocument.Parse("""{"x":"X"}""".Replace("X", new string('<', size - 8), StringComparison.Ordinal));
+            return new("source", "entity", "report", "catalog", 1, null, null, SessionId, 1, "ref", T0, T0, json.RootElement.Clone(), Validity.Valid, ObservationFlags.None);
+        }
+        var valid = Report(limit);
+        var invalid = Report(limit + 1);
+        int Envelope(long sequence) => JsonSerializer.SerializeToUtf8Bytes(new ReportBatch(SessionId, 1, "r", 1, sequence, []), MoavJson.Options).Length;
+        var plan = BatchPlanner.Plan(new[] { valid, invalid }, 1, Envelope, limit);
+        Assert.Same(valid, Assert.Single(Assert.Single(plan.Batches).Observations));
+        Assert.Same(invalid, Assert.Single(plan.Undeliverable));
+    }
+
+    [Fact]
     public void Batches_split_at_500_items_with_consecutive_sequences()
     {
         var observations = Enumerable.Range(1, 1_200).Select(i => Observation(i, "v")).ToList();
@@ -50,7 +67,7 @@ public sealed class BatchingTests
         Assert.Equal(BatchPlanner.MaxBytes, Serialized(single).Length);
 
         var over = FillTo(BatchPlanner.MaxBytes + 1);
-        Assert.Equal(BatchPlanner.MaxBytes + 1, Serialized(new PlannedBatch(1, over, 0)).Length);
+        Assert.Equal(BatchPlanner.MaxBytes + 1, Serialized(new PlannedBatch<SignalObservation>(1, over, 0)).Length);
         var overPlan = Plan(over, nextSequence: 1);
         Assert.Equal([3, 1], overPlan.Batches.Select(b => b.Observations.Count));
         Assert.Equal([1L, 2L], overPlan.Batches.Select(b => b.BatchSequence));
@@ -163,21 +180,22 @@ public sealed class BatchingTests
     }
 
     [Fact]
-    public void A_full_batch_is_never_delayed()
+    public void Only_normal_batches_flush_early_when_full()
     {
+        Assert.Equal(TimeSpan.FromMilliseconds(100), BatchTiming.DelayFor(T0, BatchPlanner.MaxItems, T0, TimeSpan.FromMilliseconds(100), latest: true));
         Assert.Equal(TimeSpan.Zero, BatchTiming.DelayFor(T0, BatchPlanner.MaxItems, T0, TimeSpan.FromMilliseconds(50)));
         Assert.Equal(TimeSpan.FromMilliseconds(50), BatchTiming.DelayFor(T0, BatchPlanner.MaxItems - 1, T0, TimeSpan.FromMilliseconds(50)));
     }
 
-    private static BatchPlan Plan(IReadOnlyList<SignalObservation> observations, long nextSequence) =>
+    private static BatchPlan<SignalObservation> Plan(IReadOnlyList<SignalObservation> observations, long nextSequence) =>
         BatchPlanner.Plan(observations, nextSequence, Envelope, MaxReportBytes);
 
-    private static int Envelope(long sequence) => Serialized(new PlannedBatch(sequence, [], 0)).Length;
+    private static int Envelope(long sequence) => Serialized(new PlannedBatch<SignalObservation>(sequence, [], 0)).Length;
 
-    private static byte[] Serialized(PlannedBatch planned) => JsonSerializer.SerializeToUtf8Bytes(
+    private static byte[] Serialized(PlannedBatch<SignalObservation> planned) => JsonSerializer.SerializeToUtf8Bytes(
         new SignalBatch(SessionId, 7, SubscriptionId, 3, planned.BatchSequence, planned.Observations), MoavJson.Options);
 
-    private static void AssertExactSizes(BatchPlan plan) =>
+    private static void AssertExactSizes(BatchPlan<SignalObservation> plan) =>
         Assert.All(plan.Batches, b => Assert.Equal(Serialized(b).Length, b.SerializedBytes));
 
     /// <summary>Four observations whose full serialized batch (sequence 1) is exactly <paramref name="total"/> bytes.</summary>

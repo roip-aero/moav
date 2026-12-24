@@ -28,18 +28,17 @@ internal sealed class M4Gateway : WebApplicationFactory<Program>
 {
     private readonly Dictionary<string, string?> settings;
     private readonly TimeProvider clock;
+    private readonly HostFiles files = new();
     private int emitted;
 
     private M4Gateway(TimeProvider clock, string? database, string revision, int? queueCapacity)
     {
         this.clock = clock;
         Provider = new(Fixtures.Catalog() with { Revision = revision });
-        settings = new()
-        {
-            ["Provider:Type"] = "SyntheticUavA",
-            ["History:Enabled"] = database is null ? "false" : "true",
-            ["History:BatchSize"] = "1",
-        };
+        settings = files.Settings();
+        settings["Provider:Type"] = "SyntheticUavA";
+        settings["History:Enabled"] = database is null ? "false" : "true";
+        settings["History:BatchSize"] = "1";
         if (database is not null)
         {
             settings["History:Path"] = database;
@@ -79,7 +78,7 @@ internal sealed class M4Gateway : WebApplicationFactory<Program>
             {
                 using var response = await http.GetAsync(new Uri("health/ready", UriKind.Relative), token);
                 return response.IsSuccessStatusCode;
-            }, "gateway readiness");
+            }, "gateway readiness", ProviderGatewayFactory.StartupGuard);
             return gateway;
         }
         catch
@@ -141,6 +140,15 @@ internal sealed class M4Gateway : WebApplicationFactory<Program>
             loops = dispatcher.ActiveDeliveryLoops,
             connections = dispatcher.ConnectionCount,
         };
+    }
+
+    protected override void Dispose(bool disposing)
+    {
+        base.Dispose(disposing);
+        if (disposing)
+        {
+            files.Dispose();
+        }
     }
 
     protected override void ConfigureWebHost(IWebHostBuilder builder)

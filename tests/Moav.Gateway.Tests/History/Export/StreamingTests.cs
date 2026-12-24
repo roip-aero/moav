@@ -42,7 +42,7 @@ public sealed class StreamingTests : IDisposable
         {
             using var ready = await client.GetAsync(new Uri("/health/ready", UriKind.Relative), token);
             return ready.IsSuccessStatusCode;
-        }, "ready");
+        }, "ready", ProviderGatewayFactory.StartupGuard);
         await store.SaveCatalogAsync(HistoryApiTests.Catalog("r1"), token);
         await store.WriteBatchAsync([.. Enumerable.Range(1, 600).Select(HistoryApiTests.Sample)], token);
         using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(token);

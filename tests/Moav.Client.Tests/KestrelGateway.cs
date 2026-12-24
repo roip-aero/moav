@@ -5,6 +5,7 @@ using Microsoft.AspNetCore.Hosting.Server;
 using Microsoft.AspNetCore.Hosting.Server.Features;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.AspNetCore.SignalR;
+using Microsoft.Data.Sqlite;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
@@ -24,6 +25,12 @@ public sealed class KestrelGateway : WebApplicationFactory<Program>, IAsyncLifet
 
     /// <summary>Upper bound for any single wait.</summary>
     public static readonly TimeSpan HangGuard = TimeSpan.FromSeconds(10);
+
+    /// <summary>Upper bound for startup, which includes compiling the catalog schemas once per process.</summary>
+    private static readonly TimeSpan StartupGuard = TimeSpan.FromSeconds(60);
+
+    // This host's own databases: parallel hosts must not contend for a file.
+    private readonly string files = Directory.CreateTempSubdirectory("moav-client-host-").FullName;
 
     private readonly HubSeams? faults;
     private readonly ConnectionTracker connections = new();
@@ -58,7 +65,27 @@ public sealed class KestrelGateway : WebApplicationFactory<Program>, IAsyncLifet
                 using var response = await http.GetAsync(new Uri("health/ready", UriKind.Relative), TestContext.Current.CancellationToken);
                 return response.IsSuccessStatusCode;
             },
-            "gateway readiness");
+            "gateway readiness",
+            StartupGuard);
+    }
+
+    protected override void Dispose(bool disposing)
+    {
+        base.Dispose(disposing);
+        // Retried because a stopping host can hold a file for a moment; a leftover temporary directory fails no test.
+        for (var attempt = 0; disposing && attempt < 20 && Directory.Exists(files); attempt++)
+        {
+            try
+            {
+                Directory.Delete(files, recursive: true);
+            }
+            catch (IOException)
+            {
+                // Pooled history connections keep the file open on Windows.
+                SqliteConnection.ClearAllPools();
+                Thread.Sleep(100);
+            }
+        }
     }
 
     /// <summary>Hub connections currently open on the gateway.</summary>
@@ -84,6 +111,11 @@ public sealed class KestrelGateway : WebApplicationFactory<Program>, IAsyncLifet
         ArgumentNullException.ThrowIfNull(builder);
         builder.UseSetting("OTEL_EXPORTER_OTLP_ENDPOINT", string.Empty);
         builder.UseEnvironment("Production");
+        builder.ConfigureAppConfiguration((_, configuration) => configuration.AddInMemoryCollection(new Dictionary<string, string?>
+        {
+            ["Requests:Path"] = Path.Combine(files, "requests.db"),
+            ["History:Path"] = Path.Combine(files, "history.sqlite"),
+        }));
         if (HistoryPath != null)
         {
             builder.ConfigureAppConfiguration((_, configuration) => configuration.AddInMemoryCollection(new Dictionary<string, string?>

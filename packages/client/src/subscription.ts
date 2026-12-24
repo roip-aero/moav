@@ -221,7 +221,7 @@ export class SubscriptionHandle {
   #waiter: Waiter | undefined;
   #dropped = 0;
   #discontinuities = 0;
-  #lastSequence: bigint | undefined;
+  #lastSequence = 0n;
   #releasing: Promise<void> | undefined;
   /** Set once someone owns releasing the gateway registration (or the gateway/connection already released it). */
   #releaseClaimed = false;
@@ -239,6 +239,8 @@ export class SubscriptionHandle {
   readonly #preAck: PreAckEvent[] = [];
   /** Identities of the requested streams; nested observations must belong to one of them. */
   #streams: ReadonlySet<string>;
+  #expectedSnapshot: ReadonlySet<string>;
+  #deferredGap: DeliveryGap | undefined;
   readonly #inspect: ObservationInspector;
   #unverified = 0;
   #closedByGateway = false;
@@ -275,6 +277,7 @@ export class SubscriptionHandle {
     this.reports = options.reports;
     this.update = (o) => options.update(this, o);
     this.#streams = new Set(this.selection.streams.map(selectionKey));
+    this.#expectedSnapshot = this.#streams;
     this.#inspect = options.inspect ?? (() => false);
     this.#newSnapshot();
     this.closed = new Promise<SubscriptionCloseInfo>((resolve) => {
@@ -314,6 +317,7 @@ export class SubscriptionHandle {
     if (this.isTerminal) return;
     this.controller.abort();
     this.replacing = undefined;
+    this.#deferredGap = undefined;
     this.#state = 'interrupted';
     this.interruptedAt ||= Date.now();
     this.#overlap = [];
@@ -339,9 +343,10 @@ export class SubscriptionHandle {
     this.#backfill = false;
     this.#reset(true);
   }
-  #reset(snapshot: boolean) {
+  #reset(snapshot: boolean, previous?: ReadonlySet<string>) {
+    this.#expectedSnapshot = previous ? new Set([...this.#streams].filter((key) => !previous.has(key))) : this.#streams;
     this.#includeSnapshot = snapshot;
-    this.#lastSequence = undefined;
+    this.#lastSequence = 0n;
     this.#snapshotBoundary = undefined;
     this.#snapshotStates.clear();
     this.#pendingLive.length = 0;
@@ -554,10 +559,16 @@ export class SubscriptionHandle {
       ) {
         const next = validateSubscriptionAck(payload, this.reports);
         if (!next.accepted) return;
+        const previous = this.#streams;
+        this.#deferredGap = undefined;
+        // A shared batch may be waiting for both consumers. Count it once.
+        this.#dropped +=
+          new Set([...this.#queue, ...this.#outbox].map((entry) => entry.index)).size + this.#pendingLive.length;
+        this.#queue.length = this.#outbox.length = 0;
         this.selection = this.replacing;
         this.replacing = undefined;
         this.#streams = new Set(this.selection.streams.map(selectionKey));
-        this.#reset(this.selection.includeSnapshot ?? true);
+        this.#reset(this.selection.includeSnapshot ?? true, previous);
         this.#ack = undefined;
         this.#activate(next);
         return;
@@ -743,7 +754,7 @@ export class SubscriptionHandle {
     chunk.states.forEach((state, i) => {
       const path = `$.states[${i}]`;
       const key = selectionKey(state);
-      if (!this.#streams.has(key)) {
+      if (!this.#expectedSnapshot.has(key)) {
         throw new MoavProtocolError('Snapshot', path, 'must be one of the requested streams');
       }
       if (this.#snapshotStates.has(key)) throw new MoavProtocolError('Snapshot', path, 'duplicate stream state');
@@ -808,6 +819,8 @@ export class SubscriptionHandle {
     if (!this.#sameBoundary(complete.boundarySequence, 'SnapshotComplete')) {
       return;
     }
+    if (this.#snapshotStates.size !== this.#expectedSnapshot.size)
+      throw new MoavProtocolError('SnapshotComplete', '$', 'missing stream state');
     this.#snapshotDone = true;
     if (this.snapshotCheckpoint) {
       this.checkpoint = this.snapshotCheckpoint;
@@ -820,7 +833,9 @@ export class SubscriptionHandle {
       this.#state = 'live';
       // Let snapshot promise continuations run before callbacks, preserving arrival order during the handoff.
       this.#flushingSnapshot = true;
+      const snapshot = this.snapshot;
       queueMicrotask(() => {
+        if (snapshot !== this.snapshot) return;
         for (let batch = this.#pendingLive.shift(); batch; batch = this.#pendingLive.shift()) {
           this.#guard(() => this.#deliverLive(batch));
         }
@@ -833,7 +848,21 @@ export class SubscriptionHandle {
   #applyGap(gap: DeliveryGap): void {
     this.#gaps.push(gap);
     if (this.#backfill) this.recoveryError = new MoavDeliveryGapError(gap);
-    if (this.replacing) return;
+    if (this.replacing) {
+      this.#deferredGap = gap;
+      return;
+    }
+    this.#closeForGap(gap);
+  }
+
+  rejectReplacement() {
+    this.replacing = undefined;
+    const gap = this.#deferredGap;
+    this.#deferredGap = undefined;
+    if (gap) this.#closeForGap(gap);
+  }
+
+  #closeForGap(gap: DeliveryGap) {
     this.#logger?.warn?.(`moav: ${subscriptionContext(this)} delivery gap: ${gap.lost} lost (${gap.reason})`);
     // The gateway closed the subscription itself: nothing to release.
     this.claimRelease();
@@ -1158,7 +1187,7 @@ export class SubscriptionHandle {
     } catch {
       return;
     }
-    if (this.#lastSequence !== undefined && sequence !== this.#lastSequence + 1n) {
+    if (sequence !== this.#lastSequence + 1n) {
       this.#discontinuities++;
     }
     this.#lastSequence = sequence;

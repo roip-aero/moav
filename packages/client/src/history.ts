@@ -110,13 +110,9 @@ export class HistoryClient {
   }
   async *recoveryPages(query: RecoveryQuery, options: CallOptions = {}) {
     let q = query;
-    const seen = new Set([q.after.token]);
+    // recovery validates uniqueness within the page, including the incoming checkpoint.
     for (;;) {
       const page = await this.recovery(q, options);
-      for (const item of page.items) {
-        if (seen.has(item.position.token)) throw new MoavProtocolError('recovery', 'items', 'repeated checkpoint');
-        seen.add(item.position.token);
-      }
       yield page;
       if (!page.hasMore) return;
       const last = page.items.at(-1);

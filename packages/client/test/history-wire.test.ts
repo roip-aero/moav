@@ -150,3 +150,64 @@ test('paginates exact numeric buckets with original quality and fractional clock
   expect(averages).toEqual(precision.map((row) => row[3]));
   await client.dispose();
 });
+
+import { KEY, observation } from './helpers/fakes.js';
+
+test.each([1, 2])('counts predecessors against a global limit of %i for signals and reports', async (limit) => {
+  const data = JSON.parse(
+    readFileSync(new URL('../../../contracts/fixtures/history-api/response.json', import.meta.url), 'utf8'),
+  ) as Schemas['HistoryResultOfSignalKeyAndSignalObservation'];
+  for (const reports of [false, true]) {
+    const signals = [KEY, { ...KEY, entityId: 'second' }];
+    const parents = signals.map(({ providerId, entityId }) => ({ providerId, entityId, reportId: 'test.report' }));
+    let offset = 0;
+    const client = new CommunicationClient({
+      baseUrl: 'http://test',
+      fetch: async () => {
+        const start = offset;
+        offset += limit;
+        const items = (reports ? parents : signals).map((stream, i) => {
+          function sample(n: number) {
+            const timestamp = n < 2 ? '2026-01-01T09:59:59Z' : '2026-01-01T10:00:00Z';
+            const obs = { ...observation(n + 1), ...stream, sourceTimestamp: timestamp, effectiveTimestamp: timestamp };
+            return {
+              timestamp,
+              usedReceiptFallback: false,
+              position: { lineage: 'example', token: String(n + 1) },
+              observation: reports ? { ...obs, signalId: undefined, schemaVersion: 1, data: {} } : obs,
+            };
+          }
+          return {
+            stream,
+            ...(start <= i && i < offset ? { previous: sample(i) } : {}),
+            items: start <= 2 + i && 2 + i < offset ? [sample(2 + i)] : [],
+          };
+        });
+        return Response.json({
+          ...data,
+          items,
+          hasMore: offset < 4,
+          ...(offset < 4 ? { nextCursor: String(offset) } : {}),
+        });
+      },
+    });
+    const q = { limit, includePrevious: true, from: '2026-01-01T10:00:00Z', to: '2026-01-01T10:00:01Z' };
+    const pages = reports
+      ? client.history.reportPages({ ...q, streams: parents })
+      : client.history.signalPages({ ...q, streams: signals });
+    const refs = [];
+    for await (const page of pages)
+      for (const series of page.items) {
+        if (series.previous) refs.push(series.previous.observation.observationRef);
+        refs.push(...series.items.map((x) => x.observation.observationRef));
+      }
+    expect(refs).toEqual(['ref-1', 'ref-2', 'ref-3', 'ref-4']);
+    if (limit === 2 && !reports) {
+      offset = 0;
+      await expect(client.history.signals({ ...q, streams: signals, limit: 1 })).rejects.toBeInstanceOf(
+        MoavProtocolError,
+      );
+    }
+    await client.dispose();
+  }
+});

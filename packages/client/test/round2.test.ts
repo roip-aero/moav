@@ -444,10 +444,10 @@ describe('subscription identity (round 2, blocker 5)', () => {
     hub.emit('SignalBatch', { ...batch(id, 1, 1), subscriptionRevision: 0 });
     hub.emit('SignalBatch', { ...batch(id, 2, 2), generation: '0' });
     hub.emit('SignalBatch', { ...batch(id, 3, 3), gatewaySessionId: 'session-0' });
-    hub.emit('SignalBatch', batch(id, 4, 4));
+    hub.emit('SignalBatch', batch(id, 1, 4));
     await tick();
     expect(handle.staleEnvelopes).toBe(3);
-    expect(received.map((b) => b.batchSequence)).toEqual(['4']);
+    expect(received.map((b) => b.batchSequence)).toEqual(['1']);
     expect(handle.state).toBe('live');
     expect(handle.discontinuities).toBe(0);
   });

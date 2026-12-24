@@ -89,6 +89,10 @@ describe('snapshot boundary', () => {
     const id = handle.subscriptionId;
     const send = () => hub().emit('SignalBatch', batch(id, 1, 11, 10));
     if (early) send();
+    hub().emit('Snapshot', {
+      ...snapshotComplete(id),
+      states: [{ ...KEY, freshness: 'unknown', evaluatedAt: '2026-01-01T10:00:00Z' }],
+    });
     hub().emit('SnapshotComplete', snapshotComplete(id));
     await handle.snapshot;
     if (!early) send();
@@ -142,6 +146,7 @@ it('distinguishes adjacent ingestion sequences above the safe integer range', as
   const { client, hub } = await connected();
   const handle = await client.subscribeSignals({ streams: [KEY] });
   const id = handle.subscriptionId;
+  hub().emit('Snapshot', { ...snapshotChunk(id, 10), boundarySequence: '9007199254740992' });
   hub().emit('SnapshotComplete', { ...snapshotComplete(id), boundarySequence: '9007199254740992' });
   await handle.snapshot;
   const next = { ...batch(id, 1), observations: [{ ...observation(1), ingestionSequence: '9007199254740993' }] };

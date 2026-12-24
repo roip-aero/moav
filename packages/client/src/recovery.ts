@@ -31,23 +31,36 @@ export async function backfill(history: HistoryClient, h: SubscriptionHandle, du
     gaps = h.discontinuities;
   try {
     if (to - from > duration || !h.checkpoint) throw fail('Checkpoint outside recovery window');
-    for (;;) {
-      const status = await history.availability(range, { signal });
-      throwIfAborted(signal);
-      h.snapshotCheckpoint = status.committedPosition;
-      if (status.committedPosition.lineage !== h.checkpoint.lineage) throw fail('Storage lineage changed');
-      if (status.receiptCoverage.status !== 'complete' || status.receiptCoverage.gaps.length)
-        throw fail('Incomplete recorder coverage');
+    // Scan one fixed boundary, then reconcile persistence lag once. Commits after
+    // the second boundary belong to live delivery and must not prolong recovery.
+    for (const reconcile of [false, true]) {
+      let status;
+      for (;;) {
+        status = await history.availability(range, { signal });
+        throwIfAborted(signal);
+        h.snapshotCheckpoint = status.committedPosition;
+        if (status.committedPosition.lineage !== h.checkpoint.lineage) throw fail('Storage lineage changed');
+        const coverage = status.receiptCoverage;
+        if (
+          coverage.status !== 'complete' ||
+          coverage.gaps.length ||
+          Date.parse(coverage.requested.from) > from ||
+          Date.parse(coverage.requested.to) < Date.parse(range.to)
+        )
+          throw fail('Incomplete recorder coverage');
+        if (!reconcile || (!status.degraded && Number(String(status.recordingLagMs)) === 0)) break;
+        await delay(50, signal);
+      }
       for await (const page of history.recoveryPages(
         { after: h.checkpoint, through: status.committedPosition },
         { signal },
       )) {
         for (const item of page.items) {
           throwIfAborted(signal);
-          if (Date.parse(item.report.receivedTimestamp) >= to - duration) {
-            const selected = h.reports ? [item.report].filter(matches) : item.signals.filter(matches);
-            if (selected.length) h.recovered(selected, item.position);
-          }
+          if (Date.parse(item.report.receivedTimestamp) < to - duration)
+            throw fail('Occurrence outside recovery window');
+          const selected = h.reports ? [item.report].filter(matches) : item.signals.filter(matches);
+          if (selected.length) h.recovered(selected, item.position);
           throwIfAborted(signal);
           if (h.droppedBatches !== drops || h.discontinuities !== gaps) throw fail('Delivery loss during recovery');
           h.checkpoint = item.position;
@@ -55,18 +68,6 @@ export async function backfill(history: HistoryClient, h: SubscriptionHandle, du
       }
       throwIfAborted(signal);
       h.checkpoint = status.committedPosition;
-      const latest = await history.availability(range, { signal });
-      throwIfAborted(signal);
-      h.snapshotCheckpoint = latest.committedPosition;
-      if (latest.committedPosition.lineage !== h.checkpoint.lineage || latest.receiptCoverage.status !== 'complete')
-        throw fail('Coverage changed during recovery');
-      if (
-        !latest.degraded &&
-        Number(String(latest.recordingLagMs)) === 0 &&
-        latest.committedPosition.token === h.checkpoint.token
-      )
-        return;
-      await delay(50, signal);
     }
   } finally {
     clearTimeout(timer);

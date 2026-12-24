@@ -1062,7 +1062,7 @@ export class CommunicationClient {
         if (e instanceof MoavProtocolError || h.ack !== prior) h.fault(e instanceof Error ? e : new Error(String(e)));
         throw e instanceof MoavError ? e : this.#mapInvokeError(e, h.subscriptionId, connection);
       } finally {
-        if (h.replacing === next) h.replacing = undefined;
+        if (h.replacing === next) h.rejectReplacement();
       }
     };
     return raceAbort(raceAbort(work(), generation), o.signal);

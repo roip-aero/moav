@@ -1,0 +1,30 @@
+Implement task T-59: Verify crash boundaries and cross-SDK behavior, then record M5 exit evidence.
+You are working in an isolated git worktree of the Moav repository on branch agent/T-59-m5-exit-evidence.
+Read C:/Workspaces/moav/.agents/GOAL.md and C:/Workspaces/moav/.agents/context/architecture.md (absolute paths in the main checkout; the "Orchestrator decisions" section is binding and newer than any copy in this worktree), and these ADR/spec references: docs/decisions/README.md, .agents/context/architecture.md, .agents/context/roadmap-map.md#milestone-m5.
+Files you own (do not touch anything else): tests/Moav.Gateway.Tests/Requests/Crash/**, tests/Moav.Gateway.Tests/Requests/Integration/**, tests/Moav.Client.Tests/Requests/Parity/**, packages/client/test/requests-parity.test.ts, scripts/requests/**, docs/implementation/evidence/m5/**, docs/implementation/roadmap.md, docs/implementation/requirements.md.
+NEVER edit Moav.slnx or Directory.Packages.props: build/test your projects by path (dotnet build <csproj>, dotnet test <csproj>); if you need a NuGet package not centrally declared, use VersionOverride on the PackageReference.
+Acceptance criteria:
+- OPS-01 and OPS-02, requests.md §Admission and idempotency and §Transitions. Add a deterministic child-process crash harness using temporary requests.db files and explicit synchronization barriers. Terminate before acceptance commit, after acceptance commit, after Running commit, during CancellationRequested and after terminal commit. Restart against the same database and assert the expected durable identity, state, event sequence and provider invocation count at each boundary.
+- OPS-02, requests.md §Transitions. Process-level checks prove that uncommitted work disappears, eligible Accepted work executes once, uncertain work becomes Indeterminate without reexecution and terminal records remain immutable. Include overdue and incompatible Accepted recovery cases. Use bounded waits and clean up owned child processes and temporary storage.
+- OPS-01 and OPS-03, api.md §REST under /api/v1 and §SignalR /hubs/v1/communication. Run C# and TypeScript parity cases against the same synthetic operation definitions and expected fixture outcomes. Verify equivalent submission replay, filtered progress, authoritative results, explicit cancellation, timeout, invalid output, missed-notification reconciliation and independent client disposal.
+- OPS-02 and OPS-03, verification.md lifecycle and integration checks. Record a transition coverage table linking each legal transition, forbidden terminal rewrite, race and crash boundary to executable tests. Record measured coverage when available and explicitly identify any unmeasured target.
+- OPS-01, OPS-02, OPS-03 and DOC-01, roadmap.md §Verification cadence and requirements.md §Requirements. Run the full repository verification gate. Add an M5 verification section with actual per-project .NET and per-workspace Vitest pass, failure and skip counts, totals, commands, environment and evidence links. Preserve historical milestone counts.
+- OPS-01, OPS-02, OPS-03 and DOC-01, requests.md §Transitions and roadmap.md M5 exit evidence. Update roadmap.md with M5 exit notes and remaining limitations. Update requirements.md status cells from measured evidence, marking OPS-01 and OPS-02 passed only if their gates pass, OPS-03 partial pending M7 provider-wide scenario changes, and DOC-01 with the new evidence link. Leave unrelated M4, M6 and M8 gates unchanged.
+- Do not edit Moav.slnx or Directory.Packages.props: list needed projects/packages in the summary (the orchestrator adds them)
+- Resolves M5 gate finding H6 (.agents/reviews/M5-gate-review.md): the crash and parity exit gate
+If C:/Workspaces/moav/.agents/reviews/T-59-findings.md exists (absolute path, outside this worktree), fix every listed blocker in it first.
+Write tests first where the docs require it. Use only invented synthetic data.
+Before finishing run: dotnet build and dotnet test for your projects (-c Release, warnings are errors), dotnet format <csproj> --verify-no-changes, and for npm work: npm run lint, npm run format:check, npm test. Fix failures. Do NOT commit; leave changes in the working tree. End with a short summary of files changed and test results.
+
+ADDITIONAL INSTRUCTIONS (this round):
+RESUME: your previous session on this task was cut off by a usage limit, and its changes are still in the working tree. Review what is already done against every acceptance criterion above. Finish whatever is missing, make all verify commands pass (including any failing tests), and do not redo or revert completed work. Do not commit. End with a summary that lists each acceptance criterion and how it is met.
+
+Notes for T-59 (M5 exit evidence):
+- M5 tasks T-52 to T-58, T-66 and the milestone-gate fixes T-75 to T-77 are merged on main. The gate review is .agents/reviews/M5-gate-review.md; this task resolves H6, the mandatory crash and parity exit gate.
+- If a crash or parity test exposes a real product bug, fix it minimally and say so in your summary.
+- Keep runs bounded, so each verify command finishes in a few minutes. Raw outputs go to the ignored artifacts/ folder; commit only compact summaries (under 100 KB per file).
+- Update the status line at the top of docs/implementation/roadmap.md: M0 to M5 are implemented and verified in CI (GitHub Actions). Record counts factually from the test runs.
+
+The previous session (Codex) was cut off by its usage limit. Verify currently fails: tests/Moav.Gateway.Tests CrashTests.Restart(point: "before", calls: 0, expected: []) and scripts/verify.ps1. Find and fix the cause; run the Gateway tests 3 times.
+
+Work only inside C:/Workspaces/wt-T-59. Do not commit, push, or change git branches. End with a concise summary per acceptance criterion.

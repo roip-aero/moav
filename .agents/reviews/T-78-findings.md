@@ -1,16 +1,19 @@
-### M8. TypeScript broad request watches retain completed identities indefinitely
+APPROVED
 
-**Remaining gap:** The original scenario is a dashboard that stays connected, with no reconnect or notification gap. Only the 500-completion trigger at `request-watch.ts:210-217` handles that case, and no test reaches it. Removing or breaking the counter would leave the current tests passing.
+### Review Summary
 
-**Minimal fix:** Add a fake-hub test to `requests.test.ts`:
+Task T-78 implementation successfully addresses finding M8 and its related resilience risk for broad request watches in the TypeScript client:
 
-1. Open an `{ all: true }` watch.
-2. Emit 500 terminal notifications with distinct request IDs and consecutive `batchSequence` values, so no gap scan occurs.
-3. Make the request listing return nothing, as if retention had purged the records.
-4. Assert that a second listing scan happens after the 500th completion.
-5. Notify the first ID again with the next sequence and assert that the callback receives it again, which shows the entry was pruned.
+1. **Pruning Trigger (`request-watch.ts`):**
+   - Automatically schedules a periodic scan after 500 terminal completions on a continuously connected watch (`++this.#completedSinceScan >= 500`), clearing outdated terminal entries that have been purged by retention.
+   - Distinctly tracks `#periodic` vs manual scan triggers.
 
-**Related risk to check while there:** this periodic scan lists every page of requests. If one of those reads fails, the error reaches `fail()` (`request-watch.ts:219-220`) and the watch is permanently faulted. Before this fix, a connected watch scanned only after a gap or reconnect. Consider retrying a failed periodic scan instead.
+2. **Transient Resilience (`request-watch.ts`):**
+   - Introduced `retryTransient` with exponential backoff and `PERIODIC_SCAN_ATTEMPTS = 3` for listing and individual detail reads during periodic scans, preventing transient 503/connection errors from permanently faulting healthy connected watches.
+   - Correctly propagates non-retryable status codes (e.g. 400) or exhausted attempts as typed `MoavApiError`/`MoavConnectionError`.
 
+3. **Test Coverage (`requests.test.ts`):**
+   - Added comprehensive, deterministic tests covering the 500-completion purge cycle, periodic scan retry behavior with faked timers, exhaustion faulting, and disposal cancellation.
 
-Also fix the related risk above: a transient listing failure during the periodic scan must not permanently fault the watch. Retry with backoff and surface a typed error only after the existing retry policy is exhausted, with a test.
+4. **Compliance:**
+   - No prohibited files (`Moav.slnx`, `Directory.Packages.props`) were modified. Changes are strictly confined to `packages/client`.

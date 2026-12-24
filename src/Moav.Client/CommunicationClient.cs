@@ -49,7 +49,8 @@ public sealed partial class CommunicationClient : ICommunicationClient, IDisposa
 {
     private static readonly Regex HubErrorCode = HubErrorCodePattern();
     private static readonly FrozenSet<string> EventTargets =
-        new[] { HubNames.SubscriptionAck, HubNames.Snapshot, HubNames.SnapshotComplete, HubNames.SignalBatch, HubNames.ReportBatch, HubNames.DeliveryGap }.ToFrozenSet(StringComparer.Ordinal);
+        new[] { HubNames.SubscriptionAck, HubNames.Snapshot, HubNames.SnapshotComplete, HubNames.SignalBatch, HubNames.ReportBatch, HubNames.DeliveryGap,
+            HubNames.RequestSubscriptionAck, HubNames.RequestChanged }.ToFrozenSet(StringComparer.Ordinal);
 
     private readonly CommunicationClientOptions options;
     private readonly TimeProvider time;
@@ -155,7 +156,7 @@ public sealed partial class CommunicationClient : ICommunicationClient, IDisposa
     /// Subscription IDs in use on this client: live or interrupted handles, and released handles whose release the gateway has
     /// not confirmed yet. Diagnostic.
     /// </summary>
-    public int ActiveSubscriptionCount => entries.Count;
+    public int ActiveSubscriptionCount => entries.Count + watches.Count;
 
     /// <summary>Test seam: awaited when SignalR reports Reconnecting, before the client processes the loss.</summary>
     internal Func<Task>? ConnectionLostHookForTests { get; set; }
@@ -573,6 +574,12 @@ public sealed partial class CommunicationClient : ICommunicationClient, IDisposa
 
     private void OnDeliveryGap(HubConnection connection, DeliveryGap gap)
     {
+        if (watches.TryGetValue(gap.SubscriptionId, out var watch) && watch.Connection == connection)
+        {
+            watch.Close(new MoavSubscriptionException(gap.SubscriptionId, MoavSubscriptionException.DeliveryGapCode,
+                "Request notifications lost. Refresh through REST.", gap: gap));
+            return;
+        }
         if (Route(connection, gap.SubscriptionId) is not { } subscription)
         {
             return;
@@ -1295,6 +1302,20 @@ public sealed partial class CommunicationClient : ICommunicationClient, IDisposa
                     handle.OnBatch(batch with { SubscriptionId = handle.SubscriptionId });
                 }
             }));
+        connection.On<Contracts.Requests.RequestSubscriptionAck>(HubNames.RequestSubscriptionAck, ack => Dispatch(ordering, () =>
+        {
+            if (watches.TryGetValue(ack.SubscriptionId, out var watch) && watch.Connection == connection)
+            {
+                watch.Accept(ack);
+            }
+        }));
+        connection.On<Contracts.Requests.RequestChanged>(HubNames.RequestChanged, change => Dispatch(ordering, () =>
+        {
+            if (watches.TryGetValue(change.SubscriptionId, out var watch) && watch.Connection == connection)
+            {
+                watch.Changed(change);
+            }
+        }));
         connection.On<DeliveryGap>(HubNames.DeliveryGap, gap => Dispatch(ordering, () => OnDeliveryGap(connection, gap)));
         connection.Reconnecting += async error =>
         {
@@ -1684,6 +1705,7 @@ public sealed partial class CommunicationClient : ICommunicationClient, IDisposa
 
     private void OnConnectionClosed(HubConnection connection, Exception? cause)
     {
+        _ = CloseWatchesAsync(connection, cause);
         CancellationTokenSource? superseded = null;
         lock (gate)
         {
@@ -1751,7 +1773,7 @@ public sealed partial class CommunicationClient : ICommunicationClient, IDisposa
 
         lock (gate)
         {
-            stopping = StopAsync(stopping, connection);
+            stopping = Task.WhenAll(CloseWatchesAsync(connection, error), StopAsync(stopping, connection));
             return stopping;
         }
     }

@@ -39,6 +39,8 @@ public sealed class KestrelGateway : WebApplicationFactory<Program>, IAsyncLifet
 
     internal KestrelGateway(HubSeams faults) : this() => this.faults = faults;
 
+    internal bool Operations { get; init; }
+
     internal string? HistoryPath { get; init; }
 
     internal int? SubscriptionQueueCapacity { get; init; }
@@ -116,6 +118,13 @@ public sealed class KestrelGateway : WebApplicationFactory<Program>, IAsyncLifet
             ["Requests:Path"] = Path.Combine(files, "requests.db"),
             ["History:Path"] = Path.Combine(files, "history.sqlite"),
         }));
+        if (Operations)
+        {
+            builder.ConfigureAppConfiguration((_, configuration) => configuration.AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                ["Provider:CatalogPath"] = Path.Combine(AppContext.BaseDirectory, "Fixtures", "operations-catalog.json"),
+            }));
+        }
         if (HistoryPath != null)
         {
             builder.ConfigureAppConfiguration((_, configuration) => configuration.AddInMemoryCollection(new Dictionary<string, string?>
@@ -205,6 +214,8 @@ internal sealed class HubSeams : IHubFilter
 
     public IClientProxy? Caller { get; private set; }
 
+    public Moav.Contracts.Requests.RequestSubscriptionAck? RequestAck { get; private set; }
+
     public SubscriptionAck? Accepted { get; private set; }
 
     public bool HoldSnapshot { get; set; }
@@ -250,6 +261,11 @@ internal sealed class HubSeams : IHubFilter
             return RewriteSubscribeResult?.Invoke(ack) ?? ack;
         }
 
+        if (result is Moav.Contracts.Requests.RequestSubscriptionAck requestAck)
+        {
+            Caller = invocationContext.Hub.Clients.Caller;
+            RequestAck = requestAck;
+        }
         return result;
     }
 }

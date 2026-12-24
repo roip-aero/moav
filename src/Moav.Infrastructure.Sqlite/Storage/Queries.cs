@@ -58,7 +58,15 @@ public sealed partial class SqliteHistoryStore
         SqliteCommand Build(string sql) => Query(tx, sql, ("$provider", null), ("$entity", null), ("$id", null), ("$end", end),
             ("$required", (int)query.Required), ("$excluded", (int)excluded), ("$from", query.From.UtcTicks), ("$to", query.To.UtcTicks), ("$limit", query.Limit + 1));
         string select = $"SELECT {columns}, {clock}, {alias}.source {filter}";
-        using var range = Build($"{select} AND {clock}>=$from AND {clock}<$to ORDER BY {clock},{alias}.position LIMIT $limit");
+        string rangeSql = $"{select} AND {clock}>=$from AND {clock}<$to ORDER BY {clock},{alias}.position LIMIT $limit";
+        // Keep one indexed cursor per stream for bounded receipt-time pages. Only
+        // decode winners, avoiding repeated materialization of discarded prefixes.
+        // Larger requests use the single-cursor path to bound statement memory.
+        if (query.TimeBasis == HistoryClock.Received && !query.IncludePrevious && query.Streams.Length is > 1 and <= 256)
+        {
+            return MergeReceived(query, boundary, key, decode, () => Build(rangeSql), token);
+        }
+        using var range = Build(rangeSql);
         using var previous = query.IncludePrevious ? Build($"{select} AND {clock}<$from ORDER BY {clock} DESC,{alias}.position DESC LIMIT 1") : null;
         using var omitted = query.TimeBasis == HistoryClock.Source ?
             Build($"SELECT count(*) {filter} AND {alias}.source IS NULL AND {alias}.received>=$from AND {alias}.received<$to") : null;

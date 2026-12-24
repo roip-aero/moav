@@ -1,6 +1,6 @@
 # Implementation roadmap
 
-**Status** · M0 through M2 are implemented and verified in CI through [GitHub Actions](../../.github/workflows/ci.yml). See the [evidence matrix](requirements.md) for test counts and outstanding V1 requirements.
+**Status** · M0 through M2 are implemented and verified in CI through [GitHub Actions](../../.github/workflows/ci.yml). M3 passed [local SQLite feasibility checks](evidence/m3/README.md#sustained-measurements) at a recorder capacity of 2,048. See the [evidence matrix](requirements.md) for test counts and outstanding V1 requirements.
 
 ## M0 · Foundation
 
@@ -33,13 +33,18 @@ State is volatile. Overflow closes the subscription with a gap and requires a ne
 
 The [catalog tests](m2-evidence.md#catalog-and-composition) cover a Draft 2020-12 subset including properties, required fields, fixed array indices, local references and type and value constraints. With two slots ready per fake source, the merge emits A, B, station twice in FIFO order, or A, station twice when B is idle. M7 still needs the B and station implementations, scenarios and combined startup with the actual synthetic providers. Shared SDK fixtures establish parity for those cases only.
 
-[Session handling](m2-evidence.md#quality-and-sessions) is volatile. The default FIFO remembers 10,000 identities and cannot detect repeats after eviction or restart. Look up the source revision via `TryGetReport(providerId, reportId, out plan)` and `plan.SourceRevision`. M3 must persist revision history, verify durable restoration and measure SQLite storage and query feasibility.
+[Session handling](m2-evidence.md#quality-and-sessions) is volatile. The default FIFO remembers 10,000 identities and cannot detect repeats after eviction or restart. Look up the source revision via `TryGetReport(providerId, reportId, out plan)` and `plan.SourceRevision`. M3 adds optional persistence and compatible restoration.
+
+## M3 · SQLite history and feasibility
+
+**Exit notes** · Local Release verification passed 1,053 .NET tests and 585 Vitest tests with zero skips. The [verification matrix](requirements.md#m3-verification) covers atomic report and signal writes, stored revisions, raw queries, durable positions, receipt-time retention, pressure, coverage and restoration. [Native history](../development.md#native-history) is opt-in. The [correctness fixture](evidence/m3/README.md#correctness) checks ordered snapshots across restart and forces both bounded queues to disclose loss.
+
+The [15-minute ADR-007 run](evidence/m3/README.md#sustained-measurements) retained all 270,000 reports at 2,048 recorder slots. All four latency targets passed and the projected database occupied 5.08 GiB per hour. [Earlier runs](evidence/m3/README.md#adapter-revisions) motivated catalog caching, smaller pages, a filtered index and a receipt-time merge. The former 1,024-slot queue lost 136 reports. The measured 2,048 slots are now the default. Raw latency covers only receipt-time signal reads without previous values. Source (the default), effective time, `IncludePrevious` and report queries were not measured. M4 still owns full history workflows, M7 the Benchmark provider and M9 endurance and deployment verification.
 
 ## Remaining milestones
 
 | Stage | Deliverable and exit evidence |
 | --- | --- |
-| M3 | SQLite, raw queries, retention, coverage, restoration and durable positions. Use a small load fixture before full Benchmark provider exists. Measure storage and query feasibility before expanding history. Revise adapter if required |
 | M4 | Aggregation, export, pagination, filtering, mode-specific delivery, gaps and recovery verified in both SDKs |
 | M5 | Durable request lifecycle, schema validation, progress, deduplication, deadline and crash tests |
 | M6 | Installable packages, isolated examples, reference BFF and shared subscription verification |

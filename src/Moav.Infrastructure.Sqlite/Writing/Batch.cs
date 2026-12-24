@@ -88,12 +88,28 @@ public sealed partial class SqliteHistoryStore : IHistoryStore
             hash.AppendData(JsonSerializer.SerializeToUtf8Bytes(item));
         }
         var digest = hash.GetHashAndReset();
-        var result = await WriteAsync(tx => Append(tx, batch, digest, cancellationToken), cancellationToken).ConfigureAwait(false);
+        var result = await WriteAsync(tx => Append(tx, batch, digest, cancellationToken), cancellationToken, append: true).ConfigureAwait(false);
         foreach (var item in batch)
         {
             pending.TryRemove(item.Report.ObservationRef, out _);
         }
         return result;
+    }
+
+    // Access is serialized by the writer. Match the actual stored document because
+    // retention can remove an inactive revision and allow its name to be reused.
+    private string? cachedManifest;
+    private CatalogManifest? cachedCatalog;
+
+    private CatalogManifest WritingCatalog(SqliteTransaction tx, string revision)
+    {
+        string json = Manifest(tx, revision) ?? throw new InvalidOperationException("Missing revision.");
+        if (cachedManifest != json)
+        {
+            cachedCatalog = JsonSerializer.Deserialize<CatalogManifest>(json) ?? throw new InvalidOperationException("Missing revision.");
+            cachedManifest = json;
+        }
+        return cachedCatalog!;
     }
 
     private StoragePosition Append(SqliteTransaction tx, ImmutableArray<AcceptedOccurrence> batch, byte[] digest, CancellationToken token)
@@ -114,6 +130,7 @@ public sealed partial class SqliteHistoryStore : IHistoryStore
         using var child = Prepare(tx, """
             INSERT INTO signals VALUES($p,$ordinal,$provider,$entity,$signal,$source,$received,$effective,$value,$availability,$flags)
             """, "$p", "$ordinal", "$provider", "$entity", "$signal", "$source", "$received", "$effective", "$value", "$availability", "$flags");
+        var catalogs = new Dictionary<string, CatalogManifest>(StringComparer.Ordinal);
         var definitions = new Dictionary<(string Revision, string Provider, string Report, int Version), HashSet<string>>();
         foreach (var item in batch)
         {
@@ -122,7 +139,11 @@ public sealed partial class SqliteHistoryStore : IHistoryStore
             var key = (r.CatalogRevision, r.ProviderId, r.ReportId, r.SchemaVersion);
             if (!definitions.TryGetValue(key, out var ids))
             {
-                var catalog = Catalog(tx, r.CatalogRevision) ?? throw new InvalidOperationException("Missing revision.");
+                if (!catalogs.TryGetValue(r.CatalogRevision, out var catalog))
+                {
+                    catalog = WritingCatalog(tx, r.CatalogRevision);
+                    catalogs.Add(r.CatalogRevision, catalog);
+                }
                 var descriptor = catalog.Reports.SingleOrDefault(d => d.ProviderId == r.ProviderId && d.Id == r.ReportId);
                 if (descriptor?.SchemaVersion != r.SchemaVersion || !catalog.Schemas!.Any(s => s.SchemaId == descriptor.SchemaId && s.Version == r.SchemaVersion))
                 {

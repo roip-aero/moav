@@ -7,7 +7,7 @@ namespace Moav.Application.History.Recording;
 public sealed class TransientStorageException(string message, Exception innerException)
     : IOException(message, innerException);
 
-public sealed record RecordingOptions(int Capacity = 1024, int BatchSize = 100)
+public sealed record RecordingOptions(int Capacity = 2048, int BatchSize = 100)
 {
     public int MaxAttempts { get; init; } = 3;
     public TimeSpan RetryDelay { get; init; } = TimeSpan.FromMilliseconds(50);

@@ -12,6 +12,10 @@ public sealed partial class SqliteHistoryStore
         {
             throw new NotSupportedException("Unsupported history schema.");
         }
+        // On new files, smaller leaves limit write amplification when one
+        // transaction appends to thousands of distinct stream indexes.
+        command.CommandText = "PRAGMA page_size=1024";
+        command.ExecuteNonQuery();
         command.CommandText = "PRAGMA journal_mode=WAL";
         if (command.ExecuteScalar() is not "wal")
         {
@@ -74,7 +78,7 @@ public sealed partial class SqliteHistoryStore
             PRIMARY KEY(position,ordinal), UNIQUE(position,signal)) WITHOUT ROWID;
         CREATE INDEX report_source ON reports(provider,entity,report,source,position);
         CREATE INDEX report_received ON reports(provider,entity,report,received,position);
-        CREATE INDEX signal_source ON signals(provider,entity,signal,source,position);
+        CREATE INDEX signal_source ON signals(provider,entity,signal,source,position) WHERE source IS NOT NULL;
         CREATE INDEX signal_received ON signals(provider,entity,signal,received,position);
         CREATE INDEX retention ON reports(received,position);
 

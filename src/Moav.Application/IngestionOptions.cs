@@ -7,7 +7,7 @@ public sealed class IngestionOptions
     public const string SectionName = "Ingestion";
 
     /// <summary>Capacity of the provider-to-processor channel. Cooperative producers wait when it is full.</summary>
-    public int ChannelCapacity { get; set; } = 1024;
+    public int ChannelCapacity { get; set; } = 2048;
 
     /// <summary>Number of recent observation identities remembered for duplicate detection.</summary>
     public int DuplicateWindow { get; set; } = 10_000;

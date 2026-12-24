@@ -7,7 +7,7 @@ internal sealed class HistoryOptions
 {
     public bool Enabled { get; set; }
     public string Path { get; set; } = "moav-history.sqlite";
-    public int Capacity { get; set; } = 1024;
+    public int Capacity { get; set; } = 2048;
     public int BatchSize { get; set; } = 100;
     public int FlushIntervalMs { get; set; } = 100;
     public int MaxAttempts { get; set; } = 3;
@@ -43,6 +43,10 @@ internal sealed class HistoryOptionsValidator(IConfiguration configuration) : IV
             {
                 errors.Add($"History:{property.Name} must be positive.");
             }
+        }
+        if (options.BudgetBytes < 256L * 1024 * 1024)
+        {
+            errors.Add("History:BudgetBytes must be at least 268435456 (256 MiB) to allow for WAL space.");
         }
         const int tenYearsInMinutes = 10 * 365 * 24 * 60;
         if (options.RetentionMinutes > tenYearsInMinutes)

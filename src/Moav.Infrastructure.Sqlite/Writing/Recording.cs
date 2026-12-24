@@ -42,7 +42,7 @@ public sealed partial class SqliteHistoryStore
             using var insert = Query(tx, "INSERT INTO recorder_markers(gateway,event,received) VALUES($g,$e,$t)",
                 ("$g", marker.GatewaySessionId), ("$e", (int)marker.Event), ("$t", time));
             return insert.ExecuteNonQuery();
-        }, cancellationToken);
+        }, cancellationToken, lifecycle: marker.Event);
 
     private static void CompactGaps(SqliteTransaction tx)
     {

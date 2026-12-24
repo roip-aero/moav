@@ -1,4 +1,7 @@
 using System.Collections.Immutable;
+using System.Net;
+using System.Net.Http.Json;
+using System.Text.Json.Nodes;
 using Microsoft.AspNetCore.TestHost;
 using Microsoft.Extensions.DependencyInjection;
 using Moav.Application.History.Contracts;
@@ -13,7 +16,7 @@ namespace Moav.Gateway.Tests.History.Api;
 public sealed class HistoryCancellationTests
 {
     [Fact]
-    public async Task ClientDisconnectCancelsStorageRead()
+    public async Task SixteenBlockedReadsShareTheCeilingAndReleasePermitsOnDisconnect()
     {
         var directory = Directory.CreateTempSubdirectory();
         try
@@ -31,11 +34,29 @@ public sealed class HistoryCancellationTests
                 return ready.IsSuccessStatusCode;
             }, "gateway readiness");
             using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(token);
-            var request = client.GetAsync(new Uri("/api/v1/history/availability", UriKind.Relative), cancellation.Token);
-            var readToken = await store.Reading.Task.WaitAsync(ProviderGatewayFactory.HangGuard, token);
+            var route = new Uri("/api/v1/history/availability", UriKind.Relative);
+            var blocked = Enumerable.Range(0, 16).Select(_ => client.GetAsync(route, cancellation.Token)).ToArray();
+            await store.Full.Task.WaitAsync(ProviderGatewayFactory.HangGuard, token);
+            using var excess = await client.PostAsJsonAsync(new Uri("/api/v1/history/reports/query", UriKind.Relative),
+                new
+                {
+                    streams = new[] { new { providerId = "test.one", entityId = "a", reportId = "test.packet" } },
+                    from = "1970-01-01T00:00:00Z",
+                    to = "1970-01-01T00:00:08Z"
+                }, token);
+            Assert.Equal(HttpStatusCode.TooManyRequests, excess.StatusCode);
+            Assert.NotNull(excess.Headers.RetryAfter);
+            Assert.Equal("HISTORY_QUERY_LIMIT", (await excess.Content.ReadFromJsonAsync<JsonNode>(token))!["code"]!.ToString());
             await cancellation.CancelAsync();
-            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => request);
-            Assert.True(readToken.IsCancellationRequested);
+            foreach (var request in blocked)
+            {
+                await Assert.ThrowsAnyAsync<OperationCanceledException>(() => request);
+            }
+            await Eventually.TrueAsync(async () =>
+            {
+                using var retry = await client.GetAsync(route, token);
+                return retry.IsSuccessStatusCode;
+            }, "permit released after cancellation");
         }
         finally
         {
@@ -81,7 +102,8 @@ public sealed class HistoryCancellationTests
 
     private sealed class BlockedCoverage(IHistoryStore store, bool trim = false) : IHistoryStore
     {
-        public TaskCompletionSource<CancellationToken> Reading { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private int reads;
+        public TaskCompletionSource Full { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
         public async Task<HistoryCoverage> GetCoverageAsync(ReceiptInterval interval, CancellationToken cancellationToken)
         {
@@ -91,7 +113,15 @@ public sealed class HistoryCancellationTests
                 await store.ApplyRetentionAsync(new(DateTimeOffset.UnixEpoch.AddSeconds(2)), cancellationToken);
                 return coverage;
             }
-            Reading.SetResult(cancellationToken);
+            int count = Interlocked.Increment(ref reads);
+            if (count > 16)
+            {
+                return await store.GetCoverageAsync(interval, cancellationToken);
+            }
+            if (count == 16)
+            {
+                Full.SetResult();
+            }
             await Task.Delay(ProviderGatewayFactory.HangGuard, cancellationToken);
             throw new TimeoutException("Read was not cancelled.");
         }

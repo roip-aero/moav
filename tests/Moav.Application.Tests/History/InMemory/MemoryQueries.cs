@@ -71,11 +71,15 @@ internal sealed partial class MemoryHistory
 
             var sorted = matches.OrderBy(x => x.Item.Timestamp).ThenBy(x => x.Order).ThenBy(x => x.Id, StringComparer.Ordinal).ToArray();
             var previous = sorted.TakeWhile(x => x.Item.Timestamp < query.From).Reverse().DistinctBy(x => x.Key).Reverse();
-            var page = previous.Concat(sorted.Where(x => x.Item.Timestamp >= query.From)).Take(query.Limit + 1).ToArray();
+            var page = previous.Concat(sorted.Where(x => x.Item.Timestamp >= query.From))
+                .Where(x => query.After == null || query.After.Precedes(x.Item.Timestamp.UtcTicks, x.Order, x.Id))
+                .Take(query.Limit + 1).ToArray();
             var lookup = page.Take(query.Limit).ToLookup(x => x.Key, x => x.Item);
             var series = query.Streams.Select(key => new HistorySeries<TKey, T>(key,
                 [.. lookup[key].Where(i => i.Timestamp >= query.From)], lookup[key].FirstOrDefault(i => i.Timestamp < query.From)));
-            return Task.FromResult(new RawPage<TKey, T>(status, boundary, [.. series], page.Length > query.Limit, missing));
+            var last = page.Take(query.Limit).LastOrDefault();
+            HistoryKey? next = page.Length > query.Limit ? new(last.Item.Timestamp.UtcTicks, last.Order, last.Id) : null;
+            return Task.FromResult(new RawPage<TKey, T>(status, boundary, [.. series], next != null, missing, next));
         }
     }
 }

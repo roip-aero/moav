@@ -15,20 +15,21 @@ internal static partial class HistoryEndpoints
     public static void Map(RouteGroupBuilder api)
     {
         var history = api.MapGroup("/history");
-        history.AddEndpointFilter(StorageAsync);
+        var permits = new SemaphoreSlim(16, 16);
+        history.AddEndpointFilter((context, next) => StorageAsync(context, next, permits));
         MapRaw(history);
         history.MapGet("/reports/{observationRef}", ParentAsync)
-            .Produces<HistoryParent>().ProducesProblem(400).ProducesProblem(404).ProducesProblem(409).ProducesProblem(410).ProducesProblem(503)
+            .Produces<HistoryParent>().ProducesProblem(400).ProducesProblem(404).ProducesProblem(409).ProducesProblem(410).ProducesProblem(429).ProducesProblem(503)
             .WithDescription("Original report, children and schema. 409 PARENT_PENDING, 410 PARENT_EXPIRED, 404 PARENT_UNKNOWN. 503 HISTORY_DISABLED or HISTORY_UNAVAILABLE.");
         history.MapPost("/recovery/query", RecoverAsync)
-            .Produces<RecoveryResult>().ProducesProblem(400).ProducesProblem(409).ProducesProblem(410).ProducesProblem(415).ProducesProblem(503)
+            .Produces<RecoveryResult>().ProducesProblem(400).ProducesProblem(409).ProducesProblem(410).ProducesProblem(415).ProducesProblem(429).ProducesProblem(503)
             .WithDescription("Read complete occurrences in (after,through]. Omit through on the first request, then reuse it with the last processed position. 409 CHECKPOINT_FOREIGN or 410 CHECKPOINT_EXPIRED requires a new snapshot. 503 HISTORY_DISABLED or HISTORY_UNAVAILABLE.");
         history.MapGet("/availability", AvailabilityAsync)
-            .Produces<HistoryAvailability>().ProducesProblem(400).ProducesProblem(503)
+            .Produces<HistoryAvailability>().ProducesProblem(400).ProducesProblem(429).ProducesProblem(503)
             .WithDescription("Recorder-wide receipt coverage over UTC [from,to), defaulting to the configured retention window. 503 HISTORY_DISABLED or HISTORY_UNAVAILABLE.");
     }
 
-    private static async ValueTask<object?> StorageAsync(EndpointFilterInvocationContext invocation, EndpointFilterDelegate next)
+    private static async ValueTask<object?> StorageAsync(EndpointFilterInvocationContext invocation, EndpointFilterDelegate next, SemaphoreSlim permits)
     {
         var context = invocation.HttpContext;
         context.Response.Headers.CacheControl = "no-store";
@@ -40,7 +41,20 @@ internal static partial class HistoryEndpoints
         {
             if (context.RequestServices.GetRequiredService<HistoryRuntime>().Recorder is not null)
             {
-                return await next(invocation).ConfigureAwait(false);
+                if (!await permits.WaitAsync(0, context.RequestAborted).ConfigureAwait(false))
+                {
+                    context.Response.Headers.RetryAfter = "1";
+                    return ApiProblems.Create(context, 429, HistoryErrors.QueryLimit, "History query limit reached.",
+                        "All 16 history readers are busy. Retry after one second or reduce concurrent requests.");
+                }
+                try
+                {
+                    return await next(invocation).ConfigureAwait(false);
+                }
+                finally
+                {
+                    permits.Release();
+                }
             }
         }
         catch (Exception ex) when (ex is not OutOfMemoryException && !context.RequestAborted.IsCancellationRequested)

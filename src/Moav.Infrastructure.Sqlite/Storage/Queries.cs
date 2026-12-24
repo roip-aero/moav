@@ -56,15 +56,25 @@ public sealed partial class SqliteHistoryStore
             }
         }
         SqliteCommand Build(string sql) => Query(tx, sql, ("$provider", null), ("$entity", null), ("$id", null), ("$end", end),
-            ("$required", (int)query.Required), ("$excluded", (int)excluded), ("$from", query.From.UtcTicks), ("$to", query.To.UtcTicks), ("$limit", query.Limit + 1));
+            ("$required", (int)query.Required), ("$excluded", (int)excluded), ("$from", query.From.UtcTicks), ("$to", query.To.UtcTicks), ("$limit", query.Limit + 1),
+            ("$ticks", query.After?.Ticks), ("$order", query.After?.Order), ("$lastId", query.After?.Id));
         string select = $"SELECT {columns}, {clock}, {alias}.source {filter}";
-        string rangeSql = $"{select} AND {clock}>=$from AND {clock}<$to ORDER BY {clock},{alias}.position LIMIT $limit";
+        string seek = query.After == null ? "" : $" AND ({clock},{alias}.position,$id)>($ticks,$order,$lastId)";
+        string rangeSql = $"{select} AND {clock}>=$from AND {clock}<$to{seek} ORDER BY {clock},{alias}.position LIMIT $limit";
         // Keep one indexed cursor per stream for bounded receipt-time pages. Only
         // decode winners, avoiding repeated materialization of discarded prefixes.
         // Larger requests use the single-cursor path to bound statement memory.
         if (query.TimeBasis == HistoryClock.Received && !query.IncludePrevious && query.Streams.Length is > 1 and <= 256)
         {
-            return MergeReceived(query, boundary, key, decode, () => Build(rangeSql), token);
+            // MergeReceived decodes only the winners, in global order.
+            HistoryKey? tail = null;
+            T Record(SqliteDataReader row)
+            {
+                tail = new(row.GetInt64(row.FieldCount - 2), row.GetInt64(0), row.GetString(3));
+                return decode(row);
+            }
+            var merged = MergeReceived(query, boundary, key, Record, () => Build(rangeSql), token);
+            return merged.Truncated ? merged with { Next = tail } : merged;
         }
         using var range = Build(rangeSql);
         using var previous = query.IncludePrevious ? Build($"{select} AND {clock}<$from ORDER BY {clock} DESC,{alias}.position DESC LIMIT 1") : null;
@@ -107,6 +117,11 @@ public sealed partial class SqliteHistoryStore
                     token.ThrowIfCancellationRequested();
                     long ticks = row.GetInt64(row.FieldCount - 2);
                     long order = row.GetInt64(0);
+                    // Seek after selecting the true predecessor, never substitute an older row.
+                    if (command == previous && query.After != null && !query.After.Precedes(ticks, order, id))
+                    {
+                        continue;
+                    }
                     bool fallback = query.TimeBasis == HistoryClock.Effective && row.IsDBNull(row.FieldCount - 1);
                     matches.Add((ticks, order, id, stream, new(decode(row), Position(boundary.Lineage, order), Time(ticks), fallback)));
                     if (matches.Count > query.Limit + 1)
@@ -124,7 +139,13 @@ public sealed partial class SqliteHistoryStore
         var lookup = matches.Take(query.Limit).ToLookup(x => x.Key, x => x.Item);
         var series = query.Streams.Select(k => new HistorySeries<TKey, T>(k, [.. lookup[k].Where(x => x.Timestamp >= query.From)],
             lookup[k].FirstOrDefault(x => x.Timestamp < query.From)));
-        return new(status, boundary, [.. series], matches.Count > query.Limit, missing);
+        HistoryKey? next = null;
+        if (matches.Count > query.Limit)
+        {
+            var tail = matches.ElementAt(query.Limit - 1);
+            next = new(tail.Time, tail.Order, tail.Id);
+        }
+        return new(status, boundary, [.. series], next != null, missing, next);
     }
 }
 

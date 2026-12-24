@@ -162,18 +162,83 @@ public sealed class HistoryApiTests
                 Assert.Equal(fixture[clock]!.AsArray().Select(i => i!.ToString()), items.Select(i => i!["observation"]!["observationRef"]!.ToString()));
                 Assert.Equal(clock == "effective", items.Last()!["usedReceiptFallback"]!.GetValue<bool>());
             }
+            query["requiredFlags"] = new JsonArray("duplicate");
+            query["excludedFlags"] = new JsonArray("outOfOrder");
+            var filtered = await PostAsync(client, "signals", query);
+            Assert.Equal("ref-5", Assert.Single(filtered["items"]![0]!["items"]!.AsArray())!["observation"]!["observationRef"]!.ToString());
+            query["qualityPolicy"] = "excludeDuplicates";
+            await PostAsync(client, "signals", query, HttpStatusCode.BadRequest);
+            query["requiredFlags"] = new JsonArray();
+            Assert.Equal(3, (await PostAsync(client, "signals", query))["items"]![0]!["items"]!.AsArray().Count);
+            query["qualityPolicy"] = "validMeasurements";
+            Assert.Equal(2, (await PostAsync(client, "signals", query))["items"]![0]!["items"]!.AsArray().Count);
             query["streams"] = JsonNode.Parse("""[{"providerId":"test.one","entityId":"a","reportId":"test.packet"}]""");
             query["to"] = "1970-01-01T00:00:03Z";
             var reports = await PostAsync(client, "reports", query);
             Assert.Equal("ref-1", Assert.Single(reports["items"]![0]!["items"]!.AsArray())!["observation"]!["observationRef"]!.ToString());
+            var duplicate = query.DeepClone();
+            duplicate["streams"]!.AsArray().Add(query["streams"]![0]!.DeepClone());
+            Assert.Equal("VALIDATION_FAILED", (await PostAsync(client, "reports", duplicate, HttpStatusCode.BadRequest))["code"]!.ToString());
             foreach (var (name, value) in new (string, JsonNode)[] { ("mode", "average"), ("flags", "invalid"), ("limit", 10001),
-                ("from", "1970-01-01T00:00:03Z"), ("from", "1970-01-01T00:00:02+01:00"), ("cursor", "invalid") })
+                ("from", "1970-01-01T00:00:03Z"), ("from", "1970-01-01T00:00:02+01:00"), ("limit", 0), ("requiredFlags", new JsonArray("unknown")) })
             {
                 var invalid = query.DeepClone();
                 invalid[name] = value;
                 var problem = await PostAsync(client, "reports", invalid, HttpStatusCode.BadRequest);
                 Assert.Equal("VALIDATION_FAILED", problem["code"]!.ToString());
             }
+        }
+        finally
+        {
+            directory.Delete(true);
+        }
+    }
+
+    [Fact]
+    public async Task CursorPinsBoundaryAndDistinguishesInvalidForeignTrimmedAndExpired()
+    {
+        var directory = Directory.CreateTempSubdirectory();
+        try
+        {
+            await using var host = Open(Path.Combine(directory.FullName, "pages.sqlite"));
+            await host.WaitUntilReadyAsync();
+            using var client = host.CreateClient();
+            var store = host.Services.GetRequiredService<IHistoryStore>();
+            await store.SaveCatalogAsync(Catalog("r1"), Token);
+            var end = await store.WriteBatchAsync([Sample(1), Sample(2), Sample(3)], Token);
+            var query = JsonNode.Parse("""
+                {"streams":[{"providerId":"test.one","entityId":"a","reportId":"test.packet"}],
+                 "from":"1970-01-01T00:00:01Z","to":"1970-01-01T00:00:03Z","limit":1}
+                """)!;
+            var first = await PostAsync(client, "reports", query);
+            var cursor = first["nextCursor"]!.ToString();
+            query["cursor"] = cursor + "A";
+            Assert.Equal("CURSOR_INVALID", (await PostAsync(client, "reports", query, HttpStatusCode.BadRequest))["code"]!.ToString());
+            query["cursor"] = cursor;
+            query["timeBasis"] = "received";
+            Assert.Equal("CURSOR_INVALID", (await PostAsync(client, "reports", query, HttpStatusCode.BadRequest))["code"]!.ToString());
+            query["timeBasis"] = "source";
+            query["from"] = "1970-01-01T00:00:01.0000000Z";
+            await store.WriteBatchAsync([Occurrence(Sample(4).Report with { SourceTimestamp = Start.AddSeconds(1).AddTicks(1) })], Token);
+            var last = await PostAsync(client, "reports", query);
+            Assert.Equal(end.Token, last["metadata"]!["committedPosition"]!["token"]!.ToString());
+            Assert.Equal("ref-2", Assert.Single(last["items"]![0]!["items"]!.AsArray())!["observation"]!["observationRef"]!.ToString());
+            Assert.False(last["hasMore"]!.GetValue<bool>());
+            var fractional = query.DeepClone();
+            fractional["cursor"] = null;
+            fractional["from"] = "1970-01-01T00:00:01.0000001Z";
+            fractional["to"] = "1970-01-01T00:00:02.0000000Z";
+            var narrow = await PostAsync(client, "reports", fractional);
+            Assert.Equal("1970-01-01T00:00:01.0000001Z", Assert.Single(narrow["items"]![0]!["items"]!.AsArray())!["timestamp"]!.ToString());
+            Assert.False(narrow["hasMore"]!.GetValue<bool>());
+            await using var other = Open(Path.Combine(directory.FullName, "foreign.sqlite"));
+            await other.WaitUntilReadyAsync();
+            using var foreign = other.CreateClient();
+            Assert.Equal("CURSOR_FOREIGN", (await PostAsync(foreign, "reports", query, HttpStatusCode.Conflict))["code"]!.ToString());
+            await store.ApplyRetentionAsync(new(Start.AddSeconds(2)), Token);
+            Assert.Equal("CURSOR_RETENTION", (await PostAsync(client, "reports", query, HttpStatusCode.Gone))["code"]!.ToString());
+            ((FakeTimeProvider)host.Clock).Advance(TimeSpan.FromMinutes(15));
+            Assert.Equal("CURSOR_EXPIRED", (await PostAsync(client, "reports", query, HttpStatusCode.Gone))["code"]!.ToString());
         }
         finally
         {
@@ -274,7 +339,7 @@ public sealed class HistoryApiTests
     }
 
     [Fact]
-    public async Task GlobalCeilingTruncatesAcrossStreamsWithoutIssuingCursor()
+    public async Task GlobalCeilingPaginatesAcrossStreams()
     {
         var directory = Directory.CreateTempSubdirectory();
         try
@@ -294,7 +359,11 @@ public sealed class HistoryApiTests
             query["to"] = "1970-01-02T00:00:00Z";
             var page = await PostAsync(client, "signals", query);
             Assert.True(page["hasMore"]!.GetValue<bool>());
-            Assert.Null(page["nextCursor"]);
+            query["cursor"] = page["nextCursor"]!.ToString();
+            var last = await PostAsync(client, "signals", query);
+            Assert.False(last["hasMore"]!.GetValue<bool>());
+            Assert.Null(last["nextCursor"]);
+            Assert.Equal("ref-10001", Assert.Single(last["items"]![0]!["items"]!.AsArray())!["observation"]!["observationRef"]!.ToString());
             Assert.Equal(5000, page["items"]![0]!["items"]!.AsArray().Count);
             Assert.Equal(5000, page["items"]![1]!["items"]!.AsArray().Count);
         }

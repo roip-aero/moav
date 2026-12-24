@@ -15,7 +15,7 @@ public sealed record RawQuery<TKey>(
     HistoryClock TimeBasis = HistoryClock.Source, HistoryMode Mode = HistoryMode.Raw,
     QualityPolicy QualityPolicy = QualityPolicy.AllObservations, bool IncludePrevious = false,
     StoragePosition? Boundary = null, int Limit = 10_000,
-    ObservationFlags Required = ObservationFlags.None, ObservationFlags Excluded = ObservationFlags.None)
+    ObservationFlags Required = ObservationFlags.None, ObservationFlags Excluded = ObservationFlags.None, HistoryKey? After = null)
     where TKey : notnull
 {
     public const int MaximumItems = 10_000;
@@ -66,4 +66,10 @@ public sealed record HistorySeries<TKey, T>(TKey Stream, ImmutableArray<HistoryI
 /// <summary>Series follow request order. Previous items count against the global limit.
 /// MissingSourceCount counts otherwise matching omissions received within the requested interval.</summary>
 public sealed record RawPage<TKey, T>(PositionStatus Status, StoragePosition Boundary, ImmutableArray<HistorySeries<TKey, T>> Series,
-    bool Truncated, int MissingSourceCount);
+    bool Truncated, int MissingSourceCount, HistoryKey? Next = null);
+
+public sealed record HistoryKey(long Ticks, long Order, string Id)
+{
+    public bool Precedes(long ticks, long order, string id) =>
+        Ticks < ticks || (Ticks == ticks && (Order < order || (Order == order && string.CompareOrdinal(Id, id) < 0)));
+}

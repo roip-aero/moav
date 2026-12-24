@@ -549,7 +549,7 @@ export interface paths {
     };
     readonly get?: never;
     readonly put?: never;
-    /** @description Raw UTC [from,to) by explicit stream. Previous observations count toward the global limit of 10000. If hasMore, narrow the query. No cursor is issued. Coverage always uses receipt time. 503 HISTORY_DISABLED or HISTORY_UNAVAILABLE. */
+    /** @description Raw UTC [from,to) by explicit stream. Previous observations count toward the global limit of 10000. If hasMore, repeat the query with nextCursor as cursor within 15 minutes of the first page. Restart the query after gateway restart or retention. Coverage always uses receipt time. 503 HISTORY_DISABLED or HISTORY_UNAVAILABLE. */
     readonly post: {
       readonly parameters: {
         readonly query?: never;
@@ -581,8 +581,35 @@ export interface paths {
             readonly 'application/problem+json': components['schemas']['ProblemDetails'];
           };
         };
+        /** @description Conflict */
+        readonly 409: {
+          headers: {
+            readonly [name: string]: unknown;
+          };
+          content: {
+            readonly 'application/problem+json': components['schemas']['ProblemDetails'];
+          };
+        };
+        /** @description Gone */
+        readonly 410: {
+          headers: {
+            readonly [name: string]: unknown;
+          };
+          content: {
+            readonly 'application/problem+json': components['schemas']['ProblemDetails'];
+          };
+        };
         /** @description Unsupported Media Type */
         readonly 415: {
+          headers: {
+            readonly [name: string]: unknown;
+          };
+          content: {
+            readonly 'application/problem+json': components['schemas']['ProblemDetails'];
+          };
+        };
+        /** @description Too Many Requests */
+        readonly 429: {
           headers: {
             readonly [name: string]: unknown;
           };
@@ -616,7 +643,7 @@ export interface paths {
     };
     readonly get?: never;
     readonly put?: never;
-    /** @description Raw UTC [from,to) by explicit stream. Previous observations count toward the global limit of 10000. If hasMore, narrow the query. No cursor is issued. Coverage always uses receipt time. 503 HISTORY_DISABLED or HISTORY_UNAVAILABLE. */
+    /** @description Raw UTC [from,to) by explicit stream. Previous observations count toward the global limit of 10000. If hasMore, repeat the query with nextCursor as cursor within 15 minutes of the first page. Restart the query after gateway restart or retention. Coverage always uses receipt time. 503 HISTORY_DISABLED or HISTORY_UNAVAILABLE. */
     readonly post: {
       readonly parameters: {
         readonly query?: never;
@@ -648,8 +675,35 @@ export interface paths {
             readonly 'application/problem+json': components['schemas']['ProblemDetails'];
           };
         };
+        /** @description Conflict */
+        readonly 409: {
+          headers: {
+            readonly [name: string]: unknown;
+          };
+          content: {
+            readonly 'application/problem+json': components['schemas']['ProblemDetails'];
+          };
+        };
+        /** @description Gone */
+        readonly 410: {
+          headers: {
+            readonly [name: string]: unknown;
+          };
+          content: {
+            readonly 'application/problem+json': components['schemas']['ProblemDetails'];
+          };
+        };
         /** @description Unsupported Media Type */
         readonly 415: {
+          headers: {
+            readonly [name: string]: unknown;
+          };
+          content: {
+            readonly 'application/problem+json': components['schemas']['ProblemDetails'];
+          };
+        };
+        /** @description Too Many Requests */
+        readonly 429: {
           headers: {
             readonly [name: string]: unknown;
           };
@@ -731,6 +785,15 @@ export interface paths {
         };
         /** @description Gone */
         readonly 410: {
+          headers: {
+            readonly [name: string]: unknown;
+          };
+          content: {
+            readonly 'application/problem+json': components['schemas']['ProblemDetails'];
+          };
+        };
+        /** @description Too Many Requests */
+        readonly 429: {
           headers: {
             readonly [name: string]: unknown;
           };
@@ -825,6 +888,15 @@ export interface paths {
             readonly 'application/problem+json': components['schemas']['ProblemDetails'];
           };
         };
+        /** @description Too Many Requests */
+        readonly 429: {
+          headers: {
+            readonly [name: string]: unknown;
+          };
+          content: {
+            readonly 'application/problem+json': components['schemas']['ProblemDetails'];
+          };
+        };
         /** @description Service Unavailable */
         readonly 503: {
           headers: {
@@ -873,6 +945,15 @@ export interface paths {
         };
         /** @description Bad Request */
         readonly 400: {
+          headers: {
+            readonly [name: string]: unknown;
+          };
+          content: {
+            readonly 'application/problem+json': components['schemas']['ProblemDetails'];
+          };
+        };
+        /** @description Too Many Requests */
+        readonly 429: {
           headers: {
             readonly [name: string]: unknown;
           };
@@ -1035,6 +1116,9 @@ export interface components {
       readonly includePrevious?: boolean;
       /** @description Defaults to 10000. */
       readonly limit?: number;
+      readonly cursor?: string;
+      readonly requiredFlags?: components['schemas']['ObservationFlags'];
+      readonly excludedFlags?: components['schemas']['ObservationFlags'];
     };
     readonly HistoryQueryOfSignalKey: {
       readonly streams: readonly components['schemas']['SignalKey'][];
@@ -1049,6 +1133,9 @@ export interface components {
       readonly includePrevious?: boolean;
       /** @description Defaults to 10000. */
       readonly limit?: number;
+      readonly cursor?: string;
+      readonly requiredFlags?: components['schemas']['ObservationFlags'];
+      readonly excludedFlags?: components['schemas']['ObservationFlags'];
     };
     readonly HistoryResultOfReportKeyAndReportObservation: {
       readonly items: readonly components['schemas']['RawSeriesOfReportKeyAndReportObservation'][];
@@ -1056,6 +1143,7 @@ export interface components {
       readonly hasMore: boolean;
       /** Format: int32 */
       readonly missingSourceCount: number;
+      readonly nextCursor?: string;
     };
     readonly HistoryResultOfSignalKeyAndSignalObservation: {
       readonly items: readonly components['schemas']['RawSeriesOfSignalKeyAndSignalObservation'][];
@@ -1063,6 +1151,7 @@ export interface components {
       readonly hasMore: boolean;
       /** Format: int32 */
       readonly missingSourceCount: number;
+      readonly nextCursor?: string;
     };
     readonly JsonElement: unknown;
     /**

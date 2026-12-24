@@ -25,7 +25,7 @@ This file is the orchestrator's run-book. **After any context summary, re-read t
 
 - **No shared files:** no two concurrent tasks may modify the same file. Run up to 5 Codex tasks in parallel. Worktrees go in `../wt-<id>`, on branches `agent/<id>-<slug>`.
 - **Retry cap:** 3 fix rounds, then one extra round. After that, merge unless a crash or data-correctness bug remains; for those, do targeted fix rounds with regression tests.
-- **Merge gate on main:** after every merge batch, run `bash .agents/bin/gate.sh`. It runs verify, e2e and smoke in a separate `../wt-gate` worktree, because the user may run the demo from the main checkout, which locks `node_modules`. Never stop the user's processes. Push to origin/main after each green milestone merge batch (the user approved pushing).
+- **Merge gate on main:** after every merge batch, run `bash .agents/bin/gate.sh`. It runs verify, e2e and smoke in a separate `../wt-verify` worktree, because the user may run the demo from the main checkout, which locks `node_modules`. Never stop the user's processes. Push to origin/main after each green milestone merge batch (the user approved pushing).
 - **Orchestrator owns `Moav.slnx` and `Directory.Packages.props`:** add new projects and centralize package versions there after merges.
 - **Never commit** the user's `docs/architecture/Moav-V1.pptx`, `moav-v1.html` or `~$Moav-V1.pptx`.
 - **Windows:** use `MSBUILDDISABLENODEREUSE=1`. Worktree folders may be locked after removal; ignore that.

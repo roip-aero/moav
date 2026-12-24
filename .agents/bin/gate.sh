@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
 # Serialize merges and gates across concurrently running waves.
 LOCKD="$(cd "$(dirname "$0")/../.." && pwd -W)/.agents/.main.lock"; until mkdir "$LOCKD" 2>/dev/null; do sleep 15; done; trap 'rmdir "$LOCKD" 2>/dev/null' EXIT
-# Usage: .agents/bin/gate.sh   - runs the main merge gate in a dedicated worktree (../wt-gate),
+# Usage: .agents/bin/gate.sh   - runs the main merge gate in a dedicated worktree (../wt-verify),
 # so a demo the user runs from the main checkout (which locks node_modules) is never disturbed.
 set -uo pipefail
 ROOT="$(cd "$(dirname "$0")/../.." && pwd -W)"; export MSBUILDDISABLENODEREUSE=1
-cd "$ROOT"; G="$ROOT/../wt-gate"
+cd "$ROOT"; G="$ROOT/../wt-verify"
 if [ -d "$G/.git" ] || [ -f "$G/.git" ]; then git -C "$G" checkout -q --detach main && git -C "$G" reset -q --hard main; else git worktree add -q --detach "$G" main; fi
 cd "$G"; echo "gate at $(git log --oneline -1)"
 L="$G/.gate.log"; powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/verify.ps1 > "$L" 2>&1; v=$?

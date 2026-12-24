@@ -62,6 +62,25 @@ To check host-only behavior, run the gateway command with `--Provider:Type=None`
 
 To try a different synthetic descriptor, copy `contracts/fixtures/a-overview/catalog.json`, change a signal display name or unit and bump the revision. Set `Provider:CatalogPath` in appsettings.json, set `Provider__CatalogPath` in the environment, or pass `--Provider:CatalogPath <absolute-path>` to the gateway. The command line takes precedence. Leave it unset for the embedded catalog.
 
+### Native history
+
+History defaults to disabled. To record synthetic data, use a writable local directory and keep the path stable across restarts. From the repository root in PowerShell, run
+
+```powershell
+$database = Join-Path $env:TEMP 'moav-history.sqlite'
+dotnet run --project src/Moav.Gateway -- --Provider:Type=SyntheticUavA --History:Enabled=true --History:Path="$database"
+```
+
+The example uses temporary storage. For persistent use, choose an absolute path outside the checkout. The default `moav-history.sqlite` resolves against the gateway process working directory. SQLite creates the file and manages its adjacent `-wal` and `-shm` files. Leave them together. To disable recording and restoration, restart with `--History:Enabled=false`. This leaves existing history on disk. The equivalent environment variables are `History__Enabled` and `History__Path`.
+
+The [settings](../src/Moav.Gateway/Composition/HistoryOptions.cs) default to a queue of 2,048 reports, batches of 100 or a 100 ms flush interval, three write attempts and a five-second shutdown deadline. The gateway checks retention every minute. It keeps 60 minutes by receipt time by default, trimming earlier under the provisional 10 GiB budget. Configure `History:RetentionMinutes`, `History:MaintenanceBatchSize` (at most 10,000 reports) and `History:BudgetBytes` (minimum 256 MiB to allow for the WAL) as needed.
+
+The [M3 sustained fixture](implementation/evidence/m3/README.md#sustained-measurements) uses `--History:Capacity=2048`. This is the current recorder default. The former 1,024-slot queue lost reports during a stall on the test machine.
+
+Use Ctrl+C to drain the recorder. On restart the gateway opens and migrates the database, then replays compatible retained observations through a fixed committed position before starting live ingestion. Restored values carry the previous session and sequence in `restoredFrom`. The new session starts its own sequence. Check `GET /api/v1/history/availability` for coverage and gaps. A crash can lose queued work. An expired or foreign recovery position requires a fresh snapshot and reconciliation with available history. If storage startup fails, live processing can continue with degraded history. Check the logs, path, write permissions and free space before restarting. Preserve the original files when investigating unsupported schemas or corruption.
+
+Run `powershell -ExecutionPolicy Bypass -File scripts/history-load.ps1 --mode correctness --seed 53` or `bash scripts/history-load.sh --mode correctness --seed 53` for the isolated SQLite correctness fixture. See [M3 measurements](implementation/evidence/m3/README.md) for the separate sustained command and limits.
+
 ### Aspire
 
 After the npm setup above, run `dotnet run --project src/Moav.AppHost`. Open the dashboard link printed by Aspire. AppHost sets `Provider__Type=SyntheticUavA`, waits for gateway readiness and passes the HTTP endpoint to the Aspire `AddViteApp` resource as `MOAV_GATEWAY_URL`. Follow the demo link (port 5173) and select a stream as above. Use the dashboard's Traces view to inspect a catalog or system info request. Health probes are excluded from tracing. Ctrl+C in the AppHost terminal stops both resources.

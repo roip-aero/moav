@@ -379,6 +379,7 @@ public sealed class HistoryHostingTests
 
     [Theory]
     [InlineData("Capacity", "0")]
+    [InlineData("BudgetBytes", "268435455")]
     [InlineData("RetentionMinutes", "2147483647")]
     public async Task ValidationRejectsInvalidHistoryWithoutOpeningStorage(string key, string value)
     {

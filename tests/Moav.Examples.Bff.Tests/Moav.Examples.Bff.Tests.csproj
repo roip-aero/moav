@@ -1,7 +1,18 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
+  <PropertyGroup>
+    <!-- The hosted gateway compiles catalog schema validators with Roslyn at runtime (Corvus.Json.Validator). -->
+    <PreserveCompilationContext>true</PreserveCompilationContext>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.AspNetCore.Mvc.Testing" />
+  </ItemGroup>
+
   <ItemGroup>
     <ProjectReference Include="..\..\examples\Moav.Examples.Bff\Moav.Examples.Bff.csproj" />
+    <!-- Test only: the real gateway on a loopback socket. The BFF itself references public surfaces only. -->
+    <ProjectReference Include="..\..\src\Moav.Gateway\Moav.Gateway.csproj" />
   </ItemGroup>
 
 </Project>

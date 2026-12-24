@@ -1,6 +1,6 @@
 # Implementation roadmap
 
-**Status** · M0 to M4 are implemented and verified in CI through [GitHub Actions](../../.github/workflows/ci.yml). The [M4 parity and recovery additions](m4-evidence.md) have so far passed locally only. M3 passed [local SQLite feasibility checks](evidence/m3/README.md#sustained-measurements) at a recorder capacity of 2,048. See the [evidence matrix](requirements.md) for test counts and outstanding V1 requirements.
+**Status** · M0 to M5 are implemented and verified in CI through [GitHub Actions](../../.github/workflows/ci.yml). The [M5 crash and parity additions](evidence/m5/README.md) have so far passed locally only. M3 passed [local SQLite feasibility checks](evidence/m3/README.md#sustained-measurements) at a recorder capacity of 2,048. See the [evidence matrix](requirements.md) for test counts and outstanding V1 requirements.
 
 ## M0 · Foundation
 
@@ -47,11 +47,16 @@ The [15-minute ADR-007 run](evidence/m3/README.md#sustained-measurements) retain
 
 M4 leaves these open. The system capabilities, provider, health and diagnostics routes are not implemented. The two SDKs differ on the handle snapshot after a historical backfill. Request and health subscriptions belong to M5 and M7, anonymous ceilings and packaging to M6, investigation workflows to M8, and query benchmarks and endurance to M9. See [obligations by stage](m4-evidence.md#left-to-later-milestones).
 
+## M5 · Durable requests
+
+**Exit notes** · The request lifecycle, schema validation, progress, deduplication and deadlines are in place in the gateway and both SDKs. The [exit record](evidence/m5/README.md) gives commands, suite counts, [process-kill cases](evidence/m5/README.md#crash-boundaries), [cross-SDK parity](evidence/m5/README.md#cross-sdk-parity) and [transition coverage](evidence/m5/README.md#transition-coverage). OPS-01 and OPS-02 passed. OPS-03 stays partial.
+
+M5 leaves these open. Provider-wide scenario changes belong to M7. Branch coverage is unmeasured. The C# watch delivers hints while the TypeScript watch delivers request details. One TypeScript pruning trigger is untested. Crash tests kill the process and do not simulate power loss. See [limits](evidence/m5/README.md#coverage-and-limits).
+
 ## Remaining milestones
 
 | Stage | Deliverable and exit evidence |
 | --- | --- |
-| M5 | Durable request lifecycle, schema validation, progress, deduplication, deadline and crash tests |
 | M6 | Installable packages, isolated examples, reference BFF and shared subscription verification |
 | M7 | Real synthetic A, B and station standalone and combined. Finish deterministic scenarios, Benchmark provider and source-isolation walkthrough |
 | M8 | Complete direct demonstration, cross-source investigation and seven end-to-end workflows with capability-based behavior |

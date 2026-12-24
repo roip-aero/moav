@@ -62,6 +62,25 @@ Local Windows Release run on 2026-12-24. All eight .NET test projects ran by pat
 | [@moav/demo](../../apps/demo/) | 59 | 0 | 0 |
 | **Vitest total** | **621** | **0** | **1** |
 
+## M5 verification
+
+Local Windows Release run on 2026-12-24 with .NET SDK 10.0.405 and Node 24.21.0. The solution build, format check, tests, npm lint, format check, build and tests passed with zero failures. See the [M5 exit record](evidence/m5/README.md#verification-run) for commands, steps not run and limits. Counts cover whole suites.
+
+| Suite | Passed | Failed | Skipped |
+| --- | ---: | ---: | ---: |
+| [Moav.Architecture.Tests](../../tests/Moav.Architecture.Tests/) | 47 | 0 | 0 |
+| [Moav.Contracts.Tests](../../tests/Moav.Contracts.Tests/) | 99 | 0 | 0 |
+| [Moav.Domain.Tests](../../tests/Moav.Domain.Tests/) | 107 | 0 | 0 |
+| [Moav.Provider.SyntheticUavA.Tests](../../tests/Moav.Provider.SyntheticUavA.Tests/) | 74 | 0 | 0 |
+| [Moav.Provider.Conformance.Tests](../../tests/Moav.Provider.Conformance.Tests/) | 78 | 0 | 0 |
+| [Moav.Application.Tests](../../tests/Moav.Application.Tests/) | 590 | 0 | 0 |
+| [Moav.Gateway.Tests](../../tests/Moav.Gateway.Tests/) | 281 | 0 | 2 |
+| [Moav.Client.Tests](../../tests/Moav.Client.Tests/) | 314 | 0 | 2 |
+| **.NET total** | **1,590** | **0** | **4** |
+| [@moav/client](../../packages/client/test/) | 576 | 0 | 1 |
+| [@moav/demo](../../apps/demo/) | 59 | 0 | 0 |
+| **Vitest total** | **635** | **0** | **1** |
+
 ## Requirements
 
 | ID | Interview | Required behavior and acceptance evidence | Gate | Status |
@@ -81,9 +100,9 @@ Local Windows Release run on 2026-12-24. All eight .NET test projects ran by pat
 | API-01 | Q75–81 | REST works offline from hub, ETags, structured errors, versioned OpenAPI and single JSON hub verified | M4 | Partial · [History REST, parent lookup, recovery and cancellation](../../tests/Moav.Gateway.Tests/History/Api/) [catalog ETags](../../tests/Moav.Gateway.Tests/RestApiTests.cs), [OpenAPI drift](m2-evidence.md#sdk-fixtures-and-openapi) and [SDK parity](m4-evidence.md#expected-and-actual) passed. System capabilities, provider, health and diagnostics routes are [not implemented](m4-evidence.md#left-to-later-milestones) |
 | SUB-01 | Q82–89 | Atomic updates, snapshot boundary, mode-specific queues, discontinuities and slow clients tested | M4 | M4 passed for signals and reports · [Snapshot boundary](../../tests/Moav.Application.Tests/LiveSubscriptionTests.cs), [dispatcher races and slow clients](../../tests/Moav.Gateway.Tests/DispatcherRaceTests.cs), [Latest coalescing](../../tests/Moav.Gateway.Tests/Delivery/) and [SDK delivery parity](m4-evidence.md#expected-and-actual) passed. Request and health events remain M5 and M7 |
 | REC-01 | Q90–96 | Restore valid handles independently, reconcile version and coverage, enforce anonymous ceilings | M4–M6 | Partial · [Lifecycle tests](../../tests/Moav.Client.Tests/LifecycleTests.cs) and [SDK reconnect and checkpoint parity](m4-evidence.md#expected-and-actual) passed, including automatic handle restoration. [Snapshot after backfill differs](m4-evidence.md#sdk-differences) between SDKs. Anonymous ceilings remain M6 |
-| OPS-01 | Q97–105 | Registered schema-only operations, target validation and durable idempotent submission under races | M5 | Planned |
-| OPS-02 | Q106–114 | Exercise every terminal path, cancellation races, invalid output and crash recovery | M5 | Planned |
-| OPS-03 | Q115–120 | Filter shared lifecycle events, reconcile REST results and test provider-wide scenario changes | M5–M7 | Planned |
+| OPS-01 | Q97–105 | Registered schema-only operations, target validation and durable idempotent submission under races | M5 | M5 passed · [Target and schema validation](../../tests/Moav.Application.Tests/Requests/Admission/), [durable admission under races](../../tests/Moav.Application.Tests/Requests/Sqlite/AdmissionTests.cs), [process-kill boundaries](evidence/m5/README.md#crash-boundaries) and [SDK parity](evidence/m5/README.md#cross-sdk-parity) passed |
+| OPS-02 | Q106–114 | Exercise every terminal path, cancellation races, invalid output and crash recovery | M5 | M5 passed · [Transition and race coverage](evidence/m5/README.md#transition-coverage) and [crash recovery](evidence/m5/README.md#crash-boundaries) passed. Branch coverage is unmeasured |
+| OPS-03 | Q115–120 | Filter shared lifecycle events, reconcile REST results and test provider-wide scenario changes | M5–M7 | Partial · [Filtered events and REST reconciliation](evidence/m5/README.md#cross-sdk-parity) passed in both SDKs. Provider-wide scenario changes remain M7 |
 | SDK-01 | Q121–130 | Language-native parity, explicit connection, .NET DI and browser and Node consumption | M6 | M1 · [C#](../../tests/Moav.Client.Tests/) and [Node](../../packages/client/test/integration.test.ts) use real Kestrel. Browser smoke passed. Full parity pending |
 | SDK-02 | Q131–139 | Validate typed reads, bounded caches, retries, independent cancellation and disposal | M6 | Partial · Handle and client disposal tested in both SDKs. C# checks gateway registrations. Broader recovery pending |
 | PKG-01 | Q140–142 | Isolated packages and shared fixtures run through both example suites | M6 | Planned |
@@ -100,7 +119,7 @@ Local Windows Release run on 2026-12-24. All eight .NET test projects ran by pat
 | TST-02 | Q220–226 | Crash, races, two workload profiles, mixed run and endurance targets backed by measurements | M9 | Planned |
 | CI-01 | Q227–230 | Enforce boundaries and coverage and verify clean package consumption | M9 | Partial · Local dependency checks pass. CI, coverage gates and isolated installs pending |
 | REP-01 | Q231–241 | Moav project names, dependency graph, workspace and coordinated package metadata checked | M0–M6 | M0 · [Dependency rules](../../tests/Moav.Architecture.Tests/DependencyTests.cs) and workspace build passed. Packaging due M6 |
-| DOC-01 | Q242–250 | Maintain glossary, decision records, staged acceptance criteria and evidence at every exit | M0–M9 | [M0 and M1](#m0-and-m1-verification), [M2](m2-evidence.md), [M3 measurements and limitations](evidence/m3/README.md) and [M4](m4-evidence.md) recorded. Continue at every exit |
+| DOC-01 | Q242–250 | Maintain glossary, decision records, staged acceptance criteria and evidence at every exit | M0–M9 | [M0 and M1](#m0-and-m1-verification), [M2](m2-evidence.md), [M3 measurements and limitations](evidence/m3/README.md), [M4](m4-evidence.md) and [M5](evidence/m5/README.md) recorded. Continue at every exit |
 | COV-01 | Q251–253 | Reconcile coverage, compatible revision history and persisted checkpoints after restart and reset | M4 | M4 passed · [Coverage, gaps and restart](../../tests/Moav.Gateway.Tests/History/Hosting/), [pinned recovery](../../tests/Moav.Gateway.Tests/History/Api/), [restart, expiry and new lineage](../../tests/Moav.Gateway.Tests/History/Integration/M4RecoveryTests.cs) and [SDK parity](m4-evidence.md#restart-and-coverage) passed. Crash behavior is simulated, process-kill tests remain M9 |
 | ARC-01 | Q254–258 | Optional capabilities, isolation, independent hosting and generic JSON input verified before release | M9 | Planned |
 | DEMO-01 | Q259–260 and final scope | Two independent synthetic UAV providers and exactly one station operate together. Interrupt B without stopping A or station. Repeat standalone | M7–M8 | Partial · [Three fake origins and isolated B interruption](../../tests/Moav.Provider.Conformance.Tests/Integration/IngestionTests.cs) passed. Actual B, station, combined startup and walkthrough pending |

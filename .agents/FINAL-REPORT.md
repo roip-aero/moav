@@ -118,3 +118,13 @@ M2 covered domain rules, provider conformance, controlled time and quality fixtu
 - **Gate on main:** 951 .NET tests with 0 warnings, 525 `@moav/client` and 59 `@moav/demo` tests, Playwright 2/2, smoke test matched.
 
 New projects: `tests/Moav.Provider.Conformance.Tests` and `providers/Moav.Provider.Demo`.
+
+## M3 complete (2026-12-24)
+
+M3 covered SQLite history: storage, recording, raw reads, retention and coverage, restoration, the history REST API and feasibility:
+
+- **Implementation:** T-33 to T-40 (Codex), reviewed by Gemini. T-40 was reviewed by Claude as a fallback, because its first diff was too large for Gemini.
+- **Milestone gate:** Codex returned NOT READY, with 7 high, 7 medium and 2 low findings (`.agents/reviews/M3-gate-review.md`). Fixed in T-41 and T-42; H1, the missing feasibility evidence, was resolved by T-40.
+- **Feasibility evidence:** `docs/implementation/evidence/m3/` holds compact summaries. Raw load output goes to the ignored `artifacts/history-load/`. The recorder capacity default was raised to 2,048, the capacity at which the target load passes.
+- **Related fix:** T-51 removed a 2.6 s catalog-compilation wait from gateway shutdown, the likely cause of the intermittent Linux CI failure.
+- **Gate on main:** 1,082 .NET tests with 0 warnings, 526 `@moav/client` and 59 `@moav/demo` tests, Playwright 2/2, smoke test matched.

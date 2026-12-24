@@ -100,13 +100,73 @@ public sealed class HistoryCancellationTests
         }
     }
 
-    private sealed class BlockedCoverage(IHistoryStore store, bool trim = false) : IHistoryStore
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AggregateScanPinsFirstBoundaryAndHonorsCancellation(bool cancel)
+    {
+        var directory = Directory.CreateTempSubdirectory();
+        try
+        {
+            var token = TestContext.Current.CancellationToken;
+            using var sqlite = new SqliteHistoryStore(Path.Combine(directory.FullName, "scan.sqlite"));
+            var store = new BlockedCoverage(sqlite, scan: true);
+            await using var factory = new ScriptedGatewayFactory(new(Fixtures.Catalog()), new() { ["History:Enabled"] = "true" });
+            await using var host = factory.WithWebHostBuilder(builder =>
+                builder.ConfigureTestServices(services => services.AddSingleton<IHistoryStore>(store)));
+            using var client = host.CreateClient();
+            await Eventually.TrueAsync(async () =>
+            {
+                using var ready = await client.GetAsync(new Uri("/health/ready", UriKind.Relative), token);
+                return ready.IsSuccessStatusCode;
+            }, "gateway readiness");
+            await sqlite.SaveCatalogAsync(HistoryApiTests.Catalog("r1"), token);
+            var boundary = await sqlite.WriteBatchAsync([HistoryApiTests.Sample(1), HistoryApiTests.Sample(2)], token);
+            using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(token);
+            var request = client.PostAsJsonAsync(new Uri("/api/v1/history/signals/query", UriKind.Relative), new
+            {
+                streams = new[] { new { providerId = "test.one", entityId = "a", signalId = "test.number" } },
+                from = "1970-01-01T00:00:00Z",
+                to = "1970-01-01T00:00:08Z",
+                mode = "numericBuckets",
+                bucketWidthMs = 8000,
+                limit = 1
+            }, cancellation.Token);
+            await store.Full.Task.WaitAsync(ProviderGatewayFactory.HangGuard, token);
+            if (cancel)
+            {
+                await cancellation.CancelAsync();
+                await Assert.ThrowsAnyAsync<OperationCanceledException>(() => request);
+                await store.Cancelled.Task.WaitAsync(ProviderGatewayFactory.HangGuard, token);
+                return;
+            }
+            await sqlite.WriteBatchAsync([HistoryApiTests.Sample(3)], token);
+            store.Resume.SetResult();
+            using var response = await request;
+            response.EnsureSuccessStatusCode();
+            var result = (await response.Content.ReadFromJsonAsync<JsonNode>(token))!;
+            Assert.Equal(boundary.Token, result["metadata"]!["committedPosition"]!["token"]!.ToString());
+            Assert.Equal(2, result["items"]![0]!["buckets"]![0]!["totalCount"]!.GetValue<int>());
+        }
+        finally
+        {
+            directory.Delete(true);
+        }
+    }
+
+    private sealed class BlockedCoverage(IHistoryStore store, bool trim = false, bool scan = false) : IHistoryStore
     {
         private int reads;
         public TaskCompletionSource Full { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource Resume { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource Cancelled { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
         public async Task<HistoryCoverage> GetCoverageAsync(ReceiptInterval interval, CancellationToken cancellationToken)
         {
+            if (scan)
+            {
+                return await store.GetCoverageAsync(interval, cancellationToken);
+            }
             if (trim)
             {
                 var coverage = await store.GetCoverageAsync(interval, cancellationToken);
@@ -139,8 +199,16 @@ public sealed class HistoryCancellationTests
         public Task<RecoveryPage> ReadRestorationAsync(RecoveryRequest request, CancellationToken cancellationToken) => store.ReadRestorationAsync(request, cancellationToken);
         public Task SaveCatalogAsync(CatalogManifest catalog, CancellationToken cancellationToken) => store.SaveCatalogAsync(catalog, cancellationToken);
         public Task<CatalogManifest?> GetCatalogAsync(string revision, CancellationToken cancellationToken) => store.GetCatalogAsync(revision, cancellationToken);
-        public Task<RawPage<StreamKey, SignalObservation>> QuerySignalsAsync(RawQuery<StreamKey> query, CancellationToken cancellationToken) =>
-            store.QuerySignalsAsync(query, cancellationToken);
+        public async Task<RawPage<StreamKey, SignalObservation>> QuerySignalsAsync(RawQuery<StreamKey> query, CancellationToken cancellationToken)
+        {
+            if (scan && query.After != null)
+            {
+                Full.TrySetResult();
+                using var registration = cancellationToken.Register(() => Cancelled.TrySetResult());
+                await Resume.Task.WaitAsync(ProviderGatewayFactory.HangGuard, cancellationToken);
+            }
+            return await store.QuerySignalsAsync(query, cancellationToken);
+        }
         public Task<RawPage<ReportStreamKey, ReportObservation>> QueryReportsAsync(RawQuery<ReportStreamKey> query, CancellationToken cancellationToken) =>
             store.QueryReportsAsync(query, cancellationToken);
     }

@@ -13,9 +13,10 @@ internal static partial class HistoryEndpoints
         const string description = "Raw UTC [from,to) by explicit stream. Previous observations count toward the global limit of 10000. If hasMore, repeat the query with nextCursor as cursor within 15 minutes of the first page. Restart the query after gateway restart or retention. Coverage always uses receipt time. 503 HISTORY_DISABLED or HISTORY_UNAVAILABLE.";
         history.MapPost("/signals/query", (HttpContext context, HistoryQuery<SignalKey> query, CancellationToken token) =>
             ReadAsync<SignalKey, StreamKey, SignalObservation>(context, query,
-                k => new(k.ProviderId, k.EntityId, k.SignalId), Store(context).QuerySignalsAsync, token))
+                k => new(k.ProviderId, k.EntityId, k.SignalId), Store(context).QuerySignalsAsync, token,
+                raw => AggregateAsync(context, query, raw, token)))
             .Produces<HistoryResult<SignalKey, SignalObservation>>().ProducesProblem(400).ProducesProblem(409).ProducesProblem(410).ProducesProblem(415).ProducesProblem(429).ProducesProblem(503)
-            .WithDescription(description);
+            .WithDescription(description + AggregateDescription);
         history.MapPost("/reports/query", (HttpContext context, HistoryQuery<ReportKey> query, CancellationToken token) =>
             ReadAsync<ReportKey, ReportStreamKey, ReportObservation>(context, query,
                 k => new(k.ProviderId, k.EntityId, k.ReportId), Store(context).QueryReportsAsync, token))
@@ -25,7 +26,7 @@ internal static partial class HistoryEndpoints
 
     private static async Task<IResult> ReadAsync<TKey, TStream, T>(HttpContext context, HistoryQuery<TKey> request,
         Func<TKey, TStream> key, Func<RawQuery<TStream>, CancellationToken, Task<RawPage<TStream, T>>> read,
-        CancellationToken token) where TStream : notnull
+        CancellationToken token, Func<RawQuery<TStream>, Task<IResult>>? aggregate = null) where TStream : notnull
     {
         if (!Utc(request.From, out var from) || !Utc(request.To, out var to) || from >= to)
         {
@@ -54,6 +55,19 @@ internal static partial class HistoryEndpoints
             return ApiProblems.Validation(context, "Specify distinct valid stream keys, compatible flag filters and a limit from 1 to 10000.");
         }
 
+        if (request.Mode != QueryMode.Raw && aggregate is null)
+        {
+            return Field(context, "mode", "Reports support only raw mode.");
+        }
+        if (request.Mode == QueryMode.NumericBuckets ? request.BucketWidthMs is null or <= 0 : request.BucketWidthMs != null)
+        {
+            return Field(context, "bucketWidthMs", "Specify a positive millisecond width only for numericBuckets.");
+        }
+        if (request.Mode != QueryMode.Raw)
+        {
+            return request.Cursor is null ? await aggregate!(query).ConfigureAwait(false)
+                : Field(context, "cursor", "Only raw queries accept cursors.");
+        }
         var time = context.RequestServices.GetRequiredService<TimeProvider>();
         var now = time.GetUtcNow();
         HistoryCursor? cursor = null;

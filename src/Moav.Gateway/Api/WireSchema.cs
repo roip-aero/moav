@@ -78,6 +78,10 @@ internal static class WireSchema
             else if (definition == typeof(RawSeries<,>))
             {
                 schema.Required!.Add("stream");
+                if (type.GenericTypeArguments[0] == typeof(ReportKey))
+                {
+                    properties.Remove("buckets");
+                }
             }
             else if (definition == typeof(HistoryQuery<>) || type == typeof(RecoveryQuery))
             {
@@ -91,6 +95,21 @@ internal static class WireSchema
                 };
                 if (definition == typeof(HistoryQuery<>))
                 {
+                    if (type.GenericTypeArguments[0] == typeof(ReportKey))
+                    {
+                        properties.Remove("bucketWidthMs");
+                        properties["mode"] = new OpenApiSchema { Type = JsonSchemaType.String, Enum = [JsonValue.Create("raw")] };
+                    }
+                    else
+                    {
+                        properties["bucketWidthMs"] = new OpenApiSchema
+                        {
+                            Type = JsonSchemaType.Integer,
+                            Minimum = "1",
+                            Maximum = "2147483647",
+                            Description = "Required only for numericBuckets."
+                        };
+                    }
                     properties["includePrevious"] = new OpenApiSchema { Type = JsonSchemaType.Boolean, Description = "Defaults to false." };
                     foreach (var name in new[] { "from", "to" })
                     {

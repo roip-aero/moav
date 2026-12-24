@@ -549,7 +549,15 @@ export interface paths {
     };
     readonly get?: never;
     readonly put?: never;
-    /** @description Raw UTC [from,to) by explicit stream. Previous observations count toward the global limit of 10000. If hasMore, repeat the query with nextCursor as cursor within 15 minutes of the first page. Restart the query after gateway restart or retention. Coverage always uses receipt time. 503 HISTORY_DISABLED or HISTORY_UNAVAILABLE. */
+    /**
+     * @description Raw UTC [from,to) by explicit stream. Previous observations count toward the global limit of 10000. If hasMore, repeat the query with nextCursor as cursor within 15 minutes of the first page. Restart the query after gateway restart or retention. Coverage always uses receipt time. 503 HISTORY_DISABLED or HISTORY_UNAVAILABLE. For numericBuckets supply positive integer bucketWidthMs. UTC buckets start at from, end exclusively and clip at to.
+     *     Each series returns buckets and empty items. All filtered rows contribute to total and overlapping quality counts.
+     *     Valid present measurements excluding duplicates and out-of-order rows contribute to statistics. First ties win
+     *     by selected time then durable order. Average is invariant decimal text rounded once, nearest even at the greater
+     *     of 28 fractional places and maximum normalized input scale. For stateTransitions items contain the initial
+     *     boolean or enum and subsequent value or availability changes, using previous as baseline if requested.
+     *     Aggregates require no cursor and must fit limit across streams including previous. Narrow the interval if exceeded.
+     */
     readonly post: {
       readonly parameters: {
         readonly query?: never;
@@ -1110,7 +1118,8 @@ export interface components {
       /** Format: date-time */
       readonly to: string;
       readonly timeBasis?: components['schemas']['TimeBasis'];
-      readonly mode?: components['schemas']['QueryMode'];
+      /** @enum {string} */
+      readonly mode?: 'raw';
       readonly qualityPolicy?: components['schemas']['QualityPolicy'];
       /** @description Defaults to false. */
       readonly includePrevious?: boolean;
@@ -1136,6 +1145,8 @@ export interface components {
       readonly cursor?: string;
       readonly requiredFlags?: components['schemas']['ObservationFlags'];
       readonly excludedFlags?: components['schemas']['ObservationFlags'];
+      /** @description Required only for numericBuckets. */
+      readonly bucketWidthMs?: number;
     };
     readonly HistoryResultOfReportKeyAndReportObservation: {
       readonly items: readonly components['schemas']['RawSeriesOfReportKeyAndReportObservation'][];
@@ -1172,6 +1183,22 @@ export interface components {
       | 'timestamp'
       | 'array'
       | 'object';
+    readonly NumericBucket: {
+      /** Format: date-time */
+      readonly from: string;
+      /** Format: date-time */
+      readonly to: string;
+      /** Format: int32 */
+      readonly totalCount: number;
+      /** Format: int32 */
+      readonly validCount: number;
+      readonly qualityCounts: components['schemas']['QualityCounts'];
+      readonly average?: string;
+      readonly first?: components['schemas']['RawItemOfSignalObservation'];
+      readonly last?: components['schemas']['RawItemOfSignalObservation'];
+      readonly minimum?: components['schemas']['RawItemOfSignalObservation'];
+      readonly maximum?: components['schemas']['RawItemOfSignalObservation'];
+    };
     /** @description Independent quality flags. Serialized as an array of camelCase names. */
     readonly ObservationFlags: readonly (
       'duplicate' | 'outOfOrder' | 'outsideExpectedRange' | 'sourceTimeUnavailable'
@@ -1213,6 +1240,28 @@ export interface components {
     } & {
       readonly [key: string]: unknown;
     };
+    readonly QualityCounts: {
+      /** Format: int32 */
+      readonly valid: number;
+      /** Format: int32 */
+      readonly invalid: number;
+      /** Format: int32 */
+      readonly unknown: number;
+      /** Format: int32 */
+      readonly present: number;
+      /** Format: int32 */
+      readonly null: number;
+      /** Format: int32 */
+      readonly absent: number;
+      /** Format: int32 */
+      readonly duplicate: number;
+      /** Format: int32 */
+      readonly outOfOrder: number;
+      /** Format: int32 */
+      readonly outsideExpectedRange: number;
+      /** Format: int32 */
+      readonly sourceTimeUnavailable: number;
+    };
     /**
      * @description Which observations a subscription receives.
      * @default allObservations
@@ -1223,7 +1272,7 @@ export interface components {
      * @default raw
      * @enum {unknown}
      */
-    readonly QueryMode: 'raw';
+    readonly QueryMode: 'raw' | 'numericBuckets' | 'stateTransitions';
     readonly RawItemOfReportObservation: {
       readonly observation: components['schemas']['ReportObservation'];
       readonly position: components['schemas']['HistoryPosition'];
@@ -1247,6 +1296,7 @@ export interface components {
       readonly stream: components['schemas']['SignalKey'];
       readonly items: readonly components['schemas']['RawItemOfSignalObservation'][];
       readonly previous?: components['schemas']['RawItemOfSignalObservation'];
+      readonly buckets?: readonly components['schemas']['NumericBucket'][];
     };
     readonly ReceiptCoverage: {
       readonly requested: components['schemas']['ReceiptRange'];

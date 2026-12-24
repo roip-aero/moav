@@ -1,0 +1,5 @@
+Round 2 for T-70. Your implementation is in this worktree; do not revert it.
+`npm test --workspace @moav/client` fails in test/m4-parity.test.ts:
+"ts-specific at $.historicalBackfill.snapshotAfterReconnect: 4 <> null" (and the same for reportBackfill).
+- **Why:** your change makes the TypeScript client expose a current-state snapshot after a HistoricalBackfill reconnect, which C# already did. That is the parity M6 asks for, but `contracts/fixtures/m4-parity/expected.json` (`sdkSpecific.ts`) and the comment in `scripts/m4-parity.mjs` (around line 213) still describe the old difference.
+- **Fix:** if the new behaviour is the intended M6 parity, update `sdkSpecific.ts` to the C# value and fix the comment. If those keys no longer differ between the SDKs, move them out of `sdkSpecific` into the normal compared result. Run `node scripts/m4-parity.mjs` and npm test until both pass. You may edit those two files.

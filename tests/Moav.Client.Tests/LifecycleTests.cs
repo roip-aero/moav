@@ -671,6 +671,7 @@ public sealed class LifecycleTests : IAsyncLifetime
     [InlineData("complete")]
     [InlineData("partial")]
     [InlineData("unknown")]
+    [InlineData("confirmed")]
     [InlineData("foreign")]
     [InlineData("expired")]
     [InlineData("overflow")]
@@ -693,8 +694,8 @@ public sealed class LifecycleTests : IAsyncLifetime
         gateway.AbortHubConnections();
         await Eventually.TrueAsync(() => handle.LastRecovery != null, "recovery result");
         Assert.True(handle.Snapshot!.Generation > generation);
-        Assert.Equal(scenario == "complete", handle.LastRecovery!.Complete);
-        if (scenario == "complete")
+        Assert.Equal(scenario is "complete" or "confirmed", handle.LastRecovery!.Complete);
+        if (scenario is "complete" or "confirmed")
         {
             Assert.Equal("end", handle.LastRecovery.Checkpoint!.Token);
             Assert.Equal(3, handler.Scans);
@@ -777,7 +778,7 @@ public sealed class LifecycleTests : IAsyncLifetime
                 var n = ++checks;
                 var now = DateTimeOffset.UtcNow;
                 ReceiptRange range = new(now.AddMinutes(-1), now);
-                var status = Scenario switch { "partial" => Continuity.Partial, "unknown" => Continuity.Unknown, _ => Continuity.Complete };
+                var status = Scenario switch { "partial" => Continuity.Partial, "confirmed" when n == 2 => Continuity.Unknown, "unknown" => Continuity.Unknown, _ => Continuity.Complete };
                 return Json(new HistoryAvailability(new(Scenario == "foreign" && n > 1 ? "changed" : "store", n == 1 ? "start" : n == 2 ? "middle" : "end"), n == 2 ? 5 : 0, false, range, new(range, status, [], [range])));
             }
             if (path.EndsWith("/recovery/query", StringComparison.Ordinal))

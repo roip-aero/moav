@@ -669,19 +669,23 @@ internal sealed partial class SignalSubscription : ISignalSubscription, IReportS
             return;
         }
 
-        if (batch.BatchSequence - lastBatchSequence > 1)
-        {
-            Interlocked.Increment(ref discontinuities);
-            NoteLoss();
-        }
-
-        lastBatchSequence = batch.BatchSequence;
+        AdvanceSequence(batch.BatchSequence);
 
         // Never blocks the receive loop: DropOldest always succeeds; Fault fails the handle when full.
         if (!IsTerminal && !Receive(batch))
         {
             owner.OnSubscriptionOverflow(this);
         }
+    }
+
+    private void AdvanceSequence(long sequence)
+    {
+        if (sequence - lastBatchSequence > 1)
+        {
+            Interlocked.Increment(ref discontinuities);
+            NoteLoss();
+        }
+        lastBatchSequence = sequence;
     }
 
     private bool ApplyGap(DeliveryGap gap)

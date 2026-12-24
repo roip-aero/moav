@@ -9,7 +9,8 @@ internal sealed partial class SignalSubscription
 {
     private readonly List<object> pendingLive = [];
     private readonly HashSet<(string Parent, string? Signal)> seen = [];
-    private readonly Queue<(string Parent, string? Signal)> recent = [];
+    private readonly Queue<((string Parent, string? Signal) Identity, DateTimeOffset Receipt)> recent = [];
+    private DateTimeOffset? evictedThrough;
     private int buffered;
     private long dropsAtLastRecovery;
     private int IdentityLimit => Math.Max(1024, Recovery.BufferCapacity);
@@ -60,10 +61,10 @@ internal sealed partial class SignalSubscription
     }
 
     // Called under sync. Parent references identify reports, but sibling signals share that reference.
-    private void Remember(string parent, string? signal)
+    private void Remember(string parent, string? signal, DateTimeOffset receipt)
     {
         seen.Add((parent, signal));
-        recent.Enqueue((parent, signal));
+        recent.Enqueue(((parent, signal), receipt));
         if (!scanning)
         {
             TrimIdentities();
@@ -74,7 +75,12 @@ internal sealed partial class SignalSubscription
     {
         while (recent.Count > IdentityLimit)
         {
-            seen.Remove(recent.Dequeue());
+            var evicted = recent.Dequeue();
+            seen.Remove(evicted.Identity);
+            if (evictedThrough == null || evicted.Receipt > evictedThrough)
+            {
+                evictedThrough = evicted.Receipt;
+            }
         }
     }
 
@@ -91,14 +97,14 @@ internal sealed partial class SignalSubscription
             var items = signals.Observations.Where(o => !seen.Contains((o.ObservationRef, o.SignalId))).DistinctBy(o => (o.ObservationRef, o.SignalId)).ToArray();
             if (items.Length == 0) { return true; }
             if (!CanPublish(items.Length) || !buffer.Writer.TryWrite(signals with { Observations = items })) { return false; }
-            foreach (var item in items) { Remember(item.ObservationRef, item.SignalId); }
+            foreach (var item in items) { Remember(item.ObservationRef, item.SignalId, item.ReceivedTimestamp); }
             return true;
         }
         var reports = (ReportBatch)batch;
         var unique = reports.Observations.Where(o => !seen.Contains((o.ObservationRef, null))).DistinctBy(o => o.ObservationRef).ToArray();
         if (unique.Length == 0) { return true; }
         if (!CanPublish(unique.Length) || !buffer.Writer.TryWrite(reports with { Observations = unique })) { return false; }
-        foreach (var item in unique) { Remember(item.ObservationRef, null); }
+        foreach (var item in unique) { Remember(item.ObservationRef, null, item.ReceivedTimestamp); }
         return true;
     }
 
@@ -137,11 +143,14 @@ internal sealed partial class SignalSubscription
         bool stopped = false;
         HistoryPosition? baseline = null;
 
-        async Task<HistoryAvailability> CheckAsync()
+        async Task<HistoryAvailability> CheckAsync(bool final)
         {
             var metadata = await owner.GetHistoryAvailabilityAsync(start.UtcDateTime.ToString("O"), end.UtcDateTime.ToString("O"), ct).ConfigureAwait(false);
             baseline = metadata.CommittedPosition;
-            if (metadata.ReceiptCoverage.Status != Continuity.Complete || metadata.Degraded || metadata.ReceiptCoverage.Gaps.Count != 0)
+            // A pending recorder checkpoint can become provable on the bounded recheck of this same interval.
+            var coverage = metadata.ReceiptCoverage;
+            if (metadata.Degraded || coverage.Gaps.Count != 0 || coverage.Status == Continuity.Partial ||
+                final && coverage.Status != Continuity.Complete)
             {
                 reason ??= "Incomplete recording coverage";
             }
@@ -183,6 +192,12 @@ internal sealed partial class SignalSubscription
                         {
                             reason ??= "Recovery window exceeded";
                         }
+                        // Live events carry no durable position. Within the evicted receipt range
+                        // even a missing identity may already have been delivered, including timestamp ties.
+                        else if (item.Report.ReceivedTimestamp <= evictedThrough)
+                        {
+                            reason ??= "Deduplication window exceeded";
+                        }
                         else if (!PublishOccurrence(item))
                         {
                             stopped = true;
@@ -205,7 +220,7 @@ internal sealed partial class SignalSubscription
 
         try
         {
-            var first = await CheckAsync().ConfigureAwait(false);
+            var first = await CheckAsync(final: false).ConfigureAwait(false);
             await ScanAsync(first.CommittedPosition).ConfigureAwait(false);
             if (!invalid && !stopped)
             {
@@ -213,7 +228,7 @@ internal sealed partial class SignalSubscription
                 {
                     await Task.Delay(TimeSpan.FromMilliseconds(Math.Min(first.RecordingLagMs, 1000)), time, ct).ConfigureAwait(false);
                 }
-                var recheck = await CheckAsync().ConfigureAwait(false);
+                var recheck = await CheckAsync(final: true).ConfigureAwait(false);
                 await ScanAsync(recheck.CommittedPosition).ConfigureAwait(false);
                 if (recheck.RecordingLagMs > 0)
                 {

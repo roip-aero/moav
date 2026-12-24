@@ -1,0 +1,5 @@
+RESUME: your previous session on this task was cut off by a usage limit, and its changes are still in the working tree. Review what is already done against every acceptance criterion above. Finish whatever is missing, make all verify commands pass (including any failing tests), and do not redo or revert completed work. Do not commit. End with a summary that lists each acceptance criterion and how it is met.
+
+Orchestrator notes for T-40:
+- The task's verify commands run `scripts/history-load` with `--mode correctness --seed 53` and with `--mode sustained --seed 53 --duration-seconds 900 --output docs/implementation/evidence/m3/sustained.json`. The current Program.cs accepts only check, probe, measure-default and measure, so both commands exit 127. Support the `correctness` and `sustained` modes with exactly these arguments (keeping the other modes is fine). Each mode must exit 0 on success and non-zero, with a clear message, on a failed check.
+- Finish the remaining acceptance criteria and the docs evidence: roadmap.md M3 exit notes and status line, requirements.md status cells and counts, and docs/implementation/evidence/m3/**.

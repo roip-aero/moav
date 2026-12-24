@@ -736,6 +736,89 @@ export interface paths {
     readonly patch?: never;
     readonly trace?: never;
   };
+  readonly '/api/v1/history/export': {
+    readonly parameters: {
+      readonly query?: never;
+      readonly header?: never;
+      readonly path?: never;
+      readonly cookie?: never;
+    };
+    readonly get?: never;
+    readonly put?: never;
+    /**
+     * @description Raw signals over UTC [from,to). CSV accepts scalar streams only. ZIP includes full parent payloads
+     *     (possibly unselected fields) and original schemas. Discard partial transfers on transport error
+     *     and ZIPs without a final complete manifest. Two concurrent exports per gateway.
+     *     CSV checks one matching row per stream before output. Reads use 256-row pages.
+     *     ZIP supports up to 10000 distinct stream and revision pairs. Narrow the selection if exceeded.
+     */
+    readonly post: {
+      readonly parameters: {
+        readonly query?: never;
+        readonly header?: never;
+        readonly path?: never;
+        readonly cookie?: never;
+      };
+      readonly requestBody: {
+        readonly content: {
+          readonly 'application/json': components['schemas']['ExportRequest'];
+        };
+      };
+      readonly responses: {
+        /** @description OK */
+        readonly 200: {
+          headers: {
+            readonly [name: string]: unknown;
+          };
+          content: {
+            readonly 'text/csv': components['schemas']['Stream'];
+            readonly 'application/zip': components['schemas']['Stream'];
+          };
+        };
+        /** @description Bad Request */
+        readonly 400: {
+          headers: {
+            readonly [name: string]: unknown;
+          };
+          content: {
+            readonly 'application/problem+json': components['schemas']['ProblemDetails'];
+          };
+        };
+        /** @description Unsupported Media Type */
+        readonly 415: {
+          headers: {
+            readonly [name: string]: unknown;
+          };
+          content: {
+            readonly 'application/problem+json': components['schemas']['ProblemDetails'];
+          };
+        };
+        /** @description Too Many Requests */
+        readonly 429: {
+          headers: {
+            readonly [name: string]: unknown;
+          };
+          content: {
+            readonly 'application/problem+json': components['schemas']['ProblemDetails'];
+          };
+        };
+        /** @description Service Unavailable */
+        readonly 503: {
+          headers: {
+            readonly [name: string]: unknown;
+          };
+          content: {
+            readonly 'application/problem+json': components['schemas']['ProblemDetails'];
+          };
+        };
+      };
+    };
+    readonly delete?: never;
+    readonly options?: never;
+    readonly head?: never;
+    readonly patch?: never;
+    readonly trace?: never;
+  };
   readonly '/api/v1/history/reports/{observationRef}': {
     readonly parameters: {
       readonly query?: never;
@@ -1064,6 +1147,20 @@ export interface components {
       readonly minimum?: number | LosslessNumber;
       /** Format: double */
       readonly maximum?: number | LosslessNumber;
+    };
+    /** @enum {unknown} */
+    readonly ExportFormat: 'csv' | 'zip';
+    readonly ExportRequest: {
+      readonly format: components['schemas']['ExportFormat'];
+      readonly streams: readonly components['schemas']['SignalKey'][];
+      /** Format: date-time */
+      readonly from: string;
+      /** Format: date-time */
+      readonly to: string;
+      readonly timeBasis?: components['schemas']['TimeBasis'];
+      readonly qualityPolicy?: components['schemas']['QualityPolicy'];
+      readonly requiredFlags?: components['schemas']['ObservationFlags'];
+      readonly excludedFlags?: components['schemas']['ObservationFlags'];
     };
     /**
      * @description Freshness computed from elapsed receipt time and the descriptor threshold.
@@ -1502,6 +1599,8 @@ export interface components {
       /** @description Immutable snapshot. */
       readonly capabilities: readonly string[];
     };
+    /** Format: binary */
+    readonly Stream: string;
     /**
      * @description Identity of a signal stream within one deployment: (providerId, optional entityId, signalId). On the wire the third
      *     component is named `signalId` as in api.md; report streams (a later milestone) get their own key type.

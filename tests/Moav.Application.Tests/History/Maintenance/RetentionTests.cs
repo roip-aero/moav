@@ -59,6 +59,8 @@ public sealed class RetentionTests : IDisposable
     {
         using var store = new SqliteHistoryStore(PathName);
         await store.SaveCatalogAsync(Catalog("current"), Token);
+        Assert.Equal(10_000, new RetentionRequest(Cut).Limit);
+        await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() => store.ApplyRetentionAsync(new(Cut, 10_001), Token));
         var first = await store.WriteBatchAsync([Row(1, 1)], Token);
         var end = await store.WriteBatchAsync([Row(2, 2), Row(3, 3)], Token);
         var page = await store.RecoverAsync(new(null, end, 1), Token);
@@ -71,7 +73,9 @@ public sealed class RetentionTests : IDisposable
         Assert.Equal(Cut.AddTicks(2), result.Available!.From);
         Assert.Equal(PositionStatus.Expired, (await store.RecoverAsync(new(first, end), Token)).Status);
         IHistoryCoverage coverage = store;
-        Assert.Equal("diskPressure", Assert.Single((await coverage.GetCoverageAsync(new(Cut, Cut.AddMinutes(1)), Token)).Gaps).Reason);
+        var shortened = await coverage.GetCoverageAsync(new(Cut, Cut.AddMinutes(1)), Token);
+        Assert.Equal(CoverageStatus.Partial, shortened.Status);
+        Assert.Equal("diskPressure", Assert.Single(shortened.Gaps).Reason);
         var empty = await new HistoryMaintenance(store, clock, _ => true, 1).CheckAsync(Token);
         Assert.Null(empty.Available);
         Assert.Equal(2, empty.Removed);

@@ -18,6 +18,7 @@ internal static partial class HistoryEndpoints
         var permits = new SemaphoreSlim(16, 16);
         history.AddEndpointFilter((context, next) => StorageAsync(context, next, permits));
         MapRaw(history);
+        MapExport(history);
         history.MapGet("/reports/{observationRef}", ParentAsync)
             .Produces<HistoryParent>().ProducesProblem(400).ProducesProblem(404).ProducesProblem(409).ProducesProblem(410).ProducesProblem(429).ProducesProblem(503)
             .WithDescription("Original report, children and schema. 409 PARENT_PENDING, 410 PARENT_EXPIRED, 404 PARENT_UNKNOWN. 503 HISTORY_DISABLED or HISTORY_UNAVAILABLE.");
@@ -60,6 +61,12 @@ internal static partial class HistoryEndpoints
         catch (Exception ex) when (ex is not OutOfMemoryException && !context.RequestAborted.IsCancellationRequested)
         {
             LogReadFailure(context.RequestServices.GetRequiredService<ILogger<HistoryRuntime>>(), ex);
+            if (context.Response.HasStarted)
+            {
+                context.Abort();
+                return Results.Empty;
+            }
+            context.Response.Headers.Remove("Content-Disposition");
         }
         return ApiProblems.Create(context, 503, HistoryErrors.Unavailable, "History is unavailable.", "The recorder could not start or storage could not be read.");
     }

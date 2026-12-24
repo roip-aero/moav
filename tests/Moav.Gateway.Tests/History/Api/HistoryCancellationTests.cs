@@ -204,8 +204,17 @@ public sealed class HistoryCancellationTests
             if (scan && query.After != null)
             {
                 Full.TrySetResult();
-                using var registration = cancellationToken.Register(() => Cancelled.TrySetResult());
-                await Resume.Task.WaitAsync(ProviderGatewayFactory.HangGuard, cancellationToken);
+                // A separate registration can be disposed by the cancelled wait's
+                // continuation before cancellation dispatch reaches that callback.
+                try
+                {
+                    await Resume.Task.WaitAsync(ProviderGatewayFactory.HangGuard, cancellationToken);
+                }
+                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                {
+                    Cancelled.TrySetResult();
+                    throw;
+                }
             }
             return await store.QuerySignalsAsync(query, cancellationToken);
         }

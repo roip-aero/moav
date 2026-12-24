@@ -1,0 +1,65 @@
+[
+  {
+    "submission": {
+      "providerId": "demo.uav-a",
+      "operationId": "a.run-steps",
+      "operationVersion": 1,
+      "idempotencyKey": "cancel",
+      "correlationId": "cancel",
+      "input": {
+        "steps": 20,
+        "stepMs": 500
+      }
+    },
+    "status": "cancelled",
+    "stage": "step",
+    "replayInput": {
+      "stepMs": 500,
+      "steps": 20
+    }
+  },
+  {
+    "submission": {
+      "providerId": "demo.uav-a",
+      "operationId": "a.invalid-output",
+      "operationVersion": 1,
+      "idempotencyKey": "invalid",
+      "correlationId": "invalid",
+      "input": {}
+    },
+    "status": "failed",
+    "error": "PROVIDER_OUTPUT_INVALID"
+  },
+  {
+    "submission": {
+      "providerId": "demo.uav-a",
+      "operationId": "a.run-steps",
+      "operationVersion": 1,
+      "idempotencyKey": "timeout",
+      "correlationId": "timeout",
+      "input": {
+        "steps": 2,
+        "stepMs": 5000
+      },
+      "timeoutMs": 200
+    },
+    "status": "timedOut"
+  },
+  {
+    "submission": {
+      "providerId": "demo.uav-a",
+      "operationId": "a.run-steps",
+      "operationVersion": 1,
+      "idempotencyKey": "missed",
+      "correlationId": "missed",
+      "input": {
+        "steps": 3,
+        "stepMs": 0
+      }
+    },
+    "status": "succeeded",
+    "result": {
+      "completedSteps": 3
+    }
+  }
+]

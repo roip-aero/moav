@@ -1,6 +1,8 @@
+using System.Collections.Frozen;
 using System.Runtime.CompilerServices;
 using Moav.Application.Catalog;
 using Moav.Contracts.Errors;
+using Moav.Contracts.History;
 using Moav.Contracts.Identity;
 using Moav.Contracts.Observations;
 using Moav.Contracts.Quality;
@@ -24,7 +26,19 @@ public sealed record SubscribeOutcome(
     IReadOnlyList<CurrentSignalState> Snapshot,
     long BoundarySequence,
     IReadOnlyList<StreamRejection> Rejections,
-    string? RejectionCode);
+    string? RejectionCode)
+{
+    /// <summary>Unreported overflow plus pending items discarded with the replaced revision.</summary>
+    public long Discarded { get; init; }
+}
+
+public sealed record ReportSubscribeOutcome(bool Accepted, LiveReportSubscription? Subscription,
+    IReadOnlyList<CurrentReportState> Snapshot, long BoundarySequence,
+    IReadOnlyList<ReportStreamRejection> Rejections, string? RejectionCode)
+{
+    /// <summary>Unreported overflow plus pending items discarded with the replaced revision.</summary>
+    public long Discarded { get; init; }
+}
 
 /// <summary>Result of committing one admitted report.</summary>
 /// <param name="Report">The report occurrence with final flags (out of order when older than the current report state).</param>
@@ -47,8 +61,9 @@ public sealed class LiveState
     private sealed record SyntheticSession(string Id, long Generation, long FirstSequence);
     private readonly Dictionary<(string ProviderId, string? EntityId, string ReportId), ReportObservation> reports = [];
     private readonly Dictionary<(string ProviderId, string? EntityId, string ReportId), ReportObservation> arrivals = [];
-    private readonly Dictionary<(string ConnectionId, string SubscriptionId), LiveSubscription> subscriptions = [];
+    private readonly Dictionary<(string ConnectionId, string SubscriptionId), SubscriptionRegistration> subscriptions = [];
     private readonly Dictionary<StreamKey, List<LiveSubscription>> interest = [];
+    private readonly Dictionary<ReportKey, List<LiveReportSubscription>> reportInterest = [];
     private long committedSequence;
 
     /// <summary>Creates the store.</summary>
@@ -96,7 +111,7 @@ public sealed class LiveState
         {
             lock (gate)
             {
-                return interest.Count;
+                return interest.Count + reportInterest.Count;
             }
         }
     }
@@ -142,6 +157,20 @@ public sealed class LiveState
             var firstSequence = session?.FirstSequence ?? 0;
             var finalReport = ApplyReport(report, fenced, firstSequence);
             arrivals[(report.ProviderId, report.EntityId, report.ReportId)] = finalReport;
+            var reportKey = new ReportKey(report.ProviderId, report.EntityId, report.ReportId);
+            if (reportInterest.TryGetValue(reportKey, out var listeners))
+            {
+                var current = (finalReport.Flags & (ObservationFlags.Duplicate | ObservationFlags.OutOfOrder)) == 0;
+                foreach (var listener in listeners)
+                {
+                    if ((current || listener.Delivery.Delivery != DeliveryMode.Latest) &&
+                        Wants(listener.Delivery.QualityPolicy, finalReport.Flags, finalReport.Validity, Availability.Present))
+                    {
+                        listener.Queue.Enqueue(reportKey, finalReport);
+                    }
+                }
+            }
+
             foreach (var observation in observations)
             {
                 var key = new StreamKey(observation.ProviderId, observation.EntityId, observation.SignalId);
@@ -165,7 +194,7 @@ public sealed class LiveState
                 {
                     foreach (var subscription in subscribers)
                     {
-                        if ((applied || subscription.Delivery.Delivery != DeliveryMode.Latest) && Wants(subscription.Delivery.QualityPolicy, final))
+                        if ((applied || subscription.Delivery.Delivery != DeliveryMode.Latest) && Wants(subscription.Delivery.QualityPolicy, final.Flags, final.Validity, final.Availability))
                         {
                             subscription.Queue.Enqueue(key, final);
                         }
@@ -241,7 +270,17 @@ public sealed class LiveState
     /// Validates and registers a subscription for <paramref name="connectionId"/>. Invalid selections are rejected
     /// atomically with per-stream reasons. On success the snapshot and the queue boundary are captured together.
     /// </summary>
-    public SubscribeOutcome Subscribe(string connectionId, SubscribeSignalsRequest request)
+    public SubscribeOutcome Subscribe(string connectionId, SubscribeSignalsRequest request) =>
+        Register(connectionId, request, replace: false);
+
+    public SubscribeOutcome UpdateSignalSubscription(string connectionId, UpdateSignalSubscriptionRequest request)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        return Register(connectionId, new SubscribeSignalsRequest(request.SubscriptionId, request.Streams, request.Delivery,
+            request.IntervalMs, request.QualityPolicy, request.IncludeSnapshot), replace: true);
+    }
+
+    private SubscribeOutcome Register(string connectionId, SubscribeSignalsRequest request, bool replace)
     {
         ArgumentException.ThrowIfNullOrEmpty(connectionId);
         ArgumentNullException.ThrowIfNull(request);
@@ -251,7 +290,7 @@ public sealed class LiveState
             return Rejected(ErrorCodes.ValidationFailed);
         }
 
-        if (request.Streams.Count == 0)
+        if (request.Streams.Count == 0 || request.Streams.Contains(null!) || !Enum.IsDefined(request.Delivery) || !Enum.IsDefined(request.QualityPolicy))
         {
             return Rejected(ErrorCodes.ValidationFailed);
         }
@@ -285,33 +324,134 @@ public sealed class LiveState
 
         lock (gate)
         {
-            if (subscriptions.ContainsKey((connectionId, request.SubscriptionId)))
+            var id = (connectionId, request.SubscriptionId);
+            var previous = subscriptions.GetValueOrDefault(id);
+            if (replace && previous is not LiveSubscription)
+            {
+                return Rejected(ErrorCodes.NotFound);
+            }
+            if (!replace && previous is not null)
             {
                 return Rejected(ErrorCodes.DuplicateSubscription);
             }
 
-            var subscription = new LiveSubscription(connectionId, request.SubscriptionId, distinct.ToHashSet(), delivery, revision: 1, options.SubscriptionQueueCapacity, time);
-            subscriptions.Add((connectionId, request.SubscriptionId), subscription);
-            foreach (var stream in distinct)
+            var old = (LiveSubscription?)previous;
+            var subscription = new LiveSubscription(connectionId, request.SubscriptionId, distinct.ToFrozenSet(),
+                delivery, checked((old?.Revision ?? 0) + 1), options.SubscriptionQueueCapacity, time);
+            if (old is not null)
             {
-                if (!interest.TryGetValue(stream, out var list))
-                {
-                    list = [];
-                    interest.Add(stream, list);
-                }
-
-                list.Add(subscription);
+                subscription.Queue.InheritBaseline(old.Queue, subscription.Streams);
             }
-
+            var added = distinct.Where(key => old is null || !old.Streams.Contains(key));
             List<CurrentSignalState> snapshot = [];
             if (request.IncludeSnapshot)
             {
                 CaptureHookForTests?.Invoke();
-                snapshot = Capture(distinct);
+                snapshot = Capture(added);
                 subscription.Queue.SeedBaseline(snapshot.Where(s => s.Latest is not null).Select(s => (new StreamKey(s.ProviderId, s.EntityId, s.SignalId), s.Latest!)));
             }
 
-            return new SubscribeOutcome(true, subscription, snapshot, committedSequence, [], null);
+            var discarded = Install(id, old, subscription, interest, subscription.Streams);
+            return new SubscribeOutcome(true, subscription, snapshot, committedSequence, [], null) { Discarded = discarded };
+        }
+    }
+
+    public ReportSubscribeOutcome SubscribeReports(string connectionId, SubscribeReportsRequest request) =>
+        Register(connectionId, request, replace: false);
+
+    public ReportSubscribeOutcome UpdateReportSubscription(string connectionId, UpdateReportSubscriptionRequest request)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        return Register(connectionId, new SubscribeReportsRequest(request.SubscriptionId, request.Streams, request.Delivery,
+            request.IntervalMs, request.QualityPolicy, request.IncludeSnapshot), replace: true);
+    }
+
+    private ReportSubscribeOutcome Register(string connectionId, SubscribeReportsRequest request, bool replace)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(connectionId);
+        ArgumentNullException.ThrowIfNull(request);
+        var distinct = request.Streams.Distinct().ToList();
+        var rejections = new List<ReportStreamRejection>();
+        ReportSubscribeOutcome Reject(string code) => new(false, null, [], 0, rejections, code);
+
+        if (string.IsNullOrWhiteSpace(request.SubscriptionId) || request.SubscriptionId.Length > 256 ||
+            distinct.Count == 0 || distinct.Contains(null!) || !Enum.IsDefined(request.Delivery) || !Enum.IsDefined(request.QualityPolicy))
+        {
+            return Reject(ErrorCodes.ValidationFailed);
+        }
+
+        if (distinct.Count > options.MaxReportStreamsPerSubscription)
+        {
+            return Reject(ErrorCodes.LimitExceeded);
+        }
+
+        foreach (var key in distinct)
+        {
+            if (!new StreamKey(key.ProviderId, key.EntityId, key.ReportId).IsValid)
+            {
+                rejections.Add(new(key, ErrorCodes.InvalidIdentifier, "Malformed report stream identifier."));
+            }
+            else if (!catalog.TryGetReport(key.ProviderId, key.ReportId, out var plan))
+            {
+                rejections.Add(new(key, ErrorCodes.UnknownStream, "Report is not declared by this provider."));
+            }
+            else if (plan.Descriptor.EntityScoped && key.EntityId is null)
+            {
+                rejections.Add(new(key, ErrorCodes.AmbiguousTarget, "An entity is required."));
+            }
+            else if (key.EntityId is not null && (!plan.Descriptor.EntityScoped || !catalog.HasEntity(key.ProviderId, key.EntityId)))
+            {
+                rejections.Add(new(key, ErrorCodes.UnknownStream, "Entity is not valid for this report."));
+            }
+        }
+
+        if (rejections.Count > 0)
+        {
+            var code = rejections[0].Code;
+            return Reject(rejections.All(r => r.Code == code) ? code : ErrorCodes.ValidationFailed);
+        }
+
+        var delivery = new EffectiveDelivery(request.Delivery,
+            request.Delivery == DeliveryMode.Latest ? Math.Clamp(request.IntervalMs ?? 100, 10, 60_000) : null,
+            request.QualityPolicy, request.IncludeSnapshot);
+        lock (gate)
+        {
+            var id = (connectionId, request.SubscriptionId);
+            var previous = subscriptions.GetValueOrDefault(id);
+            if (replace && previous is not LiveReportSubscription)
+            {
+                return Reject(ErrorCodes.NotFound);
+            }
+            if (!replace && previous is not null)
+            {
+                return Reject(ErrorCodes.DuplicateSubscription);
+            }
+
+            var old = (LiveReportSubscription?)previous;
+            var subscription = new LiveReportSubscription(connectionId, request.SubscriptionId, distinct.ToFrozenSet(),
+                delivery, checked((old?.Revision ?? 0) + 1), options.SubscriptionQueueCapacity, time);
+            if (old is not null)
+            {
+                subscription.Queue.InheritBaseline(old.Queue, subscription.Streams);
+            }
+            var added = distinct.Where(key => old is null || !old.Streams.Contains(key));
+            List<CurrentReportState> snapshot = [];
+            if (request.IncludeSnapshot)
+            {
+                CaptureHookForTests?.Invoke();
+                foreach (var key in added)
+                {
+                    var latest = reports.GetValueOrDefault((key.ProviderId, key.EntityId, key.ReportId));
+                    snapshot.Add(new(key.ProviderId, key.EntityId, key.ReportId, latest));
+                    if (latest is not null)
+                    {
+                        subscription.Queue.SeedBaseline([(key, latest)]);
+                    }
+                }
+            }
+
+            var discarded = Install(id, old, subscription, reportInterest, subscription.Streams);
+            return new(true, subscription, snapshot, committedSequence, [], null) { Discarded = discarded };
         }
     }
 
@@ -334,7 +474,7 @@ public sealed class LiveState
     /// Releases <paramref name="subscription"/> only if it is still the registered instance for its connection and ID, so a
     /// stale holder can never release a replacement that reuses the ID. Returns false otherwise.
     /// </summary>
-    public bool Unsubscribe(LiveSubscription subscription)
+    public bool Unsubscribe(SubscriptionRegistration subscription)
     {
         ArgumentNullException.ThrowIfNull(subscription);
         lock (gate)
@@ -367,12 +507,12 @@ public sealed class LiveState
         }
     }
 
-    private static bool Wants(QualityPolicy policy, SignalObservation observation) => policy switch
+    private static bool Wants(QualityPolicy policy, ObservationFlags flags, Validity validity, Availability availability) => policy switch
     {
-        QualityPolicy.ExcludeDuplicates => !observation.Flags.HasFlag(ObservationFlags.Duplicate),
-        QualityPolicy.ValidMeasurements => !observation.Flags.HasFlag(ObservationFlags.Duplicate) &&
-            !observation.Flags.HasFlag(ObservationFlags.OutOfOrder) &&
-            observation.Availability == Availability.Present && observation.Validity == Validity.Valid,
+        QualityPolicy.ExcludeDuplicates => !flags.HasFlag(ObservationFlags.Duplicate),
+        QualityPolicy.ValidMeasurements => !flags.HasFlag(ObservationFlags.Duplicate) &&
+            !flags.HasFlag(ObservationFlags.OutOfOrder) &&
+            availability == Availability.Present && validity == Validity.Valid,
         _ => true,
     };
 
@@ -405,21 +545,53 @@ public sealed class LiveState
         return report;
     }
 
-    private void Release(LiveSubscription subscription)
+    // The commit gate covers capture, retirement and publication. A dispatcher holding the old
+    // instance can only drain its own revision and cannot unregister the new one.
+    private long Install<TKey, T>((string, string) id, T? old, T subscription,
+        Dictionary<TKey, List<T>> index, IEnumerable<TKey> streams) where TKey : notnull where T : SubscriptionRegistration
     {
-        foreach (var stream in subscription.Streams)
+        var discarded = old?.Seal().Total ?? 0;
+        if (old is not null)
         {
-            if (interest.TryGetValue(stream, out var list))
+            Release(old);
+        }
+        subscriptions[id] = subscription;
+        foreach (var key in streams)
+        {
+            if (!index.TryGetValue(key, out var list))
             {
-                list.Remove(subscription);
-                if (list.Count == 0)
-                {
-                    interest.Remove(stream);
-                }
+                list = [];
+                index.Add(key, list);
+            }
+            list.Add(subscription);
+        }
+        return discarded;
+    }
+
+    private void Release(SubscriptionRegistration subscription)
+    {
+        if (subscription is LiveSubscription signal)
+        {
+            RemoveInterest(interest, signal.Streams, signal);
+        }
+        else if (subscription is LiveReportSubscription report)
+        {
+            RemoveInterest(reportInterest, report.Streams, report);
+        }
+        subscription.Close();
+    }
+
+    private static void RemoveInterest<TKey, T>(Dictionary<TKey, List<T>> index, IEnumerable<TKey> streams, T subscription) where TKey : notnull
+    {
+        foreach (var key in streams)
+        {
+            var list = index[key];
+            list.Remove(subscription);
+            if (list.Count == 0)
+            {
+                index.Remove(key);
             }
         }
-
-        subscription.Close();
     }
 
     private List<CurrentSignalState> Capture(IEnumerable<StreamKey> streams)

@@ -1,0 +1,110 @@
+{
+  "SubscribeReports": {
+    "subscriptionId": "r",
+    "streams": [
+      {
+        "providerId": "lab.blue",
+        "entityId": "pod",
+        "reportId": "lab.sample"
+      }
+    ],
+    "delivery": "everyObservation",
+    "qualityPolicy": "allObservations",
+    "includeSnapshot": true
+  },
+  "UpdateReportSubscription": {
+    "subscriptionId": "r",
+    "streams": [
+      {
+        "providerId": "lab.blue",
+        "entityId": "pod",
+        "reportId": "lab.sample"
+      }
+    ],
+    "delivery": "onChange",
+    "qualityPolicy": "allObservations",
+    "includeSnapshot": true
+  },
+  "UpdateSignalSubscription": {
+    "subscriptionId": "s",
+    "streams": [
+      {
+        "providerId": "lab.blue",
+        "entityId": "pod",
+        "signalId": "lab.level"
+      }
+    ],
+    "delivery": "latest",
+    "qualityPolicy": "allObservations",
+    "includeSnapshot": true,
+    "intervalMs": 100
+  },
+  "Snapshot": {
+    "gatewaySessionId": "gw",
+    "generation": "1",
+    "subscriptionId": "r",
+    "subscriptionRevision": 2,
+    "boundarySequence": "9007199254740992",
+    "states": [
+      {
+        "providerId": "lab.blue",
+        "entityId": "pod",
+        "reportId": "lab.sample",
+        "latest": {
+          "providerId": "lab.blue",
+          "entityId": "pod",
+          "reportId": "lab.sample",
+          "catalogRevision": "v1",
+          "schemaVersion": 1,
+          "gatewaySessionId": "gw",
+          "ingestionSequence": "9007199254740992",
+          "observationRef": "earlier",
+          "receivedTimestamp": "2026-01-01T00:00:00.0000000Z",
+          "data": {
+            "level": 0
+          },
+          "validity": "valid",
+          "flags": []
+        }
+      }
+    ]
+  },
+  "ReportBatch": {
+    "gatewaySessionId": "gw",
+    "generation": "1",
+    "subscriptionId": "r",
+    "subscriptionRevision": 2,
+    "batchSequence": "1",
+    "observations": [
+      {
+        "providerId": "lab.blue",
+        "entityId": "pod",
+        "reportId": "lab.sample",
+        "catalogRevision": "v1",
+        "schemaVersion": 1,
+        "gatewaySessionId": "gw",
+        "ingestionSequence": "9007199254740993",
+        "observationRef": "ref",
+        "receivedTimestamp": "2026-01-01T00:00:00.0000000Z",
+        "data": {
+          "level": 1
+        },
+        "validity": "valid",
+        "flags": []
+      }
+    ]
+  },
+  "SubscriptionAck": {
+    "gatewaySessionId": "gw",
+    "generation": "1",
+    "subscriptionId": "r",
+    "revision": 2,
+    "accepted": true,
+    "effective": {
+      "delivery": "onChange",
+      "qualityPolicy": "allObservations",
+      "includeSnapshot": true
+    },
+    "rejections": []
+  }
+}

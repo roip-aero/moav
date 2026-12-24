@@ -26,3 +26,6 @@ public sealed record Page<T>(IReadOnlyList<T> Items, string? NextCursor, bool Ha
     /// <summary>Immutable snapshot.</summary>
     public IReadOnlyList<T> Items { get; init => field = Snapshot.List(value); } = Snapshot.List(Items);
 }
+
+/// <summary>Latest eligible report, absent for a stream with no current state.</summary>
+public sealed record CurrentReportState(string ProviderId, string? EntityId, string ReportId, ReportObservation? Latest);

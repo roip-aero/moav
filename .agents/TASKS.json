@@ -2644,9 +2644,9 @@
       "key": "m5-exit-evidence",
       "milestone": "M5",
       "title": "Verify crash boundaries and cross-SDK behavior, then record M5 exit evidence",
-      "owner": "codex",
+      "owner": "claude",
       "reviewer": "gemini",
-      "reviewer_fallback": "claude",
+      "reviewer_fallback": "codex",
       "depends_on": [
         "T-57",
         "T-58",
@@ -3543,10 +3543,47 @@
         "npm test --workspace @moav/client",
         "npm run lint"
       ]
+    },
+    {
+      "id": "T-78",
+      "key": "m5-ts-watch-pruning",
+      "milestone": "M5",
+      "title": "M5 fix-check: prove TypeScript watch pruning; tolerate scan failures",
+      "owner": "claude",
+      "reviewer": "gemini",
+      "reviewer_fallback": "codex",
+      "depends_on": [
+        "T-77"
+      ],
+      "status": "pending",
+      "retries": 0,
+      "wave": 7,
+      "branch": "agent/T-78-m5-ts-watch-pruning",
+      "worktree": "../wt-T-78",
+      "adr_refs": [
+        ".agents/reviews/M5-fix-check.md"
+      ],
+      "files": [
+        "packages/client/src/request-watch.ts",
+        "packages/client/test/requests.test.ts",
+        "packages/client/test/request-watch*.ts"
+      ],
+      "acceptance_criteria": [
+        "Fix the finding in C:/Workspaces/moav/.agents/reviews/T-78-findings.md with deterministic tests that fail before the fix",
+        "No regression: all verify commands pass (tests 3 times); lint and format clean",
+        "Do not edit Moav.slnx or Directory.Packages.props"
+      ],
+      "verify": [
+        "npm run build --workspace @moav/client",
+        "npm test --workspace @moav/client",
+        "npm run lint",
+        "npm run format:check"
+      ]
     }
   ],
   "open_items": [
-    "CI: verify on ubuntu-latest + Node 24 failed once (exit 2, likely one .NET test) on the first run; logs need an authenticated gh"
+    "CI: verify on ubuntu-latest + Node 24 failed once (exit 2, likely one .NET test) on the first run; logs need an authenticated gh",
+    "Codex limit until 00:41 2026-12-25; Claude implements T-59 (resume) and T-78 meanwhile"
   ],
   "current_milestone": "M5",
   "roadmap_run": ".agents/ROADMAP-RUN.md",

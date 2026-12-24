@@ -57,3 +57,12 @@ This file is the orchestrator's run-book. **After any context summary, re-read t
 ## State
 
 The live state is `.agents/TASKS.json`: tasks carry `milestone`, `status`, `owner`, `reviewer`, `wave`, plus `open_items`. Current milestone: see `current_milestone` in TASKS.json.
+
+## Claude as an implementer during Codex limits (user directive, 2026-12-24)
+
+"Use Claude (you) to open the codex bottle neck but notice that you also manage codex and don't run out yourself"
+
+- **When:** only while Codex is at its usage limit, or for urgent work blocked by one. Set the task's `owner` to `claude`. `run-task.sh` then dispatches `claude-impl.sh`, which runs headless Claude Code with Sonnet inside the task worktree: edits plus build and test commands only, no commits.
+- **Review:** a Claude-implemented task is reviewed by Gemini, with Codex as the fallback, never by Claude.
+- **Budget guard:** before each Claude dispatch, check `get_usage`. Dispatch only while the 5-hour window is under 60% and the weekly limit is under 65%, with at most 2 Claude tasks in parallel. Above either level, stop Claude implementation and keep the remaining budget for orchestration. The orchestrator's own context and the merge, gate and schedule work always come first.
+- **Hand-back:** when Codex resets, hand new tasks back to Codex (owner `codex`). Claude finishes any task already in flight.

@@ -1,0 +1,2366 @@
+OpenAI Codex v0.179.0
+--------
+workdir: C:\Workspaces\wt-T-60
+model: gpt-6.3-astra
+provider: openai
+approval: on-request
+sandbox: workspace-write [workdir, /tmp, $TMPDIR] (network access enabled)
+reasoning effort: medium
+reasoning summaries: none
+session id: 01a2a75f-55fe-75b1-951c-b7adc68bad2e
+--------
+user
+Implement task T-60: Fix aggregate scan cancellation after the T-45 merge.
+You are working in an isolated git worktree of the Moav repository on branch agent/T-60-m4-aggregate-cancellation.
+Read C:/Workspaces/moav/.agents/GOAL.md and C:/Workspaces/moav/.agents/context/architecture.md (absolute paths in the main checkout; the "Orchestrator decisions" section is binding and newer than any copy in this worktree), and these ADR/spec references: docs/decisions/README.md.
+Files you own (do not touch anything else): src/Moav.Gateway/Api/**, src/Moav.Application/History/**, src/Moav.Infrastructure.Sqlite/**, tests/Moav.Gateway.Tests/History/**, tests/Moav.Application.Tests/History/**.
+NEVER edit Moav.slnx or Directory.Packages.props: build/test your projects by path (dotnet build <csproj>, dotnet test <csproj>); if you need a NuGet package not centrally declared, use VersionOverride on the PackageReference.
+Acceptance criteria:
+- Fix the finding in C:/Workspaces/moav/.agents/reviews/T-60-findings.md without changing the failing test
+- No regression: all verify commands pass (tests 3 times); build 0 warnings; dotnet format clean
+- Do not edit Moav.slnx or Directory.Packages.props
+If C:/Workspaces/moav/.agents/reviews/T-60-findings.md exists (absolute path, outside this worktree), fix every listed blocker in it first.
+Write tests first where the docs require it. Use only invented synthetic data.
+Before finishing run: dotnet build and dotnet test for your projects (-c Release, warnings are errors), dotnet format <csproj> --verify-no-changes, and for npm work: npm run lint, npm run format:check, npm test. Fix failures. Do NOT commit; leave changes in the working tree. End with a short summary of files changed and test results.
+
+codex
+I’ll use the diagnosing-bugs skill to trace the cancellation failure, starting with the review finding and the binding architecture decisions. I’ll keep the failing test unchanged.
+exec
+"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command 'git status -sb; Get-Content .agents/skills/diagnosing-bugs/SKILL.md,C:/Workspaces/moav/.agents/reviews/T-60-findings.md; Get-Item C:/Workspaces/moav/.agents/GOAL.md,C:/Workspaces/moav/.agents/context/architecture.md,docs/decisions/README.md | Select-Object Name,Length' in C:\Workspaces\wt-T-60
+ succeeded in 487ms:
+## agent/T-60-m4-aggregate-cancellation
+---
+name: diagnosing-bugs
+description: Diagnosis loop for hard bugs and performance regressions. Use when the user says "diagnose"/"debug this", or reports something broken/throwing/failing/slow.
+---
+
+# Diagnosing Bugs
+
+A discipline for hard bugs. Skip phases only when explicitly justified.
+
+When exploring the codebase, read `GLOSSARY.md` (if it exists) to get a clear mental model of the relevant modules, and check ADRs in the area you're touching.
+
+## Redact
+
+This skill has you show commands, outputs and captured artifacts. **Redact every secret first**: write `<REDACTED>` in its place. Build loops against env vars, so the credential stays in the environment rather than in what you show. Captured artifacts carry auth headers: quote only the lines that carry the signal.
+
+If the redacted output is not enough to diagnose the bug, say so and ask the user.
+
+## Phase 1: Build a feedback loop
+
+**This is the skill.** Everything else is mechanical. If you have a **tight** pass/fail signal for the bug (one that goes red on _this_ bug), you will find the cause; bisection, hypothesis-testing, and instrumentation all just consume it. If you don't have one, no amount of staring at code will save you.
+
+Spend disproportionate effort here. **Be aggressive. Be creative. Refuse to give up.**
+
+### Ways to construct one, in roughly this order
+
+1. **Failing test** at whatever seam reaches the bug: unit, integration, e2e.
+2. **Curl / HTTP script** against a running dev server.
+3. **CLI invocation** with a fixture input, diffing stdout against a known-good snapshot.
+4. **Headless browser script** (Playwright / Puppeteer) that drives the UI and asserts on DOM/console/network.
+5. **Replay a captured trace.** Save a real network request / payload / event log to disk; replay it through the code path in isolation.
+6. **Throwaway harness.** Spin up a minimal subset of the system (one service, mocked deps) that exercises the bug code path with a single function call.
+7. **Property / fuzz loop.** If the bug is "sometimes wrong output", run 1000 random inputs and look for the failure mode.
+8. **Bisection harness.** If the bug appeared between two known states (commit, dataset, version), automate "boot at state X, check, repeat" so you can `git bisect run` it.
+9. **Differential loop.** Run the same input through old-version vs new-version (or two configs) and diff outputs.
+10. **HITL bash script.** Last resort. If a human must click, drive _them_ with `scripts/hitl-loop.template.sh` so the loop is still structured. Captured output feeds back to you.
+
+Build the right feedback loop, and the bug is 90% fixed.
+
+### Tighten the loop
+
+Treat the loop as a product. Once you have _a_ loop, **tighten** it:
+
+- Can I make it faster? (Cache setup, skip unrelated init, narrow the test scope.)
+- Can I make the signal sharper? (Assert on the specific symptom, not "didn't crash".)
+- Can I make it more deterministic? (Pin time, seed RNG, isolate filesystem, freeze network.)
+
+A 30-second flaky loop is barely better than no loop; a 2-second deterministic one is tight, a debugging superpower.
+
+### Non-deterministic bugs
+
+The goal is not a clean repro but a **higher reproduction rate**. Loop the trigger 100Ã—, parallelise, add stress, narrow timing windows, inject sleeps. A 50%-flake bug is debuggable; 1% is not, so keep raising the rate until it's debuggable.
+
+### When you genuinely cannot build a loop
+
+Stop and say so explicitly. List what you tried. Ask the user for: (a) access to whatever environment reproduces it, (b) a redacted captured artifact (HAR file, log dump, core dump, screen recording with timestamps), or (c) permission to add temporary production instrumentation. Do **not** proceed to hypothesise without a loop.
+
+### Completion criterion: a tight loop that goes red
+
+Phase 1 is done when the loop is **tight** and **red-capable**: you can name **one command** (a script path, a test invocation, a curl) that you have **already run at least once** (show the invocation and its output, redacted), and that is:
+
+- [ ] **Red-capable**: it drives the actual bug code path and asserts the **user's exact symptom**, so it can go red on this bug and green once fixed. Not "runs without erroring"; it must be able to _catch this specific bug_.
+- [ ] **Deterministic**: same verdict every run (flaky bugs: a pinned, high reproduction rate, per above).
+- [ ] **Fast**: seconds, not minutes.
+- [ ] **Agent-runnable**: you can run it unattended; a human in the loop only via `scripts/hitl-loop.template.sh`.
+
+If you catch yourself reading code to build a theory before this command exists, **stop: jumping straight to a hypothesis is the exact failure this skill prevents.** No red-capable command, no Phase 2.
+
+## Phase 2: Reproduce + minimise
+
+Run the loop. Watch it go red as the bug appears.
+
+Confirm:
+
+- [ ] The loop produces the failure mode the **user** described, not a different failure that happens to be nearby. Wrong bug = wrong fix.
+- [ ] The failure is reproducible across multiple runs (or, for non-deterministic bugs, reproducible at a high enough rate to debug against).
+- [ ] You have captured the exact symptom (error message, wrong output, slow timing) so later phases can verify the fix actually addresses it.
+
+### Minimise
+
+Once it's red, shrink the repro to the **smallest scenario that still goes red**. Cut inputs, callers, config, data, and steps **one at a time**, re-running the loop after each cut, and keep only what's load-bearing for the failure.
+
+Why bother: a minimal repro shrinks the hypothesis space in Phase 3 (fewer moving parts left to suspect) and becomes the clean regression test in Phase 5.
+
+Done when **every remaining element is load-bearing**: removing any one of them makes the loop go green.
+
+Do not proceed until you have reproduced **and** minimised.
+
+## Phase 3: Hypothesise
+
+Generate **3â€“5 ranked hypotheses** before testing any of them. Single-hypothesis generation anchors on the first plausible idea.
+
+Each hypothesis must be **falsifiable**: state the prediction it makes.
+
+> Format: "If <X> is the cause, then <changing Y> will make the bug disappear / <changing Z> will make it worse."
+
+If you cannot state the prediction, the hypothesis is a vibe: discard or sharpen it.
+
+**Show the ranked list to the user before testing.** They often have domain knowledge that re-ranks instantly ("we just deployed a change to #3"), or know hypotheses they've already ruled out. Cheap checkpoint, big time saver. Don't block on it; proceed with your ranking if the user is AFK.
+
+## Phase 4: Instrument
+
+Each probe must map to a specific prediction from Phase 3. **Change one variable at a time.**
+
+Tool preference:
+
+1. **Debugger / REPL inspection** if the env supports it. One breakpoint beats ten logs.
+2. **Targeted logs** at the boundaries that distinguish hypotheses.
+3. Never "log everything and grep".
+
+**Tag every debug log** with a unique prefix, e.g. `[DEBUG-a4f2]`. Cleanup at the end becomes a single grep. Untagged logs survive; tagged logs die.
+
+**Perf branch.** For performance regressions, logs are usually wrong. Instead: establish a baseline measurement (timing harness, `performance.now()`, profiler, query plan), then bisect. Measure first, fix second.
+
+## Phase 5: Fix + regression test
+
+Write the regression test **before the fix**, but only if there is a **correct seam** for it.
+
+A correct seam is one where the test exercises the **real bug pattern** as it occurs at the call site. If the only available seam is too shallow (single-caller test when the bug needs multiple callers, unit test that can't replicate the chain that triggered the bug), a regression test there gives false confidence.
+
+**If no correct seam exists, that itself is the finding.** Note it. The codebase architecture is preventing the bug from being locked down. Flag this for the next phase.
+
+If a correct seam exists:
+
+1. Turn the minimised repro into a failing test at that seam.
+2. Watch it fail. If you forced the red by mutating code or a fixture, `diff` against a pristine copy to prove the mutation landed before you trust it.
+3. Apply the fix.
+4. Watch it pass.
+5. Re-run the Phase 1 feedback loop against the original (un-minimised) scenario.
+
+## Phase 6: Cleanup
+
+Required before declaring done:
+
+- [ ] Original repro no longer reproduces (re-run the Phase 1 loop)
+- [ ] Regression test passes (or absence of seam is documented)
+- [ ] All `[DEBUG-...]` instrumentation removed (`grep` the prefix)
+- [ ] Throwaway prototypes deleted (or moved to a clearly-marked debug location)
+- [ ] The hypothesis that turned out correct is stated in the commit / PR message, so the next debugger learns
+### F1. The aggregate scan ignores client cancellation on main (deterministic test failure)
+After T-45 merged (main 4bd7590), `tests/Moav.Gateway.Tests/History/Api/HistoryCancellationTests.cs:140`, `AggregateScanPinsFirstBoundaryAndHonorsCancellation(cancel: True)`, fails 6 times in 6: TimeoutException waiting for `store.Cancelled`.
+- **What happens:** the client cancels the in-flight numericBuckets aggregate request while the store's scan is blocked, but the store never sees cancellation.
+- **Why:** the aggregate scan path does not pass the request-aborted token down to the history store, or it swallows it.
+- **History:** it passed in T-45's own worktree, so check what differs after the merge with T-43 and T-40 (pagination and query changes in `Queries.cs` and `RawHistoryEndpoints.cs`).
+- **Fix:** propagate `HttpContext.RequestAborted` through the aggregate scan to the store, and make the scan observe it. Keep the test unchanged. Run the Gateway tests 3 times.
+
+Name            Length
+----            ------
+GOAL.md           5500
+architecture.md  14876
+README.md         2471
+
+
+
+exec
+"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command 'dotnet test tests/Moav.Gateway.Tests/Moav.Gateway.Tests.csproj -c Release -warnaserror --filter FullyQualifiedName~AggregateScanPinsFirstBoundaryAndHonorsCancellation' in C:\Workspaces\wt-T-60
+ exited 1 in 3225ms:
+Build failed with exit code: 1.
+
+exec
+"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command 'Get-Content -Encoding utf8 C:/Workspaces/moav/.agents/GOAL.md,C:/Workspaces/moav/.agents/context/architecture.md,docs/decisions/README.md; Test-Path GLOSSARY.md; dotnet --version; Get-Content global.json; dotnet build tests/Moav.Gateway.Tests/Moav.Gateway.Tests.csproj -c Release -warnaserror | Select-Object -First 12' in C:\Workspaces\wt-T-60
+ exited 1 in 5729ms:
+# Goal · Implement roadmap M0 (Foundation) and M1 (First working vertical slice)
+
+Source of truth: `docs/implementation/roadmap.md` (M0, M1), `docs/architecture/overview.md`,
+`docs/specification/*.md`, `docs/decisions/README.md` (ADR-001…ADR-015), `GLOSSARY.md`.
+Where this file and the docs disagree, the docs win.
+
+## Done means
+
+**M0 exit** · A clean checkout can restore, build deterministically, lint/format-check, start the
+Gateway natively and through the Aspire AppHost, inspect `/health/live` and `/health/ready`,
+observe a traced HTTP request, and shut down cleanly. Fast tests pass with no distributed
+infrastructure and no OTLP exporter configured.
+
+**M1 exit** · One generated observation from synthetic provider A reaches the C# SDK, the
+TypeScript SDK and the Vue visualization with matching providerId, entityId, timestamp and value.
+One provider only (`demo.uav-a`). The three-source demo is M7–M8 and out of scope here.
+
+## Scope
+
+M0
+1. `global.json` pinning the .NET 10 SDK, `Moav.slnx`, `Directory.Build.props` (nullable,
+   deterministic, analyzers, warnings as errors), `Directory.Packages.props` (central versions),
+   `.editorconfig`, root `package.json` npm workspace with one lockfile, strict TypeScript,
+   ESLint, Prettier.
+2. `src/Moav.ServiceDefaults`, `src/Moav.Gateway`, `src/Moav.AppHost`: liveness, readiness,
+   structured logging, metrics, tracing, safe HTTP defaults. Before a provider exists the gateway
+   exposes only host probes and clearly reports data services as unavailable.
+3. Fast repository verification script (`scripts/verify.*`), project dependency-direction checks,
+   documented prerequisites and exact commands. No empty future projects.
+
+M1
+1. Shared JSON fixture (`synthetic/` or `contracts/fixtures/`) for `a.overview`: two fictional A
+   entities, two numeric measurements, one boolean, one enum. Failing schema, stream-identity,
+   snapshot and cancellation tests first. Test doubles use manually controlled time (TimeProvider).
+2. Minimal immutable contracts (`Moav.Contracts`), provider ports (`Moav.Provider.Abstractions`),
+   deterministic source A (`providers/Moav.Provider.SyntheticUavA`). Validate the catalog and
+   prepare JSON Pointer extraction paths. Atomic rejection of an invalid report; independent
+   current state per entity.
+3. Bounded channel, single ordered processor, snapshot store (`Moav.Domain`/`Moav.Application`).
+   REST: `/api/v1/system/info`, `/api/v1/catalog`, `/api/v1/signals`, `/api/v1/current/signals/query`.
+   Thin SignalR hub `/hubs/v1/communication` (SubscribeSignals, Unsubscribe, Snapshot,
+   SnapshotComplete, SignalBatch). Test: an observation arriving during snapshot initialization is
+   neither lost nor applied twice.
+4. Minimal C# (`Moav.Client`) and TypeScript (`packages/client`, `@moav/client`) SDKs: discovery,
+   connect, subscribe, unsubscribe, dispose. Both run against a real local gateway with the same
+   fixtures. Zero leaked subscriptions.
+5. Vue 3 + Vite + TS app (`apps/demo`) consuming `@moav/client` through the workspace only.
+   Discover a numeric stream, show live values. Browser automation (Playwright) verifies a changed
+   descriptor is discoverable and disconnect is visible.
+6. Startup instructions, trace evidence, end-to-end smoke test. No history, operations, scenarios
+   or station controls.
+
+## Constraints
+
+- All data invented. No restricted ICDs, real logs, production addresses or network bridges (spec README "Scope and trust").
+- Gateway core, SDKs and consumers never branch on fixture names (`demo.uav-a`, `unit-a`, …).
+- Dependency direction per `docs/architecture/overview.md` "Proposed repository" table.
+- Keep every increment runnable. Update `docs/implementation/requirements.md` / roadmap exit notes with actual evidence and known limits.
+
+## Retry-cap policy (user decision, 2026-12-21)
+When a task reaches its 3-fix-round cap with blockers left, it gets ONE extra fix round. After that round, run Codex once more, then merge unless the review finds a crash or a data-correctness bug. Any other remaining findings go into the final report as follow-ups. This applies to T-05 (approved rounds 4–6), T-09 (round 4) and any later task that hits the cap (T-06, T-07, T-08, T-10, T-11).
+
+## Advisory Gemini review (user decision, 2026-12-21)
+Every Codex review also runs Gemini (`gemini-3.5-flash-lite`, because the default model returns 503 for high demand) in parallel. Its output goes to `.agents/reviews/<id>-gemini-advisory.md`. The orchestrator triages Gemini's findings, but only Codex's verdict decides a merge. Set `ADVISORY_GEMINI=0` to skip it.
+
+## Token budget (user decision, 2026-12-21)
+To save Claude tokens, Gemini (`gemini-3.5-flash-lite`, via `.agents/bin/gemini-impl.sh`) implements T-11 and handles the remaining mechanical fix work. Codex reviews all of it. Claude only orchestrates: it dispatches work, triages findings, merges, and makes short verification runs. Claude subagents already in flight (T-06/T-07, T-08, T-09) finish their current round; any further rounds on those tasks go to Gemini, falling back to Codex when Gemini can't converge.
+
+Update: Gemini free tier (250k input tokens/min) cannot sustain implementation sessions (T-06 r4 attempt hit 429 and made no changes). Implementation rounds therefore go to Codex (`codex-impl.sh <id> <instructions>`). The Codex reviewer then confirms its own findings are resolved, and Gemini gives the independent advisory review. Gemini remains the advisory reviewer.
+# Architecture context for M0 + M1
+
+## Target layout
+Projects and packages required for M0 and M1 milestones, enforcing strict dependency direction (`docs/architecture/overview.md`).
+
+- **src/Moav.Contracts**: Immutable public envelopes, IDs, and error models. References: None.
+- **src/Moav.ServiceDefaults**: Shared Aspire/OpenTelemetry hosting configuration. References: None.
+- **src/Moav.Domain**: M1 ordering, quality invariants, and snapshot models. References: `Moav.Contracts`.
+- **src/Moav.Provider.Abstractions**: M1 provider ports (`IMetadataProvider`, `IReportSource`, `IProviderLifecycle`). References: `Moav.Contracts`.
+- **src/Moav.Application**: M1 bounded channel, ordered processor, and in-memory snapshot store. References: `Moav.Domain`, `Moav.Contracts`, `Moav.Provider.Abstractions`.
+- **src/Moav.Gateway**: REST/SignalR entry point and composition root. References: `Moav.Contracts`, `Moav.ServiceDefaults`, `Moav.Domain`, `Moav.Application`, `Moav.Provider.Abstractions`.
+- **src/Moav.AppHost**: .NET Aspire orchestration. References: `Moav.Gateway`.
+- **providers/Moav.Provider.SyntheticUavA**: M1 deterministic source A implementation. References: `Moav.Provider.Abstractions`, `Moav.Contracts`.
+- **src/Moav.Client**: C# NuGet SDK. References: `Moav.Contracts`.
+- **packages/client**: TypeScript npm package (`@moav/client`). References: None.
+- **apps/demo**: Vue 3 reference application. References: `@moav/client` (via workspace).
+- **contracts/fixtures/ (or synthetic/)**: Shared JSON fixtures for `a.overview`.
+
+## ADR map
+Constraints for M0/M1 derived from `docs/decisions/README.md`.
+
+- **ADR-001**: Constrains M1. Single gateway process per deployment (`docs/architecture/overview.md`).
+- **ADR-002**: Constrains M1. Signal has one owning report and explicit `valuePath` (`docs/specification/contracts.md`).
+- **ADR-003**: Constrains M1. Use JSON Schema Draft 2020-12 for report validation (`docs/specification/contracts.md`).
+- **ADR-004**: Constrains M1. Uses exactly one provider (`demo.uav-a`) for the first slice.
+- **ADR-005**: Constrains M1. Bounded channels for backpressure/loss disclosure (`docs/specification/contracts.md`).
+- **ADR-006**: Constrains M1. Live publication may precede persistence (M1 is in-memory only).
+- **ADR-007**: Deferred to M3. M1 uses in-memory snapshot store.
+- **ADR-008**: Constrains M1. REST for queries/actions; SignalR for live events (`docs/specification/api.md`).
+- **ADR-009**: Deferred to M5. M1 excludes durable asynchronous requests.
+- **ADR-010**: Constrains M1. SDK behavioral parity between C# and TS (`docs/specification/sdk.md`).
+- **ADR-011**: Deferred to M6. M1 uses direct SDK-to-Gateway connection.
+- **ADR-012**: Constrains M0. Aspire/OpenTelemetry for service orchestration (`docs/specification/operations.md`).
+- **ADR-013**: Constrains M0/M1. Synthetic-only data, no authentication (`docs/specification/README.md`).
+- **ADR-014**: Deferred to M4. M1 focuses on simple delivery without complex recovery.
+- **ADR-015**: Constrains M1. Generic JSON data only; no provider-supplied UI (`docs/specification/operations.md`).
+
+## Contracts in scope
+Exact M1 types and methods required for the first vertical slice (`docs/specification/contracts.md`, `docs/specification/api.md`).
+
+- **IncomingReport**: `providerId`, `entityId?`, `schemaVersion`, `sourceSessionId?`, `observationId`, `sourceTimestamp`, `receivedTimestamp`, `data` (JSON object).
+- **Descriptors**: `providerId`, `id`, `reportId`, `valuePath` (JSON Pointer), `valueType`, `unit`, `categoryPath[]`.
+- **Signal Observation**: `parentRef`, `signalId`, `value`, `sourceTimestamp`, `receivedTimestamp`, `flags`.
+- **Stream Key**: `(providerId, entityId?, signalId|reportId)`.
+- **Quality/Freshness**: `validity` (valid, invalid), `availability` (present, null, absent), `freshness` (fresh, stale).
+- **REST Routes**: `GET /system/info`, `GET /catalog`, `POST /current/signals/query`.
+- **SignalR Methods**: `SubscribeSignals`, `Unsubscribe`.
+- **SignalR Events**: `Snapshot`, `SnapshotComplete`, `SignalBatch`.
+
+## Toolchain and commands
+Standard repo environment and verification for M0/M1 (`docs/architecture/overview.md`, `docs/implementation/roadmap.md`).
+
+- **Runtime**: .NET 10 SDK (pinned in `global.json`), Node LTS (Node 20 compatibility floor).
+- **Orchestration**: .NET Aspire AppHost.
+- **Workspaces**: npm workspaces with a single `package-lock.json`.
+- **Formatting/Lint**: `.editorconfig`, `Directory.Build.props` (Analyzers, WarningsAsErrors), ESLint, Prettier.
+- **Verification**: `dotnet build`, `dotnet test`, `npm test`, `scripts/verify.*` (fast verification script).
+
+## Test obligations
+M0/M1 verification requirements (`docs/implementation/roadmap.md`, `docs/specification/verification.md`).
+
+- **TDD-First**: Failing schema, stream-identity, and cancellation tests must precede implementation.
+- **Controlled Time**: All time-dependent logic (stale-after, source vs receipt) must use `TimeProvider` fakes.
+- **Snapshot Race**: Explicit test for observations arriving during snapshot initialization.
+- **SDK Parity**: Verify C# and TS SDKs against the same gateway fixture and check for zero leaked subscriptions.
+- **Playwright**: Browser automation must verify descriptor discovery and live value updates in the Vue app.
+- **E2E Smoke**: Full path (Source A -> Gateway -> SDK -> Vue) with matching values and timestamps.
+
+## Conflicts, ambiguities and risks
+- **Persistence Gap**: `docs/specification/contracts.md` requires "restored provenance," but SQLite is M3. **Resolution**: M1 uses a mock/null persistence layer; state is volatile.
+- **API Availability**: `api.md` lists `/system/info`, but M0 roadmap says "expose only host probes" before a provider exists. **Resolution**: M0 implements `/health/live` and `/health/ready`; M1 adds catalog/info once Provider A is wired.
+- **Schema Dialect**: `contracts.md` proposes JSON Schema Draft 2020-12. **Risk**: Cross-language validator parity (C# vs TS). **Resolution**: M1 uses a strictly tested subset of Draft 2020-12 as specified in `VAL-01`.
+- **Versioning**: Roadmap mentions "catalog revisions" and "API versions." **Ambiguity**: Is the catalog revision a hash or a GUID? **Resolution**: M1 uses the fixture ID `demo-r1` as the revision string.
+
+## Orchestrator decisions (Claude, binding for all tasks)
+
+- **Corrections to the map above.** `IncomingReport` carries no gateway fields: the gateway stamps `receivedTimestamp`, `observationRef`, `ingestionSequence` and `gatewaySessionId` on admission and never trusts provider values (contracts.md "Processing order" 1). Provider supplies `providerId`, optional `entityId`, `reportId`, `schemaVersion`, optional `sourceSessionId`, optional `observationId`, optional `sourceTimestamp`, `data`. Signal observations carry `observationRef` (parent), `signalId`, stream key, logical `value`, `availability`, `validity`, `flags`, `sourceTimestamp?`, `receivedTimestamp`, `effectiveTimestamp`, `ingestionSequence` (decimal string). `/system/info` is added in M1 (T-07), not M0.
+- **Shared-file ownership (agent workflow only).** `Moav.slnx` and `Directory.Packages.props` are created by T-01 and afterwards edited ONLY by the orchestrator at merge time. A task adding a project builds/tests it by path; the orchestrator adds it to `Moav.slnx` in the merge commit. If a task needs a NuGet package not in `Directory.Packages.props`, it uses `VersionOverride` on its `PackageReference`; the orchestrator centralizes it on merge. `package.json` (root) workspaces are `packages/*` and `apps/*`, so npm tasks never edit the root file. This is a rule for concurrent agent tasks, not a repository convention: `docs/development.md` documents the permanent human workflow (add projects to `Moav.slnx`, versions to `Directory.Packages.props`) and must NOT mention agent ownership.
+- **Toolchain.** .NET SDK 10.0.405 is installed and pinned (`rollForward: latestFeature`). TFM `net10.0`. Node 24 LTS for development. The Node 20 compatibility floor applies to published/consumed packages (`@moav/client` declares `engines.node >= 20` and must avoid APIs newer than Node 20.0); the private root dev workspace may require newer Node for its tooling (`>= 20.19`, required by ESLint 9 dependencies). Testing on Node 20 is a separate matrix job scheduled for M9 (roadmap verification cadence) and is recorded as a known limit until then. Test framework: xUnit v3 + `Microsoft.Extensions.TimeProvider.Testing` (FakeTimeProvider). Packages shipped with the .NET 10 runtime/ASP.NET Core (Microsoft.AspNetCore.*, Microsoft.Extensions.* from dotnet/runtime) stay on 10.0.x. Packages from dotnet/extensions (Http.Resilience, ServiceDiscovery, TimeProvider.Testing, Diagnostics.Testing) use their own 10.N line, which targets net10.0. JSON Schema validation uses Corvus.Json.Validator (Apache-2.0, Draft 2020-12); JsonSchema.Net is excluded because of its OSMF EULA licence.
+- **Verification commands** (all tasks must leave these green): `dotnet build Moav.slnx -c Release`, `dotnet test Moav.slnx -c Release`, `dotnet format Moav.slnx --verify-no-changes`, `npm run lint`, `npm run format:check`, `npm test` — wrapped by `scripts/verify.sh` / `scripts/verify.ps1`.
+- **Fixture revision.** The a.overview fixture catalog revision is `demo-a-r1` (single-provider M1 fixture). `demo-r1` in the contracts.md example belongs to the future combined catalog; do not align them.
+- **Fixture names.** Only provider, fixture and test code may mention `demo.uav-a`, `unit-a`, `a.overview`. Gateway core, SDKs and the Vue app must discover them.
+- **Hosting decisions from T-02.** `/health/ready` returns 503 (provider entry Unhealthy, "no provider configured") until a provider is composed; T-07 turns it healthy once the catalog validates and the provider starts. Default dev URL is `http://127.0.0.1:5080` (launch profile only; Aspire/Compose set `ASPNETCORE_URLS`). `AllowedHosts` is limited to loopback names; Compose must override it. Known limit: Aspire 17 marks `Aspire.AppHost.Sdk` and `AddProject<T>` obsolete; the AppHost suppresses ASPIRE012/CS0618 locally. Migrating to `Aspire.Hosting.Dotnet`/`AddDotnetProject` is a follow-up, not M0/M1 scope.
+- **Test runner.** `dotnet test` runs in Microsoft.Testing.Platform mode (`global.json`). Use `dotnet test --project <csproj>` for one project and `dotnet test --solution Moav.slnx` for all. Test projects (name ends in `.Tests`) get xunit.v3 automatically; use `TestContext.Current.CancellationToken` and `FakeTimeProvider`.
+- **JSON Schema runtime compilation.** Corvus.Json.Validator compiles validators with Roslyn at runtime. Every entry project that loads catalogs through `Moav.Application` (Gateway, its test projects, any host) MUST set `<PreserveCompilationContext>true</PreserveCompilationContext>`; otherwise schema preparation fails with "type or namespace 'System' could not be found". Schema preparation is serialized and happens once per schema at catalog load (~0.5 s each).
+
+### Decisions after the T-05/T-06/T-07 Codex reviews (2026-12-20, binding)
+- **StreamKey wire name.** The third component of a signal stream key is `signalId` on the wire (api.md), C# property `Id`. Fixture `expected/extractions.json` uses `signalId`.
+- **Subscription acknowledgement ordering.** After an accepted `SubscribeSignals`, the gateway first sends the `SubscriptionAck` event (HubNames.SubscriptionAck, same payload as the invocation result) to the caller, then `Snapshot`* and `SnapshotComplete` (when requested), then live `SignalBatch`es. The event stream therefore follows api.md exactly; the invocation result repeats the ack. SDKs drive state from the events and treat the invocation result as confirmation/rejection.
+- **Loss is never silent.** When a subscription's bounded queue loses observations (overflow, including during snapshot initialization), the gateway sends `DeliveryGap` (lost count, last delivered batchSequence, reason `queueOverflow`, closed=true) and closes the subscription; the client must resubscribe with a snapshot. Full in-place reinitialization is a later milestone.
+- **No provider configured = host probes only** (as in M0): REST /api/v1 and the hub are not mapped; /health/live 200, /health/ready 503.
+- **Receipt time is stamped at admission** (when the pump takes a report from the provider), carried with the report through the bounded channel; the single processor assigns ingestion sequence and observationRef in channel order (= admission order with one pump per provider).
+- **Report value validation.** A report whose declared signal values contradict the descriptor's logical type (integer ranges, finite numbers, enum membership, boolean/string kinds) or whose declared per-signal timestamp is present but not a valid UTC timestamp is rejected atomically, before the duplicate window is touched.
+- **Freshness** uses the receipt time of the last eligible measurement (availability present or null); absences do not refresh it.
+- **Delivery modes.** `Latest` routes only observations that changed current state; `OnChange` delivers when value, availability, validity or quality flags (excluding duplicate) change per stream; `EveryObservation` delivers every eligible occurrence.
+- **Report state** (latest eligible occurrence per origin/entity/report) is maintained alongside signal state; REST exposure is a later milestone.
+- **--validate-config** is part of T-07: validates options and prepares the configured catalog, exits 0/1, never starts ingestion.
+- **Batching:** split by 500 items and 256 KiB serialized size; the 50 ms delay counts from the oldest pending eligible observation.
+- **Synthetic provider sessions** are unique per start (start time + random suffix) and excluded from determinism comparisons.
+
+### Decision after the T-09 round-3 review: OpenAPI-generated TS REST types are deferred
+- `sdk.md` asks for TypeScript REST types generated from OpenAPI, but M1 has no OpenAPI document: the gateway does not publish one, and no M0/M1 task owns one. For M1, `@moav/client` keeps hand-written REST wire types, backed by the runtime validation in `validate.ts`.
+- Follow-up after M1: the gateway publishes an OpenAPI document (Microsoft.AspNetCore.OpenApi, with a checked-in `contracts/openapi/v1.json` and a drift test), and the TS SDK generates its REST wire types from it, with a drift-check script. Reviewers must not block M1 tasks on this.
+
+## Update (2026-12-23): OpenAPI deferral reversed
+
+T-22 implemented the deferred follow-up. The gateway now publishes `/openapi/v1.json`, generated at build time with Microsoft.AspNetCore.OpenApi. `packages/client/src/generated/rest.ts` is generated from it with openapi-typescript and replaces the hand-written REST types; runtime validation stays. `npm test` (`node scripts/openapi.mjs --check`) fails when the gateway document and the checked-in types diverge.
+# Architecture decision records
+
+Accepted V1 design decisions. The composition strategy in ADR-004 implements the final demonstration requirement and should be checked during the first integration test. These records describe design consequences, not completed code.
+
+| ID | Decision and reason | Consequence |
+| --- | --- | --- |
+| ADR-001 | Modular monolith with ports and adapters keeps deployment local | Single gateway writer and process per deployment |
+| ADR-002 | Reports preserve observation context. Stable signals support independent consumers | Each signal has one owning report and an explicit path |
+| ADR-003 | JSON Schema supports unknown payloads without consumer rebuilds | Validate dynamic boundaries and preserve old schemas |
+| ADR-004 | Fixed synthetic composition brings two UAVs and a station into one catalog | Keep one configured adapter and SDK connection. Preserve origin, fairness, independent failures and standalone startup. General multi-provider routing stays deferred |
+| ADR-005 | Bounded channels contain resource use | Backpressure controllable inputs and disclose uncontrollable loss |
+| ADR-006 | Independent live publication limits database-induced delay | Recent data may be uncommitted or lost |
+| ADR-007 | SQLite minimizes deployment requirements | Individual rows and indexes require an early measured feasibility gate |
+| ADR-008 | REST handles queries and actions, SignalR handles live events | Reconcile notifications from authoritative state |
+| ADR-009 | Durable asynchronous acceptance resolves ambiguous submission retries | Persist before 202 and avoid automatic reexecution |
+| ADR-010 | Framework-independent SDKs allow diverse consumers | Share wire fixtures and enforce behavioral parity |
+| ADR-011 | Support direct applications and application-owned BFFs | Domain logic, downstream sessions and long-term records belong to consumers |
+| ADR-012 | Aspire and OpenTelemetry standardize service development | Native and Compose paths remain independent of AppHost |
+| ADR-013 | Synthetic-only, trusted development deployments | No production inputs or network bridge. Shared clients have equal access |
+| ADR-014 | Recoverable delivery with explicit gaps keeps resources bounded | Durable positions, coverage and idempotent backfill, without lossless guarantees |
+| ADR-015 | Separate data validation from presentation | Generic JSON operation inputs and outputs. No provider UI or JSONForms |
+True
+10.0.405
+{
+  "sdk": {
+    "rollForward": "latestFeature",
+    "version": "10.0.405"
+  },
+  "test": {
+    "runner": "Microsoft.Testing.Platform"
+  }
+}
+  Determining projects to restore...
+
+Build FAILED.
+    0 Warning(s)
+    0 Error(s)
+
+Time Elapsed 00:00:04.79
+
+exec
+"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command "dotnet build tests/Moav.Gateway.Tests/Moav.Gateway.Tests.csproj -c Release -warnaserror -m:1 | Select-Object -First 20; Select-String -Path GLOSSARY.md -Pattern 'history|aggregate|scan'; Get-Content tests/Moav.Gateway.Tests/History/Api/HistoryCancellationTests.cs | Select-Object -Skip 95 -First 95" in C:\Workspaces\wt-T-60
+ succeeded in 7323ms:
+  Determining projects to restore...
+  Restored C:\Workspaces\wt-T-60\src\Moav.Contracts\Moav.Contracts.csproj (in 95 ms).
+  Restored C:\Workspaces\wt-T-60\src\Moav.Provider.Abstractions\Moav.Provider.Abstractions.csproj (in 102 ms).
+  Restored C:\Workspaces\wt-T-60\providers\Moav.Provider.SyntheticUavA\Moav.Provider.SyntheticUavA.csproj (in 102 ms).
+  Restored C:\Workspaces\wt-T-60\src\Moav.Domain\Moav.Domain.csproj (in 103 ms).
+C:\Workspaces\wt-T-60\src\Moav.Infrastructure.Sqlite\Moav.Infrastructure.Sqlite.csproj : error NU1900: Warning As Error: Error occurred while getting package vulnerability data: Unable to load the service index for source https://api.nuget.org/v3/index.json. [C:\Workspaces\wt-T-60\tests\Moav.Gateway.Tests\Moav.Gateway.Tests.csproj]
+C:\Workspaces\wt-T-60\src\Moav.Application\Moav.Application.csproj : error NU1900: Warning As Error: Error occurred while getting package vulnerability data: Unable to load the service index for source https://api.nuget.org/v3/index.json. [C:\Workspaces\wt-T-60\tests\Moav.Gateway.Tests\Moav.Gateway.Tests.csproj]
+C:\Workspaces\wt-T-60\src\Moav.Gateway\Moav.Gateway.csproj : error NU1900: Warning As Error: Error occurred while getting package vulnerability data: Unable to load the service index for source https://api.nuget.org/v3/index.json. [C:\Workspaces\wt-T-60\tests\Moav.Gateway.Tests\Moav.Gateway.Tests.csproj]
+C:\Workspaces\wt-T-60\tests\Moav.Gateway.Tests\Moav.Gateway.Tests.csproj : error NU1900: Warning As Error: Error occurred while getting package vulnerability data: Unable to load the service index for source https://api.nuget.org/v3/index.json.
+C:\Workspaces\wt-T-60\src\Moav.ServiceDefaults\Moav.ServiceDefaults.csproj : error NU1900: Warning As Error: Error occurred while getting package vulnerability data: Unable to load the service index for source https://api.nuget.org/v3/index.json. [C:\Workspaces\wt-T-60\tests\Moav.Gateway.Tests\Moav.Gateway.Tests.csproj]
+  Failed to restore C:\Workspaces\wt-T-60\src\Moav.ServiceDefaults\Moav.ServiceDefaults.csproj (in 5.75 sec).
+  Failed to restore C:\Workspaces\wt-T-60\src\Moav.Gateway\Moav.Gateway.csproj (in 5.78 sec).
+  Failed to restore C:\Workspaces\wt-T-60\src\Moav.Application\Moav.Application.csproj (in 5.79 sec).
+  Failed to restore C:\Workspaces\wt-T-60\src\Moav.Infrastructure.Sqlite\Moav.Infrastructure.Sqlite.csproj (in 5.79 sec).
+  Failed to restore C:\Workspaces\wt-T-60\tests\Moav.Gateway.Tests\Moav.Gateway.Tests.csproj (in 5.83 sec).
+
+Build FAILED.
+
+C:\Workspaces\wt-T-60\src\Moav.Infrastructure.Sqlite\Moav.Infrastructure.Sqlite.csproj : error NU1900: Warning As Error: Error occurred while getting package vulnerability data: Unable to load the service index for source https://api.nuget.org/v3/index.json. [C:\Workspaces\wt-T-60\tests\Moav.Gateway.Tests\Moav.Gateway.Tests.csproj]
+C:\Workspaces\wt-T-60\src\Moav.Application\Moav.Application.csproj : error NU1900: Warning As Error: Error occurred while getting package vulnerability data: Unable to load the service index for source https://api.nuget.org/v3/index.json. [C:\Workspaces\wt-T-60\tests\Moav.Gateway.Tests\Moav.Gateway.Tests.csproj]
+        }
+        finally
+        {
+            directory.Delete(true);
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AggregateScanPinsFirstBoundaryAndHonorsCancellation(bool cancel)
+    {
+        var directory = Directory.CreateTempSubdirectory();
+        try
+        {
+            var token = TestContext.Current.CancellationToken;
+            using var sqlite = new SqliteHistoryStore(Path.Combine(directory.FullName, "scan.sqlite"));
+            var store = new BlockedCoverage(sqlite, scan: true);
+            await using var factory = new ScriptedGatewayFactory(new(Fixtures.Catalog()), new() { ["History:Enabled"] = "true" });
+            await using var host = factory.WithWebHostBuilder(builder =>
+                builder.ConfigureTestServices(services => services.AddSingleton<IHistoryStore>(store)));
+            using var client = host.CreateClient();
+            await Eventually.TrueAsync(async () =>
+            {
+                using var ready = await client.GetAsync(new Uri("/health/ready", UriKind.Relative), token);
+                return ready.IsSuccessStatusCode;
+            }, "gateway readiness");
+            await sqlite.SaveCatalogAsync(HistoryApiTests.Catalog("r1"), token);
+            var boundary = await sqlite.WriteBatchAsync([HistoryApiTests.Sample(1), HistoryApiTests.Sample(2)], token);
+            using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(token);
+            var request = client.PostAsJsonAsync(new Uri("/api/v1/history/signals/query", UriKind.Relative), new
+            {
+                streams = new[] { new { providerId = "test.one", entityId = "a", signalId = "test.number" } },
+                from = "1970-01-01T00:00:00Z",
+                to = "1970-01-01T00:00:08Z",
+                mode = "numericBuckets",
+                bucketWidthMs = 8000,
+                limit = 1
+            }, cancellation.Token);
+            await store.Full.Task.WaitAsync(ProviderGatewayFactory.HangGuard, token);
+            if (cancel)
+            {
+                await cancellation.CancelAsync();
+                await Assert.ThrowsAnyAsync<OperationCanceledException>(() => request);
+                await store.Cancelled.Task.WaitAsync(ProviderGatewayFactory.HangGuard, token);
+                return;
+            }
+            await sqlite.WriteBatchAsync([HistoryApiTests.Sample(3)], token);
+            store.Resume.SetResult();
+            using var response = await request;
+            response.EnsureSuccessStatusCode();
+            var result = (await response.Content.ReadFromJsonAsync<JsonNode>(token))!;
+            Assert.Equal(boundary.Token, result["metadata"]!["committedPosition"]!["token"]!.ToString());
+            Assert.Equal(2, result["items"]![0]!["buckets"]![0]!["totalCount"]!.GetValue<int>());
+        }
+        finally
+        {
+            directory.Delete(true);
+        }
+    }
+
+    private sealed class BlockedCoverage(IHistoryStore store, bool trim = false, bool scan = false) : IHistoryStore
+    {
+        private int reads;
+        public TaskCompletionSource Full { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource Resume { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource Cancelled { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public async Task<HistoryCoverage> GetCoverageAsync(ReceiptInterval interval, CancellationToken cancellationToken)
+        {
+            if (scan)
+            {
+                return await store.GetCoverageAsync(interval, cancellationToken);
+            }
+            if (trim)
+            {
+                var coverage = await store.GetCoverageAsync(interval, cancellationToken);
+                await store.ApplyRetentionAsync(new(DateTimeOffset.UnixEpoch.AddSeconds(2)), cancellationToken);
+                return coverage;
+            }
+            int count = Interlocked.Increment(ref reads);
+            if (count > 16)
+            {
+                return await store.GetCoverageAsync(interval, cancellationToken);
+            }
+            if (count == 16)
+            {
+                Full.SetResult();
+            }
+            await Task.Delay(ProviderGatewayFactory.HangGuard, cancellationToken);
+            throw new TimeoutException("Read was not cancelled.");
+        }
+
+        public Task<StoragePosition> WriteBatchAsync(ImmutableArray<AcceptedOccurrence> batch, CancellationToken cancellationToken) =>
+            store.WriteBatchAsync(batch, cancellationToken);
+
+exec
+"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command "dotnet test --project tests/Moav.Gateway.Tests/Moav.Gateway.Tests.csproj -c Release --filter-method '*AggregateScanPinsFirstBoundaryAndHonorsCancellation'" in C:\Workspaces\wt-T-60
+ succeeded in 12298ms:
+Running tests from C:\Workspaces\wt-T-60\tests\Moav.Gateway.Tests\bin\Release\net10.0\Moav.Gateway.Tests.dll (net10.0|x64)
+C:\Workspaces\wt-T-60\tests\Moav.Gateway.Tests\bin\Release\net10.0\Moav.Gateway.Tests.dll (net10.0|x64) passed (3s 693ms)
+
+Test run summary: Passed!
+  total: 2
+  failed: 0
+  succeeded: 2
+  skipped: 0
+  duration: 3s 979ms
+
+exec
+"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command "Get-Content tests/Moav.Gateway.Tests/History/Api/HistoryCancellationTests.cs | Select-Object -Skip 190; rg -n 'Aggregate|Scan|ancellation|Aborted' src/Moav.Gateway/Api/RawHistoryEndpoints.cs src/Moav.Application/History/Queries.cs; rg HangGuard tests/Moav.Gateway.Tests -g ProviderGatewayFactory.cs" in C:\Workspaces\wt-T-60
+ succeeded in 414ms:
+        public Task<StoragePosition> GetPositionAsync(CancellationToken cancellationToken) => store.GetPositionAsync(cancellationToken);
+        public Task<RecoveryPage> RecoverAsync(RecoveryRequest request, CancellationToken cancellationToken) => store.RecoverAsync(request, cancellationToken);
+        public Task<long> GetRetentionGenerationAsync(CancellationToken cancellationToken) => store.GetRetentionGenerationAsync(cancellationToken);
+        public Task<RetentionResult> ApplyRetentionAsync(RetentionRequest request, CancellationToken cancellationToken) => store.ApplyRetentionAsync(request, cancellationToken);
+        public Task SetPendingAsync(string observationRef, bool pending, CancellationToken cancellationToken) => store.SetPendingAsync(observationRef, pending, cancellationToken);
+        public Task<ParentResult> LookupParentAsync(string observationRef, CancellationToken cancellationToken) => store.LookupParentAsync(observationRef, cancellationToken);
+        public Task RecordLifecycleAsync(RecorderMarker marker, CancellationToken cancellationToken) => store.RecordLifecycleAsync(marker, cancellationToken);
+        public Task RecordLossAsync(RecordingGap gap, CancellationToken cancellationToken) => store.RecordLossAsync(gap, cancellationToken);
+        public Task<RecoveryPage> ReadRestorationAsync(RecoveryRequest request, CancellationToken cancellationToken) => store.ReadRestorationAsync(request, cancellationToken);
+        public Task SaveCatalogAsync(CatalogManifest catalog, CancellationToken cancellationToken) => store.SaveCatalogAsync(catalog, cancellationToken);
+        public Task<CatalogManifest?> GetCatalogAsync(string revision, CancellationToken cancellationToken) => store.GetCatalogAsync(revision, cancellationToken);
+        public async Task<RawPage<StreamKey, SignalObservation>> QuerySignalsAsync(RawQuery<StreamKey> query, CancellationToken cancellationToken)
+        {
+            if (scan && query.After != null)
+            {
+                Full.TrySetResult();
+                using var registration = cancellationToken.Register(() => Cancelled.TrySetResult());
+                await Resume.Task.WaitAsync(ProviderGatewayFactory.HangGuard, cancellationToken);
+            }
+            return await store.QuerySignalsAsync(query, cancellationToken);
+        }
+        public Task<RawPage<ReportStreamKey, ReportObservation>> QueryReportsAsync(RawQuery<ReportStreamKey> query, CancellationToken cancellationToken) =>
+            store.QueryReportsAsync(query, cancellationToken);
+    }
+}
+rg: src/Moav.Application/History/Queries.cs: The system cannot find the file specified. (os error 2)
+src/Moav.Gateway/Api/RawHistoryEndpoints.cs:14:        history.MapPost("/signals/query", (HttpContext context, HistoryQuery<SignalKey> query, CancellationToken token) =>
+src/Moav.Gateway/Api/RawHistoryEndpoints.cs:17:                raw => AggregateAsync(context, query, raw, token)))
+src/Moav.Gateway/Api/RawHistoryEndpoints.cs:19:            .WithDescription(description + AggregateDescription);
+src/Moav.Gateway/Api/RawHistoryEndpoints.cs:20:        history.MapPost("/reports/query", (HttpContext context, HistoryQuery<ReportKey> query, CancellationToken token) =>
+src/Moav.Gateway/Api/RawHistoryEndpoints.cs:28:        Func<TKey, TStream> key, Func<RawQuery<TStream>, CancellationToken, Task<RawPage<TStream, T>>> read,
+src/Moav.Gateway/Api/RawHistoryEndpoints.cs:29:        CancellationToken token, Func<RawQuery<TStream>, Task<IResult>>? aggregate = null) where TStream : notnull
+tests/Moav.Gateway.Tests\ProviderGatewayFactory.cs:    public static readonly TimeSpan HangGuard = TimeSpan.FromSeconds(10);
+
+exec
+"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command 'dotnet test --project tests/Moav.Gateway.Tests/Moav.Gateway.Tests.csproj -c Release --no-build' in C:\Workspaces\wt-T-60
+exec
+"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command "rg -n 'AggregateAsync|QuerySignalsAsync|CancellationTokenSource' src/Moav.Gateway/Api src/Moav.Application/History; git log -5 --oneline; Get-Content src/Moav.Gateway/Api/RawHistoryEndpoints.cs | Select-Object -First 90" in C:\Workspaces\wt-T-60
+ succeeded in 435ms:
+src/Moav.Application/History\Recording\HistoryRecorder.cs:42:    private readonly CancellationTokenSource stop = new();
+src/Moav.Application/History\Contracts\IHistoryReader.cs:9:    Task<RawPage<StreamKey, SignalObservation>> QuerySignalsAsync(RawQuery<StreamKey> query, CancellationToken cancellationToken);
+src/Moav.Gateway/Api\RawHistoryEndpoints.cs:16:                k => new(k.ProviderId, k.EntityId, k.SignalId), Store(context).QuerySignalsAsync, token,
+src/Moav.Gateway/Api\RawHistoryEndpoints.cs:17:                raw => AggregateAsync(context, query, raw, token)))
+src/Moav.Gateway/Api\AggregateHistoryEndpoints.cs:27:    private static async Task<IResult> AggregateAsync(HttpContext context, HistoryQuery<SignalKey> request,
+src/Moav.Gateway/Api\AggregateHistoryEndpoints.cs:54:                var page = await store.QuerySignalsAsync(query, token).ConfigureAwait(false);
+b2edd77 Orchestrator: T-60 aggregate cancellation fix
+4bd7590 Orchestrator: wave T-45 results
+3b62621 Merge T-45: Implement precision-preserving buckets, transitions and historical drill-down
+996e1a7 T-45: Implement precision-preserving buckets, transitions and historical drill-down (Codex-implemented)
+8c9a4de Orchestrator: M5 plan
+using Moav.Application.History.Models;
+using Moav.Contracts.Errors;
+using Moav.Contracts.History;
+using Moav.Contracts.Identity;
+using Moav.Contracts.Observations;
+
+namespace Moav.Gateway.Api;
+
+internal static partial class HistoryEndpoints
+{
+    private static void MapRaw(RouteGroupBuilder history)
+    {
+        const string description = "Raw UTC [from,to) by explicit stream. Previous observations count toward the global limit of 10000. If hasMore, repeat the query with nextCursor as cursor within 15 minutes of the first page. Restart the query after gateway restart or retention. Coverage always uses receipt time. 503 HISTORY_DISABLED or HISTORY_UNAVAILABLE.";
+        history.MapPost("/signals/query", (HttpContext context, HistoryQuery<SignalKey> query, CancellationToken token) =>
+            ReadAsync<SignalKey, StreamKey, SignalObservation>(context, query,
+                k => new(k.ProviderId, k.EntityId, k.SignalId), Store(context).QuerySignalsAsync, token,
+                raw => AggregateAsync(context, query, raw, token)))
+            .Produces<HistoryResult<SignalKey, SignalObservation>>().ProducesProblem(400).ProducesProblem(409).ProducesProblem(410).ProducesProblem(415).ProducesProblem(429).ProducesProblem(503)
+            .WithDescription(description + AggregateDescription);
+        history.MapPost("/reports/query", (HttpContext context, HistoryQuery<ReportKey> query, CancellationToken token) =>
+            ReadAsync<ReportKey, ReportStreamKey, ReportObservation>(context, query,
+                k => new(k.ProviderId, k.EntityId, k.ReportId), Store(context).QueryReportsAsync, token))
+            .Produces<HistoryResult<ReportKey, ReportObservation>>().ProducesProblem(400).ProducesProblem(409).ProducesProblem(410).ProducesProblem(415).ProducesProblem(429).ProducesProblem(503)
+            .WithDescription(description);
+    }
+
+    private static async Task<IResult> ReadAsync<TKey, TStream, T>(HttpContext context, HistoryQuery<TKey> request,
+        Func<TKey, TStream> key, Func<RawQuery<TStream>, CancellationToken, Task<RawPage<TStream, T>>> read,
+        CancellationToken token, Func<RawQuery<TStream>, Task<IResult>>? aggregate = null) where TStream : notnull
+    {
+        if (!Utc(request.From, out var from) || !Utc(request.To, out var to) || from >= to)
+        {
+            return InvalidInterval(context);
+        }
+        if (request.Streams is not { Count: > 0 and <= 10000 } || request.Streams.Any(k => k is null))
+        {
+            return ApiProblems.Validation(context, "Specify between 1 and 10000 explicit streams.");
+        }
+        var clock = request.TimeBasis switch
+        {
+            TimeBasis.Source => HistoryClock.Source,
+            TimeBasis.Received => HistoryClock.Received,
+            TimeBasis.Effective => HistoryClock.Effective,
+            _ => throw new InvalidOperationException()
+        };
+        var query = new RawQuery<TStream>([.. request.Streams.Select(key)], from, to, clock,
+            QualityPolicy: request.QualityPolicy, IncludePrevious: request.IncludePrevious, Limit: request.Limit,
+            Required: request.RequiredFlags, Excluded: request.ExcludedFlags);
+        try
+        {
+            query.Validate();
+        }
+        catch (ArgumentException)
+        {
+            return ApiProblems.Validation(context, "Specify distinct valid stream keys, compatible flag filters and a limit from 1 to 10000.");
+        }
+
+        if (request.Mode != QueryMode.Raw && aggregate is null)
+        {
+            return Field(context, "mode", "Reports support only raw mode.");
+        }
+        if (request.Mode == QueryMode.NumericBuckets ? request.BucketWidthMs is null or <= 0 : request.BucketWidthMs != null)
+        {
+            return Field(context, "bucketWidthMs", "Specify a positive millisecond width only for numericBuckets.");
+        }
+        if (request.Mode != QueryMode.Raw)
+        {
+            return request.Cursor is null ? await aggregate!(query).ConfigureAwait(false)
+                : Field(context, "cursor", "Only raw queries accept cursors.");
+        }
+        var time = context.RequestServices.GetRequiredService<TimeProvider>();
+        var now = time.GetUtcNow();
+        HistoryCursor? cursor = null;
+        if (request.Cursor != null)
+        {
+            cursor = HistoryCursor.Decode(request.Cursor);
+            if (cursor == null || cursor.Selection != HistoryCursor.Fingerprint(query))
+            {
+                return ApiProblems.Validation(context, "Use the unchanged cursor and original query.", HistoryErrors.InvalidCursor);
+            }
+            if (cursor.Expires <= now)
+            {
+                return ApiProblems.Create(context, 410, HistoryErrors.ExpiredCursor, "Cursor expired.", "Start a new query.");
+            }
+        }
+
+        var store = Store(context);
+        for (int attempt = 0; attempt < 3; attempt++)
+        {
+            var generation = await store.GetRetentionGenerationAsync(token).ConfigureAwait(false);
+
+exec
+"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command 'Get-Content src/Moav.Gateway/Api/AggregateHistoryEndpoints.cs | Select-Object -First 112; git diff --stat 996e1a7 HEAD -- src/Moav.Gateway/Api src/Moav.Application/History src/Moav.Infrastructure.Sqlite; Get-Content Directory.Build.props | Select-String Warning' in C:\Workspaces\wt-T-60
+ succeeded in 402ms:
+using Moav.Application.History.Models;
+using Moav.Application.History.Queries;
+using Moav.Contracts.Catalog;
+using Moav.Contracts.Errors;
+using Moav.Contracts.History;
+using Moav.Contracts.Identity;
+using Moav.Contracts.Observations;
+using Moav.Gateway.Runtime;
+
+namespace Moav.Gateway.Api;
+
+internal static partial class HistoryEndpoints
+{
+    private const string AggregateDescription = """
+         For numericBuckets supply positive integer bucketWidthMs. UTC buckets start at from, end exclusively and clip at to.
+        Each series returns buckets and empty items. All filtered rows contribute to total and overlapping quality counts.
+        Valid present measurements excluding duplicates and out-of-order rows contribute to statistics. First ties win
+        by selected time then durable order. Average is invariant decimal text rounded once, nearest even at the greater
+        of 28 fractional places and maximum normalized input scale. For stateTransitions items contain the initial
+        boolean or enum and subsequent value or availability changes, using previous as baseline if requested.
+        Aggregates require no cursor and must fit limit across streams including previous. Narrow the interval if exceeded.
+        """;
+
+    private static IResult Field(HttpContext context, string name, string detail) =>
+        ApiProblems.Validation(context, detail, errors: new Dictionary<string, string[]>(StringComparer.Ordinal) { [name] = [detail] });
+
+    private static async Task<IResult> AggregateAsync(HttpContext context, HistoryQuery<SignalKey> request,
+        RawQuery<StreamKey> raw, CancellationToken token)
+    {
+        var store = Store(context);
+        var live = context.RequestServices.GetRequiredService<GatewayRuntime>().Data?.Catalog;
+        var width = (long)(request.BucketWidthMs ?? 0) * TimeSpan.TicksPerMillisecond;
+        var count = width == 0 ? 0 : 1 + ((raw.To - raw.From).Ticks - 1) / width;
+        IResult TooMany() => Field(context, "limit", "Narrow the interval or increase the limit to fit all results.");
+        if (count > raw.Limit / raw.Streams.Length)
+        {
+            return TooMany();
+        }
+
+        for (int attempt = 0; attempt < 3; attempt++)
+        {
+            var generation = await store.GetRetentionGenerationAsync(token).ConfigureAwait(false);
+            var metadata = await MetadataAsync(context, new(raw.From, raw.To), token).ConfigureAwait(false);
+            var position = metadata.CommittedPosition;
+            var query = raw with { Boundary = new(position.Lineage, position.Token), Limit = Math.Min(raw.Limit, 1024) };
+            var series = request.Streams.Select(key => new SignalAggregate(key, raw.From, raw.To, width, (int)count)).ToArray();
+            var remaining = raw.Limit - (int)count * series.Length;
+            var missing = 0;
+            var catalogs = new Dictionary<string, Dictionary<(string Provider, string Id), SignalDescriptor>>(StringComparer.Ordinal);
+            IResult Incompatible(int i) => Field(context, $"streams[{i}]", "Select a compatible signal type for this mode across all revisions.");
+            do
+            {
+                token.ThrowIfCancellationRequested();
+                var page = await store.QuerySignalsAsync(query, token).ConfigureAwait(false);
+                if (page.Status != PositionStatus.Available)
+                {
+                    return RetentionProblem(context);
+                }
+
+                missing = page.MissingSourceCount;
+                for (int i = 0; i < series.Length; i++)
+                {
+                    var part = page.Series[i];
+                    var target = series[i];
+                    foreach (var row in part.Items.Prepend(part.Previous))
+                    {
+                        if (row is null)
+                        {
+                            continue;
+                        }
+
+                        token.ThrowIfCancellationRequested();
+                        var revision = row.Observation.CatalogRevision;
+                        if (!catalogs.TryGetValue(revision, out var catalog))
+                        {
+                            if (catalogs.Count >= 8)
+                            {
+                                catalogs.Clear();
+                            }
+
+                            var manifest = await store.GetCatalogAsync(revision, token).ConfigureAwait(false)
+                                ?? throw new InvalidDataException("Missing historical catalog.");
+                            catalog = manifest.Signals.ToDictionary(s => (s.ProviderId, s.Id));
+                            catalogs.Add(revision, catalog);
+                        }
+                        if (!catalog.TryGetValue((part.Stream.ProviderId, part.Stream.Id), out var descriptor)
+                            || !target.Accepts(descriptor))
+                        {
+                            return Incompatible(i);
+                        }
+
+                        if (target.Add(row, descriptor, ReferenceEquals(row, part.Previous)) && --remaining < 0)
+                        {
+                            return TooMany();
+                        }
+                    }
+                }
+                query = query with { After = page.Next };
+            } while (query.After != null);
+
+            if (generation != await store.GetRetentionGenerationAsync(token).ConfigureAwait(false))
+            {
+                continue;
+            }
+
+            for (int i = 0; i < series.Length; i++)
+            {
+                var key = raw.Streams[i];
+                if (!series[i].HasDescriptor && live != null && live.TryGetSignal(key.ProviderId, key.Id, out var plan)
+                    && !series[i].Accepts(plan.Descriptor))
+                {
+                    return Incompatible(i);
+
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+
+
+
+codex
+Both cases passed in isolation. The endpoint already passes the request token to each store read, and the relevant production files match T-45. I’m running the full Gateway suite to check whether the timeout depends on concurrent activity.
+exec
+"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command "Get-Process dotnet,Moav.Gateway.Tests -ErrorAction SilentlyContinue | Select-Object Id,CPU,StartTime | Select-Object -Last 12; rg 'Cancellation|Aborted|Filter' src/Moav.Gateway/Api/HistoryEndpoints.cs; Get-ChildItem tests -Name" in C:\Workspaces\wt-T-60
+ succeeded in 390ms:
+
+        history.AddEndpointFilter((context, next) => StorageAsync(context, next, permits));
+    private static async ValueTask<object?> StorageAsync(EndpointFilterInvocationContext invocation, EndpointFilterDelegate next, SemaphoreSlim permits)
+                if (!await permits.WaitAsync(0, context.RequestAborted).ConfigureAwait(false))
+        catch (Exception ex) when (ex is not OutOfMemoryException && !context.RequestAborted.IsCancellationRequested)
+        IOptions<HistoryOptions> options, string? from, string? to, CancellationToken token)
+    private static async Task<HistoryAvailability> MetadataAsync(HttpContext context, ReceiptInterval interval, CancellationToken token)
+    Id      CPU StartTime             
+    --      --- ---------             
+159536 0.828125 12/24/2026 11:27:20 AM
+160552 0.140625 12/24/2026 11:26:33 AM
+160648  0.15625 12/24/2026 11:26:34 AM
+160848  0.15625 12/24/2026 11:26:35 AM
+161188 0.171875 12/24/2026 11:26:34 AM
+162264 0.171875 12/24/2026 11:26:33 AM
+162440 0.171875 12/24/2026 11:26:35 AM
+162620 0.140625 12/24/2026 11:26:26 AM
+162812 0.171875 12/24/2026 11:26:27 AM
+163344  0.15625 12/24/2026 11:26:26 AM
+160884                                
+162072     0.25 12/24/2026 11:27:21 AM
+Moav.Application.Tests
+Moav.Architecture.Tests
+Moav.Client.Tests
+Moav.Contracts.Tests
+Moav.Domain.Tests
+Moav.Gateway.Tests
+Moav.Provider.Conformance.Tests
+Moav.Provider.SyntheticUavA.Tests
+
+
+
+exec
+"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command "1..6 | ForEach-Object { dotnet test --project tests/Moav.Gateway.Tests/Moav.Gateway.Tests.csproj -c Release --no-build --filter-method '*AggregateScanPinsFirstBoundaryAndHonorsCancellation' | Select-String 'failed|passed|Timeout|line 140' }" in C:\Workspaces\wt-T-60
+exec
+"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command 'Get-Process Moav.Gateway.Tests | Select-Object Id,CPU,StartTime; Get-Content src/Moav.Gateway/Api/HistoryEndpoints.cs | Select-Object -First 85; git show --stat -1 | Select-Object -First 16' in C:\Workspaces\wt-T-60
+ succeeded in 388ms:
+
+    Id    CPU StartTime             
+    --    --- ---------             
+122312 4.3125 12/24/2026 11:28:20 AM
+160884                              
+162072   0.25 12/24/2026 11:27:21 AM
+using System.Globalization;
+using Microsoft.Extensions.Options;
+using Moav.Application.History.Contracts;
+using Moav.Application.History.Models;
+using Moav.Contracts.Errors;
+using Moav.Contracts.History;
+using Moav.Contracts.Serialization;
+using Moav.Gateway.Composition;
+using Moav.Gateway.Runtime;
+
+namespace Moav.Gateway.Api;
+
+internal static partial class HistoryEndpoints
+{
+    public static void Map(RouteGroupBuilder api)
+    {
+        var history = api.MapGroup("/history");
+        var permits = new SemaphoreSlim(16, 16);
+        history.AddEndpointFilter((context, next) => StorageAsync(context, next, permits));
+        MapRaw(history);
+        history.MapGet("/reports/{observationRef}", ParentAsync)
+            .Produces<HistoryParent>().ProducesProblem(400).ProducesProblem(404).ProducesProblem(409).ProducesProblem(410).ProducesProblem(429).ProducesProblem(503)
+            .WithDescription("Original report, children and schema. 409 PARENT_PENDING, 410 PARENT_EXPIRED, 404 PARENT_UNKNOWN. 503 HISTORY_DISABLED or HISTORY_UNAVAILABLE.");
+        history.MapPost("/recovery/query", RecoverAsync)
+            .Produces<RecoveryResult>().ProducesProblem(400).ProducesProblem(409).ProducesProblem(410).ProducesProblem(415).ProducesProblem(429).ProducesProblem(503)
+            .WithDescription("Read complete occurrences in (after,through]. Omit through on the first request, then reuse it with the last processed position. 409 CHECKPOINT_FOREIGN or 410 CHECKPOINT_EXPIRED requires a new snapshot. 503 HISTORY_DISABLED or HISTORY_UNAVAILABLE.");
+        history.MapGet("/availability", AvailabilityAsync)
+            .Produces<HistoryAvailability>().ProducesProblem(400).ProducesProblem(429).ProducesProblem(503)
+            .WithDescription("Recorder-wide receipt coverage over UTC [from,to), defaulting to the configured retention window. 503 HISTORY_DISABLED or HISTORY_UNAVAILABLE.");
+    }
+
+    private static async ValueTask<object?> StorageAsync(EndpointFilterInvocationContext invocation, EndpointFilterDelegate next, SemaphoreSlim permits)
+    {
+        var context = invocation.HttpContext;
+        context.Response.Headers.CacheControl = "no-store";
+        if (!context.RequestServices.GetRequiredService<IOptions<HistoryOptions>>().Value.Enabled)
+        {
+            return ApiProblems.Create(context, 503, HistoryErrors.Disabled, "History is disabled.", "Recording is disabled for this gateway.");
+        }
+        try
+        {
+            if (context.RequestServices.GetRequiredService<HistoryRuntime>().Recorder is not null)
+            {
+                if (!await permits.WaitAsync(0, context.RequestAborted).ConfigureAwait(false))
+                {
+                    context.Response.Headers.RetryAfter = "1";
+                    return ApiProblems.Create(context, 429, HistoryErrors.QueryLimit, "History query limit reached.",
+                        "All 16 history readers are busy. Retry after one second or reduce concurrent requests.");
+                }
+                try
+                {
+                    return await next(invocation).ConfigureAwait(false);
+                }
+                finally
+                {
+                    permits.Release();
+                }
+            }
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException && !context.RequestAborted.IsCancellationRequested)
+        {
+            LogReadFailure(context.RequestServices.GetRequiredService<ILogger<HistoryRuntime>>(), ex);
+        }
+        return ApiProblems.Create(context, 503, HistoryErrors.Unavailable, "History is unavailable.", "The recorder could not start or storage could not be read.");
+    }
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "History read failed")]
+    private static partial void LogReadFailure(ILogger logger, Exception exception);
+
+    private static bool Utc(string? text, out DateTimeOffset result) =>
+        UtcTimestamp.TryParse(text, out result) && (text!.EndsWith('Z') || text.EndsWith("+00:00", StringComparison.Ordinal));
+
+    private static async Task<IResult> AvailabilityAsync(HttpContext context, TimeProvider time,
+        IOptions<HistoryOptions> options, string? from, string? to, CancellationToken token)
+    {
+        var end = time.GetUtcNow();
+        var start = end.AddMinutes(-options.Value.RetentionMinutes);
+        if ((from is not null || to is not null) && (!Utc(from, out start) || !Utc(to, out end) || start >= end))
+        {
+            return InvalidInterval(context);
+        }
+        return Results.Ok(await MetadataAsync(context, new(start, end), token).ConfigureAwait(false));
+    }
+
+    private static IResult InvalidInterval(HttpContext context) =>
+commit b2edd77e24d1d67aaf919f8de740d3b78e2d3f54
+Author: roip <roip@aeronautics-sys.com>
+Date:   Thu Dec 24 11:26:08 2026 +0200
+
+    Orchestrator: T-60 aggregate cancellation fix
+    
+    Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+ .agents/TASKS.json               | 40 +++++++++++++++++++++++++++++++++++++++-
+ .agents/reviews/T-60-findings.md |  6 ++++++
+ .agents/reviews/gate-last.out    | 25 +++++++++++++++++--------
+ 3 files changed, 62 insertions(+), 9 deletions(-)
+
+
+
+exec
+"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command 'dotnet test --project tests/Moav.Gateway.Tests/Moav.Gateway.Tests.csproj -c Release --no-build' in C:\Workspaces\wt-T-60
+ succeeded in 29431ms:
+
+C:\Workspaces\wt-T-60\tests\Moav.Gateway.Tests\bin\Release\net10.0\Moav.Gateway.Tests.dll (net10.0|x64) passed (4s 
+142ms)
+Test run summary: Passed!
+  failed: 0
+C:\Workspaces\wt-T-60\tests\Moav.Gateway.Tests\bin\Release\net10.0\Moav.Gateway.Tests.dll (net10.0|x64) passed (3s 
+914ms)
+Test run summary: Passed!
+  failed: 0
+C:\Workspaces\wt-T-60\tests\Moav.Gateway.Tests\bin\Release\net10.0\Moav.Gateway.Tests.dll (net10.0|x64) passed (3s 
+830ms)
+Test run summary: Passed!
+  failed: 0
+C:\Workspaces\wt-T-60\tests\Moav.Gateway.Tests\bin\Release\net10.0\Moav.Gateway.Tests.dll (net10.0|x64) passed (3s 
+804ms)
+Test run summary: Passed!
+  failed: 0
+C:\Workspaces\wt-T-60\tests\Moav.Gateway.Tests\bin\Release\net10.0\Moav.Gateway.Tests.dll (net10.0|x64) passed (3s 
+867ms)
+Test run summary: Passed!
+  failed: 0
+C:\Workspaces\wt-T-60\tests\Moav.Gateway.Tests\bin\Release\net10.0\Moav.Gateway.Tests.dll (net10.0|x64) passed (4s 
+088ms)
+Test run summary: Passed!
+  failed: 0
+
+
+
+exec
+"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command 'Get-Content .agents/reviews/gate-last.out | Select-Object -Last 25' in C:\Workspaces\wt-T-60
+ succeeded in 304ms:
+gate at 4bd7590 Orchestrator: wave T-45 results
+verify exit: 1
+    0 Error(s)
+    0 Warning(s)
+  failed: 1
+  total: 1095
+51:failed Moav.Gateway.Tests.History.Api.HistoryCancellationTests.AggregateScanPinsFirstBoundaryAndHonorsCancellation(cancel: True) (10s 137ms)
+58:C:\Workspaces\wt-gate\tests\Moav.Gateway.Tests\bin\Release\net10.0\Moav.Gateway.Tests.dll (net10.0|x64) failed with 1 error(s) (16s 551ms)
+386:        Catalog validation error: Signal 'a.level' valuePath '/sampleLevel/deeper' does not match schema 'a.overview' v1: '/sampleLevel' is 'integer', so 'deeper' cannot be resolved below it.
+438:        Microsoft.AspNetCore.SignalR.HubException: VALIDATION_FAILED: The subscription request is invalid.
+476:        Microsoft.AspNetCore.SignalR.HubException: VALIDATION_FAILED: The subscription request is invalid.
+512:        Hosting failed to start
+1339:  C:\Workspaces\wt-gate\tests\Moav.Gateway.Tests\bin\Release\net10.0\Moav.Gateway.Tests.dll (net10.0|x64) failed with 1 error(s) (16s 551ms)
+1350:Step 'test' failed with exit code 2
+1352:+ ... DE -ne 0) { throw "Step '$Name' failed with exit code $LASTEXITCODE"  ...
+1354:    + CategoryInfo          : OperationStopped: (Step 'test' failed with exit code 2:String) [], RuntimeException
+1355:    + FullyQualifiedErrorId : Step 'test' failed with exit code 2
+e2e exit: 0   2 passed (26.4s) 
+smoke exit: 0 C# and TypeScript matched
+GATE FAIL
+
+ succeeded in 12243ms:
+Running tests from C:\Workspaces\wt-T-60\tests\Moav.Gateway.Tests\bin\Release\net10.0\Moav.Gateway.Tests.dll (net10.0|x64)
+C:\Workspaces\wt-T-60\tests\Moav.Gateway.Tests\bin\Release\net10.0\Moav.Gateway.Tests.dll (net10.0|x64) passed (11s 195ms)
+
+Test run summary: Passed!
+  total: 167
+  failed: 0
+  succeeded: 167
+  skipped: 0
+  duration: 11s 462ms
+
+exec
+"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command "rg -n 'QuerySignalsAsync|Cancellation|token|ReadAsync' src/Moav.Infrastructure.Sqlite -g '*Quer*.cs'; [Environment]::ProcessorCount; Get-Content scripts/verify.ps1 | Select-String 'env:|dotnet test'; Get-Process Moav.Gateway.Tests | Select-Object Id,CPU,StartTime" in C:\Workspaces\wt-T-60
+ succeeded in 400ms:
+src/Moav.Infrastructure.Sqlite\Reading\ParentQuery.cs:8:    public Task<ResolvedParent> ResolveParentAsync(string observationRef, CancellationToken cancellationToken)
+src/Moav.Infrastructure.Sqlite\Reading\ParentQuery.cs:11:        return ReadAsync(tx =>
+src/Moav.Infrastructure.Sqlite\Storage\Queries.cs:12:    public Task<RawPage<StreamKey, SignalObservation>> QuerySignalsAsync(RawQuery<StreamKey> query, CancellationToken cancellationToken) =>
+src/Moav.Infrastructure.Sqlite\Storage\Queries.cs:13:        ReadAsync(tx => Series(tx, query, k => (k.ProviderId, k.EntityId, k.Id), Signal, cancellationToken), cancellationToken);
+src/Moav.Infrastructure.Sqlite\Storage\Queries.cs:15:    public Task<RawPage<ReportStreamKey, ReportObservation>> QueryReportsAsync(RawQuery<ReportStreamKey> query, CancellationToken cancellationToken) =>
+src/Moav.Infrastructure.Sqlite\Storage\Queries.cs:16:        ReadAsync(tx => Series(tx, query, k => (k.ProviderId, k.EntityId, k.ReportId), Report, cancellationToken), cancellationToken);
+src/Moav.Infrastructure.Sqlite\Storage\Queries.cs:19:        Func<TKey, (string Provider, string? Entity, string Id)> key, Func<SqliteDataReader, T> decode, CancellationToken token) where TKey : notnull
+src/Moav.Infrastructure.Sqlite\Storage\Queries.cs:76:            var merged = MergeReceived(query, boundary, key, Record, () => Build(rangeSql), token);
+src/Moav.Infrastructure.Sqlite\Storage\Queries.cs:98:            token.ThrowIfCancellationRequested();
+src/Moav.Infrastructure.Sqlite\Storage\Queries.cs:117:                    token.ThrowIfCancellationRequested();
+20
+
+  Invoke-Step 'test'    { dotnet test --solution Moav.slnx -c Release --no-build }
+
+Id        : 160884
+CPU       : 
+StartTime : 
+
+
+Id        : 162072
+CPU       : 0.25
+StartTime : 12/24/2026 11:27:21 AM
+
+
+
+
+exec
+"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command '$env:DOTNET_PROCESSOR_COUNT='"'2'; dotnet test --project tests/Moav.Gateway.Tests/Moav.Gateway.Tests.csproj -c Release --no-build --filter-class '*HistoryCancellationTests'" in C:\Workspaces\wt-T-60
+ succeeded in 5587ms:
+Running tests from C:\Workspaces\wt-T-60\tests\Moav.Gateway.Tests\bin\Release\net10.0\Moav.Gateway.Tests.dll (net10.0|x64)
+C:\Workspaces\wt-T-60\tests\Moav.Gateway.Tests\bin\Release\net10.0\Moav.Gateway.Tests.dll (net10.0|x64) passed (4s 511ms)
+
+Test run summary: Passed!
+  total: 4
+  failed: 0
+  succeeded: 4
+  skipped: 0
+  duration: 4s 778ms
+
+exec
+"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command "Get-Content src/Moav.Gateway/Api/AggregateHistoryEndpoints.cs | Select-Object -Skip 109 -First 50; rg 'DOTNET_|COMPlus' .agents/bin -g '*.sh' | Select-Object -First 15" in C:\Workspaces\wt-T-60
+ exited 1 in 346ms:
+                    && !series[i].Accepts(plan.Descriptor))
+                {
+                    return Incompatible(i);
+                }
+            }
+            return Results.Ok(new HistoryResult<SignalKey, SignalObservation>(
+                [.. series.Select(s => s.Finish(token))], metadata, false, missing));
+        }
+        return ApiProblems.Create(context, 503, HistoryErrors.Unavailable, "History changed during retention.", "Retry with a new query.");
+    }
+}
+
+codex
+The unchanged aggregate test passed seven focused runs, and all 167 Gateway tests passed outside the sandbox. I’ll check three possibilities in order. A store read that finishes during cancellation could return a result before the scan checks the token again. The blocked test store could dispose its callback while cancellation is in progress. The test host could also delay the abort under load. I’ll add a separate test for the first case.
+exec
+"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command "rg -n 'class .*Store|class .*Reader|QuerySignalsAsync' tests/Moav.Gateway.Tests/History; Get-Content tests/Moav.Gateway.Tests/History/Api/HistoryCancellationTests.cs | Select-Object -First 54; rg 'Task<.*ReadAsync' src/Moav.Infrastructure.Sqlite; Get-Content tests/Moav.Gateway.Tests/Moav.Gateway.Tests.csproj" in C:\Workspaces\wt-T-60
+ succeeded in 506ms:
+tests/Moav.Gateway.Tests/History\Api\HistoryCancellationTests.cs:157:    private sealed class BlockedCoverage(IHistoryStore store, bool trim = false, bool scan = false) : IHistoryStore
+tests/Moav.Gateway.Tests/History\Api\HistoryCancellationTests.cs:202:        public async Task<RawPage<StreamKey, SignalObservation>> QuerySignalsAsync(RawQuery<StreamKey> query, CancellationToken cancellationToken)
+tests/Moav.Gateway.Tests/History\Api\HistoryCancellationTests.cs:210:            return await store.QuerySignalsAsync(query, cancellationToken);
+using System.Collections.Immutable;
+using System.Net;
+using System.Net.Http.Json;
+using System.Text.Json.Nodes;
+using Microsoft.AspNetCore.TestHost;
+using Microsoft.Extensions.DependencyInjection;
+using Moav.Application.History.Contracts;
+using Moav.Application.History.Models;
+using Moav.Contracts.Catalog;
+using Moav.Contracts.Identity;
+using Moav.Contracts.Observations;
+using Moav.Infrastructure.Sqlite;
+
+namespace Moav.Gateway.Tests.History.Api;
+
+public sealed class HistoryCancellationTests
+{
+    [Fact]
+    public async Task SixteenBlockedReadsShareTheCeilingAndReleasePermitsOnDisconnect()
+    {
+        var directory = Directory.CreateTempSubdirectory();
+        try
+        {
+            var token = TestContext.Current.CancellationToken;
+            using var sqlite = new SqliteHistoryStore(Path.Combine(directory.FullName, "cancel.sqlite"));
+            var store = new BlockedCoverage(sqlite);
+            await using var factory = new ScriptedGatewayFactory(new(Fixtures.Catalog()), new() { ["History:Enabled"] = "true" });
+            await using var host = factory.WithWebHostBuilder(builder =>
+                builder.ConfigureTestServices(services => services.AddSingleton<IHistoryStore>(store)));
+            using var client = host.CreateClient();
+            await Eventually.TrueAsync(async () =>
+            {
+                using var ready = await client.GetAsync(new Uri("/health/ready", UriKind.Relative), token);
+                return ready.IsSuccessStatusCode;
+            }, "gateway readiness");
+            using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(token);
+            var route = new Uri("/api/v1/history/availability", UriKind.Relative);
+            var blocked = Enumerable.Range(0, 16).Select(_ => client.GetAsync(route, cancellation.Token)).ToArray();
+            await store.Full.Task.WaitAsync(ProviderGatewayFactory.HangGuard, token);
+            using var excess = await client.PostAsJsonAsync(new Uri("/api/v1/history/reports/query", UriKind.Relative),
+                new
+                {
+                    streams = new[] { new { providerId = "test.one", entityId = "a", reportId = "test.packet" } },
+                    from = "1970-01-01T00:00:00Z",
+                    to = "1970-01-01T00:00:08Z"
+                }, token);
+            Assert.Equal(HttpStatusCode.TooManyRequests, excess.StatusCode);
+            Assert.NotNull(excess.Headers.RetryAfter);
+            Assert.Equal("HISTORY_QUERY_LIMIT", (await excess.Content.ReadFromJsonAsync<JsonNode>(token))!["code"]!.ToString());
+            await cancellation.CancelAsync();
+            foreach (var request in blocked)
+            {
+                await Assert.ThrowsAnyAsync<OperationCanceledException>(() => request);
+            }
+src/Moav.Infrastructure.Sqlite\Storage\Recovery.cs:    internal Task<T> ReadAsync<T>(Func<SqliteTransaction, T> read, CancellationToken token)
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <!-- The hosted gateway compiles catalog schema validators with Roslyn at runtime (Corvus.Json.Validator). -->
+    <PreserveCompilationContext>true</PreserveCompilationContext>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.AspNetCore.Mvc.Testing" />
+    <PackageReference Include="Microsoft.AspNetCore.SignalR.Client" />
+    <PackageReference Include="Microsoft.Extensions.TimeProvider.Testing" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <None Include="..\..\contracts\fixtures\**\*.json" LinkBase="fixtures" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\Moav.Gateway\Moav.Gateway.csproj" />
+  </ItemGroup>
+
+</Project>
+
+exec
+"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command "dotnet --list-runtimes; Get-Content src/Moav.Infrastructure.Sqlite/Storage/Recovery.cs | Select-String 'internal Task<T>' -Context 0,35; rg 'HistoryEndpoints|InternalsVisibleTo' src/Moav.Gateway -g '*.csproj' -g '*Assembly*.cs'; git status -sb; Get-Content .agents/TASKS.json | Select-String 'T-60' -Context 0,10 | Select-Object -Last 2" in C:\Workspaces\wt-T-60
+ succeeded in 562ms:
+Microsoft.AspNetCore.App 8.0.33 [C:\Program Files\dotnet\shared\Microsoft.AspNetCore.App]
+Microsoft.AspNetCore.App 8.0.34 [C:\Program Files\dotnet\shared\Microsoft.AspNetCore.App]
+Microsoft.AspNetCore.App 9.0.22 [C:\Program Files\dotnet\shared\Microsoft.AspNetCore.App]
+Microsoft.AspNetCore.App 9.0.23 [C:\Program Files\dotnet\shared\Microsoft.AspNetCore.App]
+Microsoft.AspNetCore.App 10.0.14 [C:\Program Files\dotnet\shared\Microsoft.AspNetCore.App]
+Microsoft.AspNetCore.App 10.0.16 [C:\Program Files\dotnet\shared\Microsoft.AspNetCore.App]
+Microsoft.AspNetCore.App 11.0.0-rc.3.26522.148 [C:\Program Files\dotnet\shared\Microsoft.AspNetCore.App]
+Microsoft.NETCore.App 8.0.33 [C:\Program Files\dotnet\shared\Microsoft.NETCore.App]
+Microsoft.NETCore.App 8.0.34 [C:\Program Files\dotnet\shared\Microsoft.NETCore.App]
+Microsoft.NETCore.App 9.0.22 [C:\Program Files\dotnet\shared\Microsoft.NETCore.App]
+Microsoft.NETCore.App 9.0.23 [C:\Program Files\dotnet\shared\Microsoft.NETCore.App]
+Microsoft.NETCore.App 10.0.14 [C:\Program Files\dotnet\shared\Microsoft.NETCore.App]
+Microsoft.NETCore.App 10.0.16 [C:\Program Files\dotnet\shared\Microsoft.NETCore.App]
+Microsoft.NETCore.App 11.0.0-rc.3.26522.148 [C:\Program Files\dotnet\shared\Microsoft.NETCore.App]
+Microsoft.WindowsDesktop.App 8.0.33 [C:\Program Files\dotnet\shared\Microsoft.WindowsDesktop.App]
+Microsoft.WindowsDesktop.App 8.0.34 [C:\Program Files\dotnet\shared\Microsoft.WindowsDesktop.App]
+Microsoft.WindowsDesktop.App 9.0.22 [C:\Program Files\dotnet\shared\Microsoft.WindowsDesktop.App]
+Microsoft.WindowsDesktop.App 9.0.23 [C:\Program Files\dotnet\shared\Microsoft.WindowsDesktop.App]
+Microsoft.WindowsDesktop.App 10.0.14 [C:\Program Files\dotnet\shared\Microsoft.WindowsDesktop.App]
+Microsoft.WindowsDesktop.App 10.0.16 [C:\Program Files\dotnet\shared\Microsoft.WindowsDesktop.App]
+Microsoft.WindowsDesktop.App 11.0.0-rc.3.26522.148 [C:\Program Files\dotnet\shared\Microsoft.WindowsDesktop.App]
+
+>     internal Task<T> ReadAsync<T>(Func<SqliteTransaction, T> read, CancellationToken token)
+      {
+          token.ThrowIfCancellationRequested();
+          using var db = OpenReader();
+          using var tx = db.BeginTransaction(deferred: true);
+          using var registration = token.Register(() => SQLitePCL.raw.sqlite3_interrupt(db.Handle));
+          try
+          {
+              token.ThrowIfCancellationRequested();
+              var result = read(tx);
+              token.ThrowIfCancellationRequested();
+              return Task.FromResult(result);
+          }
+          catch (SqliteException ex) when (ex.SqliteErrorCode == SQLitePCL.raw.SQLITE_INTERRUPT && 
+token.IsCancellationRequested)
+          {
+              throw new OperationCanceledException("History read interrupted.", ex, token);
+          }
+      }
+  
+      private static PositionStatus Resolve(SqliteTransaction tx, StoragePosition position, out long order)
+      {
+          var current = Boundary(tx);
+          order = 0;
+          if (position.Lineage != current.Lineage)
+          {
+              return PositionStatus.Foreign;
+          }
+          if (!long.TryParse(position.Token, NumberStyles.None, CultureInfo.InvariantCulture, out order) ||
+              order > long.Parse(current.Token, CultureInfo.InvariantCulture) || Position(current.Lineage, order) != 
+position)
+          {
+              return PositionStatus.Invalid;
+          }
+          using var command = Prepare(tx, "SELECT expired_through FROM storage");
+          return order <= (long)command.ExecuteScalar()! ? PositionStatus.Expired : PositionStatus.Available;
+      }
+  
+src/Moav.Gateway\Moav.Gateway.csproj:    <InternalsVisibleTo Include="Moav.Gateway.Tests" />
+## agent/T-60-m4-aggregate-cancellation
+>         "Fix the finding in C:/Workspaces/moav/.agents/reviews/T-60-findings.md without changing the failing test",
+          "No regression: all verify commands pass (tests 3 times); build 0 warnings; dotnet format clean",
+          "Do not edit Moav.slnx or Directory.Packages.props"
+        ],
+        "verify": [
+          "dotnet build src/Moav.Gateway/Moav.Gateway.csproj -c Release",
+          "dotnet test --project tests/Moav.Gateway.Tests/Moav.Gateway.Tests.csproj -c Release",
+          "dotnet test --project tests/Moav.Application.Tests/Moav.Application.Tests.csproj -c Release"
+        ]
+      }
+    ],
+>     "Main 4bd7590 (T-45 merged) fails AggregateScanPinsFirstBoundaryAndHonorsCancellation(cancel: True) 
+deterministically; fix in T-60; main not pushed until the gate passes"
+    ],
+    "current_milestone": "M4",
+    "roadmap_run": ".agents/ROADMAP-RUN.md",
+    "m2_notes": "M1 already implements substantial catalog validation, extraction, duplicate detection, freshness and 
+bounded ingestion. Extend these paths through failing tests first. Retain Corvus.Json.Validator and explicitly test 
+the supported Draft 2020-12 subset. Source revision provenance and session fencing need explicit coverage before M3. 
+Use three scripted sources for M2, leaving production B, station, scenarios and combined startup for M7. Persistence 
+and durable restoration remain M3. Use xUnit v3, FakeTimeProvider and Microsoft.Testing.Platform throughout. New 
+catalog-loading test projects require PreserveCompilationContext=true.",
+    "m3_notes": "M2 already provides catalog compatibility, synthetic session fencing, quality fixtures, ordered 
+ingestion and live snapshots. Reuse these rules. M3 implements raw storage and REST reads, leaving general cursor 
+pagination, advanced filtering, aggregation, export and SDK backfill to M4. No demo UI changes are needed. SQLite 
+throughput, index cost and one-hour disk projection are exit risks. Treat 10 GiB as provisional and distinguish 
+measured results from projections. The evidence matrix predates M2 and needs fresh suite counts. New projects and 
+central package versions require orchestrator integration.",
+    "m4_notes": "M3 storage, retention, recovery and raw REST code exists, but its feasibility gate is not recorded in 
+the roadmap. Confirm that gate before expanding history. Raw queries currently truncate without cursors. Signal 
+delivery modes exist, while report subscriptions, replacement and automatic handle restoration remain open. Specify 
+cursor lifetime, aggregate precision and export completion semantics in shared fixtures. Regenerate OpenAPI types 
+after each REST change. M4 targets Gateway and SDK behavior. Demo investigation UI remains M8, and BFF checkpoint 
+integration remains M6.",
+    "m5_notes": "The checkout has partial M4 infrastructure, including report subscriptions and history recovery, but 
+no operation registry or request ledger. Reuse existing SQLite, Corvus, SignalR and OpenAPI infrastructure. Keep 
+requests.db independent of optional history. Specify canonicalization, replay response shape and cancellation race 
+precedence in shared fixtures before parallel work. Use an opt-in synthetic operation fixture so existing catalog 
+revisions remain valid. OPS-03 remains partial until M7 provider-wide scenarios. The generic demo operations UI 
+belongs to APP-02 in M8, so M5 has no apps/demo changes."
+  }
+
+
+
+exec
+"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command "dotnet exec --fx-version 10.0.14 tests/Moav.Gateway.Tests/bin/Release/net10.0/Moav.Gateway.Tests.dll --filter-method '*AggregateScanPinsFirstBoundaryAndHonorsCancellation'" in C:\Workspaces\wt-T-60
+ exited 1 in 200ms:
+The specified framework 'Microsoft.NETCore.App', version '10.0.14', apply_patches=0, version_compatibility_range=exact cannot roll-forward to the previously referenced version '10.0.16'.
+
+exec
+"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command '$env:DOTNET_ThreadPool_ForceMinWorkerThreads='"'80'; 1..3 | ForEach-Object { dotnet test --project tests/Moav.Gateway.Tests/Moav.Gateway.Tests.csproj -c Release --no-build --filter-method '*AggregateScanPinsFirstBoundaryAndHonorsCancellation' }" in C:\Workspaces\wt-T-60
+ succeeded in 14525ms:
+Running tests from C:\Workspaces\wt-T-60\tests\Moav.Gateway.Tests\bin\Release\net10.0\Moav.Gateway.Tests.dll (net10.0|x64)
+C:\Workspaces\wt-T-60\tests\Moav.Gateway.Tests\bin\Release\net10.0\Moav.Gateway.Tests.dll (net10.0|x64) passed (4s 069ms)
+
+Test run summary: Passed!
+  total: 2
+  failed: 0
+  succeeded: 2
+  skipped: 0
+  duration: 4s 361ms
+Running tests from C:\Workspaces\wt-T-60\tests\Moav.Gateway.Tests\bin\Release\net10.0\Moav.Gateway.Tests.dll (net10.0|x64)
+C:\Workspaces\wt-T-60\tests\Moav.Gateway.Tests\bin\Release\net10.0\Moav.Gateway.Tests.dll (net10.0|x64) passed (3s 773ms)
+
+Test run summary: Passed!
+  total: 2
+  failed: 0
+  succeeded: 2
+  skipped: 0
+  duration: 4s 072ms
+Running tests from C:\Workspaces\wt-T-60\tests\Moav.Gateway.Tests\bin\Release\net10.0\Moav.Gateway.Tests.dll (net10.0|x64)
+C:\Workspaces\wt-T-60\tests\Moav.Gateway.Tests\bin\Release\net10.0\Moav.Gateway.Tests.dll (net10.0|x64) passed (3s 768ms)
+
+Test run summary: Passed!
+  total: 2
+  failed: 0
+  succeeded: 2
+  skipped: 0
+  duration: 4s 036ms
+
+exec
+"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command "rg -n 'MetadataAsync|Store\\(' src/Moav.Gateway/Api/HistoryEndpoints.cs -A20; Get-Content src/Moav.Gateway/Api/RawHistoryEndpoints.cs | Select-Object -Last 45; Get-Process Moav.Gateway.Tests -ErrorAction SilentlyContinue | Select-Object Id,CPU" in C:\Workspaces\wt-T-60
+ succeeded in 431ms:
+82:        return Results.Ok(await MetadataAsync(context, new(start, end), token).ConfigureAwait(false));
+83-    }
+84-
+85-    private static IResult InvalidInterval(HttpContext context) =>
+86-        ApiProblems.Validation(context, "Provide UTC from and to with from strictly before to.");
+87-
+88:    private static IHistoryStore Store(HttpContext context) => context.RequestServices.GetRequiredService<IHistoryStore>();
+89-    private static HistoryPosition Position(StoragePosition position) => new(position.Lineage, position.Token);
+90-    private static ReceiptRange Range(ReceiptInterval interval) => new(interval.From, interval.To);
+91-
+92:    private static async Task<HistoryAvailability> MetadataAsync(HttpContext context, ReceiptInterval interval, CancellationToken token)
+93-    {
+94-        var runtime = context.RequestServices.GetRequiredService<HistoryRuntime>();
+95:        var coverage = await Store(context).GetCoverageAsync(interval, token).ConfigureAwait(false);
+96-        var status = runtime.Recorder!.Status;
+97-        var continuity = runtime.Recorder.IsUncertain(interval) ? Continuity.Unknown : coverage.Status switch
+98-        {
+99-            CoverageStatus.Complete => Continuity.Complete,
+100-            CoverageStatus.Partial => Continuity.Partial,
+101-            _ => Continuity.Unknown
+102-        };
+103-        return new(Position(coverage.Boundary), status.Lag.TotalMilliseconds, runtime.Degraded,
+104-            coverage.Available is null ? null : Range(coverage.Available),
+105-            new(Range(coverage.Requested), continuity,
+106-                [.. coverage.Gaps.Select(g => new HistoryGap(Range(g.Interval), g.Reason, g.Uncertain,
+107-                    g.LostCount?.ToString(CultureInfo.InvariantCulture), g.ProviderId))],
+108-                [.. coverage.Covered.Select(Range)]));
+109-    }
+110-}
+            }
+        }
+
+        var store = Store(context);
+        for (int attempt = 0; attempt < 3; attempt++)
+        {
+            var generation = await store.GetRetentionGenerationAsync(token).ConfigureAwait(false);
+            var metadata = await MetadataAsync(context, new(from, to), token).ConfigureAwait(false);
+            var position = metadata.CommittedPosition;
+            if (cursor != null && position.Lineage != cursor.Boundary.Lineage)
+            {
+                return ApiProblems.Create(context, 409, HistoryErrors.ForeignCursor, "Storage lineage changed.", "Start a new query.");
+            }
+            if (cursor != null && cursor.Generation != generation)
+            {
+                return RetentionProblem(context);
+            }
+            var boundary = cursor?.Boundary ?? new StoragePosition(position.Lineage, position.Token);
+            var page = await read(query with { Boundary = boundary, After = cursor?.After }, token).ConfigureAwait(false);
+            if (generation != await store.GetRetentionGenerationAsync(token).ConfigureAwait(false))
+            {
+                if (cursor != null)
+                {
+                    return RetentionProblem(context);
+                }
+                continue;
+            }
+            if (page.Status != PositionStatus.Available)
+            {
+                return ApiProblems.Create(context, 503, HistoryErrors.Unavailable, "History boundary unavailable.", "Retry with a new query.");
+            }
+            var next = page.Next == null ? null : new HistoryCursor(cursor?.Selection ?? HistoryCursor.Fingerprint(query),
+                boundary, generation, page.Next, cursor?.Expires ?? now.AddMinutes(15)).Encode();
+            static RawItem<T> Item(HistoryItem<T> item) => new(item.Observation, Position(item.Position), item.Timestamp, item.UsedReceiptFallback);
+            return Results.Ok(new HistoryResult<TKey, T>(
+                [.. page.Series.Select((s, index) => new RawSeries<TKey, T>(request.Streams[index],
+                    [.. s.Items.Select(Item)], s.Previous is null ? null : Item(s.Previous)))],
+                metadata with { CommittedPosition = Position(boundary) }, page.Truncated, page.MissingSourceCount, next));
+        }
+        return ApiProblems.Create(context, 503, HistoryErrors.Unavailable, "History changed during retention.", "Retry with a new query.");
+    }
+
+    private static IResult RetentionProblem(HttpContext context) =>
+        ApiProblems.Create(context, 410, HistoryErrors.CursorRetention, "Retention invalidated the cursor.", "Start a new query.");
+}
+
+    Id CPU 
+    -- --- 
+160884     
+162072 0.25
+
+
+
+exec
+"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command "rg -n 'class ScriptedGatewayFactory|class HistoryApiTests|numericBuckets' tests/Moav.Gateway.Tests/History/Api -g '*.cs' | Select-Object -First 12; rg 'class ScriptedGatewayFactory' tests/Moav.Gateway.Tests; Get-Content tests/Moav.Gateway.Tests/History/Api/HistoryApiTests.cs | Select-Object -First 40" in C:\Workspaces\wt-T-60
+ succeeded in 428ms:
+tests/Moav.Gateway.Tests/History/Api\HistoryCancellationTests.cs:131:                mode = "numericBuckets",
+tests/Moav.Gateway.Tests/History/Api\HistoryApiTests.cs:15:public sealed class HistoryApiTests
+tests/Moav.Gateway.Tests/History/Api\HistoryApiTests.cs:77:             "from":"1970-01-01T00:00:01Z","to":"1970-01-01T00:00:05Z","mode":"numericBuckets","bucketWidthMs":3000}
+tests/Moav.Gateway.Tests/History/Api\HistoryApiTests.cs:194:        query["mode"] = "numericBuckets";
+tests/Moav.Gateway.Tests\ScriptedProvider.cs:internal sealed class ScriptedGatewayFactory(ScriptedProvider provider, Dictionary<string, string?>? overrides = null)
+using System.Net;
+using System.Net.Http.Json;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Time.Testing;
+using Moav.Application.History.Contracts;
+using Moav.Application.History.Models;
+using Moav.Contracts.Catalog;
+using Moav.Contracts.Observations;
+using Moav.Contracts.Quality;
+
+namespace Moav.Gateway.Tests.History.Api;
+
+public sealed class HistoryApiTests
+{
+    private static CancellationToken Token => TestContext.Current.CancellationToken;
+    private static Uri Route(string path) => new("/api/v1/history/" + path, UriKind.Relative);
+
+    [Theory]
+    [InlineData("false", "HISTORY_DISABLED")]
+    [InlineData("true", "HISTORY_UNAVAILABLE")]
+    public async Task InactiveStorageReturnsProblem(string enabled, string code)
+    {
+        await using var host = new ScriptedGatewayFactory(new(Fixtures.Catalog()), new()
+        {
+            ["History:Enabled"] = enabled,
+            ["History:Path"] = Path.TrimEndingDirectorySeparator(Path.GetTempPath())
+        });
+        await host.WaitUntilReadyAsync();
+        using var client = host.CreateClient();
+        using var response = await client.GetAsync(Route("availability"), Token);
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, response.StatusCode);
+        var problem = await response.Content.ReadFromJsonAsync<JsonObject>(Token);
+        Assert.Equal(code, problem!["code"]!.ToString());
+        Assert.NotNull(problem["traceId"]);
+        host.Provider.Emit(Fixtures.Report("valid-unit-a-1"));
+        await Eventually.TrueAsync(() => host.Runtime.Data!.Live.CommittedSequence == 1, "live delivery");
+        using var current = await client.PostAsJsonAsync(new Uri("/api/v1/current/signals/query", UriKind.Relative),
+            new { streams = new[] { new { providerId = "demo.uav-a", entityId = "unit-a", signalId = "a.reading-x" } } }, Token);
+
+exec
+"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command "Get-CimInstance Win32_Process -Filter \"Name='Moav.Gateway.Tests.exe'\" | Select-Object ProcessId,ParentProcessId,ExecutablePath; Get-Content tests/Moav.Gateway.Tests/History/Api/HistoryApiTests.cs | Select-Object -Skip 43 -First 39" in C:\Workspaces\wt-T-60
+ succeeded in 1317ms:
+
+ProcessId ParentProcessId ExecutablePath                                                                           
+--------- --------------- --------------                                                                           
+   162072          159536 C:\Workspaces\wt-T-60\tests\Moav.Gateway.Tests\bin\Release\net10.0\Moav.Gateway.Tests.exe
+   160884          162072                                                                                          
+
+    [Fact]
+    public async Task ProbeOnlyHostDoesNotMapHistory()
+    {
+        await using var host = new ScriptedGatewayFactory(new(Fixtures.Catalog()), new() { ["Provider:Type"] = "None" });
+        using var client = host.CreateClient();
+        using var response = await client.GetAsync(Route("availability"), Token);
+        Assert.Equal(HttpStatusCode.NotFound, response.StatusCode);
+    }
+
+    private static readonly DateTimeOffset Start = DateTimeOffset.UnixEpoch;
+
+    [Fact]
+    public async Task BucketsRetainOriginalParentsAndCoverage()
+    {
+        using var directory = new TempHistoryDirectory();
+        await using var host = Open(Path.Combine(directory.Path, "aggregate.sqlite"));
+        await host.WaitUntilReadyAsync();
+        var store = host.Services.GetRequiredService<IHistoryStore>();
+        await store.SaveCatalogAsync(Catalog("r1"), Token);
+        await store.SaveCatalogAsync(Catalog("r2"), Token);
+        string[] values = ["2", "10", "4"];
+        var end = await store.WriteBatchAsync([.. values.Select((n, i) =>
+            Occurrence(Sample(i + 1).Report with
+            {
+                CatalogRevision = i == 1 ? "r2" : "r1",
+                Flags = i == 1 ? ObservationFlags.OutsideExpectedRange : ObservationFlags.None,
+                ReceivedTimestamp = i == 1 ? Start.AddSeconds(5) : Start.AddSeconds(i + 1),
+                Data = JsonSerializer.SerializeToElement(new { n })
+            }))], Token);
+        using var client = host.CreateClient();
+        var query = JsonNode.Parse("""
+            {"streams":[{"providerId":"test.one","entityId":"a","signalId":"test.number"}],
+             "from":"1970-01-01T00:00:01Z","to":"1970-01-01T00:00:05Z","mode":"numericBuckets","bucketWidthMs":3000}
+            """)!;
+        var result = await PostAsync(client, "signals", query);
+        Assert.Equal(end.Token, result["metadata"]!["committedPosition"]!["token"]!.ToString());
+        Assert.NotNull(result["metadata"]!["receiptCoverage"]);
+        var buckets = result["items"]![0]!["buckets"]!;
+
+
+
+codex
+The SQLite reader already checks cancellation before and after each read. I’ll add a focused Gateway test that replaces the request token after ASP.NET binds the handler arguments. That will show whether the aggregate scan uses the active `HttpContext.RequestAborted` token. The original timeout still hasn’t reproduced here.
+exec
+"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command "Get-Content tests/Moav.Gateway.Tests/History/Api/HistoryApiTests.cs | Select-String 'static ScriptedGatewayFactory Open' -Context 0,9; rg 'AddSingleton<IHistoryStore|AddScoped<IHistoryStore|IHistoryStore>' src/Moav.Gateway; Get-Process -Id 162072 -ErrorAction SilentlyContinue | Where-Object Path -eq \""'$PWD'"\\tests\\Moav.Gateway.Tests\\bin\\Release\\net10.0\\Moav.Gateway.Tests.exe\" | Stop-Process" in C:\Workspaces\wt-T-60
+ succeeded in 444ms:
+
+>     private static ScriptedGatewayFactory Open(string path) => new(new(Fixtures.Catalog()), new()
+      {
+          ["History:Path"] = path,
+          ["History:Enabled"] = "true",
+          ["History:FlushIntervalMs"] = "60000",
+      })
+      { Clock = new FakeTimeProvider(Start.AddSeconds(10)) };
+  
+      private static async Task<JsonNode> PostAsync(HttpClient client, string route, object body, HttpStatusCode 
+status = HttpStatusCode.OK)
+      {
+src/Moav.Gateway\Runtime\HistoryRuntime.cs:            store = services.GetRequiredService<IHistoryStore>();
+src/Moav.Gateway\Composition\GatewayComposition.cs:        services.TryAddSingleton<IHistoryStore>(sp =>
+src/Moav.Gateway\Composition\GatewayComposition.cs:            var store = sp.GetRequiredService<IHistoryStore>();
+src/Moav.Gateway\Composition\GatewayComposition.cs:            var store = sp.GetRequiredService<IHistoryStore>();
+src/Moav.Gateway\Api\HistoryEndpoints.cs:    private static IHistoryStore Store(HttpContext context) => context.RequestServices.GetRequiredService<IHistoryStore>();
+
+
+
+ exited 1 in 184629ms:
+C:\Workspaces\wt-T-60\tests\Moav.Gateway.Tests\bin\Release\net10.0\Moav.Gateway.Tests.dll (net10.0) Zero tests ran
+Exit code: -1
+  Error output: Unhandled exception. System.UnauthorizedAccessException: Access to the path is denied.
+     at System.IO.Pipes.NamedPipeClientStream.TryConnect(Int32 timeout)
+     at System.IO.Pipes.NamedPipeClientStream.ConnectInternal(Int32 timeout, CancellationToken cancellationToken, Int32 startTime)
+     at System.Threading.ExecutionContext.RunFromThreadPoolDispatchLoop(Thread threadPoolThread, ExecutionContext executionContext, ContextCallback callback, Object state)
+  --- End of stack trace from previous location ---
+     at System.Threading.ExecutionContext.RunFromThreadPoolDispatchLoop(Thread threadPoolThread, ExecutionContext executionContext, ContextCallback callback, Object state)
+     at System.Threading.Tasks.Task.ExecuteWithThreadLocal(Task& currentTaskSlot, Thread threadPoolThread)
+  --- End of stack trace from previous location ---
+     at Microsoft.Testing.Platform.IPC.NamedPipeClient.ConnectAsync(CancellationToken cancellationToken)
+     at Microsoft.Testing.Platform.DotnetTestConnection.AfterCommonServiceSetupAsync()
+     at Microsoft.Testing.Platform.Hosts.TestHostBuilder.BuildHostAsync(BuildContext context)
+     at Microsoft.Testing.Platform.Hosts.TestHostBuilder.BuildAsync(ApplicationLoggingState loggingState, TestApplicationOptions testApplicationOptions, IUnhandledExceptionsHandler unhandledExceptionsHandler, DateTimeOffset createBuilderStart)
+     at Microsoft.Testing.Platform.Builder.TestApplicationBuilder.BuildAsync()
+     at Xunit.MicrosoftTestingPlatform.TestPlatformTestFramework.RunAsync(String[] args, Action`2 extensionRegistration) in /_/src/common/MicrosoftTestingPlatform/TestPlatformTestFramework.cs:line 395
+     at Xunit.AutoGenerated._kbalDYn7l.XunitAutoGeneratedEntryPoint.Main(String[] args) in C:\Workspaces\wt-T-60\tests\Moav.Gateway.Tests\obj\Release\net10.0\XunitAutoGeneratedEntryPoint.cs:line 15
+
+Test run summary: Failed!
+  error: 1
+
+  total: 0
+  failed: 0
+  succeeded: 0
+  skipped: 0
+  duration: 3m 03s 716ms
+Test run completed with non-success exit code: -1 (see: https://aka.ms/testingplatform/exitcodes)
+
+Handshake failures:
+  C:\Workspaces\wt-T-60\tests\Moav.Gateway.Tests\bin\Release\net10.0\Moav.Gateway.Tests.dll (net10.0)
+Exit code: -1
+  Error output: Unhandled exception. System.UnauthorizedAccessException: Access to the path is denied.
+     at System.IO.Pipes.NamedPipeClientStream.TryConnect(Int32 timeout)
+     at System.IO.Pipes.NamedPipeClientStream.ConnectInternal(Int32 timeout, CancellationToken cancellationToken, Int32 startTime)
+     at System.Threading.ExecutionContext.RunFromThreadPoolDispatchLoop(Thread threadPoolThread, ExecutionContext executionContext, ContextCallback callback, Object state)
+  --- End of stack trace from previous location ---
+     at System.Threading.ExecutionContext.RunFromThreadPoolDispatchLoop(Thread threadPoolThread, ExecutionContext executionContext, ContextCallback callback, Object state)
+     at System.Threading.Tasks.Task.ExecuteWithThreadLocal(Task& currentTaskSlot, Thread threadPoolThread)
+  --- End of stack trace from previous location ---
+     at Microsoft.Testing.Platform.IPC.NamedPipeClient.ConnectAsync(CancellationToken cancellationToken)
+     at Microsoft.Testing.Platform.DotnetTestConnection.AfterCommonServiceSetupAsync()
+     at Microsoft.Testing.Platform.Hosts.TestHostBuilder.BuildHostAsync(BuildContext context)
+     at Microsoft.Testing.Platform.Hosts.TestHostBuilder.BuildAsync(ApplicationLoggingState loggingState, TestApplicationOptions testApplicationOptions, IUnhandledExceptionsHandler unhandledExceptionsHandler, DateTimeOffset createBuilderStart)
+     at Microsoft.Testing.Platform.Builder.TestApplicationBuilder.BuildAsync()
+     at Xunit.MicrosoftTestingPlatform.TestPlatformTestFramework.RunAsync(String[] args, Action`2 extensionRegistration) in /_/src/common/MicrosoftTestingPlatform/TestPlatformTestFramework.cs:line 395
+     at Xunit.AutoGenerated._kbalDYn7l.XunitAutoGeneratedEntryPoint.Main(String[] args) in C:\Workspaces\wt-T-60\tests\Moav.Gateway.Tests\obj\Release\net10.0\XunitAutoGeneratedEntryPoint.cs:line 15
+
+exec
+"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command "rg 'class TempHistoryDirectory' tests/Moav.Gateway.Tests; Get-Content tests/Moav.Gateway.Tests/ScriptedProvider.cs | Select-String 'WaitUntilReady' -Context 0,10" in C:\Workspaces\wt-T-60
+ succeeded in 367ms:
+tests/Moav.Gateway.Tests\History\Api\HistoryApiTests.cs:    private sealed class TempHistoryDirectory : IDisposable
+
+apply patch
+patch: completed
+C:\Workspaces\wt-T-60\tests\Moav.Gateway.Tests\History\Api\HistoryApiTests.cs
+diff --git a/tests/Moav.Gateway.Tests/History/Api/HistoryApiTests.cs b/tests/Moav.Gateway.Tests/History/Api/HistoryApiTests.cs
+index 9c482cbbf2e511e1a1682bdcbcbc6346587d3b78..6b7d4c2c19fe20c8547e1a370d774e15e3ac6593
+--- a/tests/Moav.Gateway.Tests/History/Api/HistoryApiTests.cs
++++ b/tests/Moav.Gateway.Tests/History/Api/HistoryApiTests.cs
+@@ -2,6 +2,8 @@
+ using System.Net.Http.Json;
+ using System.Text.Json;
+ using System.Text.Json.Nodes;
++using Microsoft.AspNetCore.Http;
++using Microsoft.AspNetCore.TestHost;
+ using Microsoft.Extensions.DependencyInjection;
+ using Microsoft.Extensions.Time.Testing;
+ using Moav.Application.History.Contracts;
+@@ -54,6 +56,39 @@
+     private static readonly DateTimeOffset Start = DateTimeOffset.UnixEpoch;
+ 
+     [Fact]
++    public async Task AggregateHonorsRequestAbortAfterParameterBinding()
++    {
++        using var directory = new TempHistoryDirectory();
++        await using var factory = Open(Path.Combine(directory.Path, "abort.sqlite"));
++        using var store = new Moav.Infrastructure.Sqlite.SqliteHistoryStore(Path.Combine(directory.Path, "read.sqlite"));
++        await using var host = factory.WithWebHostBuilder(builder => builder.ConfigureTestServices(services =>
++        {
++            services.AddHttpContextAccessor();
++            services.AddTransient<IHistoryStore>(provider =>
++            {
++                // Simulate a request deadline installed after the route arguments were bound.
++                if (provider.GetRequiredService<IHttpContextAccessor>().HttpContext is { } context)
++                {
++                    context.RequestAborted = new CancellationToken(canceled: true);
++                }
++                return store;
++            });
++        }));
++        using var client = host.CreateClient();
++        await Eventually.TrueAsync(async () =>
++        {
++            using var ready = await client.GetAsync(new Uri("/health/ready", UriKind.Relative), Token);
++            return ready.IsSuccessStatusCode;
++        }, "gateway readiness");
++        var query = JsonNode.Parse("""
++            {"streams":[{"providerId":"test.one","entityId":"a","signalId":"test.number"}],
++             "from":"1970-01-01T00:00:01Z","to":"1970-01-01T00:00:05Z","mode":"numericBuckets","bucketWidthMs":3000}
++            """);
++        await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
++            client.PostAsJsonAsync(Route("signals/query"), query, Token));
++    }
++
++    [Fact]
+     public async Task BucketsRetainOriginalParentsAndCoverage()
+     {
+         using var directory = new TempHistoryDirectory();
+
+exec
+"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command "dotnet test --project tests/Moav.Gateway.Tests/Moav.Gateway.Tests.csproj -c Release --filter-method '*AggregateHonorsRequestAbortAfterParameterBinding'" in C:\Workspaces\wt-T-60
+ exited 1 in 8321ms:
+Running tests from C:\Workspaces\wt-T-60\tests\Moav.Gateway.Tests\bin\Release\net10.0\Moav.Gateway.Tests.dll (net10.0|x64)
+failed Moav.Gateway.Tests.History.Api.HistoryApiTests.AggregateHonorsRequestAbortAfterParameterBinding (2s 804ms)
+  from C:\Workspaces\wt-T-60\tests\Moav.Gateway.Tests\bin\Release\net10.0\Moav.Gateway.Tests.dll (net10.0|x64)
+  Assert.ThrowsAny() Failure: No exception was thrown
+  Expected: typeof(System.OperationCanceledException)
+    at Moav.Gateway.Tests.History.Api.HistoryApiTests.AggregateHonorsRequestAbortAfterParameterBinding() in C:\Workspaces\wt-T-60\tests\Moav.Gateway.Tests\History\Api\HistoryApiTests.cs:87
+    at Moav.Gateway.Tests.History.Api.HistoryApiTests.AggregateHonorsRequestAbortAfterParameterBinding() in C:\Workspaces\wt-T-60\tests\Moav.Gateway.Tests\History\Api\HistoryApiTests.cs:87
+    at Moav.Gateway.Tests.History.Api.HistoryApiTests.AggregateHonorsRequestAbortAfterParameterBinding() in C:\Workspaces\wt-T-60\tests\Moav.Gateway.Tests\History\Api\HistoryApiTests.cs:87
+    --- End of stack trace from previous location ---
+C:\Workspaces\wt-T-60\tests\Moav.Gateway.Tests\bin\Release\net10.0\Moav.Gateway.Tests.dll (net10.0|x64) failed with 1 error(s) (3s 521ms)
+Exit code: 2
+  Standard output: info: Microsoft.Hosting.Lifetime[0]
+        Application started. Press Ctrl+C to shut down.
+  info: Microsoft.Hosting.Lifetime[0]
+        Hosting environment: Production
+  info: Microsoft.Hosting.Lifetime[0]
+        Content root path: C:\Workspaces\wt-T-60\src\Moav.Gateway
+  info: Moav.Gateway.Runtime.ProviderHostedService[841691176]
+        Provider synthetic-uav-a ready with catalog demo-a-r1; gateway session gw-3aaa46bc7d4a
+  info: Microsoft.Hosting.Lifetime[0]
+        Application is shutting down...
+  warn: Moav.Gateway.Runtime.HistoryRuntime[873886395]
+        History degraded
+        System.ObjectDisposedException: Cannot access a disposed object.
+        Object name: 'Moav.Infrastructure.Sqlite.SqliteHistoryStore'.
+           at Moav.Infrastructure.Sqlite.SqliteHistoryStore.WriteAsync[T](Func`2 action, CancellationToken token, Boolean append, Nullable`1 lifecycle) in C:\Workspaces\wt-T-60\src\Moav.Infrastructure.Sqlite\Storage\SqliteHistoryStore.cs:line 74
+           at Moav.Gateway.Runtime.HistoryRuntime.StopAsync(CancellationToken token) in C:\Workspaces\wt-T-60\src\Moav.Gateway\Runtime\HistoryRuntime.cs:line 138
+  info: Moav.Gateway.Runtime.HistoryRuntime[112729106]
+        Recording stopped with 0 committed, 0 lost and 0 unresolved
+  info: Moav.Gateway.Runtime.ProviderHostedService[112729106]
+        Ingestion stopped after 0 accepted reports
+
+Test run summary: Failed!
+  total: 1
+  failed: 1
+  succeeded: 0
+  skipped: 0
+  duration: 3s 794ms
+Test run completed with non-success exit code: 2 (see: https://aka.ms/testingplatform/exitcodes)
+
+exec
+"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command 'Get-Content src/Moav.Infrastructure.Sqlite/Storage/SqliteHistoryStore.cs | Select-Object -First 67' in C:\Workspaces\wt-T-60
+ succeeded in 312ms:
+using System.Globalization;
+using Microsoft.Data.Sqlite;
+using Moav.Application.History.Models;
+using Moav.Application.History.Recording;
+
+namespace Moav.Infrastructure.Sqlite;
+
+public sealed partial class SqliteHistoryStore : IDisposable
+{
+    private readonly string path;
+    private readonly SemaphoreSlim writer = new(1, 1);
+
+    private readonly object lifetime = new();
+    private int activeWriters;
+    private bool disposed;
+    // Only append batches share their page cache. Maintenance uses connection-local
+    // temporary tables and retains its own short-lived connection.
+    private SqliteConnection? appendConnection;
+    private bool recording;
+
+    public void Dispose()
+    {
+        lock (lifetime)
+        {
+            if (!disposed && activeWriters == 0)
+            {
+                appendConnection?.Dispose();
+                writer.Dispose();
+            }
+            disposed = true;
+        }
+    }
+
+    public SqliteHistoryStore(string fileName)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(fileName);
+        path = Path.GetFullPath(fileName);
+        using var db = OpenConnection(SqliteOpenMode.ReadWriteCreate);
+        Migrate(db);
+    }
+
+    internal SqliteConnection OpenReader() => OpenConnection(SqliteOpenMode.ReadOnly);
+
+    private SqliteConnection OpenConnection(SqliteOpenMode mode)
+    {
+        var db = new SqliteConnection(new SqliteConnectionStringBuilder
+        {
+            DataSource = path,
+            Mode = mode,
+            ForeignKeys = true,
+            DefaultTimeout = 3,
+            Pooling = false
+        }.ToString());
+        try
+        {
+            db.Open();
+            using var configure = db.CreateCommand();
+            configure.CommandText = "PRAGMA busy_timeout=250; PRAGMA synchronous=FULL;";
+            configure.ExecuteNonQuery();
+            return db;
+        }
+        catch
+        {
+            db.Dispose();
+            throw;
+        }
+    }
+
+apply patch
+patch: completed
+C:\Workspaces\wt-T-60\tests\Moav.Gateway.Tests\History\Api\HistoryApiTests.cs
+diff --git a/tests/Moav.Gateway.Tests/History/Api/HistoryApiTests.cs b/tests/Moav.Gateway.Tests/History/Api/HistoryApiTests.cs
+index 9c482cbbf2e511e1a1682bdcbcbc6346587d3b78..ea4a8f67d80351e6a32199a28c67c8cd02f9bfb1
+--- a/tests/Moav.Gateway.Tests/History/Api/HistoryApiTests.cs
++++ b/tests/Moav.Gateway.Tests/History/Api/HistoryApiTests.cs
+@@ -2,6 +2,8 @@
+ using System.Net.Http.Json;
+ using System.Text.Json;
+ using System.Text.Json.Nodes;
++using Microsoft.AspNetCore.Http;
++using Microsoft.AspNetCore.TestHost;
+ using Microsoft.Extensions.DependencyInjection;
+ using Microsoft.Extensions.Time.Testing;
+ using Moav.Application.History.Contracts;
+@@ -54,6 +56,39 @@
+     private static readonly DateTimeOffset Start = DateTimeOffset.UnixEpoch;
+ 
+     [Fact]
++    public async Task AggregateHonorsRequestAbortAfterParameterBinding()
++    {
++        using var directory = new TempHistoryDirectory();
++        var path = Path.Combine(directory.Path, "abort.sqlite");
++        await using var factory = Open(path);
++        await using var host = factory.WithWebHostBuilder(builder => builder.ConfigureTestServices(services =>
++        {
++            services.AddHttpContextAccessor();
++            services.AddTransient<IHistoryStore>(provider =>
++            {
++                // Simulate a request deadline installed after the route arguments were bound.
++                if (provider.GetRequiredService<IHttpContextAccessor>().HttpContext is { } context)
++                {
++                    context.RequestAborted = new CancellationToken(canceled: true);
++                }
++                return new Moav.Infrastructure.Sqlite.SqliteHistoryStore(path);
++            });
++        }));
++        using var client = host.CreateClient();
++        await Eventually.TrueAsync(async () =>
++        {
++            using var ready = await client.GetAsync(new Uri("/health/ready", UriKind.Relative), Token);
++            return ready.IsSuccessStatusCode;
++        }, "gateway readiness");
++        var query = JsonNode.Parse("""
++            {"streams":[{"providerId":"test.one","entityId":"a","signalId":"test.number"}],
++             "from":"1970-01-01T00:00:01Z","to":"1970-01-01T00:00:05Z","mode":"numericBuckets","bucketWidthMs":3000}
++            """);
++        await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
++            client.PostAsJsonAsync(Route("signals/query"), query, Token));
++    }
++
++    [Fact]
+     public async Task BucketsRetainOriginalParentsAndCoverage()
+     {
+         using var directory = new TempHistoryDirectory();
+
+exec
+"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command "dotnet test --project tests/Moav.Gateway.Tests/Moav.Gateway.Tests.csproj -c Release --filter-method '*AggregateHonorsRequestAbortAfterParameterBinding' | Select-String 'failed|Failure|exception|error '" in C:\Workspaces\wt-T-60
+ exited 1 in 8391ms:
+
+failed Moav.Gateway.Tests.History.Api.HistoryApiTests.AggregateHonorsRequestAbortAfterParameterBinding (2s 830ms)
+  Assert.ThrowsAny() Failure: No exception was thrown
+  Expected: typeof(System.OperationCanceledException)
+C:\Workspaces\wt-T-60\tests\Moav.Gateway.Tests\bin\Release\net10.0\Moav.Gateway.Tests.dll (net10.0|x64) failed with 1 
+error(s) (3s 549ms)
+Test run summary: Failed!
+  failed: 1
+
+
+
+codex
+The new test failed twice with “No exception was thrown.” It confirms that the aggregate path can keep using an earlier token after `RequestAborted` changes. I’ll update the scan to honor the active token and check cancellation as soon as each page returns.
+apply patch
+patch: completed
+C:\Workspaces\wt-T-60\src\Moav.Gateway\Api\AggregateHistoryEndpoints.cs
+diff --git a/src/Moav.Gateway/Api/AggregateHistoryEndpoints.cs b/src/Moav.Gateway/Api/AggregateHistoryEndpoints.cs
+index 985d30143b7e86bff001c15436f976d9fe2b29f7..5d6b1866651b887d9a3de6fb0bf21135f0cd72bb
+--- a/src/Moav.Gateway/Api/AggregateHistoryEndpoints.cs
++++ b/src/Moav.Gateway/Api/AggregateHistoryEndpoints.cs
+@@ -25,9 +25,13 @@
+         ApiProblems.Validation(context, detail, errors: new Dictionary<string, string[]>(StringComparer.Ordinal) { [name] = [detail] });
+ 
+     private static async Task<IResult> AggregateAsync(HttpContext context, HistoryQuery<SignalKey> request,
+-        RawQuery<StreamKey> raw, CancellationToken token)
++        RawQuery<StreamKey> raw, CancellationToken requestToken)
+     {
+         var store = Store(context);
++        // RequestAborted can be replaced after parameter binding. Honor both cancellation sources.
++        using var scan = CancellationTokenSource.CreateLinkedTokenSource(requestToken, context.RequestAborted);
++        var token = scan.Token;
++        token.ThrowIfCancellationRequested();
+         var live = context.RequestServices.GetRequiredService<GatewayRuntime>().Data?.Catalog;
+         var width = (long)(request.BucketWidthMs ?? 0) * TimeSpan.TicksPerMillisecond;
+         var count = width == 0 ? 0 : 1 + ((raw.To - raw.From).Ticks - 1) / width;
+@@ -52,6 +56,7 @@
+             {
+                 token.ThrowIfCancellationRequested();
+                 var page = await store.QuerySignalsAsync(query, token).ConfigureAwait(false);
++                token.ThrowIfCancellationRequested();
+                 if (page.Status != PositionStatus.Available)
+                 {
+                     return RetentionProblem(context);
+diff --git a/tests/Moav.Gateway.Tests/History/Api/HistoryApiTests.cs b/tests/Moav.Gateway.Tests/History/Api/HistoryApiTests.cs
+index 9c482cbbf2e511e1a1682bdcbcbc6346587d3b78..ea4a8f67d80351e6a32199a28c67c8cd02f9bfb1
+--- a/tests/Moav.Gateway.Tests/History/Api/HistoryApiTests.cs
++++ b/tests/Moav.Gateway.Tests/History/Api/HistoryApiTests.cs
+@@ -2,6 +2,8 @@
+ using System.Net.Http.Json;
+ using System.Text.Json;
+ using System.Text.Json.Nodes;
++using Microsoft.AspNetCore.Http;
++using Microsoft.AspNetCore.TestHost;
+ using Microsoft.Extensions.DependencyInjection;
+ using Microsoft.Extensions.Time.Testing;
+ using Moav.Application.History.Contracts;
+@@ -54,6 +56,39 @@
+     private static readonly DateTimeOffset Start = DateTimeOffset.UnixEpoch;
+ 
+     [Fact]
++    public async Task AggregateHonorsRequestAbortAfterParameterBinding()
++    {
++        using var directory = new TempHistoryDirectory();
++        var path = Path.Combine(directory.Path, "abort.sqlite");
++        await using var factory = Open(path);
++        await using var host = factory.WithWebHostBuilder(builder => builder.ConfigureTestServices(services =>
++        {
++            services.AddHttpContextAccessor();
++            services.AddTransient<IHistoryStore>(provider =>
++            {
++                // Simulate a request deadline installed after the route arguments were bound.
++                if (provider.GetRequiredService<IHttpContextAccessor>().HttpContext is { } context)
++                {
++                    context.RequestAborted = new CancellationToken(canceled: true);
++                }
++                return new Moav.Infrastructure.Sqlite.SqliteHistoryStore(path);
++            });
++        }));
++        using var client = host.CreateClient();
++        await Eventually.TrueAsync(async () =>
++        {
++            using var ready = await client.GetAsync(new Uri("/health/ready", UriKind.Relative), Token);
++            return ready.IsSuccessStatusCode;
++        }, "gateway readiness");
++        var query = JsonNode.Parse("""
++            {"streams":[{"providerId":"test.one","entityId":"a","signalId":"test.number"}],
++             "from":"1970-01-01T00:00:01Z","to":"1970-01-01T00:00:05Z","mode":"numericBuckets","bucketWidthMs":3000}
++            """);
++        await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
++            client.PostAsJsonAsync(Route("signals/query"), query, Token));
++    }
++
++    [Fact]
+     public async Task BucketsRetainOriginalParentsAndCoverage()
+     {
+         using var directory = new TempHistoryDirectory();
+
+exec
+"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command "dotnet test --project tests/Moav.Gateway.Tests/Moav.Gateway.Tests.csproj -c Release --filter-method '*Aggregate*'" in C:\Workspaces\wt-T-60
+ exited 1 in 8827ms:
+Running tests from C:\Workspaces\wt-T-60\tests\Moav.Gateway.Tests\bin\Release\net10.0\Moav.Gateway.Tests.dll (net10.0|x64)
+failed Moav.Gateway.Tests.History.Api.HistoryApiTests.AggregateHonorsRequestAbortAfterParameterBinding (2s 765ms)
+  from C:\Workspaces\wt-T-60\tests\Moav.Gateway.Tests\bin\Release\net10.0\Moav.Gateway.Tests.dll (net10.0|x64)
+  Assert.ThrowsAny() Failure: No exception was thrown
+  Expected: typeof(System.OperationCanceledException)
+    at Moav.Gateway.Tests.History.Api.HistoryApiTests.AggregateHonorsRequestAbortAfterParameterBinding() in C:\Workspaces\wt-T-60\tests\Moav.Gateway.Tests\History\Api\HistoryApiTests.cs:87
+    at Moav.Gateway.Tests.History.Api.HistoryApiTests.AggregateHonorsRequestAbortAfterParameterBinding() in C:\Workspaces\wt-T-60\tests\Moav.Gateway.Tests\History\Api\HistoryApiTests.cs:87
+    at Moav.Gateway.Tests.History.Api.HistoryApiTests.AggregateHonorsRequestAbortAfterParameterBinding() in C:\Workspaces\wt-T-60\tests\Moav.Gateway.Tests\History\Api\HistoryApiTests.cs:87
+    --- End of stack trace from previous location ---
+C:\Workspaces\wt-T-60\tests\Moav.Gateway.Tests\bin\Release\net10.0\Moav.Gateway.Tests.dll (net10.0|x64) failed with 1 error(s) (3s 658ms)
+Exit code: 2
+  Standard output: info: Microsoft.Hosting.Lifetime[0]
+        Application started. Press Ctrl+C to shut down.
+  info: Microsoft.Hosting.Lifetime[0]
+        Application started. Press Ctrl+C to shut down.
+  info: Microsoft.Hosting.Lifetime[0]
+        Hosting environment: Production
+  info: Microsoft.Hosting.Lifetime[0]
+        Content root path: C:\Workspaces\wt-T-60\src\Moav.Gateway
+  info: Microsoft.Hosting.Lifetime[0]
+        Hosting environment: Production
+  info: Microsoft.Hosting.Lifetime[0]
+        Content root path: C:\Workspaces\wt-T-60\src\Moav.Gateway
+  info: Moav.Gateway.Runtime.ProviderHostedService[841691176]
+        Provider synthetic-uav-a ready with catalog demo-a-r1; gateway session gw-fa5c46c4bdf3
+  info: Moav.Gateway.Runtime.ProviderHostedService[841691176]
+        Provider synthetic-uav-a ready with catalog demo-a-r1; gateway session gw-764f6ee2804f
+  info: Microsoft.Hosting.Lifetime[0]
+        Application is shutting down...
+  info: Moav.Gateway.Runtime.HistoryRuntime[112729106]
+        Recording stopped with 0 committed, 0 lost and 0 unresolved
+  info: Moav.Gateway.Runtime.ProviderHostedService[112729106]
+        Ingestion stopped after 0 accepted reports
+  info: Microsoft.Hosting.Lifetime[0]
+        Application is shutting down...
+  info: Moav.Gateway.Runtime.HistoryRuntime[112729106]
+        Recording stopped with 0 committed, 0 lost and 0 unresolved
+  info: Moav.Gateway.Runtime.ProviderHostedService[112729106]
+        Ingestion stopped after 0 accepted reports
+  info: Moav.Gateway.Runtime.ProviderHostedService[841691176]
+        Provider synthetic-uav-a ready with catalog demo-a-r1; gateway session gw-721365cb1b84
+  info: Microsoft.Hosting.Lifetime[0]
+        Application started. Press Ctrl+C to shut down.
+  info: Microsoft.Hosting.Lifetime[0]
+        Hosting environment: Production
+  info: Microsoft.Hosting.Lifetime[0]
+        Content root path: C:\Workspaces\wt-T-60\src\Moav.Gateway
+  info: Microsoft.Hosting.Lifetime[0]
+        Application is shutting down...
+  info: Moav.Gateway.Runtime.HistoryRuntime[112729106]
+        Recording stopped with 0 committed, 0 lost and 0 unresolved
+  info: Moav.Gateway.Runtime.ProviderHostedService[112729106]
+        Ingestion stopped after 0 accepted reports
+
+Test run summary: Failed!
+  total: 3
+  failed: 1
+  succeeded: 2
+  skipped: 0
+  duration: 3s 943ms
+Test run completed with non-success exit code: 2 (see: https://aka.ms/testingplatform/exitcodes)
+
+exec
+"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command "dotnet test --project tests/Moav.Gateway.Tests/Moav.Gateway.Tests.csproj -c Release --no-build --filter-method '*AggregateHonorsRequestAbortAfterParameterBinding' | Select-String 'abort|cancel|499|error|request'" in C:\Workspaces\wt-T-60
+ exited 1 in 4849ms:
+
+failed Moav.Gateway.Tests.History.Api.HistoryApiTests.AggregateHonorsRequestAbortAfterParameterBinding (2s 935ms)
+  Expected: typeof(System.OperationCanceledException)
+    at Moav.Gateway.Tests.History.Api.HistoryApiTests.AggregateHonorsRequestAbortAfterParameterBinding() in 
+C:\Workspaces\wt-T-60\tests\Moav.Gateway.Tests\History\Api\HistoryApiTests.cs:87
+    at Moav.Gateway.Tests.History.Api.HistoryApiTests.AggregateHonorsRequestAbortAfterParameterBinding() in 
+C:\Workspaces\wt-T-60\tests\Moav.Gateway.Tests\History\Api\HistoryApiTests.cs:87
+    at Moav.Gateway.Tests.History.Api.HistoryApiTests.AggregateHonorsRequestAbortAfterParameterBinding() in 
+C:\Workspaces\wt-T-60\tests\Moav.Gateway.Tests\History\Api\HistoryApiTests.cs:87
+C:\Workspaces\wt-T-60\tests\Moav.Gateway.Tests\bin\Release\net10.0\Moav.Gateway.Tests.dll (net10.0|x64) failed with 1 
+error(s) (3s 683ms)
+
+
+
+apply patch
+patch: completed
+C:\Workspaces\wt-T-60\tests\Moav.Gateway.Tests\History\Api\HistoryApiTests.cs
+diff --git a/src/Moav.Gateway/Api/AggregateHistoryEndpoints.cs b/src/Moav.Gateway/Api/AggregateHistoryEndpoints.cs
+index 985d30143b7e86bff001c15436f976d9fe2b29f7..5d6b1866651b887d9a3de6fb0bf21135f0cd72bb
+--- a/src/Moav.Gateway/Api/AggregateHistoryEndpoints.cs
++++ b/src/Moav.Gateway/Api/AggregateHistoryEndpoints.cs
+@@ -25,9 +25,13 @@
+         ApiProblems.Validation(context, detail, errors: new Dictionary<string, string[]>(StringComparer.Ordinal) { [name] = [detail] });
+ 
+     private static async Task<IResult> AggregateAsync(HttpContext context, HistoryQuery<SignalKey> request,
+-        RawQuery<StreamKey> raw, CancellationToken token)
++        RawQuery<StreamKey> raw, CancellationToken requestToken)
+     {
+         var store = Store(context);
++        // RequestAborted can be replaced after parameter binding. Honor both cancellation sources.
++        using var scan = CancellationTokenSource.CreateLinkedTokenSource(requestToken, context.RequestAborted);
++        var token = scan.Token;
++        token.ThrowIfCancellationRequested();
+         var live = context.RequestServices.GetRequiredService<GatewayRuntime>().Data?.Catalog;
+         var width = (long)(request.BucketWidthMs ?? 0) * TimeSpan.TicksPerMillisecond;
+         var count = width == 0 ? 0 : 1 + ((raw.To - raw.From).Ticks - 1) / width;
+@@ -52,6 +56,7 @@
+             {
+                 token.ThrowIfCancellationRequested();
+                 var page = await store.QuerySignalsAsync(query, token).ConfigureAwait(false);
++                token.ThrowIfCancellationRequested();
+                 if (page.Status != PositionStatus.Available)
+                 {
+                     return RetentionProblem(context);
+diff --git a/tests/Moav.Gateway.Tests/History/Api/HistoryApiTests.cs b/tests/Moav.Gateway.Tests/History/Api/HistoryApiTests.cs
+index 9c482cbbf2e511e1a1682bdcbcbc6346587d3b78..4fe2cea9738e1d48c2dfdcb3270c7ac3a0baa942
+--- a/tests/Moav.Gateway.Tests/History/Api/HistoryApiTests.cs
++++ b/tests/Moav.Gateway.Tests/History/Api/HistoryApiTests.cs
+@@ -2,6 +2,8 @@
+ using System.Net.Http.Json;
+ using System.Text.Json;
+ using System.Text.Json.Nodes;
++using Microsoft.AspNetCore.Http;
++using Microsoft.AspNetCore.TestHost;
+ using Microsoft.Extensions.DependencyInjection;
+ using Microsoft.Extensions.Time.Testing;
+ using Moav.Application.History.Contracts;
+@@ -54,6 +56,39 @@
+     private static readonly DateTimeOffset Start = DateTimeOffset.UnixEpoch;
+ 
+     [Fact]
++    public async Task AggregateHonorsRequestAbortAfterParameterBinding()
++    {
++        using var directory = new TempHistoryDirectory();
++        var path = Path.Combine(directory.Path, "abort.sqlite");
++        await using var factory = Open(path);
++        await using var host = factory.WithWebHostBuilder(builder => builder.ConfigureTestServices(services =>
++        {
++            services.AddHttpContextAccessor();
++            services.AddTransient<IHistoryStore>(provider =>
++            {
++                // Simulate a request deadline installed after the route arguments were bound.
++                if (provider.GetRequiredService<IHttpContextAccessor>().HttpContext is { } context)
++                {
++                    context.RequestAborted = new CancellationToken(canceled: true);
++                }
++                return new Moav.Infrastructure.Sqlite.SqliteHistoryStore(path);
++            });
++        }));
++        using var client = host.CreateClient();
++        await Eventually.TrueAsync(async () =>
++        {
++            using var ready = await client.GetAsync(new Uri("/health/ready", UriKind.Relative), Token);
++            return ready.IsSuccessStatusCode;
++        }, "gateway readiness");
++        var query = JsonNode.Parse("""
++            {"streams":[{"providerId":"test.one","entityId":"a","signalId":"test.number"}],
++             "from":"1970-01-01T00:00:01Z","to":"1970-01-01T00:00:05Z","mode":"numericBuckets","bucketWidthMs":3000}
++            """);
++        using var response = await client.PostAsJsonAsync(Route("signals/query"), query, Token);
++        Assert.Equal(StatusCodes.Status499ClientClosedRequest, (int)response.StatusCode);
++    }
++
++    [Fact]
+     public async Task BucketsRetainOriginalParentsAndCoverage()
+     {
+         using var directory = new TempHistoryDirectory();
+
+exec
+"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command "dotnet test --project tests/Moav.Gateway.Tests/Moav.Gateway.Tests.csproj -c Release --filter-method '*AggregateHonorsRequestAbortAfterParameterBinding' | Select-String 'failed|Actual|Expected|passed|error '" in C:\Workspaces\wt-T-60
+ succeeded in 8837ms:
+
+C:\Workspaces\wt-T-60\tests\Moav.Gateway.Tests\bin\Release\net10.0\Moav.Gateway.Tests.dll (net10.0|x64) passed (3s 
+618ms)
+Test run summary: Passed!
+  failed: 0
+
+
+
+apply patch
+patch: completed
+C:\Workspaces\wt-T-60\src\Moav.Gateway\Api\AggregateHistoryEndpoints.cs
+diff --git a/tests/Moav.Gateway.Tests/History/Api/HistoryApiTests.cs b/tests/Moav.Gateway.Tests/History/Api/HistoryApiTests.cs
+index 9c482cbbf2e511e1a1682bdcbcbc6346587d3b78..4fe2cea9738e1d48c2dfdcb3270c7ac3a0baa942
+--- a/tests/Moav.Gateway.Tests/History/Api/HistoryApiTests.cs
++++ b/tests/Moav.Gateway.Tests/History/Api/HistoryApiTests.cs
+@@ -2,6 +2,8 @@
+ using System.Net.Http.Json;
+ using System.Text.Json;
+ using System.Text.Json.Nodes;
++using Microsoft.AspNetCore.Http;
++using Microsoft.AspNetCore.TestHost;
+ using Microsoft.Extensions.DependencyInjection;
+ using Microsoft.Extensions.Time.Testing;
+ using Moav.Application.History.Contracts;
+@@ -54,6 +56,39 @@
+     private static readonly DateTimeOffset Start = DateTimeOffset.UnixEpoch;
+ 
+     [Fact]
++    public async Task AggregateHonorsRequestAbortAfterParameterBinding()
++    {
++        using var directory = new TempHistoryDirectory();
++        var path = Path.Combine(directory.Path, "abort.sqlite");
++        await using var factory = Open(path);
++        await using var host = factory.WithWebHostBuilder(builder => builder.ConfigureTestServices(services =>
++        {
++            services.AddHttpContextAccessor();
++            services.AddTransient<IHistoryStore>(provider =>
++            {
++                // Simulate a request deadline installed after the route arguments were bound.
++                if (provider.GetRequiredService<IHttpContextAccessor>().HttpContext is { } context)
++                {
++                    context.RequestAborted = new CancellationToken(canceled: true);
++                }
++                return new Moav.Infrastructure.Sqlite.SqliteHistoryStore(path);
++            });
++        }));
++        using var client = host.CreateClient();
++        await Eventually.TrueAsync(async () =>
++        {
++            using var ready = await client.GetAsync(new Uri("/health/ready", UriKind.Relative), Token);
++            return ready.IsSuccessStatusCode;
++        }, "gateway readiness");
++        var query = JsonNode.Parse("""
++            {"streams":[{"providerId":"test.one","entityId":"a","signalId":"test.number"}],
++             "from":"1970-01-01T00:00:01Z","to":"1970-01-01T00:00:05Z","mode":"numericBuckets","bucketWidthMs":3000}
++            """);
++        using var response = await client.PostAsJsonAsync(Route("signals/query"), query, Token);
++        Assert.Equal(StatusCodes.Status499ClientClosedRequest, (int)response.StatusCode);
++    }
++
++    [Fact]
+     public async Task BucketsRetainOriginalParentsAndCoverage()
+     {
+         using var directory = new TempHistoryDirectory();
+
+exec
+"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command "dotnet test --project tests/Moav.Gateway.Tests/Moav.Gateway.Tests.csproj -c Release --filter-method '*AggregateHonorsRequestAbortAfterParameterBinding' | Select-String 'failed|Actual|Expected|passed|error '" in C:\Workspaces\wt-T-60
+ exited 1 in 8885ms:
+
+failed Moav.Gateway.Tests.History.Api.HistoryApiTests.AggregateHonorsRequestAbortAfterParameterBinding (2s 824ms)
+  Expected: 499
+  Actual:   200
+C:\Workspaces\wt-T-60\tests\Moav.Gateway.Tests\bin\Release\net10.0\Moav.Gateway.Tests.dll (net10.0|x64) failed with 1 
+error(s) (3s 578ms)
+Test run summary: Failed!
+  failed: 1
+
+
+
+apply patch
+patch: completed
+C:\Workspaces\wt-T-60\src\Moav.Gateway\Api\AggregateHistoryEndpoints.cs
+diff --git a/src/Moav.Gateway/Api/AggregateHistoryEndpoints.cs b/src/Moav.Gateway/Api/AggregateHistoryEndpoints.cs
+index 985d30143b7e86bff001c15436f976d9fe2b29f7..c35f18334ebbe6590bb52258b9a13899dde96d97
+--- a/src/Moav.Gateway/Api/AggregateHistoryEndpoints.cs
++++ b/src/Moav.Gateway/Api/AggregateHistoryEndpoints.cs
+@@ -25,9 +25,14 @@
+         ApiProblems.Validation(context, detail, errors: new Dictionary<string, string[]>(StringComparer.Ordinal) { [name] = [detail] });
+ 
+     private static async Task<IResult> AggregateAsync(HttpContext context, HistoryQuery<SignalKey> request,
+-        RawQuery<StreamKey> raw, CancellationToken token)
++        RawQuery<StreamKey> raw, CancellationToken requestToken)
+     {
+         var store = Store(context);
++        // A request deadline can replace RequestAborted after parameter binding.
++        var aborted = context.RequestAborted;
++        using var linked = aborted == requestToken ? null : CancellationTokenSource.CreateLinkedTokenSource(requestToken, aborted);
++        var token = linked?.Token ?? aborted;
++        token.ThrowIfCancellationRequested();
+         var live = context.RequestServices.GetRequiredService<GatewayRuntime>().Data?.Catalog;
+         var width = (long)(request.BucketWidthMs ?? 0) * TimeSpan.TicksPerMillisecond;
+         var count = width == 0 ? 0 : 1 + ((raw.To - raw.From).Ticks - 1) / width;
+@@ -52,6 +57,7 @@
+             {
+                 token.ThrowIfCancellationRequested();
+                 var page = await store.QuerySignalsAsync(query, token).ConfigureAwait(false);
++                token.ThrowIfCancellationRequested();
+                 if (page.Status != PositionStatus.Available)
+                 {
+                     return RetentionProblem(context);
+diff --git a/tests/Moav.Gateway.Tests/History/Api/HistoryApiTests.cs b/tests/Moav.Gateway.Tests/History/Api/HistoryApiTests.cs
+index 9c482cbbf2e511e1a1682bdcbcbc6346587d3b78..4fe2cea9738e1d48c2dfdcb3270c7ac3a0baa942
+--- a/tests/Moav.Gateway.Tests/History/Api/HistoryApiTests.cs
++++ b/tests/Moav.Gateway.Tests/History/Api/HistoryApiTests.cs
+@@ -2,6 +2,8 @@
+ using System.Net.Http.Json;
+ using System.Text.Json;
+ using System.Text.Json.Nodes;
++using Microsoft.AspNetCore.Http;
++using Microsoft.AspNetCore.TestHost;
+ using Microsoft.Extensions.DependencyInjection;
+ using Microsoft.Extensions.Time.Testing;
+ using Moav.Application.History.Contracts;
+@@ -54,6 +56,39 @@
+     private static readonly DateTimeOffset Start = DateTimeOffset.UnixEpoch;
+ 
+     [Fact]
++    public async Task AggregateHonorsRequestAbortAfterParameterBinding()
++    {
++        using var directory = new TempHistoryDirectory();
++        var path = Path.Combine(directory.Path, "abort.sqlite");
++        await using var factory = Open(path);
++        await using var host = factory.WithWebHostBuilder(builder => builder.ConfigureTestServices(services =>
++        {
++            services.AddHttpContextAccessor();
++            services.AddTransient<IHistoryStore>(provider =>
++            {
++                // Simulate a request deadline installed after the route arguments were bound.
++                if (provider.GetRequiredService<IHttpContextAccessor>().HttpContext is { } context)
++                {
++                    context.RequestAborted = new CancellationToken(canceled: true);
++                }
++                return new Moav.Infrastructure.Sqlite.SqliteHistoryStore(path);
++            });
++        }));
++        using var client = host.CreateClient();
++        await Eventually.TrueAsync(async () =>
++        {
++            using var ready = await client.GetAsync(new Uri("/health/ready", UriKind.Relative), Token);
++            return ready.IsSuccessStatusCode;
++        }, "gateway readiness");
++        var query = JsonNode.Parse("""
++            {"streams":[{"providerId":"test.one","entityId":"a","signalId":"test.number"}],
++             "from":"1970-01-01T00:00:01Z","to":"1970-01-01T00:00:05Z","mode":"numericBuckets","bucketWidthMs":3000}
++            """);
++        using var response = await client.PostAsJsonAsync(Route("signals/query"), query, Token);
++        Assert.Equal(StatusCodes.Status499ClientClosedRequest, (int)response.StatusCode);
++    }
++
++    [Fact]
+     public async Task BucketsRetainOriginalParentsAndCoverage()
+     {
+         using var directory = new TempHistoryDirectory();
+
+exec
+"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command '$projects = @('"'src/Moav.Gateway/Moav.Gateway.csproj','tests/Moav.Gateway.Tests/Moav.Gateway.Tests.csproj','tests/Moav.Application.Tests/Moav.Application.Tests.csproj')
+foreach ("'$p in $projects) { Write-Output $p; dotnet build $p -c Release -warnaserror | Select-String '"'warning|error|failed'; if ("'$LASTEXITCODE) {exit 1} }
+1..3 | ForEach-Object { Write-Output "Run $_"; foreach ($p in $projects[1..2]) { dotnet test --project $p -c Release --no-build | Select-String '"'failed|passed|total:|Timeout|error|Actual:'; if ("'$LASTEXITCODE) {exit 1} } }' in C:\Workspaces\wt-T-60
+codex
+The Gateway returns HTTP 499 when the request is canceled server-side. I corrected the new test to assert that response and reran it against the original code, which returned HTTP 200. The fix now honors both tokens when they differ. Release builds and three runs of both test projects are underway.
+exec
+"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command '$projects = @('"'src/Moav.Gateway/Moav.Gateway.csproj','tests/Moav.Gateway.Tests/Moav.Gateway.Tests.csproj','tests/Moav.Application.Tests/Moav.Application.Tests.csproj')
+foreach ("'$p in $projects) { Write-Output $p; dotnet format $p --verify-no-changes --no-restore; if ($LASTEXITCODE) {exit 1} }' in C:\Workspaces\wt-T-60
+exec
+"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command 'git diff --check; git status --short; git diff --stat; git diff src/Moav.Gateway/Api/AggregateHistoryEndpoints.cs' in C:\Workspaces\wt-T-60
+ succeeded in 872ms:
+ M src/Moav.Gateway/Api/AggregateHistoryEndpoints.cs
+ M tests/Moav.Gateway.Tests/History/Api/HistoryApiTests.cs
+ src/Moav.Gateway/Api/AggregateHistoryEndpoints.cs  |  8 ++++-
+ .../History/Api/HistoryApiTests.cs                 | 35 ++++++++++++++++++++++
+ 2 files changed, 42 insertions(+), 1 deletion(-)
+diff --git a/src/Moav.Gateway/Api/AggregateHistoryEndpoints.cs b/src/Moav.Gateway/Api/AggregateHistoryEndpoints.cs
+index 985d301..c35f183 100644
+--- a/src/Moav.Gateway/Api/AggregateHistoryEndpoints.cs
++++ b/src/Moav.Gateway/Api/AggregateHistoryEndpoints.cs
+@@ -25,9 +25,14 @@ internal static partial class HistoryEndpoints
+         ApiProblems.Validation(context, detail, errors: new Dictionary<string, string[]>(StringComparer.Ordinal) { [name] = [detail] });
+ 
+     private static async Task<IResult> AggregateAsync(HttpContext context, HistoryQuery<SignalKey> request,
+-        RawQuery<StreamKey> raw, CancellationToken token)
++        RawQuery<StreamKey> raw, CancellationToken requestToken)
+     {
+         var store = Store(context);
++        // A request deadline can replace RequestAborted after parameter binding.
++        var aborted = context.RequestAborted;
++        using var linked = aborted == requestToken ? null : CancellationTokenSource.CreateLinkedTokenSource(requestToken, aborted);
++        var token = linked?.Token ?? aborted;
++        token.ThrowIfCancellationRequested();
+         var live = context.RequestServices.GetRequiredService<GatewayRuntime>().Data?.Catalog;
+         var width = (long)(request.BucketWidthMs ?? 0) * TimeSpan.TicksPerMillisecond;
+         var count = width == 0 ? 0 : 1 + ((raw.To - raw.From).Ticks - 1) / width;
+@@ -52,6 +57,7 @@ internal static partial class HistoryEndpoints
+             {
+                 token.ThrowIfCancellationRequested();
+                 var page = await store.QuerySignalsAsync(query, token).ConfigureAwait(false);
++                token.ThrowIfCancellationRequested();
+                 if (page.Status != PositionStatus.Available)
+                 {
+                     return RetentionProblem(context);
+
+ succeeded in 28167ms:
+src/Moav.Gateway/Moav.Gateway.csproj
+tests/Moav.Gateway.Tests/Moav.Gateway.Tests.csproj
+tests/Moav.Application.Tests/Moav.Application.Tests.csproj
+
+codex
+All three Release builds finished with zero warnings and errors, and formatting passed for all three projects. The first full run passed 168 Gateway tests and 362 Application tests. The second Gateway run also passed.
+ succeeded in 118663ms:
+src/Moav.Gateway/Moav.Gateway.csproj
+
+    0 Warning(s)
+    0 Error(s)
+tests/Moav.Gateway.Tests/Moav.Gateway.Tests.csproj
+    0 Warning(s)
+    0 Error(s)
+tests/Moav.Application.Tests/Moav.Application.Tests.csproj
+    0 Warning(s)
+    0 Error(s)
+Run 1
+C:\Workspaces\wt-T-60\tests\Moav.Gateway.Tests\bin\Release\net10.0\Moav.Gateway.Tests.dll (net10.0|x64) passed (11s 
+138ms)
+Test run summary: Passed!
+  total: 168
+  failed: 0
+C:\Workspaces\wt-T-60\tests\Moav.Application.Tests\bin\Release\net10.0\Moav.Application.Tests.dll (net10.0|x64) passed 
+(23s 707ms)
+Test run summary: Passed!
+  total: 362
+  failed: 0
+Run 2
+C:\Workspaces\wt-T-60\tests\Moav.Gateway.Tests\bin\Release\net10.0\Moav.Gateway.Tests.dll (net10.0|x64) passed (11s 
+632ms)
+Test run summary: Passed!
+  total: 168
+  failed: 0
+C:\Workspaces\wt-T-60\tests\Moav.Application.Tests\bin\Release\net10.0\Moav.Application.Tests.dll (net10.0|x64) passed 
+(21s 555ms)
+Test run summary: Passed!
+  total: 362
+  failed: 0
+Run 3
+C:\Workspaces\wt-T-60\tests\Moav.Gateway.Tests\bin\Release\net10.0\Moav.Gateway.Tests.dll (net10.0|x64) passed (11s 
+000ms)
+Test run summary: Passed!
+  total: 168
+  failed: 0
+C:\Workspaces\wt-T-60\tests\Moav.Application.Tests\bin\Release\net10.0\Moav.Application.Tests.dll (net10.0|x64) passed 
+(21s 672ms)
+Test run summary: Passed!
+  total: 362
+  failed: 0
+
+
+
+exec
+"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command 'git status --short; git diff --check' in C:\Workspaces\wt-T-60
+ succeeded in 484ms:
+ M src/Moav.Gateway/Api/AggregateHistoryEndpoints.cs
+ M tests/Moav.Gateway.Tests/History/Api/HistoryApiTests.cs
+
+codex
+Implemented T-60 in two files.
+
+- `AggregateHistoryEndpoints.cs` now honors both the bound cancellation token and active `RequestAborted` token, checking cancellation after each page read.
+- `HistoryApiTests.cs` adds a regression test that failed before the fix and passes afterward.
+
+The original failing test remains unchanged. Its reported timeout did not reproduce locally before the fix.
+
+**Verification passed**
+- Release builds — zero warnings and errors.
+- Gateway — 168 tests passed, three consecutive runs.
+- Application — 362 tests passed, three consecutive runs.
+- `dotnet format` — clean.
+
+No npm changes, solution edits, or commits. Changes remain in the working tree.
+tokens used
+42,745
+Implemented T-60 in two files.
+
+- `AggregateHistoryEndpoints.cs` now honors both the bound cancellation token and active `RequestAborted` token, checking cancellation after each page read.
+- `HistoryApiTests.cs` adds a regression test that failed before the fix and passes afterward.
+
+The original failing test remains unchanged. Its reported timeout did not reproduce locally before the fix.
+
+**Verification passed**
+- Release builds — zero warnings and errors.
+- Gateway — 168 tests passed, three consecutive runs.
+- Application — 362 tests passed, three consecutive runs.
+- `dotnet format` — clean.
+
+No npm changes, solution edits, or commits. Changes remain in the working tree.

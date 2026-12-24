@@ -1,6 +1,8 @@
 using System.Globalization;
 using System.Runtime.CompilerServices;
 using System.Security.Cryptography;
+using Moav.Contracts.Errors;
+using Moav.Contracts.Requests;
 using Moav.Provider.Abstractions;
 
 namespace Moav.Provider.SyntheticUavA;
@@ -31,7 +33,7 @@ namespace Moav.Provider.SyntheticUavA;
 /// buffered). Release ends it immediately, without yielding further reports, whether its session is running or stopped and
 /// still being drained.</para>
 /// </remarks>
-public sealed class SyntheticUavAProvider : IMetadataProvider, IReportSource, IProviderLifecycle, IProviderHealth
+public sealed class SyntheticUavAProvider : IMetadataProvider, IReportSource, IProviderLifecycle, IProviderHealth, IOperationExecutor
 {
     private readonly TimeProvider time;
     private readonly TimeProvider retryClock;
@@ -297,6 +299,26 @@ public sealed class SyntheticUavAProvider : IMetadataProvider, IReportSource, IP
         {
             Volatile.Write(ref readerActive, 0);
         }
+    }
+
+    /// <inheritdoc />
+    /// <remarks>
+    /// Executes only allowlisted operations that the loaded catalog declares; the default catalog declares none. Executions
+    /// are independent of report production, and <c>a.run-steps</c> delays use the provider's <see cref="TimeProvider"/>.
+    /// </remarks>
+    /// <exception cref="ObjectDisposedException">The provider has been released.</exception>
+    public Task<OperationResult> ExecuteAsync(
+        OperationInvocation invocation, IProgress<RequestProgress> progress, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(invocation);
+        ArgumentNullException.ThrowIfNull(progress);
+        ObjectDisposedException.ThrowIf(released, this);
+        cancellationToken.ThrowIfCancellationRequested();
+        var declared = invocation.ProviderId == ProviderId && catalog.Catalog.Operations?.Any(o =>
+            o.Id == invocation.OperationId && o.Version == invocation.OperationVersion) == true;
+        return declared
+            ? SyntheticOperations.ExecuteAsync(invocation, seed, time, progress, cancellationToken)
+            : Task.FromResult(OperationResult.Failure(ErrorCodes.UnknownOperation, "The operation is not offered by this provider."));
     }
 
     private static TaskCompletionSource<ProductionSession?> NewSessionSignal() =>

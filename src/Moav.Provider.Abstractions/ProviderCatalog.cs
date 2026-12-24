@@ -12,14 +12,16 @@ namespace Moav.Provider.Abstractions;
 /// <param name="Entities">Supported entities.</param>
 /// <param name="Reports">Report descriptors.</param>
 /// <param name="Signals">Signal descriptors.</param>
-/// <param name="Schemas">Schemas referenced by the reports.</param>
+/// <param name="Schemas">Schemas referenced by the reports and operations.</param>
+/// <param name="Operations">Approved operations. Null for a read-only provider. A provider that declares operations also implements <see cref="IOperationExecutor"/>.</param>
 public sealed record ProviderCatalog(
     string Revision,
     IReadOnlyList<SourceDescriptor> Sources,
     IReadOnlyList<EntityDescriptor> Entities,
     IReadOnlyList<ReportDescriptor> Reports,
     IReadOnlyList<SignalDescriptor> Signals,
-    IReadOnlyList<SchemaDescriptor> Schemas)
+    IReadOnlyList<SchemaDescriptor> Schemas,
+    IReadOnlyList<OperationDescriptor>? Operations = null)
 {
     /// <summary>Immutable snapshot.</summary>
     public IReadOnlyList<SourceDescriptor> Sources { get; init => field = Snapshot.List(value); } = Snapshot.List(Sources);
@@ -35,4 +37,7 @@ public sealed record ProviderCatalog(
 
     /// <summary>Immutable snapshot.</summary>
     public IReadOnlyList<SchemaDescriptor> Schemas { get; init => field = Snapshot.List(value); } = Snapshot.List(Schemas);
+
+    /// <summary>Immutable snapshot.</summary>
+    public IReadOnlyList<OperationDescriptor>? Operations { get; init => field = Snapshot.OptionalList(value); } = Snapshot.OptionalList(Operations);
 }

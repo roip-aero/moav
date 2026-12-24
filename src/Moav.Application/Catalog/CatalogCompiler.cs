@@ -212,6 +212,8 @@ public static class CatalogCompiler
             owner.Signals.Add(new SignalPlan(signal, valuePointer, timestampPointer));
         }
 
+        var operations = OperationCompiler.Compile(catalog, schemas, resourceIds, errors);
+
         if (errors.Count > 0)
         {
             throw new CatalogValidationException(errors);
@@ -225,7 +227,8 @@ public static class CatalogCompiler
             catalog.Entities,
             catalog.Reports,
             catalog.Signals,
-            catalog.Schemas);
+            catalog.Schemas,
+            catalog.Operations);
         var conflicts = CatalogCompatibility.Check(previous, manifest);
         if (conflicts.Count > 0)
         {
@@ -235,7 +238,7 @@ public static class CatalogCompiler
         var revisions = catalog.Sources.ToDictionary(s => s.ProviderId, s => s.Revision, StringComparer.Ordinal);
         var plans = reports.Values.Select(r => new ReportPlan(
             r.Descriptor, r.Schema!, r.Signals.AsReadOnly(), revisions[r.Descriptor.ProviderId]));
-        return new CompiledCatalog(manifest, plans, entities, sources);
+        return new CompiledCatalog(manifest, plans, entities, sources, operations);
     }
 
     private static JsonPointer? ParseSignalPath(string? path) =>

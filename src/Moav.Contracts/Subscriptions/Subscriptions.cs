@@ -39,6 +39,15 @@ public static class HubNames
     public const string UpdateReportSubscription = "UpdateReportSubscription";
     public const string ReportBatch = "ReportBatch";
 
+    /// <summary>Client-to-server: subscribe to request lifecycle changes.</summary>
+    public const string SubscribeRequests = "SubscribeRequests";
+
+    /// <summary>Server-to-client: acknowledgement of a request subscription, sent before any <see cref="RequestChanged"/>.</summary>
+    public const string RequestSubscriptionAck = "RequestSubscriptionAck";
+
+    /// <summary>Server-to-client: a committed request revision.</summary>
+    public const string RequestChanged = "RequestChanged";
+
     /// <summary>Hub route.</summary>
     public const string Route = "/hubs/v1/communication";
 

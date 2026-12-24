@@ -1,0 +1,290 @@
+{
+  "statuses": [
+    "accepted",
+    "running",
+    "cancellationRequested",
+    "succeeded",
+    "failed",
+    "cancelled",
+    "timedOut",
+    "indeterminate"
+  ],
+  "targetRequirements": ["none", "optional", "required"],
+  "submit": {
+    "providerId": "demo.uav-a",
+    "operationId": "a.generate-sample",
+    "operationVersion": 1,
+    "idempotencyKey": "11111111-2222-4333-8444-555555555555",
+    "input": { "count": 5 },
+    "entityId": "unit-a",
+    "correlationId": "investigation-123",
+    "applicationId": "sample-console",
+    "clientId": "sample-client-1",
+    "timeoutMs": 45000
+  },
+  "submitNullInput": {
+    "providerId": "demo.uav-a",
+    "operationId": "a.acknowledge",
+    "operationVersion": 1,
+    "idempotencyKey": "key-null-input",
+    "input": null
+  },
+  "accepted": {
+    "status": 202,
+    "location": "/api/v1/requests/req-0001",
+    "body": { "requestId": "req-0001", "status": "accepted", "revision": "1", "replayed": false }
+  },
+  "replayed": {
+    "status": 202,
+    "location": "/api/v1/requests/req-0001",
+    "body": { "requestId": "req-0001", "status": "succeeded", "revision": "3", "replayed": true }
+  },
+  "details": {
+    "accepted": {
+      "requestId": "req-0001",
+      "providerId": "demo.uav-a",
+      "operationId": "a.generate-sample",
+      "operationVersion": 1,
+      "status": "accepted",
+      "revision": "1",
+      "acceptedAt": "2026-01-01T10:00:00.0000000Z",
+      "deadline": "2026-01-01T10:00:45.0000000Z",
+      "updatedAt": "2026-01-01T10:00:00.0000000Z",
+      "input": { "count": 5 },
+      "entityId": "unit-a",
+      "correlationId": "investigation-123",
+      "applicationId": "sample-console",
+      "clientId": "sample-client-1"
+    },
+    "cancellationRequested": {
+      "requestId": "req-0002",
+      "providerId": "demo.uav-a",
+      "operationId": "a.run-steps",
+      "operationVersion": 1,
+      "status": "cancellationRequested",
+      "revision": "4",
+      "acceptedAt": "2026-01-01T10:00:00.0000000Z",
+      "deadline": "2026-01-01T10:00:30.0000000Z",
+      "updatedAt": "2026-01-01T10:00:02.0000000Z",
+      "input": { "steps": 4, "stepMs": 1000 },
+      "progress": { "percent": 25, "stage": "step", "message": "Step 1 of 4" },
+      "cancellationRequestedAt": "2026-01-01T10:00:02.0000000Z"
+    },
+    "succeeded": {
+      "requestId": "req-0001",
+      "providerId": "demo.uav-a",
+      "operationId": "a.generate-sample",
+      "operationVersion": 1,
+      "status": "succeeded",
+      "revision": "3",
+      "acceptedAt": "2026-01-01T10:00:00.0000000Z",
+      "deadline": "2026-01-01T10:00:45.0000000Z",
+      "updatedAt": "2026-01-01T10:00:01.0000000Z",
+      "input": { "count": 2 },
+      "outcome": {
+        "completedAt": "2026-01-01T10:00:01.0000000Z",
+        "effectUncertain": false,
+        "result": { "samples": [41, 7] }
+      }
+    },
+    "succeededNullResult": {
+      "requestId": "req-0003",
+      "providerId": "demo.uav-a",
+      "operationId": "a.acknowledge",
+      "operationVersion": 1,
+      "status": "succeeded",
+      "revision": "3",
+      "acceptedAt": "2026-01-01T10:00:00.0000000Z",
+      "deadline": "2026-01-01T10:00:30.0000000Z",
+      "updatedAt": "2026-01-01T10:00:01.0000000Z",
+      "input": {},
+      "outcome": { "completedAt": "2026-01-01T10:00:01.0000000Z", "effectUncertain": false, "result": null }
+    },
+    "invalidOutput": {
+      "requestId": "req-0004",
+      "providerId": "demo.uav-a",
+      "operationId": "a.invalid-output",
+      "operationVersion": 1,
+      "status": "failed",
+      "revision": "3",
+      "acceptedAt": "2026-01-01T10:00:00.0000000Z",
+      "deadline": "2026-01-01T10:00:30.0000000Z",
+      "updatedAt": "2026-01-01T10:00:01.0000000Z",
+      "input": {},
+      "outcome": {
+        "completedAt": "2026-01-01T10:00:01.0000000Z",
+        "effectUncertain": true,
+        "error": { "code": "PROVIDER_OUTPUT_INVALID", "message": "The output does not conform to its schema." }
+      }
+    },
+    "cancelled": {
+      "requestId": "req-0005",
+      "providerId": "demo.uav-a",
+      "operationId": "a.run-steps",
+      "operationVersion": 1,
+      "status": "cancelled",
+      "revision": "2",
+      "acceptedAt": "2026-01-01T10:00:00.0000000Z",
+      "deadline": "2026-01-01T10:00:30.0000000Z",
+      "updatedAt": "2026-01-01T10:00:01.0000000Z",
+      "input": { "steps": 4, "stepMs": 1000 },
+      "outcome": { "completedAt": "2026-01-01T10:00:01.0000000Z", "effectUncertain": false }
+    },
+    "timedOut": {
+      "requestId": "req-0006",
+      "providerId": "demo.uav-a",
+      "operationId": "a.run-steps",
+      "operationVersion": 1,
+      "status": "timedOut",
+      "revision": "3",
+      "acceptedAt": "2026-01-01T10:00:00.0000000Z",
+      "deadline": "2026-01-01T10:00:30.0000000Z",
+      "updatedAt": "2026-01-01T10:00:30.0000000Z",
+      "input": { "steps": 20, "stepMs": 10000 },
+      "outcome": {
+        "completedAt": "2026-01-01T10:00:30.0000000Z",
+        "effectUncertain": true,
+        "error": { "code": "DEADLINE_EXCEEDED", "message": "The total deadline passed." }
+      }
+    },
+    "indeterminate": {
+      "requestId": "req-0007",
+      "providerId": "demo.uav-a",
+      "operationId": "a.generate-sample",
+      "operationVersion": 1,
+      "status": "indeterminate",
+      "revision": "3",
+      "acceptedAt": "2026-01-01T10:00:00.0000000Z",
+      "deadline": "2026-01-01T10:00:30.0000000Z",
+      "updatedAt": "2026-01-01T10:05:00.0000000Z",
+      "input": { "count": 1 },
+      "entityId": "unit-a",
+      "outcome": {
+        "completedAt": "2026-01-01T10:05:00.0000000Z",
+        "effectUncertain": true,
+        "error": { "code": "OUTCOME_UNKNOWN", "message": "The gateway restarted while the request was running." }
+      }
+    }
+  },
+  "summaries": {
+    "items": [
+      {
+        "requestId": "req-0001",
+        "providerId": "demo.uav-a",
+        "operationId": "a.generate-sample",
+        "operationVersion": 1,
+        "status": "succeeded",
+        "revision": "3",
+        "acceptedAt": "2026-01-01T10:00:00.0000000Z",
+        "updatedAt": "2026-01-01T10:00:01.0000000Z",
+        "hasResult": true,
+        "entityId": "unit-a",
+        "correlationId": "investigation-123",
+        "applicationId": "sample-console",
+        "clientId": "sample-client-1"
+      }
+    ],
+    "nextCursor": "opaque-cursor",
+    "hasMore": true
+  },
+  "events": {
+    "items": [
+      {
+        "requestId": "req-0001",
+        "revision": "1",
+        "status": "accepted",
+        "timestamp": "2026-01-01T10:00:00.0000000Z",
+        "hasResult": false
+      },
+      {
+        "requestId": "req-0001",
+        "revision": "2",
+        "status": "running",
+        "timestamp": "2026-01-01T10:00:00.5000000Z",
+        "hasResult": false
+      },
+      {
+        "requestId": "req-0001",
+        "revision": "3",
+        "status": "running",
+        "timestamp": "2026-01-01T10:00:00.7500000Z",
+        "hasResult": false,
+        "progress": { "percent": 50 }
+      },
+      {
+        "requestId": "req-0001",
+        "revision": "4",
+        "status": "failed",
+        "timestamp": "2026-01-01T10:00:01.0000000Z",
+        "hasResult": false,
+        "error": { "code": "PROVIDER_FAILURE", "message": "Deliberate synthetic failure." }
+      }
+    ],
+    "hasMore": false
+  },
+  "errors": [
+    { "case": "malformed envelope or missing key", "status": 400, "code": "VALIDATION_FAILED" },
+    { "case": "unknown operation", "status": 404, "code": "UNKNOWN_OPERATION" },
+    { "case": "unknown request", "status": 404, "code": "NOT_FOUND" },
+    { "case": "operation version conflict", "status": 409, "code": "OPERATION_VERSION_CONFLICT" },
+    { "case": "idempotency key conflict", "status": 409, "code": "IDEMPOTENCY_KEY_CONFLICT" },
+    { "case": "running request is not cancellable", "status": 409, "code": "REQUEST_NOT_CANCELLABLE" },
+    { "case": "input schema invalid", "status": 422, "code": "INPUT_SCHEMA_INVALID" },
+    { "case": "target invalid", "status": 422, "code": "TARGET_INVALID" },
+    { "case": "capacity exhausted", "status": 429, "code": "LIMIT_EXCEEDED" },
+    { "case": "provider unavailable", "status": 503, "code": "PROVIDER_UNAVAILABLE" },
+    { "case": "ledger unavailable", "status": 503, "code": "LEDGER_UNAVAILABLE" }
+  ],
+  "problem": {
+    "title": "Conflict",
+    "status": 409,
+    "detail": "The idempotency key identifies a submission with different content.",
+    "code": "IDEMPOTENCY_KEY_CONFLICT",
+    "traceId": "00-synthetic-trace",
+    "correlationId": "investigation-123"
+  },
+  "subscriptions": {
+    "byRequestId": { "subscriptionId": "watch-1", "requestIds": ["req-0001"], "all": false },
+    "byCorrelationId": { "subscriptionId": "watch-2", "correlationIds": ["investigation-123"], "all": false },
+    "all": { "subscriptionId": "watch-3", "all": true }
+  },
+  "subscriptionAck": {
+    "gatewaySessionId": "session-1",
+    "generation": "1",
+    "subscriptionId": "watch-1",
+    "accepted": true
+  },
+  "subscriptionRejected": {
+    "gatewaySessionId": "session-1",
+    "generation": "1",
+    "subscriptionId": "watch-4",
+    "accepted": false,
+    "error": { "code": "VALIDATION_FAILED", "message": "Exactly one filter is required." }
+  },
+  "requestChanged": {
+    "gatewaySessionId": "session-1",
+    "generation": "1",
+    "subscriptionId": "watch-2",
+    "batchSequence": "1",
+    "requestId": "req-0001",
+    "operationId": "a.generate-sample",
+    "revision": "3",
+    "timestamp": "2026-01-01T10:00:01.0000000Z",
+    "status": "succeeded",
+    "hasResult": true,
+    "correlationId": "investigation-123"
+  },
+  "requestChangedProgress": {
+    "gatewaySessionId": "session-1",
+    "generation": "1",
+    "subscriptionId": "watch-3",
+    "batchSequence": "2",
+    "requestId": "req-0002",
+    "operationId": "a.run-steps",
+    "revision": "3",
+    "timestamp": "2026-01-01T10:00:01.0000000Z",
+    "status": "running",
+    "hasResult": false,
+    "progress": { "percent": 25, "stage": "step" }
+  }
+}

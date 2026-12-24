@@ -7,7 +7,7 @@ using CorvusSchema = Corvus.Json.Validator.JsonSchema;
 namespace Moav.Application.Catalog;
 
 /// <summary>
-/// A prepared JSON Schema (Draft 2020-12 subset) for one report definition. Only catalog-local references are allowed and
+/// A prepared JSON Schema (Draft 2020-12 subset) for a report definition or an operation input or output. Only catalog-local references are allowed and
 /// nesting is bounded, so validation never reaches the network or file system.
 /// </summary>
 public sealed class ReportSchema

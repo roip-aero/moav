@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { it, expect, vi } from 'vitest';
-import { CommunicationClient, LosslessNumber, MoavProtocolError } from '../src/index.js';
+import { CommunicationClient, LosslessNumber, MoavApiError, MoavProtocolError } from '../src/index.js';
 import { FakeFetch, json, hubFactory, systemInfo } from './helpers/fakes.js';
 
 const wire = JSON.parse(
@@ -306,5 +306,138 @@ it('normalizes empty selectors and forgets only missing terminal records after a
     await vi.waitFor(() => expect(seen).toEqual(['req-0001', 'req-0001']));
   } finally {
     await client.dispose();
+  }
+});
+
+/** An `{ all: true }` watch about to complete 500 requests, whose records retention then purges. */
+async function connectedDashboard(listing: (attempt: number) => Response) {
+  let subscriptionId = '';
+  let listings = 0;
+  const { factory, hubs } = hubFactory((h) => {
+    h.onInvoke = async (_, method, args) => {
+      if (method === 'Unsubscribe') return true;
+      subscriptionId = (args[0] as { subscriptionId: string }).subscriptionId;
+      return { subscriptionId, gatewaySessionId: 'session-1', generation: '1', accepted: true };
+    };
+  });
+  const client = new CommunicationClient({
+    baseUrl,
+    hubConnectionFactory: factory,
+    // One transport attempt per read, so every listing fetch below is one attempt of the watch.
+    retry: { maxAttempts: 1 },
+    fetch: async (url) => {
+      if (url.endsWith('system/info')) return Response.json(systemInfo());
+      // The first listing is the scan made on registration; later ones are numbered from 1.
+      if (url.endsWith('/requests'))
+        return ++listings === 1 ? Response.json({ items: [], hasMore: false }) : listing(listings - 1);
+      return Response.json({ ...wire.details['succeeded'], requestId: url.slice(url.lastIndexOf('/') + 1) });
+    },
+  });
+  await client.connect();
+  const seen: string[] = [];
+  const watch = await client.watchRequests({ all: true }, (d) => {
+    seen.push(d.requestId);
+  });
+  const notify = (requestId: string, sequence: number) =>
+    hubs[0]?.emit('RequestChanged', {
+      ...wire.requestChanged,
+      subscriptionId,
+      requestId,
+      batchSequence: String(sequence),
+    });
+  return {
+    client,
+    watch,
+    notify,
+    listings: () => listings,
+    deliveries: (requestId: string) => seen.filter((id) => id === requestId).length,
+    async complete500() {
+      for (let i = 1; i < 500; i++) notify(`done-${i}`, i);
+      await vi.waitFor(() => expect(seen).toHaveLength(499), { interval: 1 });
+      expect(listings).toBe(1);
+      notify('done-500', 500);
+    },
+  };
+}
+const purged = () => Response.json({ items: [], hasMore: false });
+const unavailable = () => Response.json({ title: 'unavailable' }, { status: 503 });
+const lost = (): Response => {
+  throw new Error('lost');
+};
+/** Response bodies still resolve: only the timers behind backoff and timeouts are faked. */
+const fakeTimers = () => vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+
+it('prunes purged terminal records after 500 completions on a continuously connected watch', async () => {
+  const run = await connectedDashboard(purged);
+  try {
+    await run.complete500();
+    await vi.waitFor(() => expect(run.listings()).toBe(2));
+    await vi.waitFor(() => {
+      run.notify('done-1', 501);
+      expect(run.deliveries('done-1')).toBe(2);
+    });
+  } finally {
+    await run.client.dispose();
+  }
+});
+
+it.each([
+  ['an unavailable gateway', unavailable],
+  ['a lost connection', lost],
+])('retries a periodic scan with backoff after %s', async (_, failure) => {
+  const run = await connectedDashboard((attempt) => (attempt < 3 ? failure() : purged()));
+  fakeTimers();
+  try {
+    await run.complete500();
+    await vi.advanceTimersByTimeAsync(99);
+    expect(run.listings()).toBe(2);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(run.listings()).toBe(3);
+    await vi.advanceTimersByTimeAsync(199);
+    expect(run.listings()).toBe(3);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(run.listings()).toBe(4);
+    expect(run.watch.state).toBe('live');
+    run.notify('done-1', 501);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(run.deliveries('done-1')).toBe(2);
+  } finally {
+    vi.useRealTimers();
+    await run.client.dispose();
+  }
+});
+
+it.each([
+  { status: 503, attempts: 3 },
+  { status: 400, attempts: 1 },
+])('faults with a typed error after $attempts periodic scan attempts answering $status', async (expected) => {
+  const run = await connectedDashboard(() => Response.json({ title: 'refused' }, { status: expected.status }));
+  fakeTimers();
+  try {
+    await run.complete500();
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(run.watch.state).toBe('faulted');
+    expect(run.watch.error).toBeInstanceOf(MoavApiError);
+    expect(run.watch.error).toMatchObject({ status: expected.status });
+    expect(run.listings()).toBe(1 + expected.attempts);
+  } finally {
+    vi.useRealTimers();
+    await run.client.dispose();
+  }
+});
+
+it('stops retrying a periodic scan when the watch is disposed', async () => {
+  const run = await connectedDashboard(unavailable);
+  fakeTimers();
+  try {
+    await run.complete500();
+    await vi.advanceTimersByTimeAsync(0);
+    await run.watch.dispose();
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(run.listings()).toBe(2);
+    expect(run.watch.state).toBe('closed');
+  } finally {
+    vi.useRealTimers();
+    await run.client.dispose();
   }
 });

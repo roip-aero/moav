@@ -2,7 +2,8 @@ import type { CommunicationClient } from './client.js';
 import type { HubConnectionLike } from './hub.js';
 import { Reader, envelopeSubscriptionId } from './validate.js';
 import { event, positive, readError, type RequestDetail } from './requests.js';
-import { MoavApiError, MoavSubscriptionError } from './errors.js';
+import { MoavApiError, MoavConnectionError, MoavSubscriptionError } from './errors.js';
+import { isRetryableStatus } from './http.js';
 import { delay, scheduleTimeout, raceAbort, throwIfAborted } from './abort.js';
 
 export type RequestFilter =
@@ -13,6 +14,21 @@ export interface RequestWatch {
   dispose(): Promise<void>;
 }
 const reader = new Reader('Request subscription');
+/** Attempts per read of a periodic scan, on top of the transport's own retries within each attempt. */
+const PERIODIC_SCAN_ATTEMPTS = 3;
+/** Retries `read` with backoff on transient REST failures; the last typed error is thrown once attempts run out. */
+async function retryTransient<T>(read: () => Promise<T>, signal: AbortSignal): Promise<T> {
+  for (let attempt = 1, backoff = 100; ; attempt++, backoff *= 2) {
+    try {
+      return await read();
+    } catch (error) {
+      const transient =
+        error instanceof MoavConnectionError || (error instanceof MoavApiError && isRetryableStatus(error.status));
+      if (!transient || attempt >= PERIODIC_SCAN_ATTEMPTS) throw error;
+    }
+    await delay(backoff, signal);
+  }
+}
 export class Watch implements RequestWatch {
   state: RequestWatch['state'] = 'pending';
   error: unknown;
@@ -23,6 +39,8 @@ export class Watch implements RequestWatch {
   #session = '';
   #sequence = 0n;
   #completedSinceScan = 0;
+  /** The requested scan is the periodic one, so a transient read failure must not fault a healthy watch. */
+  #periodic = false;
   #busy = false;
   #scan = false;
   readonly #pending = new Set<string>();
@@ -98,6 +116,7 @@ export class Watch implements RequestWatch {
     this.#id = '';
     this.#pending.clear();
     this.#busy = false;
+    this.#periodic = false;
     this.state = 'interrupted';
   }
   restore(id: string, session: string) {
@@ -144,10 +163,12 @@ export class Watch implements RequestWatch {
     const prev = this.#seen.get(id);
     return !prev || (!prev.terminal && prev.revision < BigInt(revision));
   }
-  async #read(id: string, signal: AbortSignal) {
+  async #read(id: string, signal: AbortSignal, retry = false) {
     let value: RequestDetail;
+    const get = () => this.client.getRequest(id, { signal });
     try {
-      value = await this.client.getRequest(id, { signal });
+      // Only the REST read is retried: a callback failure still faults the watch.
+      value = await (retry ? retryTransient(get, signal) : get());
     } catch (error) {
       if (error instanceof MoavApiError && error.status === 404) return;
       throw error;
@@ -157,7 +178,7 @@ export class Watch implements RequestWatch {
     this.#seen.set(id, { revision: BigInt(value.revision), terminal: !!value.outcome });
     await this.callback(value);
   }
-  async #snapshot(signal: AbortSignal) {
+  async #snapshot(signal: AbortSignal, retry: boolean) {
     const f = this.#filter;
     if ('requestIds' in f) {
       for (const id of f.requestIds) await this.#read(id, signal);
@@ -170,15 +191,17 @@ export class Watch implements RequestWatch {
       let cursor: string | undefined;
       const cursors = new Set<string>();
       do {
-        const page = await this.client.listRequests({
-          signal,
-          ...(cursor ? { cursor } : {}),
-          ...(correlationId ? { correlationId } : {}),
-        });
+        const list = () =>
+          this.client.listRequests({
+            signal,
+            ...(cursor ? { cursor } : {}),
+            ...(correlationId ? { correlationId } : {}),
+          });
+        const page = await (retry ? retryTransient(list, signal) : list());
         for (const item of page.items) {
           missing.delete(item.requestId);
           if (this.#matches(item.requestId, item.correlationId) && this.#newer(item.requestId, item.revision))
-            await this.#read(item.requestId, signal);
+            await this.#read(item.requestId, signal, retry);
         }
         cursor = page.hasMore ? page.nextCursor : undefined;
         if (cursor) {
@@ -200,7 +223,9 @@ export class Watch implements RequestWatch {
         if (this.#scan) {
           this.#scan = false;
           this.#pending.clear();
-          await this.#snapshot(signal);
+          const periodic = this.#periodic;
+          this.#periodic = false;
+          await this.#snapshot(signal, periodic);
           continue;
         }
         const id = this.#pending.values().next().value;
@@ -214,7 +239,7 @@ export class Watch implements RequestWatch {
           this.#seen.get(id)?.terminal &&
           ++this.#completedSinceScan >= 500
         )
-          this.#scan = true;
+          this.#scan = this.#periodic = true;
       }
     } catch (error) {
       if (!signal.aborted) this.fail(error);

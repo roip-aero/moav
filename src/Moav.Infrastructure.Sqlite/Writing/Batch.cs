@@ -54,6 +54,9 @@ public sealed partial class SqliteHistoryStore : IHistoryStore
             {
                 throw new ArgumentException("Include schema definitions.", nameof(catalog));
             }
+            // Gateway startup saves the active manifest, including on rollback to an existing revision.
+            using var activate = Query(tx, "UPDATE storage SET active_revision=$r", ("$r", catalog.Revision));
+            activate.ExecuteNonQuery();
             string json = JsonSerializer.Serialize(catalog);
             if (Manifest(tx, catalog.Revision) is string previous)
             {
@@ -77,7 +80,7 @@ public sealed partial class SqliteHistoryStore : IHistoryStore
             return await GetPositionAsync(cancellationToken).ConfigureAwait(false);
         }
         // The port has no batch ID. Fingerprint the ordered contents so a changed retry
-        // still reaches the unique observation-reference check, even after retention.
+        // still reaches the unique observation-reference check, while its identity is retained.
         using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
         foreach (var item in batch)
         {

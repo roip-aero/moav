@@ -1,5 +1,4 @@
 using Microsoft.Data.Sqlite;
-using Moav.Application.History.Contracts;
 using Moav.Application.History.Models;
 
 namespace Moav.Infrastructure.Sqlite;
@@ -8,7 +7,14 @@ public sealed partial class SqliteHistoryStore
 {
     internal Action? OnRetaining { get; init; }
 
-    async Task<RetentionResult> IHistoryMaintenance.ApplyRetentionAsync(RetentionRequest request, CancellationToken cancellationToken)
+    public Task<long> GetRetentionGenerationAsync(CancellationToken cancellationToken) =>
+        ReadAsync(tx =>
+        {
+            using var generation = Prepare(tx, "SELECT retention_generation FROM storage");
+            return (long)generation.ExecuteScalar()!;
+        }, cancellationToken);
+
+    public async Task<RetentionResult> ApplyRetentionAsync(RetentionRequest request, CancellationToken cancellationToken)
     {
         ArgumentOutOfRangeException.ThrowIfLessThan(request.Limit, 1);
         ArgumentOutOfRangeException.ThrowIfGreaterThan(request.Limit, 10_000);
@@ -26,8 +32,6 @@ public sealed partial class SqliteHistoryStore
             """, ("$before", request.ReceivedBefore.UtcTicks), ("$limit", request.Limit));
         select.ExecuteNonQuery();
         token.ThrowIfCancellationRequested();
-        using var latest = Prepare(tx, "SELECT revision FROM reports ORDER BY position DESC LIMIT 1");
-        var activeRevision = latest.ExecuteScalar();
         using var remove = Prepare(tx, "DELETE FROM reports WHERE position IN (SELECT position FROM victims)");
         int removed = remove.ExecuteNonQuery();
         var available = Available(tx);
@@ -43,21 +47,34 @@ public sealed partial class SqliteHistoryStore
                 """, ("$cut", cutoff.UtcTicks), ("$reason", request.UnderPressure ? "diskPressure" : "retention"));
             loss.ExecuteNonQuery();
             using var update = Query(tx, """
-                UPDATE storage SET expired_through=max(expired_through,(SELECT max(position) FROM victims)),
+                UPDATE storage SET retention_generation=retention_generation+1, expired_through=max(expired_through,(SELECT max(position) FROM victims)),
                     high=high+(high=(SELECT max(position) FROM victims)),retention_cutoff=$cut
                 """, ("$cut", cutoff.UtcTicks));
             update.ExecuteNonQuery();
-            // Preserve the last writer's catalog for the next append even after
-            // complete expiry. Never collect staged definitions before first use.
-            using var collect = Query(tx, """
-                DELETE FROM catalogs WHERE revision IN (SELECT revision FROM victims)
-                AND revision <> $active
+            using var collect = Prepare(tx, """
+                DELETE FROM catalogs WHERE revision IS NOT (SELECT active_revision FROM storage)
                 AND NOT EXISTS (SELECT 1 FROM reports WHERE reports.revision=catalogs.revision)
-                """, ("$active", activeRevision));
+                """);
             collect.ExecuteNonQuery();
+            using var remember = Prepare(tx, "INSERT INTO expired SELECT position FROM victims");
+            remember.ExecuteNonQuery();
             OnRetaining?.Invoke();
         }
         token.ThrowIfCancellationRequested();
+        // Keep recent tombstones and their retry digests. Older opaque references
+        // become unknown. The durable position frontier never forgets expiration.
+        using var compact = tx.Connection!.CreateCommand();
+        compact.Transaction = tx;
+        compact.CommandText = """
+            CREATE TEMP TABLE forgotten AS SELECT position FROM expired ORDER BY position DESC LIMIT -1 OFFSET 4096;
+            DELETE FROM batches WHERE last_position IN (SELECT position FROM forgotten);
+            DELETE FROM identities WHERE position IN (SELECT position FROM forgotten);
+            DELETE FROM expired WHERE position IN (SELECT position FROM forgotten);
+            DELETE FROM recorder_markers WHERE id < (SELECT max(id) FROM recorder_markers);
+            DELETE FROM coverage WHERE rowid IN (SELECT rowid FROM coverage ORDER BY rowid DESC LIMIT -1 OFFSET 4096);
+            """;
+        compact.ExecuteNonQuery();
+        CompactGaps(tx);
         using var free = Prepare(tx, "SELECT page_size*freelist_count FROM pragma_page_size,pragma_freelist_count");
         return new(removed, more, available, new(0, 0, (long)free.ExecuteScalar()!));
     }

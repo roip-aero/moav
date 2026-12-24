@@ -1,4 +1,3 @@
-using Moav.Application.History.Contracts;
 using Moav.Application.History.Models;
 
 namespace Moav.Infrastructure.Sqlite;
@@ -8,7 +7,7 @@ public sealed partial class SqliteHistoryStore
     // Recovery checkpoints conservatively expire through the greatest removed position.
     // Receipt-clock rollback can leave retained rows below that frontier. Startup walks
     // actual retained rows and may resume from one of them without promising gapless recovery.
-    async Task<RecoveryPage> IHistoryRestoration.ReadRestorationAsync(RecoveryRequest request, CancellationToken cancellationToken)
+    public async Task<RecoveryPage> ReadRestorationAsync(RecoveryRequest request, CancellationToken cancellationToken)
     {
         var page = await RecoverAsync(request, cancellationToken).ConfigureAwait(false);
         if (page.Status != PositionStatus.Expired || request.After is null)

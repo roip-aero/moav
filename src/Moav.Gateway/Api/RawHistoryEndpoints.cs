@@ -53,17 +53,27 @@ internal static partial class HistoryEndpoints
             return ApiProblems.Validation(context, "Specify distinct valid stream keys and a limit from 1 to 10000.");
         }
 
-        var metadata = await MetadataAsync(context, new(from, to), token).ConfigureAwait(false);
-        var position = metadata.CommittedPosition;
-        var page = await read(query with { Boundary = new(position.Lineage, position.Token) }, token).ConfigureAwait(false);
-        if (page.Status != PositionStatus.Available)
+        var store = Store(context);
+        for (int attempt = 0; attempt < 3; attempt++)
         {
-            return ApiProblems.Create(context, 503, HistoryErrors.Unavailable, "History boundary unavailable.", "Retry with a new query.");
+            var generation = await store.GetRetentionGenerationAsync(token).ConfigureAwait(false);
+            var metadata = await MetadataAsync(context, new(from, to), token).ConfigureAwait(false);
+            var position = metadata.CommittedPosition;
+            var page = await read(query with { Boundary = new(position.Lineage, position.Token) }, token).ConfigureAwait(false);
+            if (generation != await store.GetRetentionGenerationAsync(token).ConfigureAwait(false))
+            {
+                continue;
+            }
+            if (page.Status != PositionStatus.Available)
+            {
+                return ApiProblems.Create(context, 503, HistoryErrors.Unavailable, "History boundary unavailable.", "Retry with a new query.");
+            }
+            static RawItem<T> Item(HistoryItem<T> item) => new(item.Observation, Position(item.Position), item.Timestamp, item.UsedReceiptFallback);
+            return Results.Ok(new HistoryResult<TKey, T>(
+                [.. page.Series.Select((s, index) => new RawSeries<TKey, T>(request.Streams[index],
+                    [.. s.Items.Select(Item)], s.Previous is null ? null : Item(s.Previous)))],
+                metadata, page.Truncated, page.MissingSourceCount));
         }
-        static RawItem<T> Item(HistoryItem<T> item) => new(item.Observation, Position(item.Position), item.Timestamp, item.UsedReceiptFallback);
-        return Results.Ok(new HistoryResult<TKey, T>(
-            [.. page.Series.Select((s, index) => new RawSeries<TKey, T>(request.Streams[index],
-                [.. s.Items.Select(Item)], s.Previous is null ? null : Item(s.Previous)))],
-            metadata, page.Truncated, page.MissingSourceCount));
+        return ApiProblems.Create(context, 503, HistoryErrors.Unavailable, "History changed during retention.", "Retry with a new query.");
     }
 }

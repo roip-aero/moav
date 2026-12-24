@@ -206,4 +206,84 @@ public sealed class ReadTests : IDisposable
         Assert.True(effective.Series[1].Items[1].UsedReceiptFallback);
         Assert.Equal(Start.AddSeconds(6), effective.Series[1].Items[1].Timestamp);
     }
+
+    [Theory]
+    [InlineData(1, 240000)]
+    [InlineData(256, 512)]
+    public async Task Recovery_limits_payload_and_child_bytes_without_splitting_occurrences(int count, int size)
+    {
+        using var store = new SqliteHistoryStore(PathName);
+        var catalog = Catalog("old");
+        var descriptors = Enumerable.Range(0, count).Select(i => catalog.Signals[0] with { Id = $"s{i}", ValueType = LogicalValueType.String }).ToArray();
+        await store.SaveCatalogAsync(catalog with { Signals = [.. descriptors] }, Token);
+        var data = JsonSerializer.SerializeToElement(new { x = new string('a', size) });
+        AcceptedOccurrence Large(int index)
+        {
+            var row = Row(index, index);
+            return new(row.Report with { Data = data }, descriptors.Select(d => row.Signals[0] with { SignalId = d.Id, Value = data.GetProperty("x") }));
+        }
+        var end = await store.WriteBatchAsync([.. Enumerable.Range(1, 40).Select(Large)], Token);
+        var page = await store.RecoverAsync(new(null, end), Token);
+        Assert.True(page.HasMore);
+        int seen = 0;
+        while (true)
+        {
+            Assert.NotEmpty(page.Items);
+            foreach (var item in page.Items)
+            {
+                Assert.Equal(++seen, item.Occurrence.Report.IngestionSequence);
+                Assert.Equal(count, item.Occurrence.Signals.Length);
+            }
+            if (!page.HasMore) { break; }
+            page = await store.RecoverAsync(new(page.Items[^1].Position, end), Token);
+        }
+        Assert.Equal(40, seen);
+    }
+
+    [Fact]
+    public async Task Cancellation_interrupts_an_executing_statement_and_releases_the_snapshot()
+    {
+        using var store = new SqliteHistoryStore(PathName);
+        using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(Token);
+        int calls = 0;
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => store.ReadAsync(tx =>
+        {
+            var db = tx.Connection!;
+            db.CreateFunction("visit", (long n) =>
+            {
+                if (++calls == 10)
+                {
+                    cancellation.Cancel();
+                }
+                return n;
+            });
+            using var command = db.CreateCommand();
+            command.Transaction = tx;
+            command.CommandText = """
+                WITH RECURSIVE numbers(n) AS (SELECT high FROM storage UNION ALL SELECT n+1 FROM numbers WHERE n<10000)
+                SELECT sum(visit(n)) FROM numbers
+                """;
+            return command.ExecuteScalar();
+        }, cancellation.Token));
+        Assert.InRange(calls, 10, 100);
+        using var exclusive = File.Open(PathName, FileMode.Open, FileAccess.Read, FileShare.None);
+    }
+
+    [Fact]
+    public async Task Unclean_reopen_certifies_only_the_checkpointed_interval()
+    {
+        var checkpoint = Start.AddSeconds(2);
+        using (var store = new SqliteHistoryStore(PathName))
+        {
+            await store.SaveCatalogAsync(Catalog("old"), Token);
+            await store.RecordLifecycleAsync(new("run", RecorderEvent.Started, Start), Token);
+            await store.WriteBatchAsync([Row(1, 1)], Token);
+            await store.RecordLifecycleAsync(new("run", RecorderEvent.Checkpoint, checkpoint), Token);
+            await store.SetPendingAsync("row-2", true, Token);
+        }
+        using var reopened = new SqliteHistoryStore(PathName);
+        await reopened.RecordLifecycleAsync(new("next", RecorderEvent.Started, Start.AddSeconds(4)), Token);
+        Assert.Equal(CoverageStatus.Complete, (await reopened.GetCoverageAsync(new(Start, checkpoint), Token)).Status);
+        Assert.Equal(CoverageStatus.Unknown, (await reopened.GetCoverageAsync(new(checkpoint, Start.AddSeconds(4)), Token)).Status);
+    }
 }

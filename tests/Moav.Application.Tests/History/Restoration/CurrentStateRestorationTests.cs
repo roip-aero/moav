@@ -32,6 +32,8 @@ public sealed class CurrentStateRestorationTests
             IHistoryRestoration reader = store;
             var first = await reader.ReadRestorationAsync(new(null, end, 1), token);
             var page = await reader.ReadRestorationAsync(new(first.Items.Single().Position, end, 1), token);
+            var direct = await store.ReadRestorationAsync(new(first.Items.Single().Position, end, 1), token);
+            Assert.Equal(last.Report.ObservationRef, Assert.Single(direct.Items).Occurrence.Report.ObservationRef);
             Assert.Equal(last.Report.ObservationRef, Assert.Single(page.Items).Occurrence.Report.ObservationRef);
         }
         finally

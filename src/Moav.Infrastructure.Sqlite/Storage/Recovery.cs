@@ -9,14 +9,23 @@ namespace Moav.Infrastructure.Sqlite;
 
 public sealed partial class SqliteHistoryStore
 {
-    private Task<T> ReadAsync<T>(Func<SqliteTransaction, T> read, CancellationToken token)
+    internal Task<T> ReadAsync<T>(Func<SqliteTransaction, T> read, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
         using var db = OpenReader();
         using var tx = db.BeginTransaction(deferred: true);
-        var result = read(tx);
-        token.ThrowIfCancellationRequested();
-        return Task.FromResult(result);
+        using var registration = token.Register(() => SQLitePCL.raw.sqlite3_interrupt(db.Handle));
+        try
+        {
+            token.ThrowIfCancellationRequested();
+            var result = read(tx);
+            token.ThrowIfCancellationRequested();
+            return Task.FromResult(result);
+        }
+        catch (SqliteException ex) when (ex.SqliteErrorCode == SQLitePCL.raw.SQLITE_INTERRUPT && token.IsCancellationRequested)
+        {
+            throw new OperationCanceledException("History read interrupted.", ex, token);
+        }
     }
 
     private static PositionStatus Resolve(SqliteTransaction tx, StoragePosition position, out long order)
@@ -59,9 +68,6 @@ public sealed partial class SqliteHistoryStore
         Time(row.GetInt64(10)), Time(row.GetInt64(11)), row.IsDBNull(12) ? null : JsonElement.Parse(row.GetString(12)),
         (Availability)row.GetInt32(13), (Validity)row.GetInt32(14), (ObservationFlags)row.GetInt32(15));
 
-    public Task<RecoveryPage> ReadRestorationAsync(RecoveryRequest request, CancellationToken cancellationToken) =>
-        RecoverAsync(request, cancellationToken);
-
     public Task<RecoveryPage> RecoverAsync(RecoveryRequest request, CancellationToken cancellationToken) =>
         ReadAsync(tx =>
         {
@@ -87,19 +93,28 @@ public sealed partial class SqliteHistoryStore
     private static RecoveryPage Load(SqliteTransaction tx, StoragePosition through, long start, long end, int limit, CancellationToken token)
     {
         using var reports = Query(tx, $"""
-            SELECT {ReportColumns} FROM reports r JOIN identities i USING(position)
+            SELECT {ReportColumns},
+                512 + octet_length(r.payload) + coalesce((SELECT sum(512 + coalesce(octet_length(value),0)
+                    + octet_length(signal) + octet_length(i.ref) + octet_length(r.gateway) + octet_length(r.revision)
+                    + octet_length(provider) + coalesce(octet_length(entity),0) + octet_length(r.report))
+                    FROM signals WHERE position=r.position),0)
+            FROM reports r JOIN identities i USING(position)
             WHERE r.position>$start AND r.position<=$end ORDER BY r.position LIMIT $limit
             """, ("$start", start), ("$end", end), ("$limit", limit + 1));
         using var children = Prepare(tx, $"""
             SELECT {SignalColumns} FROM signals s JOIN reports r USING(position) JOIN identities i USING(position)
             WHERE s.position=$p ORDER BY s.ordinal
             """, "$p");
+        // Estimate UTF-8 payload and repeated child fields before decoding. Always admit
+        // one whole occurrence so an oversized row cannot stall replay.
+        long remaining = 4 * 1024 * 1024;
         var items = new List<CommittedOccurrence>();
         using var row = reports.ExecuteReader();
         while (row.Read())
         {
             token.ThrowIfCancellationRequested();
-            if (items.Count == limit)
+            remaining -= row.GetInt64(17);
+            if (items.Count == limit || (items.Count > 0 && remaining < 0))
             {
                 return new(PositionStatus.Available, through, [.. items], true);
             }

@@ -25,9 +25,14 @@ internal static partial class HistoryEndpoints
         ApiProblems.Validation(context, detail, errors: new Dictionary<string, string[]>(StringComparer.Ordinal) { [name] = [detail] });
 
     private static async Task<IResult> AggregateAsync(HttpContext context, HistoryQuery<SignalKey> request,
-        RawQuery<StreamKey> raw, CancellationToken token)
+        RawQuery<StreamKey> raw, CancellationToken requestToken)
     {
         var store = Store(context);
+        // A request deadline can replace RequestAborted after parameter binding.
+        var aborted = context.RequestAborted;
+        using var linked = aborted == requestToken ? null : CancellationTokenSource.CreateLinkedTokenSource(requestToken, aborted);
+        var token = linked?.Token ?? aborted;
+        token.ThrowIfCancellationRequested();
         var live = context.RequestServices.GetRequiredService<GatewayRuntime>().Data?.Catalog;
         var width = (long)(request.BucketWidthMs ?? 0) * TimeSpan.TicksPerMillisecond;
         var count = width == 0 ? 0 : 1 + ((raw.To - raw.From).Ticks - 1) / width;
@@ -52,6 +57,7 @@ internal static partial class HistoryEndpoints
             {
                 token.ThrowIfCancellationRequested();
                 var page = await store.QuerySignalsAsync(query, token).ConfigureAwait(false);
+                token.ThrowIfCancellationRequested();
                 if (page.Status != PositionStatus.Available)
                 {
                     return RetentionProblem(context);

@@ -2,6 +2,8 @@ using System.Net;
 using System.Net.Http.Json;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.TestHost;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Time.Testing;
 using Moav.Application.History.Contracts;
@@ -52,6 +54,39 @@ public sealed class HistoryApiTests
     }
 
     private static readonly DateTimeOffset Start = DateTimeOffset.UnixEpoch;
+
+    [Fact]
+    public async Task AggregateHonorsRequestAbortAfterParameterBinding()
+    {
+        using var directory = new TempHistoryDirectory();
+        var path = Path.Combine(directory.Path, "abort.sqlite");
+        await using var factory = Open(path);
+        await using var host = factory.WithWebHostBuilder(builder => builder.ConfigureTestServices(services =>
+        {
+            services.AddHttpContextAccessor();
+            services.AddTransient<IHistoryStore>(provider =>
+            {
+                // Simulate a request deadline installed after the route arguments were bound.
+                if (provider.GetRequiredService<IHttpContextAccessor>().HttpContext is { } context)
+                {
+                    context.RequestAborted = new CancellationToken(canceled: true);
+                }
+                return new Moav.Infrastructure.Sqlite.SqliteHistoryStore(path);
+            });
+        }));
+        using var client = host.CreateClient();
+        await Eventually.TrueAsync(async () =>
+        {
+            using var ready = await client.GetAsync(new Uri("/health/ready", UriKind.Relative), Token);
+            return ready.IsSuccessStatusCode;
+        }, "gateway readiness");
+        var query = JsonNode.Parse("""
+            {"streams":[{"providerId":"test.one","entityId":"a","signalId":"test.number"}],
+             "from":"1970-01-01T00:00:01Z","to":"1970-01-01T00:00:05Z","mode":"numericBuckets","bucketWidthMs":3000}
+            """);
+        using var response = await client.PostAsJsonAsync(Route("signals/query"), query, Token);
+        Assert.Equal(StatusCodes.Status499ClientClosedRequest, (int)response.StatusCode);
+    }
 
     [Fact]
     public async Task BucketsRetainOriginalParentsAndCoverage()

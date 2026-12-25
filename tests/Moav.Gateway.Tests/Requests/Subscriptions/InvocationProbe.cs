@@ -20,8 +20,19 @@ public static class InvocationProbe
         }
     }
 
-    private sealed class Executor(IOperationExecutor inner, Action<string> record) : IOperationExecutor
+    // Forwards health as well: the dispatcher reads connectivity from its executor, so hiding it would skip that check.
+    private sealed class Executor(IOperationExecutor inner, Action<string> record) : IOperationExecutor, IProviderHealth
     {
+        private readonly IProviderHealth health = (IProviderHealth)inner;
+
+        public ProviderHealthSnapshot Current => health.Current;
+
+        public event EventHandler<ProviderHealthSnapshot>? HealthChanged
+        {
+            add => health.HealthChanged += value;
+            remove => health.HealthChanged -= value;
+        }
+
         public Task<OperationResult> ExecuteAsync(
             OperationInvocation invocation, IProgress<RequestProgress> progress, CancellationToken cancellationToken)
         {

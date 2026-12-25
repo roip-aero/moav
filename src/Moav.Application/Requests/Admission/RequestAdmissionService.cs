@@ -105,9 +105,7 @@ public sealed class RequestAdmissionService(
         }
 
         if (!environment.CanExecute(submission.ProviderId) ||
-            (!environment.IsConnected(submission.ProviderId) && !descriptor.Capabilities.Any(capability =>
-                capability is SimulationCapabilities.Resume or SimulationCapabilities.Reset or
-                    SimulationCapabilities.Scenario or SimulationCapabilities.Statistics)))
+            !AllowsExecution(plan, environment.IsConnected(submission.ProviderId)))
         {
             return ProviderUnavailable(submission);
         }
@@ -146,6 +144,11 @@ public sealed class RequestAdmissionService(
     private static AdmissionOutcome KeyConflict(SubmitRequest submission) =>
         Reject(submission, AdmissionFailure.Conflict, ErrorCodes.IdempotencyKeyConflict,
             "The idempotency key identifies a submission with different content.", "/idempotencyKey");
+
+    internal static bool AllowsExecution(OperationPlan plan, bool connected) =>
+        connected || plan.Descriptor.Capabilities.Any(capability =>
+            capability is SimulationCapabilities.Resume or SimulationCapabilities.Reset or
+                SimulationCapabilities.Scenario or SimulationCapabilities.Statistics);
 
     private static AdmissionOutcome ProviderUnavailable(SubmitRequest submission) =>
         Reject(submission, AdmissionFailure.Unavailable, ErrorCodes.ProviderUnavailable, "The provider is unavailable.");

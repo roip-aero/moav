@@ -13,6 +13,7 @@ export type {
   RequestQuery,
 } from './requests.js';
 export type { RequestWatch, RequestFilter } from './request-watch.js';
+export type { HealthCallback, HealthCloseInfo, HealthSubscription, HealthSubscriptionState } from './health.js';
 export { HistoryClient } from './history.js';
 export { CommunicationClient, parseHubError } from './client.js';
 export type {
@@ -106,6 +107,10 @@ export {
   validateCurrentSignals,
   validateCurrentSignalState,
   validateDeliveryGap,
+  validateHealthChanged,
+  validateProviderStatus,
+  validateSystemDiagnostics,
+  validateSystemHealth,
   validatePage,
   validateSignalBatch,
   validateSignalObservation,

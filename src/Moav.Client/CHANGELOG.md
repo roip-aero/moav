@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+### Health, provider and diagnostics
+
+- Added `GetSystemHealthAsync`, `GetProviderStatusAsync`, `GetSystemDiagnosticsAsync` and `SubscribeHealthAsync`, which
+  returns an `IHealthSubscription`.
+- `ICommunicationClient` gains these as default members that throw `NotSupportedException`, so existing implementations
+  still compile. Override them to support health.
+- `ActiveSubscriptionCount` now includes health subscriptions.
+
 ### Typed reads and cache
 
 - **Behaviour change**. A current-state query whose value contradicts its declared type now throws

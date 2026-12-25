@@ -50,7 +50,7 @@ public sealed partial class CommunicationClient : ICommunicationClient, IDisposa
     private static readonly Regex HubErrorCode = HubErrorCodePattern();
     private static readonly FrozenSet<string> EventTargets =
         new[] { HubNames.SubscriptionAck, HubNames.Snapshot, HubNames.SnapshotComplete, HubNames.SignalBatch, HubNames.ReportBatch, HubNames.DeliveryGap,
-            HubNames.RequestSubscriptionAck, HubNames.RequestChanged }.ToFrozenSet(StringComparer.Ordinal);
+            HubNames.RequestSubscriptionAck, HubNames.RequestChanged, HubNames.HealthChanged }.ToFrozenSet(StringComparer.Ordinal);
 
     private readonly CommunicationClientOptions options;
     private readonly TimeProvider time;
@@ -157,7 +157,7 @@ public sealed partial class CommunicationClient : ICommunicationClient, IDisposa
     /// Subscription IDs in use on this client: live or interrupted handles, and released handles whose release the gateway has
     /// not confirmed yet. Diagnostic.
     /// </summary>
-    public int ActiveSubscriptionCount => entries.Count + watches.Count;
+    public int ActiveSubscriptionCount => entries.Count + watches.Count + healthHandles.Count;
 
     /// <summary>Test seam: awaited when SignalR reports Reconnecting, before the client processes the loss.</summary>
     internal Func<Task>? ConnectionLostHookForTests { get; set; }
@@ -1282,7 +1282,8 @@ public sealed partial class CommunicationClient : ICommunicationClient, IDisposa
 
             Dispatch(ordering, () =>
             {
-                if (Route(connection, ack.SubscriptionId) is { } handle)
+                // A health registration is driven by its invocation result.
+                if (!healthRoutes.ContainsKey(ack.SubscriptionId) && Route(connection, ack.SubscriptionId) is { } handle)
                 {
                     handle.Accept(ack with { SubscriptionId = handle.SubscriptionId });
                 }
@@ -1338,6 +1339,7 @@ public sealed partial class CommunicationClient : ICommunicationClient, IDisposa
             }
         }));
         connection.On<DeliveryGap>(HubNames.DeliveryGap, gap => Dispatch(ordering, () => OnDeliveryGap(connection, gap)));
+        connection.On<JsonElement>(HubNames.HealthChanged, change => Dispatch(ordering, () => OnHealthChanged(connection, change)));
         connection.Reconnecting += async error =>
         {
             if (ConnectionLostHookForTests is { } hook)
@@ -1752,6 +1754,8 @@ public sealed partial class CommunicationClient : ICommunicationClient, IDisposa
     private void OnConnectionClosed(HubConnection connection, Exception? cause)
     {
         _ = CloseWatchesAsync(connection, cause);
+        _ = CloseHealthAsync(connection, (Exception?)MoavConnectionLimitException.From(cause) ??
+            new MoavConnectionException("The real-time connection closed; the health subscription ended.", cause));
         CancellationTokenSource? superseded = null;
         lock (gate)
         {
@@ -1821,7 +1825,7 @@ public sealed partial class CommunicationClient : ICommunicationClient, IDisposa
 
         lock (gate)
         {
-            stopping = Task.WhenAll(CloseWatchesAsync(connection, error), StopAsync(stopping, connection));
+            stopping = Task.WhenAll(CloseWatchesAsync(connection, error), CloseHealthAsync(connection, error), StopAsync(stopping, connection));
             return stopping;
         }
     }

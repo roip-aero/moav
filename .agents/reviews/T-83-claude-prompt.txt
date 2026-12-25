@@ -1,0 +1,21 @@
+Implement task T-83: Synthetic ground station and Benchmark provider.
+You are working in an isolated git worktree of the Moav repository on branch agent/T-83-m7-station-benchmark.
+Read C:/Workspaces/moav/.agents/GOAL.md and C:/Workspaces/moav/.agents/context/architecture.md (absolute paths in the main checkout; the "Orchestrator decisions" section is binding and newer than any copy in this worktree), and these ADR/spec references: docs/decisions/README.md, .agents/context/architecture.md, .agents/context/roadmap-map.md#milestone-m7.
+Files you own (do not touch anything else): providers/Moav.Provider.GroundStation/**, providers/Moav.Provider.Benchmark/**, tests/Moav.Provider.GroundStation.Tests/**, tests/Moav.Provider.Benchmark.Tests/**, synthetic/demo.station/**, synthetic/benchmark/**.
+NEVER edit Moav.slnx or Directory.Packages.props: build/test your projects by path (dotnet build <csproj>, dotnet test <csproj>); if you need a NuGet package not centrally declared, use VersionOverride on the PackageReference.
+Acceptance criteria:
+- GroundStationProvider(GroundStationOptions?, TimeProvider?) implements the same seven ports as the UAV sources. Origin demo.station, entity desk-1, report station.activity with openViews, sessionState, queueDepth and counters[]. Signal station.depth at /queueDepth has unit count. Activity is scripted locally and depends on neither UAV (simulation.md#three-independently-discoverable-sources).
+- PRV-01: the station declares station.sim.pause, resume, step, reset, speed, scenario, sample and statistics (version 1, target none) with the simulation.* capabilities, ranges step 1..100, speed 0.1..100, sample 1..20 and scenarios normal, silent, interrupted, burst, suppress-field, duplicate, late, malformed, null, out-of-range, no-source-time.
+- SIM-01: station health, reset generation and statistics behave as for the UAV sources: paused, silent and interrupted states are distinct, and controls run while paused.
+- BenchmarkProvider(BenchmarkOptions?, TimeProvider?) is a read-only source with origin demo.benchmark, loaded from a schema-valid definition under synthetic/benchmark/: 100 report definitions and 5,000 signals made of 50 reports with 25 signals at 5/s and 50 reports with 75 optional signals at 1/s cycling 25 present, sharing no more than two schemas (verification.md#workloads).
+- With FakeTimeProvider, one simulated second yields exactly 300 reports and 7,500 present values, with absent fields counted separately. An option selects the peak profile of 1,500 reports/s for 10 s, then returns to sustained.
+- Benchmark backpressure is reported: statistics give offered, emitted and delayed counts, so a slowed reader cannot pass as the full rate.
+- Both providers pass Moav.Provider.Testing conformance. No performance figure is claimed.
+- Do not edit Moav.slnx or Directory.Packages.props: list needed projects/packages in the summary (the orchestrator adds them)
+If C:/Workspaces/moav/.agents/reviews/T-83-findings.md exists (absolute path, outside this worktree), fix every listed blocker in it first.
+Write tests first where the docs require it. Use only invented synthetic data.
+Before finishing run: dotnet build and dotnet test for your projects (-c Release, warnings are errors), dotnet format <csproj> --verify-no-changes, and for npm work: npm run lint, npm run format:check, npm test. Fix failures. Do NOT commit; leave changes in the working tree. End with a short summary of files changed and test results.
+
+Work only inside C:/Workspaces/wt-T-83. Do not commit, push, or change git branches.
+The orchestrator runs the task verify commands EXACTLY as listed (same paths, same script arguments). Before finishing, run every one of them yourself and make each pass; do not rename projects or change script interfaces away from them.
+End with a concise summary per acceptance criterion.

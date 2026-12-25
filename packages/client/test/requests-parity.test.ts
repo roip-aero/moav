@@ -39,11 +39,16 @@ it.skipIf(process.env['MOAV_SKIP_INTEGRATION'] === '1')(
     const gateway = await startGateway(90_000, true);
     const clients: CommunicationClient[] = [];
     const create = () => {
-      const client = new CommunicationClient({ baseUrl: gateway.baseUrl });
+      const client = new CommunicationClient({
+        baseUrl: gateway.baseUrl,
+        requestTimeoutMs: 120_000,
+        connectTimeoutMs: 120_000,
+      });
       clients.push(client);
       return client;
     };
-    const wait = { timeout: 30_000 };
+    // Longer than the C# twin's 90 s guard: a slow machine must not end a wait early.
+    const wait = { timeout: 90_000 };
     try {
       const observer = create();
       await observer.connect();

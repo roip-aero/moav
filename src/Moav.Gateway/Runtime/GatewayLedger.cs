@@ -10,15 +10,41 @@ namespace Moav.Gateway.Runtime;
 /// <summary>
 /// The gateway's request ledger. It opens <c>Requests:Path</c> on first use and tries again after a failed open, so an
 /// unavailable or foreign file closes only request features. Nothing is ever deleted or replaced.
+/// <para>Every connection lives inside one call, so a ledger with no running call holds no handle on the file
+/// (<see cref="DrainAsync"/>).</para>
 /// </summary>
 internal sealed partial class GatewayLedger(IOptions<RequestOptions> options, ILogger<GatewayLedger> logger) : IRequestLedger
 {
     private readonly Lock gate = new();
     private SqliteRequestLedger? ledger;
     private volatile bool unavailable;
+    private TaskCompletionSource? idle;
+    private int calls;
+    private bool closed;
 
     /// <summary>False while the most recent use failed.</summary>
     public bool Available => !unavailable;
+
+    /// <summary>Test seam: runs inside a call, before it reaches the file.</summary>
+    internal Func<Task>? BeforeCallForTests { get; set; }
+
+    /// <summary>Completes once no call is running.</summary>
+    /// <param name="close">Also refuse further calls, which then fail as unavailable. Never reopened.</param>
+    /// <param name="cancellationToken">Ends the wait, not the running calls.</param>
+    public Task DrainAsync(bool close, CancellationToken cancellationToken)
+    {
+        lock (gate)
+        {
+            closed |= close;
+            if (calls == 0)
+            {
+                return Task.CompletedTask;
+            }
+
+            idle ??= new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            return idle.Task.WaitAsync(cancellationToken);
+        }
+    }
 
     public Task<StoredRequest?> FindByKeyAsync(string idempotencyKey, CancellationToken cancellationToken) =>
         UseAsync(l => l.FindByKeyAsync(idempotencyKey, cancellationToken));
@@ -64,8 +90,23 @@ internal sealed partial class GatewayLedger(IOptions<RequestOptions> options, IL
 
     private async Task<T> UseAsync<T>(Func<SqliteRequestLedger, Task<T>> call)
     {
+        lock (gate)
+        {
+            if (closed)
+            {
+                throw new RequestLedgerUnavailableException("The request ledger is closed.");
+            }
+
+            calls++;
+        }
+
         try
         {
+            if (BeforeCallForTests is { } before)
+            {
+                await before().ConfigureAwait(false);
+            }
+
             var result = await call(Open()).ConfigureAwait(false);
             unavailable = false;
             return result;
@@ -79,6 +120,17 @@ internal sealed partial class GatewayLedger(IOptions<RequestOptions> options, IL
             }
 
             throw;
+        }
+        finally
+        {
+            lock (gate)
+            {
+                if (--calls == 0)
+                {
+                    idle?.TrySetResult();
+                    idle = null;
+                }
+            }
         }
     }
 

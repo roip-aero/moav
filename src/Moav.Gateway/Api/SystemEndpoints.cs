@@ -2,6 +2,7 @@ using System.Reflection;
 using Microsoft.Extensions.Options;
 using Moav.Application;
 using Moav.Contracts.System;
+using Moav.Gateway.Health;
 using Moav.Gateway.Hubs;
 using Moav.Gateway.Runtime;
 
@@ -18,7 +19,13 @@ internal static class SystemEndpoints
         ?? typeof(SystemEndpoints).Assembly.GetName().Version?.ToString()
         ?? "0.0.0";
 
-    public static void Map(RouteGroupBuilder api) => api.MapGet("/system/info", GetInfo);
+    public static void Map(RouteGroupBuilder api)
+    {
+        api.MapGet("/system/info", GetInfo);
+        api.MapGet("/system/health", (OperationalHealth health) => health.Current());
+        api.MapGet("/system/provider", (OperationalHealth health) => health.Provider());
+        api.MapGet("/system/diagnostics", (OperationalHealth health) => health.Diagnostics());
+    }
 
     private static SystemInfo GetInfo(GatewayRuntime runtime, IOptions<IngestionOptions> ingestionOptions)
     {

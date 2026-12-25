@@ -36,6 +36,111 @@ export interface paths {
     readonly patch?: never;
     readonly trace?: never;
   };
+  readonly '/api/v1/system/health': {
+    readonly parameters: {
+      readonly query?: never;
+      readonly header?: never;
+      readonly path?: never;
+      readonly cookie?: never;
+    };
+    readonly get: {
+      readonly parameters: {
+        readonly query?: never;
+        readonly header?: never;
+        readonly path?: never;
+        readonly cookie?: never;
+      };
+      readonly requestBody?: never;
+      readonly responses: {
+        /** @description OK */
+        readonly 200: {
+          headers: {
+            readonly [name: string]: unknown;
+          };
+          content: {
+            readonly 'application/json': components['schemas']['SystemHealth'];
+          };
+        };
+      };
+    };
+    readonly put?: never;
+    readonly post?: never;
+    readonly delete?: never;
+    readonly options?: never;
+    readonly head?: never;
+    readonly patch?: never;
+    readonly trace?: never;
+  };
+  readonly '/api/v1/system/provider': {
+    readonly parameters: {
+      readonly query?: never;
+      readonly header?: never;
+      readonly path?: never;
+      readonly cookie?: never;
+    };
+    readonly get: {
+      readonly parameters: {
+        readonly query?: never;
+        readonly header?: never;
+        readonly path?: never;
+        readonly cookie?: never;
+      };
+      readonly requestBody?: never;
+      readonly responses: {
+        /** @description OK */
+        readonly 200: {
+          headers: {
+            readonly [name: string]: unknown;
+          };
+          content: {
+            readonly 'application/json': components['schemas']['ProviderStatus'];
+          };
+        };
+      };
+    };
+    readonly put?: never;
+    readonly post?: never;
+    readonly delete?: never;
+    readonly options?: never;
+    readonly head?: never;
+    readonly patch?: never;
+    readonly trace?: never;
+  };
+  readonly '/api/v1/system/diagnostics': {
+    readonly parameters: {
+      readonly query?: never;
+      readonly header?: never;
+      readonly path?: never;
+      readonly cookie?: never;
+    };
+    readonly get: {
+      readonly parameters: {
+        readonly query?: never;
+        readonly header?: never;
+        readonly path?: never;
+        readonly cookie?: never;
+      };
+      readonly requestBody?: never;
+      readonly responses: {
+        /** @description OK */
+        readonly 200: {
+          headers: {
+            readonly [name: string]: unknown;
+          };
+          content: {
+            readonly 'application/json': components['schemas']['SystemDiagnostics'];
+          };
+        };
+      };
+    };
+    readonly put?: never;
+    readonly post?: never;
+    readonly delete?: never;
+    readonly options?: never;
+    readonly head?: never;
+    readonly patch?: never;
+    readonly trace?: never;
+  };
   readonly '/api/v1/catalog': {
     readonly parameters: {
       readonly query?: never;
@@ -1713,6 +1818,12 @@ export interface components {
       /** @description Immutable snapshot. */
       readonly operations?: readonly components['schemas']['OperationDescriptor'][];
     };
+    /** @description Component status independent of the process readiness probe. */
+    readonly ComponentHealth: {
+      readonly provider: string;
+      readonly history: string;
+      readonly requests: string;
+    };
     /** @enum {unknown} */
     readonly Continuity: 'unknown' | 'partial' | 'complete';
     /** @description Body of `POST /api/v1/current/reports/query`: an explicit list of report streams. */
@@ -1800,6 +1911,15 @@ export interface components {
      * @enum {unknown}
      */
     readonly Freshness: 'unknown' | 'fresh' | 'stale' | 'neverReceived';
+    /** @description Fixed ingestion counters. */
+    readonly GatewayCounters: {
+      readonly accepted: string;
+      readonly rejected: string;
+      readonly duplicates: string;
+      readonly identityConflicts: string;
+      readonly outOfOrder: string;
+      readonly duplicateWindowEvictions: string;
+    };
     /** @description Effective resource ceilings advertised to clients (operations.md "Resource ceilings"). */
     readonly GatewayLimits: {
       /** Format: int32 */
@@ -2012,6 +2132,25 @@ export interface components {
        */
       readonly maximumMs: number;
     };
+    /** @description Production counters reported by one synthetic source. */
+    readonly OriginCounters: {
+      readonly providerId: string;
+      readonly attempted: string;
+      readonly suppressed: string;
+      readonly emitted: string;
+      readonly duplicate: string;
+      readonly delayed: string;
+      readonly malformed: string;
+    };
+    /** @description Latest operational state of an originating source. */
+    readonly OriginHealth: {
+      readonly providerId: string;
+      readonly connectivity: string;
+      readonly activity: string;
+      readonly reasonCode?: string;
+      /** Format: date-time */
+      readonly changedAt: string;
+    };
     /** @description A page of a searchable collection. */
     readonly PageOfEntityDescriptor: {
       readonly nextCursor?: string;
@@ -2073,6 +2212,11 @@ export interface components {
       readonly errors?: unknown;
     } & {
       readonly [key: string]: unknown;
+    };
+    /** @description Configured adapter and originating sources. */
+    readonly ProviderStatus: {
+      readonly adapterInstanceId?: string;
+      readonly sources: readonly components['schemas']['OriginHealth'][];
     };
     readonly QualityCounts: {
       /** Format: int32 */
@@ -2491,6 +2635,17 @@ export interface components {
       readonly timeoutMs?: number;
       /** @description Immutable snapshot. */
       readonly input: components['schemas']['JsonElement'];
+    };
+    /** @description Operational counters without report contents. */
+    readonly SystemDiagnostics: {
+      readonly gateway: components['schemas']['GatewayCounters'];
+      readonly sources: readonly components['schemas']['OriginCounters'][];
+    };
+    /** @description Current operational health of the gateway and its sources. */
+    readonly SystemHealth: {
+      readonly status: string;
+      readonly components: components['schemas']['ComponentHealth'];
+      readonly sources: readonly components['schemas']['OriginHealth'][];
     };
     /** @description Response of `GET /api/v1/system/info`. */
     readonly SystemInfo: {

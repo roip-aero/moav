@@ -19,7 +19,25 @@ internal sealed class LedgerDirectory : IDisposable
 
     public string LedgerPath => Path.Combine(root, "requests.db");
 
-    public void Dispose() => Directory.Delete(root, recursive: true);
+    /// <summary>
+    /// Deletes the directory. A ledger call still finishing after the host stopped (a request that has only just timed out)
+    /// holds the file for a moment on Windows, so deletion is retried; a lasting lock still fails the test.
+    /// </summary>
+    public void Dispose()
+    {
+        for (var attempt = 1; ; attempt++)
+        {
+            try
+            {
+                Directory.Delete(root, recursive: true);
+                return;
+            }
+            catch (IOException) when (attempt < 50)
+            {
+                Thread.Sleep(100);
+            }
+        }
+    }
 
     public string CatalogWithTelemetry()
     {

@@ -26,8 +26,26 @@ internal static class Fixtures
 }
 
 /// <summary>A provider whose catalog and reports are supplied by the test. Reports are emitted explicitly.</summary>
-internal sealed class ScriptedProvider(ProviderCatalog catalog) : IMetadataProvider, IReportSource, IProviderLifecycle
+internal sealed class ScriptedProvider(ProviderCatalog catalog) : IMetadataProvider, IReportSource, IProviderLifecycle, IProviderHealth, IProviderDiagnostics, IOperationExecutor
 {
+    public Task<OperationResult> ExecuteAsync(OperationInvocation invocation, IProgress<Moav.Contracts.Requests.RequestProgress> progress,
+        CancellationToken cancellationToken) => Task.FromResult(OperationResult.Failure("TEST", "Scripted failure"));
+
+    public ProviderHealthSnapshot Current { get; private set; } = new([.. catalog.Sources.Select(s =>
+        new SourceHealth(s.ProviderId, SourceConnectivity.Connected, SourceActivity.Active, null, DateTimeOffset.UnixEpoch))]);
+
+    public event EventHandler<ProviderHealthSnapshot>? HealthChanged;
+
+    public IReadOnlyList<SyntheticCounts> GetCounts() =>
+        [.. Current.Sources.Select(s => new SyntheticCounts(s.ProviderId, 9, 2, 7, 1, 3, 4))];
+
+    public void Change(string id, SourceConnectivity connectivity, SourceActivity activity = SourceActivity.Unavailable)
+    {
+        Current = new([.. Current.Sources.Select(s => s.ProviderId != id ? s :
+            new SourceHealth(id, connectivity, activity, "test", s.ChangedAt.AddSeconds(1)))]);
+        HealthChanged?.Invoke(this, Current);
+    }
+
     private readonly Channel<IncomingReport> reports = Channel.CreateUnbounded<IncomingReport>(new UnboundedChannelOptions { SingleReader = true });
 
     public Func<string, Task> OnShutdown { get; init; } = _ => Task.CompletedTask;
@@ -86,7 +104,7 @@ internal sealed class ScriptedProvider(ProviderCatalog catalog) : IMetadataProvi
 /// <summary>Composes a fixed provider instance in place of the configured adapter.</summary>
 internal sealed class ScriptedProviderFactory(ScriptedProvider provider) : IProviderFactory
 {
-    public ComposedProvider? Create(ProviderOptions options, TimeProvider time) => new(provider, provider, provider);
+    public ComposedProvider? Create(ProviderOptions options, TimeProvider time) => new(provider, provider, provider) { Operations = provider };
 }
 
 /// <summary>Hosts the gateway with a <see cref="ScriptedProvider"/> through the provider factory seam.</summary>

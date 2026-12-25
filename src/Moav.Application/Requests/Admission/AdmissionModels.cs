@@ -15,6 +15,9 @@ public interface IAdmissionEnvironment
 
     /// <summary>True when the source can currently execute operations.</summary>
     bool CanExecute(string providerId);
+
+    /// <summary>Current source connectivity. Adapters without a health port rely on CanExecute.</summary>
+    bool IsConnected(string providerId) => true;
 }
 
 /// <summary>The part of request execution used by callers of the API.</summary>

@@ -1,0 +1,17 @@
+Implement task T-114: Demo: accessible names on every select combobox (Compose-served demo e2e failure).
+You are working in an isolated git worktree of the Moav repository on branch agent/T-114-demo-combobox-names.
+Read C:/Workspaces/moav/.agents/GOAL.md and C:/Workspaces/moav/.agents/context/architecture.md (absolute paths in the main checkout; the "Orchestrator decisions" section is binding and newer than any copy in this worktree), and these ADR/spec references: deploy/e2e/demo.spec.ts, apps/demo/e2e/accessibility.spec.ts.
+Files you own (do not touch anything else): apps/demo/src/**, apps/demo/e2e/**.
+NEVER edit Moav.slnx or Directory.Packages.props: build/test your projects by path (dotnet build <csproj>, dotnet test <csproj>); if you need a NuGet package not centrally declared, use VersionOverride on the PackageReference.
+Acceptance criteria:
+- The Compose-served demo e2e (npx playwright test --config deploy/e2e/playwright.config.ts, Docker Desktop is running) fails 2 of 6: "is accessible and fits the page" at 375x812 and 1440x900. On History, the Vuetify v-select for Streams (apps/demo/src/features/history/QueryForm.vue, multiple + chips) renders <div class="v-field ..." role="combobox" aria-haspopup="listbox"> with no accessible name; the inner input is named "Streams" but the role=combobox wrapper is not (deploy/e2e/demo.spec.ts:71 checks every visible focusable/role control for a non-empty accessible name).
+- Give every such combobox in the demo (every page, every v-select/v-autocomplete, single and multiple) a correct accessible name equal to its visible label, using a shared fix (for example a small wrapper or a consistent aria-label/aria-labelledby on the field), without changing the visual design or behaviour.
+- Add the same any-control-without-a-name check that deploy/e2e/demo.spec.ts uses to the dev demo Playwright suite (apps/demo/e2e/accessibility.spec.ts) for every page at both viewports, so the gate catches this without Docker. Do not edit deploy/**.
+- All existing demo unit tests and Playwright tests still pass.
+If C:/Workspaces/moav/.agents/reviews/T-114-findings.md exists (absolute path, outside this worktree), fix every listed blocker in it first.
+Write tests first where the docs require it. Use only invented synthetic data.
+Before finishing run: dotnet build and dotnet test for your projects (-c Release, warnings are errors), dotnet format <csproj> --verify-no-changes, and for npm work: npm run lint, npm run format:check, npm test. Fix failures. Do NOT commit; leave changes in the working tree. End with a short summary of files changed and test results.
+
+Work only inside C:/Workspaces/wt-T-114. Do not commit, push, or change git branches.
+The orchestrator runs the task verify commands EXACTLY as listed (same paths, same script arguments). Before finishing, run every one of them yourself and make each pass; do not rename projects or change script interfaces away from them.
+End with a concise summary per acceptance criterion.

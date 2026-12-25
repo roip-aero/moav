@@ -49,7 +49,7 @@ internal sealed partial class HistoryRuntime(IServiceProvider services, IOptions
         catch (Exception ex) when (ex is not (OperationCanceledException or OutOfMemoryException))
         {
             failed = true;
-            LogFailure(logger, ex, "initialization");
+            LogFailure(logger, ex.GetType().Name, "initialization");
         }
         return restored ?? new LiveState(catalog, time, ingestion);
     }
@@ -132,7 +132,7 @@ internal sealed partial class HistoryRuntime(IServiceProvider services, IOptions
                 catch (Exception ex) when (ex is not (OperationCanceledException or OutOfMemoryException))
                 {
                     failed = true;
-                    LogFailure(logger, ex, "maintenance");
+                    LogFailure(logger, ex.GetType().Name, "maintenance");
                 }
             }
         }
@@ -160,7 +160,7 @@ internal sealed partial class HistoryRuntime(IServiceProvider services, IOptions
         catch (Exception ex) when (ex is not OutOfMemoryException)
         {
             failed = true;
-            LogFailure(logger, ex, "shutdown");
+            LogFailure(logger, ex.GetType().Name, "shutdown");
         }
         finally
         {
@@ -176,8 +176,8 @@ internal sealed partial class HistoryRuntime(IServiceProvider services, IOptions
         stopping.Dispose();
     }
 
-    [LoggerMessage(Level = LogLevel.Warning, Message = "History degraded: {Stage} failed")]
-    private static partial void LogFailure(ILogger logger, Exception exception, string stage);
+    [LoggerMessage(Level = LogLevel.Warning, Message = "History degraded: {Stage} failed ({Failure})")]
+    private static partial void LogFailure(ILogger logger, string failure, string stage);
 
     [LoggerMessage(Level = LogLevel.Information, Message = "Recording stopped with {Committed} committed, {Lost} lost and {Unresolved} unresolved")]
     private static partial void LogStopped(ILogger logger, long committed, long lost, long unresolved);

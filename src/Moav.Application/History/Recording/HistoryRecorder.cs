@@ -14,6 +14,9 @@ public sealed record RecordingOptions(int Capacity = 2048, int BatchSize = 100)
     public TimeSpan MaxRetryDelay { get; init; } = TimeSpan.FromSeconds(1);
     public TimeSpan FlushInterval { get; init; } = TimeSpan.FromMilliseconds(100);
     public TimeSpan ShutdownTimeout { get; init; } = TimeSpan.FromSeconds(5);
+
+    /// <summary>Told how long each batch write took, including retries, whether or not it succeeded. Must not throw.</summary>
+    public Action<TimeSpan>? BatchWritten { get; init; }
 }
 
 /// <summary>Queued counts successful admissions including later evictions. Lost counts accepted
@@ -377,10 +380,12 @@ public sealed class HistoryRecorder : IAsyncDisposable
                 continue;
             }
             StoragePosition? position = null;
+            var started = time.GetTimestamp();
             await TryStoreAsync(async () =>
             {
                 position = await writer.WriteBatchAsync(batch, token).ConfigureAwait(false);
             }, token).ConfigureAwait(false);
+            options.BatchWritten?.Invoke(time.GetElapsedTime(started));
             lock (gate)
             {
                 foreach (var item in batch)

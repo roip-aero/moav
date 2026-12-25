@@ -76,8 +76,13 @@ internal sealed class GatewayRuntime
 
     internal event Action? HealthChanged;
 
-    internal void NotifyHealthChanged(object? sender, Moav.Provider.Abstractions.ProviderHealthSnapshot snapshot) =>
+    internal event Action<Moav.Provider.Abstractions.ProviderHealthSnapshot>? SourcesChanged;
+
+    internal void NotifyHealthChanged(object? sender, Moav.Provider.Abstractions.ProviderHealthSnapshot snapshot)
+    {
+        SourcesChanged?.Invoke(snapshot);
         HealthChanged?.Invoke();
+    }
 
     /// <summary>True once the provider has been released during shutdown.</summary>
     public bool ProviderReleased { get; private set; }

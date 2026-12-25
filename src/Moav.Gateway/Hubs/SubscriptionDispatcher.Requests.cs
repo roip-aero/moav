@@ -179,7 +179,7 @@ internal sealed partial class SubscriptionDispatcher
                 }
                 catch (TimeoutException error)
                 {
-                    LogDeliveryFailed(logger, error);
+                    DeliveryFailed(error);
                     await ReportRequestGapAsync(client, connection, id, sent, 1 + subscription.Seal(), SlowConsumerReason, cancellationToken)
                         .ConfigureAwait(false);
                     ReleaseRequests(connection, id, registration, abortConnection: true);
@@ -195,7 +195,7 @@ internal sealed partial class SubscriptionDispatcher
         }
         catch (Exception error)
         {
-            LogDeliveryFailed(logger, error);
+            DeliveryFailed(error);
             ReleaseRequests(connection, id, registration, abortConnection: true);
         }
         finally
@@ -209,8 +209,12 @@ internal sealed partial class SubscriptionDispatcher
     {
         var gap = new DeliveryGap(runtime.GatewaySessionId, connection.Generation, id, RequestSubscriptionRevision, afterSequence,
             lost, reason, Closed: true);
+        metrics.DeliveryGap(reason);
         await SendAsync(client, HubNames.DeliveryGap, id, gap, cancellationToken).ConfigureAwait(false);
-        LogNotificationsLost(logger, lost, reason);
+        if (limiter.Allow("notifications.lost:" + reason))
+        {
+            LogNotificationsLost(logger, lost, reason);
+        }
     }
 
     // Releases only the given instance, so a stale loop never removes a replacement that reuses the ID.

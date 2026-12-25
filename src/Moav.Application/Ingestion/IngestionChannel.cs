@@ -32,6 +32,7 @@ public sealed class IngestionChannel
         }, item =>
         {
             Interlocked.Increment(ref lost);
+            QueueMetrics.Lost.Add(1);
             recorder?.RecordIngestionLoss(item.ReceivedAt);
         });
     }

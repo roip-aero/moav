@@ -115,6 +115,7 @@ public sealed class IngestionProcessor
         var receivedAt = admitted.ReceivedAt;
         var ingestionSequence = ++sequence;
         var observationRef = string.Create(CultureInfo.InvariantCulture, $"occ-{GatewaySessionId}-{ingestionSequence}");
+        metrics?.Received(MetricLabel(report.ProviderId), time.GetUtcNow() - receivedAt);
 
         // Step 2: resolve the prepared plan and validate the complete snapshot atomically.
         if (!catalog.TryGetReport(report.ProviderId, report.ReportId, out var plan))
@@ -224,6 +225,8 @@ public sealed class IngestionProcessor
         {
             extracted.Add(Extract(signal, report, occurrence, flags));
         }
+
+        metrics?.Extracted(label, extracted.Count);
 
         // Step 5: commit report and signal state together at the ingestion boundary, and route live.
         var committed = live.Commit(occurrence, extracted, admitted.SyntheticSessionGeneration);

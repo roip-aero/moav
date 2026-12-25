@@ -4,6 +4,7 @@ using Moav.Application;
 using Moav.Application.Catalog;
 using Moav.Application.Ingestion;
 using Moav.Gateway.Composition;
+using Moav.Gateway.Diagnostics;
 using Moav.Gateway.Hubs;
 using Moav.Provider.Abstractions;
 using Moav.ServiceDefaults;
@@ -27,6 +28,7 @@ internal sealed partial class ProviderHostedService(
     HistoryRuntime history,
     RequestRuntime requests,
     SubscriptionDispatcher dispatcher,
+    GatewayMetrics gatewayMetrics,
     IOptions<ProviderOptions> providerOptions,
     IProviderFactory providerFactory,
     IOptions<IngestionOptions> ingestionOptions,
@@ -295,6 +297,11 @@ internal sealed partial class ProviderHostedService(
             providerStarted = true;
             await requests.ActivateAsync(cancellationToken).ConfigureAwait(false);
             runtime.MarkReady($"catalog {catalog.Revision} validated; provider started");
+            if (composed.Health is { } running)
+            {
+                gatewayMetrics.ObserveSources(running.Current);
+            }
+
             LogReady(logger, runtime.AdapterInstanceId!, catalog.Revision, runtime.GatewaySessionId);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
@@ -303,7 +310,8 @@ internal sealed partial class ProviderHostedService(
         }
         catch (Exception ex)
         {
-            LogStartupFailed(logger, ex);
+            var failure = ex.GetType().Name;
+            LogStartupFailed(logger, failure);
             runtime.MarkFaulted("provider startup failed");
         }
     }
@@ -325,7 +333,7 @@ internal sealed partial class ProviderHostedService(
         }
         catch (Exception ex)
         {
-            LogLoopFailed(logger, name, ex);
+            LogLoopFailed(logger, name, ex.GetType().Name);
             runtime.MarkFaulted($"ingestion {name} failed");
 
             // A failed processor can no longer drain the channel; stop the pump rather than block it forever.
@@ -341,7 +349,7 @@ internal sealed partial class ProviderHostedService(
         }
         catch (Exception ex) when (ex is not OutOfMemoryException)
         {
-            LogProviderStopFailed(logger, ex);
+            LogProviderStopFailed(logger, ex.GetType().Name);
         }
     }
 
@@ -354,14 +362,14 @@ internal sealed partial class ProviderHostedService(
         }
         catch (Exception ex) when (ex is not OutOfMemoryException)
         {
-            LogProviderReleaseFailed(logger, ex);
+            LogProviderReleaseFailed(logger, ex.GetType().Name);
             try
             {
                 await composed.Lifecycle.DisposeAsync().ConfigureAwait(false);
             }
             catch (Exception failure) when (failure is not OutOfMemoryException)
             {
-                LogProviderReleaseFailed(logger, failure);
+                LogProviderReleaseFailed(logger, failure.GetType().Name);
             }
 
             return false;
@@ -380,20 +388,21 @@ internal sealed partial class ProviderHostedService(
     [LoggerMessage(Level = LogLevel.Critical, Message = "Catalog validation error: {Error}")]
     private static partial void LogCatalogError(ILogger logger, string error);
 
-    [LoggerMessage(Level = LogLevel.Critical, Message = "Provider startup failed")]
-    private static partial void LogStartupFailed(ILogger logger, Exception exception);
+    // Exception messages may quote provider data, so only the type is logged.
+    [LoggerMessage(Level = LogLevel.Critical, Message = "Provider startup failed ({Failure})")]
+    private static partial void LogStartupFailed(ILogger logger, string failure);
 
     [LoggerMessage(Level = LogLevel.Error, Message = "Ingestion {Loop} ended unexpectedly")]
     private static partial void LogLoopEnded(ILogger logger, string loop);
 
-    [LoggerMessage(Level = LogLevel.Error, Message = "Ingestion {Loop} failed")]
-    private static partial void LogLoopFailed(ILogger logger, string loop, Exception exception);
+    [LoggerMessage(Level = LogLevel.Error, Message = "Ingestion {Loop} failed ({Failure})")]
+    private static partial void LogLoopFailed(ILogger logger, string loop, string failure);
 
-    [LoggerMessage(Level = LogLevel.Warning, Message = "Provider stop failed")]
-    private static partial void LogProviderStopFailed(ILogger logger, Exception exception);
+    [LoggerMessage(Level = LogLevel.Warning, Message = "Provider stop failed ({Failure})")]
+    private static partial void LogProviderStopFailed(ILogger logger, string failure);
 
-    [LoggerMessage(Level = LogLevel.Warning, Message = "Provider release failed")]
-    private static partial void LogProviderReleaseFailed(ILogger logger, Exception exception);
+    [LoggerMessage(Level = LogLevel.Warning, Message = "Provider release failed ({Failure})")]
+    private static partial void LogProviderReleaseFailed(ILogger logger, string failure);
 
     [LoggerMessage(Level = LogLevel.Warning, Message = "Shutdown deadline reached before provider release with {Remaining} reports queued")]
     private static partial void LogReleaseIncomplete(ILogger logger, int remaining);

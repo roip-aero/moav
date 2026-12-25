@@ -40,6 +40,7 @@ internal sealed partial class SubscriptionDispatcher(
     IOptions<DeliveryOptions> deliveryOptions,
     TimeProvider time,
     GatewayMetrics metrics,
+    FailureLimiter limiter,
     RequestNotificationBroker broker,
     IOptions<RequestOptions> requestOptions,
     ILogger<SubscriptionDispatcher> logger)
@@ -271,6 +272,7 @@ internal sealed partial class SubscriptionDispatcher(
                 if (discarded > 0)
                 {
                     metrics.ObservationsLost(discarded);
+                    metrics.DeliveryGap(previous.GapReason ?? "revisionReplaced");
                     var gap = new DeliveryGap(runtime.GatewaySessionId, connection.Generation, id, previous.Subscription.Revision,
                         previous.LastBatch, discarded, previous.GapReason ?? "revisionReplaced", Closed: true);
                     await SendAsync(caller, HubNames.DeliveryGap, id, gap, initialization.Token).ConfigureAwait(false);
@@ -414,6 +416,7 @@ internal sealed partial class SubscriptionDispatcher(
         }
         catch (OperationCanceledException ex) when (timeout.IsCancellationRequested)
         {
+            metrics.SlowConsumer();
             throw new TimeoutException("The subscriber did not accept a hub event within ten seconds.", ex);
         }
     }
@@ -475,6 +478,7 @@ internal sealed partial class SubscriptionDispatcher(
                 var remaining = subscription.PendingCount;
                 while (remaining > 0)
                 {
+                    var pendingSince = subscription.OldestPendingSince;
                     var drained = subscription.Drain(Math.Min(remaining, MaxBatchItems));
                     registration.Undelivered = drained.Observations.Count;
                     remaining -= drained.Observations.Count;
@@ -497,7 +501,7 @@ internal sealed partial class SubscriptionDispatcher(
                             batch(planned.BatchSequence, planned.Observations), cancellationToken).ConfigureAwait(false);
                         registration.LastBatch = planned.BatchSequence;
                         registration.Undelivered -= planned.Observations.Count;
-                        metrics.BatchSent();
+                        metrics.BatchSent(pendingSince is { } since ? time.GetUtcNow() - since : TimeSpan.Zero);
                     }
 
                     if (plan.Undeliverable.Count > 0)
@@ -521,22 +525,22 @@ internal sealed partial class SubscriptionDispatcher(
         }
         catch (TimeoutException ex) when (registration.Undelivered > 0 && registration.GapReason is null && !cancellationToken.IsCancellationRequested)
         {
-            LogDeliveryFailed(logger, ex);
+            DeliveryFailed(ex);
             var lost = registration.Undelivered + registration.Close().Total;
             try
             {
                 await ReportGapAsync(client, generation, registration,
-                    lost, "slowConsumer", cancellationToken, abort: true).ConfigureAwait(false);
+                    lost, SlowConsumerReason, cancellationToken, abort: true).ConfigureAwait(false);
             }
             catch (Exception failure)
             {
-                LogDeliveryFailed(logger, failure);
+                DeliveryFailed(failure);
                 ReleaseIfCurrent(connectionId, subscription, abortConnection: true);
             }
         }
         catch (Exception ex)
         {
-            LogDeliveryFailed(logger, ex);
+            DeliveryFailed(ex);
             ReleaseIfCurrent(connectionId, subscription, abortConnection: true);
         }
         finally
@@ -550,12 +554,18 @@ internal sealed partial class SubscriptionDispatcher(
         var subscription = registration.Subscription;
         registration.GapReason = reason;
         registration.Undelivered = lost;
+        // Loss is recorded even when the gap cannot be sent.
+        metrics.DeliveryGap(reason);
+        metrics.ObservationsLost(lost);
         var gap = new DeliveryGap(runtime.GatewaySessionId, generation, subscription.SubscriptionId, subscription.Revision, registration.LastBatch, lost, reason, Closed: true);
         // Keep the registration current until the gap is delivered so a failed send can abort the connection.
         await SendAsync(client, HubNames.DeliveryGap, subscription.SubscriptionId, gap, cancellationToken).ConfigureAwait(false);
         registration.Undelivered = 0;
-        LogLost(logger, lost, reason);
-        metrics.ObservationsLost(lost);
+        if (limiter.Allow("delivery.lost:" + reason))
+        {
+            LogLost(logger, lost, reason);
+        }
+
         ReleaseIfCurrent(subscription.ConnectionId, subscription, abort);
     }
 
@@ -651,11 +661,21 @@ internal sealed partial class SubscriptionDispatcher(
         return loops;
     }
 
+    // Exception messages may quote delivered data, so only the type is logged, and repeats are suppressed.
+    private void DeliveryFailed(Exception error)
+    {
+        var type = error.GetType().Name;
+        if (limiter.Allow("delivery.failed:" + type))
+        {
+            LogDeliveryFailed(logger, type);
+        }
+    }
+
     [LoggerMessage(Level = LogLevel.Warning, Message = "Subscription lost {Lost} observations ({Reason}); closed with a delivery gap")]
     private static partial void LogLost(ILogger logger, long lost, string reason);
 
-    [LoggerMessage(Level = LogLevel.Warning, Message = "Subscription delivery failed; subscription released")]
-    private static partial void LogDeliveryFailed(ILogger logger, Exception exception);
+    [LoggerMessage(Level = LogLevel.Warning, Message = "Subscription delivery failed ({Failure}); subscription released")]
+    private static partial void LogDeliveryFailed(ILogger logger, string failure);
 
     [LoggerMessage(Level = LogLevel.Warning, Message = "Shutdown deadline reached with {Loops} delivery loops still running")]
     private static partial void LogCloseIncomplete(ILogger logger, int loops);

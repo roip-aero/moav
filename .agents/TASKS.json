@@ -5008,6 +5008,52 @@
       ]
     },
     {
+      "id": "T-112",
+      "key": "m9-coverage",
+      "milestone": "M9",
+      "title": "M9 gate fix M4: branch coverage to target for core (90%) and C# SDK (85%)",
+      "owner": "claude",
+      "reviewer": "gemini",
+      "reviewer_fallback": "codex",
+      "depends_on": [
+        "T-110",
+        "T-111"
+      ],
+      "status": "pending",
+      "retries": 0,
+      "wave": 4,
+      "branch": "agent/T-112-m9-coverage",
+      "worktree": "../wt-T-112",
+      "adr_refs": [
+        ".agents/context/architecture.md",
+        "docs/specification/verification.md"
+      ],
+      "files": [
+        "tests/Moav.Client.Tests/**",
+        "tests/Moav.Domain.Tests/**",
+        "tests/Moav.Application.Tests/Ingestion/**",
+        "tests/Moav.Application.Tests/Live/**",
+        "tests/Moav.Application.Tests/Requests/**",
+        "scripts/coverage-gates.json"
+      ],
+      "needs_projects": [],
+      "needs_packages": [],
+      "acceptance_criteria": [
+        "Resolves M9 gate finding M4 in C:/Workspaces/moav/.agents/reviews/T-107x-findings.md: run node scripts/coverage.mjs first to see measured branch coverage and the uncovered branches (artifacts/coverage). Add meaningful behavioural branch tests (not assertion-free calls) so that group core (src/Moav.Domain plus Moav.Application Ingestion, Live, Requests/Admission, Requests/Execution) reaches at least 90% branches and group csharpSdk (src/Moav.Client, start with recovery/reconnect paths) reaches at least 85%.",
+        "Remove each met group from shortfalls in scripts/coverage-gates.json (leave an empty shortfalls object if both are met). If a group truly cannot reach target without production changes, keep its shortfall at the new measured floor and explain why in the summary with the remaining uncovered branches.",
+        "Tests only: do not change anything under src/. Tests must be deterministic (FakeTimeProvider, no real sleeps), pass under parallel load, and follow existing test style in each project.",
+        "Do not edit Moav.slnx or Directory.Packages.props: list needed projects/packages in the summary (the orchestrator adds them)"
+      ],
+      "verify": [
+        "dotnet build Moav.slnx -c Release",
+        "dotnet test --project tests/Moav.Client.Tests/Moav.Client.Tests.csproj -c Release",
+        "dotnet test --project tests/Moav.Domain.Tests/Moav.Domain.Tests.csproj -c Release",
+        "dotnet test --project tests/Moav.Application.Tests/Moav.Application.Tests.csproj -c Release",
+        "dotnet format Moav.slnx --verify-no-changes",
+        "node scripts/coverage.mjs"
+      ]
+    },
+    {
       "id": "T-107",
       "key": "m9-exit",
       "milestone": "M9",
@@ -5025,7 +5071,8 @@
         "T-106",
         "T-110",
         "T-111",
-        "T-109"
+        "T-109",
+        "T-112"
       ],
       "status": "pending",
       "retries": 0,
@@ -5042,7 +5089,9 @@
         "docs/implementation/requirements.md",
         "docs/implementation/evidence/m9/README.md",
         "docs/development.md",
-        "README.md"
+        "README.md",
+        "docs/specification/verification.md",
+        "docs/implementation/evidence/m9/**"
       ],
       "needs_projects": [],
       "needs_packages": [],
@@ -5053,7 +5102,8 @@
         "TST-01, verification.md 'Seven acceptance workflows': the evidence record maps each of the seven workflows and ARC-01 to a named test and its observed result, or marks it open.",
         "DEP-01: development.md documents native, hybrid, Aspire and Compose startup, volumes, origin allowlist, telemetry export, coverage, load and endurance commands. Each documented command was run, or is marked as not run.",
         "Do not edit Moav.slnx or Directory.Packages.props: list needed projects/packages in the summary (the orchestrator adds them)",
-        "Resolves M9 gate findings H2, H3, M4 and L4 in C:/Workspaces/moav/.agents/reviews/T-107x-findings.md: rerun the benchmarks after T-110 and report the latency targets honestly; run the required two-hour and eight-hour runs (in the background; record real results); meet the branch-coverage targets by adding tests, or record honestly any that are still unmet; update the specification statement about benchmarks."
+        "Resolves M9 gate findings H2, H3, M4 and L4 in C:/Workspaces/moav/.agents/reviews/T-107x-findings.md: rerun the benchmarks after T-110 and report the latency targets honestly; run the required two-hour and eight-hour runs (in the background; record real results); meet the branch-coverage targets by adding tests, or record honestly any that are still unmet; update the specification statement about benchmarks.",
+        "The orchestrator runs the two-hour and eight-hour runs on a quiet machine and leaves their JSON outputs plus a post-T-110 15-minute run and benchmark run under artifacts/load/ (paths given in .agents/context/t107-notes.md). Copy them into docs/implementation/evidence/m9/performance/ and report every target from the real numbers; do not rerun them yourself."
       ],
       "verify": [
         "dotnet build Moav.slnx -c Release",

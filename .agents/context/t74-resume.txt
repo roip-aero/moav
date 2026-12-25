@@ -1,0 +1,9 @@
+RESUME: your previous session on this task was cut off by a usage limit, and its changes are still in the working tree. Review what is already done against every acceptance criterion above. Finish whatever is missing, make all verify commands pass (including any failing tests), and do not redo or revert completed work. Do not commit. End with a summary that lists each acceptance criterion and how it is met.
+
+Notes for T-74 (M6 exit evidence):
+- M6 tasks T-67 to T-73 and the milestone-gate fixes T-87 to T-89 are merged on main. The gate review is .agents/reviews/M6-gate-review.md; this task resolves the exit-evidence part of H6.
+- If a check exposes a real product bug, fix it minimally and say so in your summary.
+- Keep runs bounded. Raw outputs go to the ignored artifacts/ folder; commit only compact summaries (under 100 KB per file). Use `-p:PackageOutputPath=` rather than a relative `-o` with dotnet pack (an SDK 10.0.405 CLI issue).
+- Update the status line at the top of docs/implementation/roadmap.md: M0 to M6 are implemented and verified in CI (GitHub Actions). Record counts factually.
+
+Verify currently fails: node scripts/verify-m6.mjs --check-evidence docs/implementation/m6-evidence.md --results artifacts/m6/verification.json. Make the evidence and results consistent and the check pass.

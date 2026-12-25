@@ -158,3 +158,12 @@ M6 covered the gateway's current report and schema reads, NuGet and npm packagin
 - **Implementation:** T-67 to T-74. Claude did T-67 to T-73; T-74 was started by Codex and finished by Claude.
 - **Milestone gate:** Codex returned NOT READY, with 6 high, 7 medium and 2 low findings (`.agents/reviews/M6-gate-review.md`), including the operations-catalog fixture and silent readiness problems. Fixed in T-87 to T-89 (Codex, with Claude as fallback).
 - **Gate on main:** 1,977 .NET tests with 0 warnings; SDK, demo, Playwright and smoke all green.
+
+## M7 complete (2026-12-25)
+
+M7 delivered the deterministic simulation library, per-source health, provider and diagnostics routes with SDK access, synthetic UAV A and B, the ground station, the benchmark provider, the combined composition, and the source-isolation walkthrough with exit evidence:
+
+- **Implementation:** T-79 to T-86. Claude did almost all of it; Codex did T-80 in part.
+- **Milestone gate:** Codex returned NOT READY, with 6 high, 6 medium and 1 low finding (`.agents/reviews/M7-gate-review.md`). Fixed in T-98 and T-99 (started by Codex, finished by Claude after Codex hit its weekly limit), with H5, H6 and M6 fixed in T-86.
+- **Gate on main:** 2,262 .NET tests; SDK, demo, Playwright (10) and smoke all green.
+- **Codex's weekly limit** means it is unavailable until Dec 30. Claude implements the remaining work and Gemini reviews it.

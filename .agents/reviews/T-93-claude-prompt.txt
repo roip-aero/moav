@@ -1,0 +1,21 @@
+Implement task T-93: Historical investigation: raw, buckets, transitions, parent drill-down and export.
+You are working in an isolated git worktree of the Moav repository on branch agent/T-93-m8-history.
+Read C:/Workspaces/moav/.agents/GOAL.md and C:/Workspaces/moav/.agents/context/architecture.md (absolute paths in the main checkout; the "Orchestrator decisions" section is binding and newer than any copy in this worktree), and these ADR/spec references: docs/decisions/README.md, .agents/context/architecture.md, .agents/context/roadmap-map.md#milestone-m8.
+Files you own (do not touch anything else): apps/demo/src/features/history/**, apps/demo/test/features/history/**, apps/demo/e2e/features/history*.ts.
+NEVER edit Moav.slnx or Directory.Packages.props: build/test your projects by path (dotnet build <csproj>, dotnet test <csproj>); if you need a NuGet package not centrally declared, use VersionOverride on the PackageReference.
+Acceptance criteria:
+- APP-01, HIS-01: the user picks streams and a [from,to) interval (prefilled from stores/investigation.ts), source or receipt time basis and quality policy, then pages raw observations through client.history with bounded rows and a visible 'load more'.
+- HIS-02: numericBuckets mode plots min, max and average with empty buckets shown as empty. stateTransitions mode lists boolean and enum changes with the previous value. Zooming a bucket range re-queries raw observations for that interval (workflow 2).
+- HIS-02: selecting an observation opens its parent report via history.parent, showing providerId, catalog and schema revision, source and receipt time, flags and the generic JSON payload, including for an older revision.
+- COV-01: coverage and availability are shown with each result. Partial coverage, gaps and retention-expired ranges have distinct warnings. Duplicate, late and no-source-time flags are filterable and labelled with text, not colour alone (workflow 3).
+- STO-02: export offers each format declared by ExportRequest, streams with progress and cancel, and saves a file only after the export iterator completes successfully. A failed or cancelled export saves nothing (Vitest).
+- History disabled or unavailable, no results, loading and query-limit errors each have their own state with the next action.
+- Playwright against Provider=Demo with history enabled: compare two sources over an interval, zoom to raw, open a parent report and download an export that contains coverage.
+- Do not edit Moav.slnx or Directory.Packages.props: list needed projects/packages in the summary (the orchestrator adds them)
+If C:/Workspaces/moav/.agents/reviews/T-93-findings.md exists (absolute path, outside this worktree), fix every listed blocker in it first.
+Write tests first where the docs require it. Use only invented synthetic data.
+Before finishing run: dotnet build and dotnet test for your projects (-c Release, warnings are errors), dotnet format <csproj> --verify-no-changes, and for npm work: npm run lint, npm run format:check, npm test. Fix failures. Do NOT commit; leave changes in the working tree. End with a short summary of files changed and test results.
+
+Work only inside C:/Workspaces/wt-T-93. Do not commit, push, or change git branches.
+The orchestrator runs the task verify commands EXACTLY as listed (same paths, same script arguments). Before finishing, run every one of them yourself and make each pass; do not rename projects or change script interfaces away from them.
+End with a concise summary per acceptance criterion.

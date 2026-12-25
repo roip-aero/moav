@@ -1,0 +1,21 @@
+Implement task T-92: Discovery tree, up to 20 live streams and cross-source comparison.
+You are working in an isolated git worktree of the Moav repository on branch agent/T-92-m8-live.
+Read C:/Workspaces/moav/.agents/GOAL.md and C:/Workspaces/moav/.agents/context/architecture.md (absolute paths in the main checkout; the "Orchestrator decisions" section is binding and newer than any copy in this worktree), and these ADR/spec references: docs/decisions/README.md, .agents/context/architecture.md, .agents/context/roadmap-map.md#milestone-m8.
+Files you own (do not touch anything else): apps/demo/src/features/live/**, apps/demo/test/features/live/**, apps/demo/e2e/features/live*.ts.
+NEVER edit Moav.slnx or Directory.Packages.props: build/test your projects by path (dotnet build <csproj>, dotnet test <csproj>); if you need a NuGet package not centrally declared, use VersionOverride on the PackageReference.
+Acceptance criteria:
+- APP-01: a searchable tree shows every source, entity, report (including nested categoryPath) and signal from the catalog, built only from descriptors, with all three origins and no preconfigured ids.
+- APP-01, sdk.md: the user selects up to 20 numeric streams across sources; the 21st is refused with a visible message. A chart drawn in plain SVG with no new dependency, plus a table, show original unit, validity, availability, freshness, source and receipt timestamps and delivery mode. Different units are never put on one axis.
+- The application-owned live window is bounded to 5 minutes, 20,000 observations per stream and 200,000 total, with truncation disclosed. Vitest with controlled time covers each limit. Rendering is throttled to at most 4 Hz.
+- SUB-01, REC-01: initial snapshot, live batches, interrupted and recovering states and gaps are visible; a gap is drawn as a break, never interpolated. Recovery uses the SDK recovery policy. A report subscription can be added and its latest payload inspected.
+- Removing a stream or leaving the workspace releases its subscription (activeSubscriptionCount returns to the baseline). Persisted selections are scoped by deployment, adapter and source and revalidated against the catalog; stale or type-changed entries are dropped with a notice (workflow 6).
+- 'Investigate in history' sends the selected streams and visible interval to stores/investigation.ts.
+- Playwright: with Provider=Demo, subscribe three comparable signals and one report, see values advance for each, then remove all. Empty, loading and catalog-error states are asserted.
+- Do not edit Moav.slnx or Directory.Packages.props: list needed projects/packages in the summary (the orchestrator adds them)
+If C:/Workspaces/moav/.agents/reviews/T-92-findings.md exists (absolute path, outside this worktree), fix every listed blocker in it first.
+Write tests first where the docs require it. Use only invented synthetic data.
+Before finishing run: dotnet build and dotnet test for your projects (-c Release, warnings are errors), dotnet format <csproj> --verify-no-changes, and for npm work: npm run lint, npm run format:check, npm test. Fix failures. Do NOT commit; leave changes in the working tree. End with a short summary of files changed and test results.
+
+Work only inside C:/Workspaces/wt-T-92. Do not commit, push, or change git branches.
+The orchestrator runs the task verify commands EXACTLY as listed (same paths, same script arguments). Before finishing, run every one of them yourself and make each pass; do not rename projects or change script interfaces away from them.
+End with a concise summary per acceptance criterion.

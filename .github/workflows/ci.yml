@@ -73,3 +73,98 @@ jobs:
       # Includes the installed-package Chromium probe and both Node runtimes.
       - run: node scripts/m6-package-smoke.mjs --packages artifacts/m6/packages --suite all
       - run: node scripts/m6-bff-smoke.mjs
+
+  coverage:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-dotnet@v5
+        with:
+          global-json-file: global.json
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: node scripts/coverage.mjs --self-test
+      - run: node scripts/coverage.mjs
+      - if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: coverage
+          path: |
+            artifacts/coverage/*.cobertura.xml
+            artifacts/coverage/typescript/coverage-summary.json
+          if-no-files-found: warn
+
+  distributed:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-dotnet@v5
+        with:
+          global-json-file: global.json
+      - run: dotnet test --project tests/Moav.AppHost.Tests/Moav.AppHost.Tests.csproj -c Release
+
+  playwright:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-dotnet@v5
+        with:
+          global-json-file: global.json
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      # The demo suite drives Microsoft Edge (apps/demo/playwright.config.ts).
+      - run: npx playwright install --with-deps msedge
+      - run: npm run test:e2e --workspace @moav/demo
+      - if: failure()
+        uses: actions/upload-artifact@v6
+        with:
+          name: playwright-results
+          path: apps/demo/test-results/
+          if-no-files-found: ignore
+
+  compose:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+      - run: node scripts/compose-check.mjs --self-test
+      - run: node scripts/compose-check.mjs
+      - run: node scripts/compose-smoke.mjs
+
+  load-smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-dotnet@v5
+        with:
+          global-json-file: global.json
+      - run: dotnet run --project scripts/load/Moav.Load.csproj -c Release -- --smoke
+
+  clean-install:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-dotnet@v5
+        with:
+          global-json-file: global.json
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+      # System libraries for Chromium only; the check downloads its own browser and packages.
+      - run: npm ci
+      - run: npx playwright install-deps chromium
+      - run: node scripts/verify-clean.mjs

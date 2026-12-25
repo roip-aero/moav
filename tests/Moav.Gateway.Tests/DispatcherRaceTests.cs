@@ -183,17 +183,18 @@ public sealed class DispatcherRaceTests
             var report = Fixtures.Report("valid-unit-a-1");
             factory.Provider.Emit(report);
             await Eventually.TrueAsync(() => factory.Runtime.Data!.Processor.Counters.Accepted == 1, "first commit");
-            clock.Advance(TimeSpan.FromMilliseconds(50));
-            await blocked.Task.WaitAsync(ProviderGatewayFactory.HangGuard, Ct);
-            Assert.Equal(1, (await events.NextAsync<SignalBatch>("fast")).BatchSequence);
+            var firstBatch = events.NextAsync<SignalBatch>("fast");
+            await AdvanceUntilAsync(clock, Task.WhenAll(blocked.Task, firstBatch));
+            Assert.Equal(1, (await firstBatch).BatchSequence);
             clock.Advance(TimeSpan.FromSeconds(11));
             Assert.Equal(new DeliveryGap(slowAck.GatewaySessionId, slowAck.Generation, "slow", 1, 0, 1, "slowConsumer", true),
                 await slowEvents.NextAsync<DeliveryGap>("slow"));
             await Eventually.TrueAsync(() => slow.State == HubConnectionState.Disconnected && factory.Dispatcher.ActiveDeliveryLoops == 1, "slow consumer disconnect");
             factory.Provider.Emit(Later(report, "second"));
             await Eventually.TrueAsync(() => factory.Runtime.Data!.Processor.Counters.Accepted == 2, "second commit");
-            clock.Advance(TimeSpan.FromMilliseconds(50));
-            Assert.Equal(2, (await events.NextAsync<SignalBatch>("fast")).BatchSequence);
+            var secondBatch = events.NextAsync<SignalBatch>("fast");
+            await AdvanceUntilAsync(clock, secondBatch);
+            Assert.Equal(2, (await secondBatch).BatchSequence);
         }
         finally
         {
@@ -631,6 +632,22 @@ public sealed class DispatcherRaceTests
         // Overdue: delivered at once, not after a fresh interval.
         Assert.True(released.Elapsed < TimeSpan.FromMilliseconds(intervalMs / 2), $"Batch arrived {released.Elapsed} after the snapshot.");
         Assert.Equal("a.level", Assert.Single(batch.Observations).SignalId);
+    }
+
+    /// <summary>
+    /// Advances the clock in batching-delay steps until <paramref name="expected"/> completes. A delivery loop may arm its
+    /// batching timer only after an earlier step, so a single step can leave it waiting for time that never passes. All
+    /// steps together stay at half the ten-second send timeout, so they cannot by themselves expire a blocked send.
+    /// </summary>
+    private static async Task AdvanceUntilAsync(FakeTimeProvider clock, Task expected)
+    {
+        for (var step = 0; step < 100 && !expected.IsCompleted; step++)
+        {
+            clock.Advance(TimeSpan.FromMilliseconds(50));
+            await Task.WhenAny(expected, Task.Delay(TimeSpan.FromMilliseconds(100), Ct));
+        }
+
+        await expected.WaitAsync(ProviderGatewayFactory.HangGuard, Ct);
     }
 
     private static IncomingReport At(IncomingReport report, int offsetMs, string observationId) =>

@@ -2,6 +2,7 @@
 import type { ExportRequest } from '@moav/client';
 import { computed, ref } from 'vue';
 import SectionCard from '../../components/SectionCard.vue';
+import SelectField from '../../components/SelectField.vue';
 import { formatBytes } from '../../format';
 import { EXPORT_FORMATS } from './export';
 import FailureState from './FailureState.vue';
@@ -26,7 +27,7 @@ const running = computed(() => store.exporting.status === 'running');
     <p class="mb-3 moav-muted moav-caption">
       Saves the raw observations of the query's streams, interval and filters, once the whole transfer is verified.
     </p>
-    <v-select v-model="format" label="Format" :items="formats" data-testid="history-export-format" />
+    <SelectField v-model="format" label="Format" :items="formats" data-testid="history-export-format" />
     <p v-if="unavailable" class="mt-2 moav-caption" data-testid="history-export-csv-unavailable">
       CSV cannot hold array or object values. Choose ZIP.
     </p>

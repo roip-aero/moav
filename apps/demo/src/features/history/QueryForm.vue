@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import SectionCard from '../../components/SectionCard.vue';
+import SelectField from '../../components/SelectField.vue';
 import { BUCKET_COUNTS, FILTER_FLAGS, FLAG_LABELS } from './model';
 import type { FilterFlag, FlagFilter } from './model';
 import { useHistoryStore } from './store';
@@ -35,7 +36,7 @@ function setFlag(flag: FilterFlag, value: FlagFilter): void {
 <template>
   <SectionCard title="Query">
     <form class="form" novalidate @submit.prevent="store.run()">
-      <v-select
+      <SelectField
         v-model="store.form.selected"
         class="wide"
         label="Streams"
@@ -60,22 +61,22 @@ function setFlag(flag: FilterFlag, value: FlagFilter): void {
           {{ minutes }} min
         </v-btn>
       </div>
-      <v-select v-model="store.form.mode" label="Mode" :items="MODES" data-testid="history-mode" />
-      <v-select
+      <SelectField v-model="store.form.mode" label="Mode" :items="MODES" data-testid="history-mode" />
+      <SelectField
         v-if="store.form.mode === 'numericBuckets'"
         v-model="store.form.bucketCount"
         label="Buckets"
         :items="[...BUCKET_COUNTS]"
         data-testid="history-buckets-count"
       />
-      <v-select v-model="store.form.timeBasis" label="Time basis" :items="BASES" data-testid="history-basis" />
-      <v-select
+      <SelectField v-model="store.form.timeBasis" label="Time basis" :items="BASES" data-testid="history-basis" />
+      <SelectField
         v-model="store.form.qualityPolicy"
         label="Quality policy"
         :items="POLICIES"
         data-testid="history-quality"
       />
-      <v-select
+      <SelectField
         v-for="flag in FILTER_FLAGS"
         :key="flag"
         :model-value="store.form.flags[flag]"

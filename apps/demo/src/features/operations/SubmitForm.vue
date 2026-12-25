@@ -3,6 +3,7 @@ import { computed } from 'vue';
 import ErrorState from '../../components/ErrorState.vue';
 import LoadingState from '../../components/LoadingState.vue';
 import SectionCard from '../../components/SectionCard.vue';
+import SelectField from '../../components/SelectField.vue';
 import { formatCount, formatDuration } from '../../format';
 import { useSessionStore } from '../../stores/session';
 import { eligibleEntities, keyOf } from './model';
@@ -67,7 +68,7 @@ function submit(): void {
           <v-alert v-if="!schema.validate" type="warning">
             This schema cannot be checked in the browser. The gateway validates the input.
           </v-alert>
-          <v-select
+          <SelectField
             v-if="operation.target.requirement !== 'none'"
             v-model="draft.entityId"
             :items="entities"

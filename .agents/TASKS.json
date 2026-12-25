@@ -5098,6 +5098,47 @@
       ]
     },
     {
+      "id": "T-114",
+      "key": "demo-combobox-names",
+      "milestone": "M9",
+      "title": "Demo: accessible names on every select combobox (Compose-served demo e2e failure)",
+      "owner": "claude",
+      "reviewer": "gemini",
+      "reviewer_fallback": "codex",
+      "depends_on": [
+        "T-103"
+      ],
+      "status": "pending",
+      "retries": 0,
+      "wave": 4,
+      "branch": "agent/T-114-demo-combobox-names",
+      "worktree": "../wt-T-114",
+      "adr_refs": [
+        "deploy/e2e/demo.spec.ts",
+        "apps/demo/e2e/accessibility.spec.ts"
+      ],
+      "files": [
+        "apps/demo/src/**",
+        "apps/demo/e2e/**"
+      ],
+      "needs_projects": [],
+      "needs_packages": [],
+      "acceptance_criteria": [
+        "The Compose-served demo e2e (npx playwright test --config deploy/e2e/playwright.config.ts, Docker Desktop is running) fails 2 of 6: \"is accessible and fits the page\" at 375x812 and 1440x900. On History, the Vuetify v-select for Streams (apps/demo/src/features/history/QueryForm.vue, multiple + chips) renders <div class=\"v-field ...\" role=\"combobox\" aria-haspopup=\"listbox\"> with no accessible name; the inner input is named \"Streams\" but the role=combobox wrapper is not (deploy/e2e/demo.spec.ts:71 checks every visible focusable/role control for a non-empty accessible name).",
+        "Give every such combobox in the demo (every page, every v-select/v-autocomplete, single and multiple) a correct accessible name equal to its visible label, using a shared fix (for example a small wrapper or a consistent aria-label/aria-labelledby on the field), without changing the visual design or behaviour.",
+        "Add the same any-control-without-a-name check that deploy/e2e/demo.spec.ts uses to the dev demo Playwright suite (apps/demo/e2e/accessibility.spec.ts) for every page at both viewports, so the gate catches this without Docker. Do not edit deploy/**.",
+        "All existing demo unit tests and Playwright tests still pass."
+      ],
+      "verify": [
+        "npm run lint",
+        "npm run format:check",
+        "npm run build",
+        "npm test",
+        "npx playwright test --config apps/demo/playwright.config.ts",
+        "npx playwright test --config deploy/e2e/playwright.config.ts"
+      ]
+    },
+    {
       "id": "T-107",
       "key": "m9-exit",
       "milestone": "M9",
@@ -5117,7 +5158,8 @@
         "T-111",
         "T-109",
         "T-112",
-        "T-113"
+        "T-113",
+        "T-114"
       ],
       "status": "pending",
       "retries": 0,

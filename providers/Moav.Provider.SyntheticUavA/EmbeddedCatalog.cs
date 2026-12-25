@@ -3,6 +3,7 @@ using System.Text.Json.Serialization;
 using Moav.Contracts.Catalog;
 using Moav.Contracts.Serialization;
 using Moav.Provider.Abstractions;
+using Moav.Simulation.Generators;
 
 namespace Moav.Provider.SyntheticUavA;
 
@@ -13,13 +14,18 @@ namespace Moav.Provider.SyntheticUavA;
 internal sealed class EmbeddedCatalog
 {
     internal const string ResourceName = "Moav.Provider.SyntheticUavA.catalog.json";
+    internal const string SimulationResourceName = "Moav.Provider.SyntheticUavA.simulation-catalog.json";
     internal const string ExpectedProviderId = "demo.uav-a";
     internal const string ExpectedReportId = "a.overview";
 
     private static readonly JsonSerializerOptions Strict =
         new(MoavJson.Options) { UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow };
 
-    private static readonly Lazy<EmbeddedCatalog> Loaded = new(Load, LazyThreadSafetyMode.ExecutionAndPublication);
+    private static readonly Lazy<EmbeddedCatalog> Fixture =
+        new(() => Load(ResourceName, simulation: false), LazyThreadSafetyMode.ExecutionAndPublication);
+
+    private static readonly Lazy<EmbeddedCatalog> Simulation =
+        new(() => Load(SimulationResourceName, simulation: true), LazyThreadSafetyMode.ExecutionAndPublication);
 
     private EmbeddedCatalog(ProviderCatalog catalog, SourceDescriptor source, ReportDescriptor report)
     {
@@ -29,15 +35,36 @@ internal sealed class EmbeddedCatalog
         Entities = [.. catalog.Entities.Where(entity => entity.ProviderId == source.ProviderId)];
     }
 
-    public static EmbeddedCatalog FromPath(string? path)
+    public static EmbeddedCatalog FromPath(string? path, SyntheticUavADataset dataset)
     {
+        var simulation = dataset == SyntheticUavADataset.Simulation;
         if (path is null)
         {
-            return Loaded.Value;
+            return (simulation ? Simulation : Fixture).Value;
         }
 
         using var stream = File.OpenRead(path);
-        return Read(stream);
+        return Read(stream, simulation);
+    }
+
+    /// <summary>Refuses a catalog that does not declare the entities and report versions the dataset produces.</summary>
+    public void EnsureDescribes(DatasetDefinition definition)
+    {
+        foreach (var entity in definition.Entities)
+        {
+            if (!Entities.Any(e => e.Id == entity.Id))
+            {
+                throw Invalid($"dataset entity '{entity.Id}' is required");
+            }
+
+            foreach (var report in entity.Reports)
+            {
+                if (!Catalog.Reports.Any(r => r.Id == report.Id && r.SchemaVersion == report.SchemaVersion))
+                {
+                    throw Invalid($"dataset report '{report.Id}' version {report.SchemaVersion} is required");
+                }
+            }
+        }
     }
 
     public ProviderCatalog Catalog { get; }
@@ -48,14 +75,14 @@ internal sealed class EmbeddedCatalog
 
     public IReadOnlyList<EntityDescriptor> Entities { get; }
 
-    private static EmbeddedCatalog Load()
+    private static EmbeddedCatalog Load(string resourceName, bool simulation)
     {
-        using var stream = typeof(EmbeddedCatalog).Assembly.GetManifestResourceStream(ResourceName)
-            ?? throw new InvalidOperationException($"Embedded catalog resource '{ResourceName}' is missing.");
-        return Read(stream);
+        using var stream = typeof(EmbeddedCatalog).Assembly.GetManifestResourceStream(resourceName)
+            ?? throw new InvalidOperationException($"Embedded catalog resource '{resourceName}' is missing.");
+        return Read(stream, simulation);
     }
 
-    private static EmbeddedCatalog Read(Stream stream)
+    private static EmbeddedCatalog Read(Stream stream, bool simulation)
     {
         using var document = JsonDocument.Parse(stream);
         var catalog = document.Deserialize<ProviderCatalog>(MoavJson.Options)
@@ -65,7 +92,8 @@ internal sealed class EmbeddedCatalog
             // A catalog with operations is read strictly, so scripts, destinations or presentation metadata are refused
             // rather than silently ignored.
             catalog = document.Deserialize<ProviderCatalog>(Strict)!;
-            if (catalog.Operations!.FirstOrDefault(o => o is null || !SyntheticOperations.IsAllowed(o.Id, o.Version)) is { } refused)
+            if (catalog.Operations!.FirstOrDefault(o => o is null || !(SyntheticOperations.IsAllowed(o.Id, o.Version)
+                    || (simulation && SimulationOperations.IsAllowed(o.Id, o.Version)))) is { } refused)
             {
                 throw Invalid($"operation '{refused.Id}' version {refused.Version} is not an allowlisted synthetic operation");
             }

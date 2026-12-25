@@ -4,6 +4,7 @@ using System.Security.Cryptography;
 using Moav.Contracts.Errors;
 using Moav.Contracts.Requests;
 using Moav.Provider.Abstractions;
+using Moav.Simulation.Generators;
 
 namespace Moav.Provider.SyntheticUavA;
 
@@ -32,9 +33,14 @@ namespace Moav.Provider.SyntheticUavA;
 /// none runs), yields its reports in production order and completes when that session stops (after draining reports already
 /// buffered). Release ends it immediately, without yielding further reports, whether its session is running or stopped and
 /// still being drained.</para>
+/// <para>With <see cref="SyntheticUavADataset.Simulation"/> the provider instead runs the declarative dataset
+/// <c>synthetic/demo.uav-a/</c> on the simulation engine: one entity, controlled by the <c>a.sim.*</c> operations. A reset
+/// or restart opens a new source session of the next generation.</para>
 /// </remarks>
-public sealed class SyntheticUavAProvider : IMetadataProvider, IReportSource, IProviderLifecycle, IProviderHealth, IOperationExecutor
+public sealed class SyntheticUavAProvider : IMetadataProvider, IReportSource, IProviderLifecycle, IProviderHealth, IOperationExecutor,
+    ISyntheticSessions, IProviderDiagnostics
 {
+    private const int SessionHistory = 1024;
     private readonly TimeProvider time;
     private readonly TimeProvider retryClock;
     private readonly int seed;
@@ -44,9 +50,15 @@ public sealed class SyntheticUavAProvider : IMetadataProvider, IReportSource, IP
     private readonly ProductionCounters counters = new();
     private readonly Lock gate = new();
     private readonly Queue<ProviderHealthSnapshot> healthOutbox = new();
+    private readonly DatasetDefinition? definition;
+    private readonly TimeSpan? periodOverride;
+    private readonly Dictionary<string, long> fixtureSessions = new(StringComparer.Ordinal);
+    private readonly Queue<string> fixtureSessionOrder = new();
+    private long fixtureGeneration;
+    private volatile SimulationCore? simulation;
     private State state = State.Created;
-    private ProductionSession? session;
-    private TaskCompletionSource<ProductionSession?> nextSession = NewSessionSignal();
+    private IProductionSession? session;
+    private TaskCompletionSource<IProductionSession?> nextSession = NewSessionSignal();
     private bool publishingHealth;
     private volatile bool released;
     private int readerActive;
@@ -76,10 +88,26 @@ public sealed class SyntheticUavAProvider : IMetadataProvider, IReportSource, IP
         ArgumentOutOfRangeException.ThrowIfGreaterThan(options.BufferCapacity, SyntheticUavAOptions.MaxBufferCapacity, nameof(options));
 
         time = timeProvider ?? TimeProvider.System;
-        catalog = EmbeddedCatalog.FromPath(options.CatalogPath);
+        if (!Enum.IsDefined(options.Dataset))
+        {
+            throw new ArgumentOutOfRangeException(nameof(options), options.Dataset, "Unknown dataset.");
+        }
+
+        catalog = EmbeddedCatalog.FromPath(options.CatalogPath, options.Dataset);
         seed = options.Seed;
         bufferCapacity = options.BufferCapacity;
-        period = TimeSpan.FromMilliseconds(options.IntervalMs ?? catalog.Report.ExpectedIntervalMs ?? 1000);
+        periodOverride = options.IntervalMs is { } interval ? TimeSpan.FromMilliseconds(interval) : null;
+        if (options.Dataset == SyntheticUavADataset.Simulation)
+        {
+            definition = SimulationDataset.Definition;
+            catalog.EnsureDescribes(definition);
+            period = periodOverride ?? definition.Entities[0].Reports[0].Period;
+        }
+        else
+        {
+            period = periodOverride ?? TimeSpan.FromMilliseconds(catalog.Report.ExpectedIntervalMs ?? 1000);
+        }
+
         current = Health(SourceConnectivity.Initializing, SourceActivity.Unavailable, reasonCode: null);
     }
 
@@ -95,7 +123,7 @@ public sealed class SyntheticUavAProvider : IMetadataProvider, IReportSource, IP
     /// <summary>Originating source providerId of this provider.</summary>
     public string ProviderId => catalog.Source.ProviderId;
 
-    /// <summary>Production period: the option override or the report's catalog <c>expectedIntervalMs</c>.</summary>
+    /// <summary>Production period: the option override, else the catalog <c>expectedIntervalMs</c> or the dataset period.</summary>
     public TimeSpan Period => period;
 
     /// <summary>
@@ -121,6 +149,44 @@ public sealed class SyntheticUavAProvider : IMetadataProvider, IReportSource, IP
 
     /// <inheritdoc />
     public ProviderHealthSnapshot Current => current;
+
+    /// <inheritdoc />
+    /// <remarks>Simulation mode counts resets and restarts, fixture mode counts starts. The latest 1024 are remembered.</remarks>
+    public long? ConfirmedGeneration(string providerId, string sourceSessionId)
+    {
+        ArgumentNullException.ThrowIfNull(sourceSessionId);
+        if (providerId != ProviderId)
+        {
+            return null;
+        }
+
+        if (definition is not null)
+        {
+            return simulation?.Controller.GenerationOf(sourceSessionId);
+        }
+
+        lock (gate)
+        {
+            return fixtureSessions.TryGetValue(sourceSessionId, out var generation) ? generation : null;
+        }
+    }
+
+    /// <inheritdoc />
+    /// <remarks>Empty in fixture mode, which injects no anomalies and so has no synthetic counters.</remarks>
+    public IReadOnlyList<SyntheticCounts> GetCounts()
+    {
+        if (definition is null)
+        {
+            return [];
+        }
+
+        var counts = simulation?.Controller.Statistics.Anomalies;
+        return
+        [
+            new SyntheticCounts(ProviderId, counts?.Attempted ?? 0, counts?.Suppressed ?? 0, counts?.Emitted ?? 0,
+                counts?.Duplicate ?? 0, counts?.Delayed ?? 0, counts?.Malformed ?? 0),
+        ];
+    }
 
     /// <inheritdoc />
     /// <remarks>
@@ -165,7 +231,7 @@ public sealed class SyntheticUavAProvider : IMetadataProvider, IReportSource, IP
     public Task StartAsync(CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        ProductionSession started;
+        IProductionSession started;
         lock (gate)
         {
             ObjectDisposedException.ThrowIf(state == State.Released, this);
@@ -179,17 +245,14 @@ public sealed class SyntheticUavAProvider : IMetadataProvider, IReportSource, IP
                 return Task.CompletedTask;
             }
 
-            var id = NewSessionId(time.GetUtcNow());
-            var generators = catalog.Entities.Select(entity =>
-                new EntityGenerator(seed, ProviderId, entity.Id, catalog.Report.Id, catalog.Report.SchemaVersion));
-            started = new ProductionSession(
-                id, time, retryClock, period, bufferCapacity, generators, counters, CommitSessionFault, OnSessionFaultNotified);
+            started = definition is null ? NewFixtureSession() : NewSimulationSession(definition);
             session = started;
             state = State.Running;
 
             // Resolve readers waiting for this start before anything else can observe the new state.
             nextSession.TrySetResult(started);
-            Transition(SourceConnectivity.Connected, SourceActivity.Active, "started");
+            var (connectivity, activity, _) = RunningHealth();
+            Transition(connectivity, activity, "started");
         }
 
         // A stop or release in the meantime has already cancelled the session; its loop then ends at once.
@@ -303,8 +366,9 @@ public sealed class SyntheticUavAProvider : IMetadataProvider, IReportSource, IP
 
     /// <inheritdoc />
     /// <remarks>
-    /// Executes only allowlisted operations that the loaded catalog declares; the default catalog declares none. Executions
-    /// are independent of report production, and <c>a.run-steps</c> delays use the provider's <see cref="TimeProvider"/>.
+    /// Executes only allowlisted operations that the loaded catalog declares; the default fixture catalog declares none.
+    /// Executions are independent of report production, so <c>a.sim.*</c> controls also run while paused or interrupted.
+    /// <c>a.run-steps</c> delays use the provider's <see cref="TimeProvider"/>.
     /// </remarks>
     /// <exception cref="ObjectDisposedException">The provider has been released.</exception>
     public Task<OperationResult> ExecuteAsync(
@@ -316,12 +380,88 @@ public sealed class SyntheticUavAProvider : IMetadataProvider, IReportSource, IP
         cancellationToken.ThrowIfCancellationRequested();
         var declared = invocation.ProviderId == ProviderId && catalog.Catalog.Operations?.Any(o =>
             o.Id == invocation.OperationId && o.Version == invocation.OperationVersion) == true;
-        return declared
-            ? SyntheticOperations.ExecuteAsync(invocation, seed, time, progress, cancellationToken)
-            : Task.FromResult(OperationResult.Failure(ErrorCodes.UnknownOperation, "The operation is not offered by this provider."));
+        if (!declared)
+        {
+            return Task.FromResult(OperationResult.Failure(ErrorCodes.UnknownOperation, "The operation is not offered by this provider."));
+        }
+
+        return invocation.OperationId.StartsWith(SimulationOperations.Prefix, StringComparison.Ordinal)
+            ? Task.FromResult(Control(invocation))
+            : SyntheticOperations.ExecuteAsync(invocation, seed, time, progress, cancellationToken);
     }
 
-    private static TaskCompletionSource<ProductionSession?> NewSessionSignal() =>
+    private OperationResult Control(OperationInvocation invocation)
+    {
+        if (simulation is not { } core)
+        {
+            return OperationResult.Failure(ErrorCodes.ProviderFailure, "The simulation has not been started.");
+        }
+
+        var result = SimulationOperations.Execute(invocation.OperationId, invocation.Input, core);
+        lock (gate)
+        {
+            // Read the controller here, so concurrent controls cannot publish an older state last.
+            if (state == State.Running)
+            {
+                var (connectivity, activity, reason) = RunningHealth();
+                var source = current.Sources[0];
+                if (source.Connectivity != connectivity || source.Activity != activity)
+                {
+                    Transition(connectivity, activity, reason);
+                }
+            }
+        }
+
+        PublishHealth();
+        return result;
+    }
+
+    // Interruption outranks pause, and an intentional pause outranks silence.
+    private (SourceConnectivity, SourceActivity, string) RunningHealth()
+    {
+        var control = simulation?.Controller.State;
+        return control switch
+        {
+            { Scenario: SimulationCore.InterruptedScenario } =>
+                (SourceConnectivity.Reconnecting, SourceActivity.Unavailable, "interrupted"),
+            { Paused: true } => (SourceConnectivity.Connected, SourceActivity.Paused, "paused"),
+            { Scenario: SimulationCore.SilentScenario } => (SourceConnectivity.Connected, SourceActivity.Silent, "silent"),
+            _ => (SourceConnectivity.Connected, SourceActivity.Active, "producing"),
+        };
+    }
+
+    // Both session factories run under the gate.
+    private ProductionSession NewFixtureSession()
+    {
+        var id = NewSessionId(time.GetUtcNow());
+        fixtureSessions.Add(id, ++fixtureGeneration);
+        fixtureSessionOrder.Enqueue(id);
+        if (fixtureSessionOrder.Count > SessionHistory)
+        {
+            fixtureSessions.Remove(fixtureSessionOrder.Dequeue());
+        }
+
+        var generators = catalog.Entities.Select(entity =>
+            new EntityGenerator(seed, ProviderId, entity.Id, catalog.Report.Id, catalog.Report.SchemaVersion));
+        return new ProductionSession(
+            id, time, retryClock, period, bufferCapacity, generators, counters, CommitSessionFault, OnSessionFaultNotified);
+    }
+
+    private SimulationSession NewSimulationSession(DatasetDefinition dataset)
+    {
+        if (simulation is { } core)
+        {
+            core.Restart(time.GetUtcNow());
+        }
+        else
+        {
+            simulation = core = new SimulationCore(dataset, seed, periodOverride, time, () => NewSessionId(time.GetUtcNow()));
+        }
+
+        return new SimulationSession(core, bufferCapacity, counters, CommitSessionFault, OnSessionFaultNotified);
+    }
+
+    private static TaskCompletionSource<IProductionSession?> NewSessionSignal() =>
         new(TaskCreationOptions.RunContinuationsAsynchronously);
 
     // Start time (for readability and ordering in diagnostics) plus 32 random bits, so sessions of different provider
@@ -330,15 +470,15 @@ public sealed class SyntheticUavAProvider : IMetadataProvider, IReportSource, IP
         CultureInfo.InvariantCulture,
         $"run-{startedAt.UtcDateTime:yyyyMMdd'T'HHmmssfff'Z'}-{RandomNumberGenerator.GetHexString(8, lowercase: true)}");
 
-    private bool IsAbandoned(ProductionSession attached) => released || attached.Abandoned;
+    private bool IsAbandoned(IProductionSession attached) => released || attached.Abandoned;
 
-    private Task<ProductionSession?> WaitForSessionAsync()
+    private Task<IProductionSession?> WaitForSessionAsync()
     {
         lock (gate)
         {
             return state switch
             {
-                State.Released => Task.FromResult<ProductionSession?>(null),
+                State.Released => Task.FromResult<IProductionSession?>(null),
                 State.Running => Task.FromResult(session),
                 _ => nextSession.Task,
             };
@@ -348,7 +488,7 @@ public sealed class SyntheticUavAProvider : IMetadataProvider, IReportSource, IP
     // Called by the production loop of a faulting session before it exposes the exception to the reader, so a reader that
     // observes the fault and restarts at once finds the provider stopped. Only the current session can be committed: a
     // fault of a session that was already stopped, released or replaced never touches the provider. Idempotent.
-    private void CommitSessionFault(ProductionSession faulted)
+    private void CommitSessionFault(IProductionSession faulted)
     {
         lock (gate)
         {
@@ -366,7 +506,7 @@ public sealed class SyntheticUavAProvider : IMetadataProvider, IReportSource, IP
 
     // Called on the thread pool after the fault was exposed: publishes the queued health outside the lock. Commits again in
     // case the synchronous commit failed (a no-op otherwise, and for a session that is no longer current).
-    private void OnSessionFaultNotified(ProductionSession faulted)
+    private void OnSessionFaultNotified(IProductionSession faulted)
     {
         CommitSessionFault(faulted);
         PublishHealth();

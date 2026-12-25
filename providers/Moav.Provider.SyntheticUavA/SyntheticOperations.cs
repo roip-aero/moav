@@ -65,7 +65,7 @@ internal static class SyntheticOperations
         return Success(new { completedSteps = steps });
     }
 
-    private static bool TryReadInt(JsonElement input, string name, int minimum, int maximum, out int value)
+    internal static bool TryReadInt(JsonElement input, string name, int minimum, int maximum, out int value)
     {
         value = 0;
         if (input.ValueKind != JsonValueKind.Object || !input.TryGetProperty(name, out var property) ||

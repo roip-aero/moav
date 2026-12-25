@@ -1,0 +1,13 @@
+Notes for T-96 (UI polish, the seven-workflow Playwright suite and screenshot evidence). The user's directive is that the UI be polished and ready for a full live demo.
+
+- **Design.** Before changing visuals, invoke the `frontend-design` skill (Skill tool, `frontend-design:frontend-design`) if it's available, and follow its guidance:
+  - commit to one clear, intentional aesthetic suited to an operations and telemetry console (calm, dense but legible, strong hierarchy);
+  - use a distinctive but readable type pairing (self-host the fonts or use system stacks; no network font loading at runtime);
+  - a restrained palette with semantic status colours;
+  - consistent spacing rhythm;
+  - purposeful, subtle motion that respects prefers-reduced-motion.
+  - Avoid generic template defaults. Keep Vuetify, but theme it through the shared tokens.
+- **Scope.** The four workspaces (live, history, operations, sources) and the shell come from T-90, T-92, T-93 and T-94/T-95. Polish them in place. Do not change their SDK usage or behaviour, except to fix real bugs, which you say so in your summary.
+- **Inspection.** Open and inspect every screenshot with the Read tool. Iterate until each one looks demo-ready: no spinners, no clipped or overlapping content, no raw JSON dumps where a formatted view is expected, and a readable dark theme.
+- **Dependencies.** If you need @axe-core/playwright, add it to apps/demo/package.json devDependencies and update package-lock.json through npm (npm install is not on your allowed list; if it fails, say so in your summary and the orchestrator will add it).
+- **Verify.** Run every verify command exactly as listed; e2e runs twice.

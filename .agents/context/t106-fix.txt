@@ -1,0 +1,17 @@
+Round 2 for T-106. Your implementation is in this worktree; do not revert it.
+
+`node scripts/coverage.mjs` exits 1. The TypeScript gate passes at 86.59% branches. All three .NET groups FAIL with "the report holds no branches of this group":
+- Domain, ordering, quality and request lifecycle;
+- C# SDK core and recovery;
+- Application services.
+
+So the .NET coverage output isn't being converted or parsed correctly. Check:
+- the dotnet-coverage output format (use cobertura, or merge, then `dotnet-coverage merge -f cobertura`);
+- the module and path filters;
+- how the script maps source files to groups (Windows backslashes against forward-slash globs is a likely culprit).
+
+Then make the gates report real percentages. Set thresholds from the measured values, honestly, per the acceptance criteria.
+
+Separately, under coverage instrumentation, `Moav.Gateway.Tests.DispatcherRaceTests.Sustained_block_disconnects_only_the_slow_peer` failed once at 12.4 s. If that comes from a timing assumption in the test, harden the test without weakening what it proves. It's now in your file scope as `tests/Moav.Gateway.Tests/DispatcherRaceTests.cs`.
+
+Run every verify command exactly as listed; `coverage.mjs` must exit 0.

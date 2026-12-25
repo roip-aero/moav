@@ -1,0 +1,21 @@
+Implement task T-91: Headless three-source acceptance walkthrough, BFF two-consumer run and backend gap fixes.
+You are working in an isolated git worktree of the Moav repository on branch agent/T-91-m8-walkthrough.
+Read C:/Workspaces/moav/.agents/GOAL.md and C:/Workspaces/moav/.agents/context/architecture.md (absolute paths in the main checkout; the "Orchestrator decisions" section is binding and newer than any copy in this worktree), and these ADR/spec references: docs/decisions/README.md, .agents/context/architecture.md, .agents/context/roadmap-map.md#milestone-m8.
+Files you own (do not touch anything else): scripts/m8-*.mjs, tests/Moav.Gateway.Tests/Demo/**, tests/Moav.Examples.Bff.Tests/Demo/**, src/**, providers/**, examples/Moav.Examples.Bff/**, packages/client/**, synthetic/**.
+NEVER edit Moav.slnx or Directory.Packages.props: build/test your projects by path (dotnet build <csproj>, dotnet test <csproj>); if you need a NuGet package not centrally declared, use VersionOverride on the PackageReference.
+Acceptance criteria:
+- DEMO-01, simulation.md 'Three-source acceptance walkthrough': scripts/m8-walkthrough.mjs starts its own gateway with Provider:Type=Demo and, using only @moav/client, discovers exactly the origins demo.uav-a, demo.uav-b and demo.station. It subscribes one comparable 'count' signal from each plus a report, and resolves each parent observationRef to the matching providerId.
+- Interrupting B through its scenario operation leaves A and station updating, and only B shows degraded health. Restoring B reconciles snapshot and history with no duplicate current update (compare ingestionSequence). A station scenario change leaves both UAV scenarios and counters on the normal path.
+- BFF-01: the script runs the reference BFF against the combined gateway with two downstream consumers, cancels one and asserts the other keeps receiving (verification.md workflow 7). It then restarts in SyntheticUavA, SyntheticUavB and GroundStation modes with the same consumer code (workflow 6).
+- APP-02, verification.md workflow 4: tests in tests/Moav.Gateway.Tests/Demo prove that the combined adapter yields success, schema rejection, cancellation, timeout (timeoutMs) and invalid output through registered operations. If simulation A lacks an operation or a simulation.* capability these need, add it to synthetic/provider code with a test.
+- OBS-02, verification.md workflow 3: a test activates duplicate, late, malformed and no-source-time scenarios per source and asserts the exact flags, rejection diagnostics and unchanged current state.
+- SUB-01, verification.md workflow 7: a test with one deliberately stalled consumer during a burst shows a DeliveryGap for that consumer only, while a second consumer receives without a gap.
+- The script exits non-zero on any failed step, writes a JSON result when --output is given and kills every process it started. Any backend fix comes with a failing-first regression test. No OpenAPI drift.
+- Do not edit Moav.slnx or Directory.Packages.props: list needed projects/packages in the summary (the orchestrator adds them)
+If C:/Workspaces/moav/.agents/reviews/T-91-findings.md exists (absolute path, outside this worktree), fix every listed blocker in it first.
+Write tests first where the docs require it. Use only invented synthetic data.
+Before finishing run: dotnet build and dotnet test for your projects (-c Release, warnings are errors), dotnet format <csproj> --verify-no-changes, and for npm work: npm run lint, npm run format:check, npm test. Fix failures. Do NOT commit; leave changes in the working tree. End with a short summary of files changed and test results.
+
+Work only inside C:/Workspaces/wt-T-91. Do not commit, push, or change git branches.
+The orchestrator runs the task verify commands EXACTLY as listed (same paths, same script arguments). Before finishing, run every one of them yourself and make each pass; do not rename projects or change script interfaces away from them.
+End with a concise summary per acceptance criterion.

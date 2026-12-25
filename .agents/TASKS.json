@@ -4516,7 +4516,8 @@
       "depends_on": [
         "T-96",
         "T-91",
-        "T-86"
+        "T-86",
+        "T-108"
       ],
       "status": "pending",
       "retries": 0,
@@ -4806,7 +4807,7 @@
       "depends_on": [
         "T-101"
       ],
-      "status": "pending",
+      "status": "in_progress",
       "retries": 0,
       "wave": 2,
       "branch": "agent/T-103-m9-compose",
@@ -5057,11 +5058,50 @@
         "node scripts/coverage.mjs",
         "node scripts/compose-check.mjs"
       ]
+    },
+    {
+      "id": "T-108",
+      "key": "m8-gate-ui",
+      "milestone": "M8",
+      "title": "M8 gate fixes: demo UI correctness, recovery timeline, lifecycle and accessibility",
+      "owner": "claude",
+      "reviewer": "gemini",
+      "reviewer_fallback": "codex",
+      "depends_on": [
+        "T-96"
+      ],
+      "status": "pending",
+      "retries": 0,
+      "wave": 5,
+      "branch": "agent/T-108-m8-gate-ui",
+      "worktree": "../wt-T-108",
+      "adr_refs": [
+        ".agents/reviews/M8-gate-ui.md"
+      ],
+      "files": [
+        "apps/demo/src/**",
+        "apps/demo/test/**",
+        "apps/demo/e2e/**",
+        "docs/implementation/m8-screenshots/**"
+      ],
+      "acceptance_criteria": [
+        "Fix every finding (H1, M1-M4, L1-L10) in C:/Workspaces/moav/.agents/reviews/T-108-findings.md, each with a regression test (component, store or Playwright) that fails before the fix",
+        "Keep the T-96 visual design; if a fix changes what a screenshot shows, regenerate the affected screenshots with MOAV_SCREENSHOTS=1 and inspect them",
+        "No regression: all verify commands pass; lint and format clean; axe still reports no serious or critical violations"
+      ],
+      "verify": [
+        "npm run build --workspace @moav/client",
+        "npm run build --workspace @moav/demo",
+        "npm run test --workspace @moav/demo",
+        "npm run test:e2e --workspace @moav/demo",
+        "npm run lint",
+        "npm run format:check"
+      ]
     }
   ],
   "open_items": [
     "CI: verify on ubuntu-latest + Node 24 failed once (exit 2, likely one .NET test) on the first run; logs need an authenticated gh",
-    "CODEX WEEKLY LIMIT: Codex is unavailable until Dec 30 23:27. Claude (Sonnet) implements every remaining task within the budget guard (weekly < 65%, resets Dec 28 13:00); Gemini reviews. T-98 (Claude resume) is running; T-99 resume starts when T-94 finishes (at most 2 Claude tasks). Then T-86, T-91, T-96, T-97, the M8 gate, then M9. Milestone gate reviews: Gemini with per-area file lists, since Codex is out."
+    "CODEX WEEKLY LIMIT until Dec 30 23:27: Claude implements; Gemini reviews tasks. Gemini free tier cannot do milestone reviews (quota, hallucinations): M8 backend review findings were all rejected on Claude verification; the M8 UI gate was reviewed by Claude Opus (read-only), with fixes in T-108. Then T-97 (M8 exit). M9: T-100 to T-102 done, T-103 running, then T-104, T-105, T-106, the M9 gate (Claude Opus read-only), T-107."
   ],
   "current_milestone": "M8",
   "roadmap_run": ".agents/ROADMAP-RUN.md",

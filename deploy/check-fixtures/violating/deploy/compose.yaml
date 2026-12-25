@@ -1,0 +1,35 @@
+# Deliberately wrong: `node scripts/compose-check.mjs --self-test` requires every rule to fail on this tree.
+services:
+  gateway:
+    build:
+      context: ..
+      dockerfile: deploy/app.Dockerfile
+      target: gateway
+    environment:
+      AllowedHosts: '*'
+      Gateway__AllowedOrigins__0: '*'
+      History__Enabled: 'true'
+      History__Path: /data/history.sqlite
+      Requests__Path: /data/requests.db
+    volumes:
+      - data:/data
+    ports:
+      - '8080:8080'
+    networks:
+      - shared
+  demo:
+    build:
+      context: ..
+      dockerfile: deploy/app.Dockerfile
+      target: demo
+    user: root
+    ports:
+      - '0.0.0.0:8081:8080'
+    networks:
+      - shared
+  collector:
+    image: example.invalid/collector:1
+networks:
+  shared: {}
+volumes:
+  data: {}

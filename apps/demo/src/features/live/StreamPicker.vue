@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { useMoavStore } from '../stores/moav';
+import ErrorState from '../../components/ErrorState.vue';
+import { useMoavStore } from './store';
 
 const store = useMoavStore();
 
@@ -17,12 +18,13 @@ function asId(value: unknown): string | null {
       </v-chip>
     </v-card-title>
     <v-card-text>
-      <v-alert v-if="store.catalogError" type="error" variant="tonal" class="mb-3" data-testid="catalog-error">
-        Catalog unavailable: {{ store.catalogError }}
-        <template #append>
-          <v-btn variant="text" @click="store.retryCatalog()">Retry</v-btn>
-        </template>
-      </v-alert>
+      <ErrorState
+        v-if="store.catalogError"
+        :message="`Catalog unavailable: ${store.catalogError}`"
+        class="mb-3"
+        data-testid="catalog-error"
+        @retry="store.retryCatalog()"
+      />
       <v-alert v-if="store.connectionError" type="warning" variant="tonal" class="mb-3" data-testid="connection-error">
         {{ store.connectionError }}
       </v-alert>

@@ -1,4 +1,4 @@
-import { readdirSync, readFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
@@ -10,6 +10,7 @@ import { describe, expect, it } from 'vitest';
 const appRoot = fileURLToPath(new URL('../', import.meta.url));
 const srcRoot = path.join(appRoot, 'src');
 const fixtureCatalog = path.join(appRoot, '../../contracts/fixtures/a-overview/catalog.json');
+const syntheticRoot = path.join(appRoot, '../../synthetic');
 
 const FORBIDDEN_ACCESS: readonly { readonly name: string; readonly pattern: RegExp }[] = [
   { name: 'fetch()', pattern: /\bfetch\s*\(/ },
@@ -22,21 +23,38 @@ const FORBIDDEN_ACCESS: readonly { readonly name: string; readonly pattern: RegE
   { name: 'gateway paths', pattern: /['"`/]api\/v1\b|\/hubs\/v1\b/ },
 ];
 
-/** Fixture identities named by the task, plus every identity of the shared M1 fixture catalog. */
+interface Catalog {
+  readonly revision: string;
+  readonly sources: readonly { providerId: string; revision: string }[];
+  readonly entities: readonly { id: string }[];
+  readonly reports: readonly { id: string; schemaId: string }[];
+  readonly signals: readonly { id: string }[];
+  readonly schemas?: readonly { schemaId: string }[];
+  readonly operations?: readonly { id: string }[];
+}
+
+/** The shared M1 fixture catalog and the catalog of every synthetic source. */
+function catalogFiles(): string[] {
+  const synthetic = readdirSync(syntheticRoot, { withFileTypes: true })
+    .filter((entry) => entry.isDirectory())
+    .map((entry) => path.join(syntheticRoot, entry.name, 'catalog.json'))
+    .filter((file) => existsSync(file));
+  return [fixtureCatalog, ...synthetic];
+}
+
+/** Fixture identities named by the task, plus every identity of those catalogs. */
 function fixtureIdentities(): string[] {
   const ids = new Set(['demo.uav-a', 'unit-a', 'a.level', 'a.overview', 'demo-a']);
-  const catalog = JSON.parse(readFileSync(fixtureCatalog, 'utf8')) as {
-    revision: string;
-    sources: { providerId: string; revision: string }[];
-    entities: { id: string }[];
-    reports: { id: string; schemaId: string }[];
-    signals: { id: string }[];
-  };
-  ids.add(catalog.revision);
-  catalog.sources.forEach((s) => ids.add(s.providerId).add(s.revision));
-  catalog.entities.forEach((e) => ids.add(e.id));
-  catalog.reports.forEach((r) => ids.add(r.id).add(r.schemaId));
-  catalog.signals.forEach((s) => ids.add(s.id));
+  for (const file of catalogFiles()) {
+    const catalog = JSON.parse(readFileSync(file, 'utf8')) as Catalog;
+    ids.add(catalog.revision);
+    catalog.sources.forEach((s) => ids.add(s.providerId).add(s.revision));
+    catalog.entities.forEach((e) => ids.add(e.id));
+    catalog.reports.forEach((r) => ids.add(r.id).add(r.schemaId));
+    catalog.signals.forEach((s) => ids.add(s.id));
+    catalog.schemas?.forEach((s) => ids.add(s.schemaId));
+    catalog.operations?.forEach((o) => ids.add(o.id));
+  }
   return [...ids];
 }
 
@@ -77,6 +95,19 @@ describe('source rules', () => {
     expect(files.some((f) => f.endsWith('.vue'))).toBe(true);
     expect(files.some((f) => f.endsWith('.ts'))).toBe(true);
     expect(fixtureIdentities()).toEqual(expect.arrayContaining(['demo.uav-a', 'unit-a', 'unit-a2', 'a.level']));
+    // Source B, the station and simulation A.
+    expect(fixtureIdentities()).toEqual(
+      expect.arrayContaining([
+        'demo.uav-b',
+        'unit-b',
+        'b.inspection',
+        'demo.station',
+        'desk-1',
+        'station.depth',
+        'demo-a-sim-r1',
+        'a.sim.pause',
+      ]),
+    );
   });
 
   it('detects forbidden access and fixture identities', () => {

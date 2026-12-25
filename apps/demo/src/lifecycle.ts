@@ -1,4 +1,4 @@
-import type { StartOptions } from './stores/moav';
+import type { StartOptions } from './stores/session';
 
 /** What the page lifecycle needs from the store. */
 export interface LifecycleStore {

@@ -1,13 +1,7 @@
-import {
-  CommunicationClient,
-  MoavConnectionError,
-  MoavDeliveryGapError,
-  sameStream,
-  streamKeyToString,
-} from '@moav/client';
+import { MoavConnectionError, MoavDeliveryGapError, sameStream, streamKeyToString } from '@moav/client';
 import type {
   CatalogManifest,
-  ConnectionState,
+  CommunicationClient,
   CurrentSignalState,
   SignalDescriptor,
   SignalObservation,
@@ -28,13 +22,11 @@ import {
   streamInCatalog,
   signalOptions,
   sourceOptions,
-} from '../catalog';
-import type { Selection } from '../catalog';
-import { APPLICATION_ID } from '../config';
-import { describeError, formatValue } from '../format';
-
-/** Connection state shown to the user. */
-export type LinkStatus = 'connecting' | 'connected' | 'interrupted' | 'disconnected';
+} from '../../catalog';
+import type { Selection } from '../../catalog';
+import { describeError, formatValue } from '../../format';
+import { useSessionStore } from '../../stores/session';
+import type { StartOptions } from '../../stores/session';
 
 /** State of the live stream panel: the SDK handle state, plus states owned by the application. */
 export type StreamStatus =
@@ -43,25 +35,6 @@ export type StreamStatus =
 /** How many times a delivery gap triggers a new subscription before the stream is reported as failed. */
 export const GAP_RESUBSCRIBE_LIMIT = 1;
 
-export interface StartOptions {
-  readonly baseUrl: string;
-  readonly applicationId?: string;
-}
-
-export function linkStatusOf(state: ConnectionState): LinkStatus {
-  switch (state) {
-    case 'connecting':
-      return 'connecting';
-    case 'connected':
-      return 'connected';
-    case 'reconnecting':
-      return 'interrupted';
-    case 'disconnected':
-    case 'disposed':
-      return 'disconnected';
-  }
-}
-
 interface ActiveSubscription {
   readonly epoch: number;
   readonly key: StreamKey;
@@ -69,44 +42,17 @@ interface ActiveSubscription {
   handle?: SignalSubscription;
 }
 
-/** One shared SDK client for the whole application, plus catalog, selection and live stream state. */
-export const useMoavStore = defineStore('moav', () => {
-  // Not reactive: the client and handles are owned here and never exposed to templates.
-  let client: CommunicationClient | undefined;
-  let offConnection: (() => void) | undefined;
+/** Selection and live stream state of the single-signal view, on top of the shared session. */
+export const useMoavStore = defineStore('live', () => {
+  const session = useSessionStore();
+  // Not reactive: handles are owned here and never exposed to templates.
   let active: ActiveSubscription | undefined;
   let desired: StreamKey | undefined;
   let epoch = 0;
   let gapResubscribes = 0;
-  /**
-   * True only when `catalog` was loaded while connected, on the current connection epoch. A catalog loaded while
-   * connecting, reconnecting or disconnected is shown but never current, so onConnected always revalidates it.
-   */
-  let catalogCurrent = false;
-  /** Incremented whenever the connection drops or a new attempt starts; older requests are then ignored. */
-  let catalogEpoch = 0;
-  /** Connection attempts made by the current client. */
-  let connectAttempts = 0;
-  /** Order of catalog requests; a response never replaces the response to a later request. */
-  let catalogRequests = 0;
-  let catalogApplied = 0;
-  let catalogLoading:
-    | {
-        readonly epoch: number;
-        readonly owner: CommunicationClient;
-        readonly connected: boolean;
-        readonly promise: Promise<boolean>;
-      }
-    | undefined;
-  let stopping: Promise<void> | undefined;
-  let lastOptions: StartOptions | undefined;
+  /** True once the view released the stream; a resumed client then subscribes nothing. */
+  let released = false;
 
-  const baseUrl = ref<string | null>(null);
-  const started = ref(false);
-  const connectionState = ref<ConnectionState>('disconnected');
-  const connectionError = ref<string | null>(null);
-  const catalog = shallowRef<CatalogManifest | null>(null);
-  const catalogError = ref<string | null>(null);
   const selection = ref<Selection>(EMPTY_SELECTION);
   const stream = shallowRef<StreamKey | null>(null);
   const streamStatus = ref<StreamStatus>('idle');
@@ -123,7 +69,13 @@ export const useMoavStore = defineStore('moav', () => {
   /** True while the shown observation belongs to a subscription that has ended (interrupted, gap or failure). */
   const stale = ref(false);
 
-  const linkStatus = computed<LinkStatus>(() => linkStatusOf(connectionState.value));
+  const baseUrl = computed(() => session.baseUrl);
+  const connectionState = computed(() => session.connectionState);
+  const connectionError = computed(() => session.connectionError);
+  const catalog = computed(() => session.catalog);
+  const catalogError = computed(() => session.catalogError);
+  const linkStatus = computed(() => session.linkStatus);
+
   const sources = computed(() => (catalog.value ? sourceOptions(catalog.value) : []));
   const entities = computed(() => (catalog.value ? entityOptions(catalog.value, selection.value.providerId) : []));
   const signals = computed(() => (catalog.value ? signalOptions(catalog.value, selection.value.providerId) : []));
@@ -143,152 +95,17 @@ export const useMoavStore = defineStore('moav', () => {
     catalog.value ? (resolveStream(catalog.value, selection.value) ?? null) : null,
   );
 
-  // ---- Lifecycle ----------------------------------------------------------------------------------------------------
+  // ---- Catalog and lifecycle ----------------------------------------------------------------------------------------
 
   /**
-   * Creates the shared client, loads the catalog and opens the real-time connection. Idempotent. Waits for a pending
-   * `stop()` first, so a restart never reuses a client that is being disposed.
+   * Applies a catalog. Auto-selection happens only on the first load. A wanted stream that the catalog no longer has is
+   * released here, synchronously, before the view's selection watcher runs, so nothing can replace it with another
+   * stream; the user has to pick again.
    */
-  async function start(options: StartOptions): Promise<void> {
-    lastOptions = options;
-    if (stopping) {
-      await stopping;
-    }
-    if (client) {
-      return;
-    }
-    baseUrl.value = options.baseUrl;
-    connectAttempts = 0;
-    client = new CommunicationClient({
-      baseUrl: options.baseUrl,
-      applicationId: options.applicationId ?? APPLICATION_ID,
-    });
-    started.value = true;
-    offConnection = client.onConnectionStateChange(applyConnectionState);
-    const owner = client;
-    await Promise.all([loadCatalog(), connect()]);
-    if (client === owner && owner.connectionState !== 'connected' && catalog.value === null && !catalogError.value) {
-      // The failed connect invalidated the start-up catalog load; load it again so the catalog can still be browsed.
-      await loadCatalog();
-    }
-  }
-
-  /**
-   * Starts again after `stop()` (for example when the page is restored from the back/forward cache): waits for the
-   * pending teardown, recreates the client and subscribes the selected stream again.
-   */
-  async function resume(options?: StartOptions): Promise<void> {
-    const startOptions = options ?? lastOptions;
-    if (!startOptions) {
-      return;
-    }
-    if (stopping) {
-      await stopping;
-    }
-    const key = selectedStream.value;
-    const starting = start(startOptions);
-    if (key) {
-      watchStream(key);
-    }
-    await starting;
-  }
-
-  /** Releases the subscription and disposes the client. Concurrent calls share one teardown. */
-  function stop(): Promise<void> {
-    if (!stopping) {
-      const teardown = teardownClient().finally(() => {
-        if (stopping === teardown) {
-          stopping = undefined;
-        }
-      });
-      stopping = teardown;
-    }
-    return stopping;
-  }
-
-  async function teardownClient(): Promise<void> {
-    const mine = ++epoch;
-    desired = undefined;
-    const current = client;
-    client = undefined;
-    started.value = false;
-    invalidateCatalog();
-    offConnection?.();
-    offConnection = undefined;
-    await release();
-    if (current) {
-      await current.dispose();
-    }
-    connectionState.value = 'disconnected';
-    if (mine === epoch) {
-      // Only when no stream was requested during the teardown (that request now waits for the next client).
-      stream.value = null;
-      streamStatus.value = 'idle';
-      clearData();
-    }
-  }
-
-  /**
-   * Loads (or revalidates, with the SDK's ETag cache) the catalog and reconciles the selection. Concurrent calls share
-   * one request. Resolves to whether the catalog is now current.
-   */
-  function loadCatalog(): Promise<boolean> {
-    const owner = client;
-    if (!owner) {
-      return Promise.resolve(false);
-    }
-    const connected = owner.connectionState === 'connected';
-    // Share an in-flight request of the same client and epoch, unless only a request made while connected will do.
-    if (
-      catalogLoading?.epoch === catalogEpoch &&
-      catalogLoading.owner === owner &&
-      (catalogLoading.connected || !connected)
-    ) {
-      return catalogLoading.promise;
-    }
-    const epochAtStart = catalogEpoch;
-    const sequence = ++catalogRequests;
-    // A response (or error) belongs to the client and connection epoch that requested it, and never replaces the answer
-    // to a later request; a stale one changes nothing.
-    const stillCurrent = (): boolean => client === owner && catalogEpoch === epochAtStart && sequence > catalogApplied;
-    const promise = (async (): Promise<boolean> => {
-      let manifest: CatalogManifest;
-      try {
-        manifest = await owner.getCatalog();
-      } catch (error) {
-        if (stillCurrent()) {
-          catalogError.value = describeError(error);
-        }
-        return false;
-      }
-      if (!stillCurrent()) {
-        return false;
-      }
-      catalogApplied = sequence;
-      // Current only if requested and answered while connected on this epoch (the epoch changes on every drop).
-      const current = connected && owner.connectionState === 'connected';
-      applyCatalog(manifest, current);
-      return current;
-    })().finally(() => {
-      if (catalogLoading?.promise === promise) {
-        catalogLoading = undefined;
-      }
-    });
-    catalogLoading = { epoch: epochAtStart, owner, connected, promise };
-    return promise;
-  }
-
-  /**
-   * Applies a current catalog. Auto-selection happens only on the first load. A wanted stream that the catalog no longer
-   * has is released here, synchronously, before the view's selection watcher runs, so nothing can replace it with
-   * another stream; the user has to pick again.
-   */
-  function applyCatalog(manifest: CatalogManifest, current: boolean): void {
-    const previous = catalog.value;
+  function applyCatalog(manifest: CatalogManifest, previous: CatalogManifest | null): void {
     const before = selection.value;
     // The exact stream the user chose: the wanted stream, or the key the selection resolved to under the old catalog.
     const chosen = desired ?? (previous ? resolveStream(previous, before) : undefined);
-    catalog.value = manifest;
     const retained = accepted.value?.descriptor;
     if (
       stale.value &&
@@ -297,8 +114,6 @@ export const useMoavStore = defineStore('moav', () => {
     ) {
       clearData();
     }
-    catalogError.value = null;
-    catalogCurrent = current;
     let next = reconcileSelection(manifest, before, { autoSelect: previous === null });
     // Rule: if that exact key (provider, entity, signal) is not a numeric stream of the new catalog, for whatever reason
     // (signal, entity or source removed, type changed, report scope changed), the signal selection is cleared. A new
@@ -317,96 +132,62 @@ export const useMoavStore = defineStore('moav', () => {
     }
   }
 
-  function invalidateCatalog(): void {
-    catalogCurrent = false;
-    catalogEpoch++;
+  /** Releases the subscription before the client is disposed, and clears the panel afterwards. */
+  async function onStopping(): Promise<() => void> {
+    const mine = ++epoch;
+    desired = undefined;
+    await release();
+    return () => {
+      if (mine === epoch) {
+        // Only when no stream was requested during the teardown (that request now waits for the next client).
+        stream.value = null;
+        streamStatus.value = 'idle';
+        clearData();
+      }
+    };
   }
 
-  /** Retry button for the catalog: loads it and resumes the selected stream once it is current. */
-  async function retryCatalog(): Promise<void> {
-    const owner = client;
-    await loadCatalog();
-    if (client === owner) {
-      resumeStream();
-    }
+  session.extend({
+    onCatalog: applyCatalog,
+    onReady: resumeStream,
+    onStopping,
+    onResume: () => {
+      const key = selectedStream.value;
+      if (key && !released) {
+        watchStream(key);
+      }
+    },
+  });
+  if (session.catalog) {
+    applyCatalog(session.catalog, null);
   }
 
-  /** Opens the real-time connection (again). Subscribes the selected stream once connected. */
-  async function connect(): Promise<void> {
-    if (!client) {
-      return;
-    }
-    const owner = client;
-    if (connectAttempts++ > 0) {
-      // A new attempt may reach a restarted gateway: the catalog must be revalidated once it connects.
-      invalidateCatalog();
-    }
-    const attempt = owner.connect();
-    refreshConnectionState();
-    let failure: string | null = null;
-    try {
-      await attempt;
-    } catch (error) {
-      failure = describeError(error);
-    }
-    if (client !== owner) {
-      // Stopped (or restarted) meanwhile: this attempt's outcome is stale.
-      return;
-    }
-    connectionError.value = failure;
-    if (failure !== null) {
-      invalidateCatalog();
-    }
-    refreshConnectionState();
+  function start(options: StartOptions): Promise<void> {
+    return session.start(options);
   }
 
-  /**
-   * Reconnect button: reloads a missing catalog and reopens the connection. After `stop()` (page hidden, then
-   * restored) it starts the client again with the last options.
-   */
-  async function reconnect(): Promise<void> {
-    if (!client) {
-      await resume();
-      return;
-    }
-    // A successful connect revalidates the catalog (onConnected). If it fails, still try to load a missing catalog.
-    await connect();
-    if (client && client.connectionState !== 'connected' && catalog.value === null) {
-      await loadCatalog();
-    }
+  function resume(options?: StartOptions): Promise<void> {
+    return session.resume(options);
   }
 
-  function refreshConnectionState(): void {
-    if (!client) {
-      return;
-    }
-    applyConnectionState(client.connectionState);
+  function stop(): Promise<void> {
+    return session.stop();
   }
 
-  function applyConnectionState(state: ConnectionState): void {
-    const previous = connectionState.value;
-    connectionState.value = state;
-    if (state !== previous && (state === 'reconnecting' || state === 'disconnected' || state === 'disposed')) {
-      // Connection lost or attempt failed: the gateway may come back as a new session with another catalog revision.
-      invalidateCatalog();
-    }
-    if (state === 'connected' && previous !== 'connected') {
-      void onConnected();
-    }
+  function loadCatalog(): Promise<boolean> {
+    return session.loadCatalog();
   }
 
-  /**
-   * After a (re)connect: revalidate the catalog first, then resume the selected stream with current metadata. Never
-   * subscribes with a catalog that may belong to a previous gateway session.
-   */
-  async function onConnected(): Promise<void> {
-    const owner = client;
-    if (!catalogCurrent) {
-      await loadCatalog();
-    }
-    if (client === owner) {
-      resumeStream();
-    }
+  function retryCatalog(): Promise<void> {
+    return session.retryCatalog();
+  }
+
+  function connect(): Promise<void> {
+    return session.connect();
+  }
+
+  function reconnect(): Promise<void> {
+    return session.reconnect();
   }
 
   /**
@@ -414,10 +195,11 @@ export const useMoavStore = defineStore('moav', () => {
    * Decides from the state at call time, never from the outcome of an earlier request.
    */
   function resumeStream(): void {
+    const client = session.client();
     if (!client || client.connectionState !== 'connected' || !desired || active) {
       return;
     }
-    if (!catalogCurrent || !catalog.value) {
+    if (!session.catalogCurrent || !catalog.value) {
       streamStatus.value = 'waitingForCatalog';
       return;
     }
@@ -464,6 +246,7 @@ export const useMoavStore = defineStore('moav', () => {
    * subscription (selection cleared or the view unmounted).
    */
   function watchStream(key: StreamKey | null): void {
+    released = key === null;
     if (key ? desired && sameStream(key, desired) : !desired) {
       return;
     }
@@ -497,8 +280,9 @@ export const useMoavStore = defineStore('moav', () => {
       streamStatus.value = 'idle';
       return;
     }
-    if (!client || client.connectionState !== 'connected' || !catalogCurrent) {
-      // onConnected / retryCatalog subscribe once the connection is up and the catalog revalidated.
+    const client = session.client();
+    if (!client || client.connectionState !== 'connected' || !session.catalogCurrent) {
+      // The session's onReady subscribes once the connection is up and the catalog revalidated.
       streamStatus.value = client?.connectionState === 'connected' ? 'waitingForCatalog' : 'waitingForConnection';
       return;
     }
@@ -532,7 +316,7 @@ export const useMoavStore = defineStore('moav', () => {
           recoverFromGap(error);
         } else if (error instanceof MoavConnectionError) {
           streamStatus.value = 'waitingForConnection';
-          refreshConnectionState();
+          session.refreshConnectionState();
         } else {
           streamStatus.value = 'failed';
           streamError.value = describeError(error);
@@ -624,7 +408,7 @@ export const useMoavStore = defineStore('moav', () => {
     if (error instanceof MoavConnectionError) {
       // The connection dropped; M1 handles do not recover. Subscribe again when the connection is back.
       streamStatus.value = 'interrupted';
-      refreshConnectionState();
+      session.refreshConnectionState();
       return;
     }
     streamStatus.value = 'failed';
@@ -666,7 +450,6 @@ export const useMoavStore = defineStore('moav', () => {
 
   return {
     baseUrl,
-    started,
     connectionState,
     connectionError,
     catalog,
@@ -696,7 +479,6 @@ export const useMoavStore = defineStore('moav', () => {
     retryCatalog,
     connect,
     reconnect,
-    refreshConnectionState,
     selectSource,
     selectEntity,
     selectSignal,

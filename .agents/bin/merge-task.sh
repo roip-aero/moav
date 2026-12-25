@@ -8,7 +8,8 @@ ROOT="$(cd "$(dirname "$0")/../.." && pwd -W)"; ID="$1"; T="node $ROOT/.agents/b
 WT="$(cd "$ROOT" && cd "$($T get "$ID" worktree)" && pwd -W)"; BR="$($T get "$ID" branch)"; TITLE="$($T get "$ID" title)"
 cd "$WT"; git reset -q
 for g in $(node -e 'for(const f of JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")).tasks.find(t=>t.id===process.argv[2]).files)console.log(f)' "$ROOT/.agents/TASKS.json" "$ID"); do
-  git add -A -- ":(glob)$g" 2>/dev/null || true; done
+  git add -A -- ":(glob)$g" 2>/dev/null || true
+  git ls-files --deleted -z -- ":(glob)$g" | xargs -0 -r git rm -q --cached -- 2>/dev/null || true; done
 OUTSIDE="$(git status --short | grep -vE '^[AMDR] ' || true)"; [ -n "$OUTSIDE" ] && { echo "UNOWNED CHANGES in $ID:"; echo "$OUTSIDE"; exit 2; }
 git diff --cached --quiet && { echo "$ID: nothing to commit"; exit 2; }
 git commit -q -m "$ID: $TITLE ($( [ "$(node "$(dirname "$0")/task.mjs" get "$ID" owner)" = claude ] && echo Claude || echo Codex )-implemented)

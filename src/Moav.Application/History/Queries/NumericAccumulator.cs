@@ -108,9 +108,17 @@ public sealed class NumericAccumulator
             sum *= BigInteger.Pow(10, places - scale);
             scale = places;
         }
-        var units = BigInteger.Parse(number.Digits, CultureInfo.InvariantCulture) * BigInteger.Pow(10, scale - places);
+        // Every bucket adds thousands of values: parse short ones without BigInteger and reuse the powers of ten.
+        var digits = number.Digits.Length <= 18
+            ? long.Parse(number.Digits, CultureInfo.InvariantCulture)
+            : BigInteger.Parse(number.Digits, CultureInfo.InvariantCulture);
+        var units = digits * PowerOfTen(scale - places);
         sum += number.Negative ? -units : units;
     }
+
+    private static readonly BigInteger[] Powers = [.. Enumerable.Range(0, 64).Select(n => BigInteger.Pow(10, n))];
+
+    private static BigInteger PowerOfTen(int exponent) => exponent < Powers.Length ? Powers[exponent] : BigInteger.Pow(10, exponent);
 
     public NumericBucket Finish(DateTimeOffset from, DateTimeOffset to) =>
         new(from, to, total, valid, new(conforming, invalid, total - conforming - invalid, present, explicitNull,

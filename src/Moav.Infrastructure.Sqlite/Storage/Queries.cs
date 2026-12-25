@@ -46,6 +46,14 @@ public sealed partial class SqliteHistoryStore
             }
         }
 
+        // Aggregates and receipt-time pages of many signals. Predecessors and other clocks keep one cursor per stream.
+        if (signal && query.TimeBasis == HistoryClock.Received && !query.IncludePrevious && query.Streams.Length is > 1 and <= 256 &&
+            Groups(tx, query.Streams, key, token) is { } groups)
+        {
+            // TKey is StreamKey here, so T is SignalObservation.
+            return (RawPage<TKey, T>)(object)MergeSignals(tx, query, boundary, end, excluded, quality, groups, token);
+        }
+
         // Which report streams carry a signal stream, and whether any declares its own source time.
         using var parents = signal ? Query(tx, """
             SELECT report,max(own_source) FROM streams
@@ -109,7 +117,8 @@ public sealed partial class SqliteHistoryStore
             var sql = select switch
             {
                 Select.Count => $"SELECT count(*) {filter} AND {clock}<$to{lower}",
-                Select.Range => $"{rows} AND {clock}>=$from AND {clock}<$to{seek} ORDER BY {clock},r.position LIMIT $limit",
+                // $lower lets the index start at the page cursor; the row value alone would rescan earlier pages.
+                Select.Range => $"{rows} AND {clock}>=$lower AND {clock}<$to{seek} ORDER BY {clock},r.position LIMIT $limit",
                 Select.Previous => $"{rows} AND {clock}<$from ORDER BY {clock} DESC,r.position DESC LIMIT 1",
                 _ => $"SELECT count(*) {filter} AND {alias}.source IS NULL AND r.received>=$from AND r.received<$to"
             };
@@ -118,8 +127,8 @@ public sealed partial class SqliteHistoryStore
 
         SqliteCommand Build(string sql) => Query(tx, sql, ("$provider", null), ("$entity", null), ("$id", null), ("$report", null),
             ("$end", end), ("$required", (int)query.Required), ("$excluded", (int)excluded), ("$from", query.From.UtcTicks),
-            ("$to", query.To.UtcTicks), ("$limit", query.Limit + 1), ("$ticks", query.After?.Ticks),
-            ("$order", query.After?.Order), ("$lastId", query.After?.Id));
+            ("$to", query.To.UtcTicks), ("$lower", Math.Max(query.From.UtcTicks, query.After?.Ticks ?? 0)),
+            ("$limit", query.Limit + 1), ("$ticks", query.After?.Ticks), ("$order", query.After?.Order), ("$lastId", query.After?.Id));
 
         static SqliteCommand Bound(SqliteCommand command, (string Provider, string? Entity, string Id) stream, string? report)
         {

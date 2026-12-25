@@ -17,11 +17,15 @@ public sealed partial class SqliteHistoryStore : IDisposable
     // temporary tables and retains its own short-lived connection.
     private SqliteConnection? appendConnection;
     private bool recording;
+    // Paged reads would otherwise open the database and parse its schema once per page.
+    private readonly Stack<SqliteConnection> idleReaders = new();
+    private const int MaximumIdleReaders = 4;
 
     public void Dispose()
     {
         lock (lifetime)
         {
+            CloseIdleReaders();
             if (!disposed && activeWriters == 0)
             {
                 appendConnection?.Dispose();
@@ -40,6 +44,41 @@ public sealed partial class SqliteHistoryStore : IDisposable
     }
 
     internal SqliteConnection OpenReader() => OpenConnection(SqliteOpenMode.ReadOnly);
+
+    private SqliteConnection RentReader()
+    {
+        lock (lifetime)
+        {
+            if (idleReaders.TryPop(out var idle))
+            {
+                return idle;
+            }
+        }
+        return OpenReader();
+    }
+
+    /// <summary>Like the appender, readers stay open only during a live recording session.</summary>
+    private void ReturnReader(SqliteConnection db, bool reusable)
+    {
+        lock (lifetime)
+        {
+            if (reusable && recording && !disposed && idleReaders.Count < MaximumIdleReaders)
+            {
+                idleReaders.Push(db);
+                return;
+            }
+        }
+        db.Dispose();
+    }
+
+    // Call while holding lifetime.
+    private void CloseIdleReaders()
+    {
+        while (idleReaders.TryPop(out var idle))
+        {
+            idle.Dispose();
+        }
+    }
 
     private SqliteConnection OpenConnection(SqliteOpenMode mode)
     {
@@ -90,11 +129,18 @@ public sealed partial class SqliteHistoryStore : IDisposable
             // Only a live recording session owns a persistent handle.
             if (lifecycle == RecorderEvent.Started)
             {
-                recording = true;
+                lock (lifetime)
+                {
+                    recording = true;
+                }
             }
             else if (lifecycle == RecorderEvent.Stopped)
             {
-                recording = false;
+                lock (lifetime)
+                {
+                    recording = false;
+                    CloseIdleReaders();
+                }
                 appendConnection?.Dispose();
                 appendConnection = null;
             }

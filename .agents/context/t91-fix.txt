@@ -1,0 +1,11 @@
+Round 2 for T-91. Your implementation is in this worktree; do not revert it.
+With your new tests in `tests/Moav.Gateway.Tests/Demo/**`, the existing test `Requests.Hosting.LockedLedgerTests.OpeningWaitsForABriefExclusiveLockOnANewFile` fails in every full Gateway run (3 of 3, at about 3.1 s). It passes alone and on main without your tests. So your new tests interfere with it. The likely causes are CPU or thread-pool starvation from heavy demo tests (for example SlowConsumerTests) running in parallel, or shared state such as files, environment or static fields.
+
+Find the actual cause and fix it at the source. Examples:
+- put the heavy demo tests in a non-parallel xunit collection;
+- bound their load;
+- remove shared state.
+
+Only make the ledger test more robust if its own timing assumption is the real defect, and do not weaken what it proves. You may edit `tests/Moav.Gateway.Tests/Requests/Hosting/LockedLedgerTests.cs` for that.
+
+Run the full Gateway test project 3 times; every run must pass.

@@ -1,0 +1,32 @@
+Implement task T-97: M8 exit record, demo runbook, roadmap and requirements evidence.
+You are working in an isolated git worktree of the Moav repository on branch agent/T-97-m8-exit.
+Read C:/Workspaces/moav/.agents/GOAL.md and C:/Workspaces/moav/.agents/context/architecture.md (absolute paths in the main checkout; the "Orchestrator decisions" section is binding and newer than any copy in this worktree), and these ADR/spec references: docs/decisions/README.md, .agents/context/architecture.md, .agents/context/roadmap-map.md#milestone-m8.
+Files you own (do not touch anything else): docs/implementation/roadmap.md, docs/implementation/requirements.md, docs/implementation/m8-evidence.md, docs/development.md, apps/demo/README.md, README.md.
+NEVER edit Moav.slnx or Directory.Packages.props: build/test your projects by path (dotnet build <csproj>, dotnet test <csproj>); if you need a NuGet package not centrally declared, use VersionOverride on the PackageReference.
+Acceptance criteria:
+- DOC-01: docs/implementation/m8-evidence.md records the exact commands, environment, results, each of the seven workflows mapped to its spec, script or test and screenshot, and every step not run or limit.
+- docs/development.md and apps/demo/README.md give a copy-and-run live demo: start the gateway with Provider:Type=Demo and history enabled, start the app, then numbered steps for all seven workflows, the standalone restarts and the BFF run. The commands are executed once as written.
+- roadmap.md gains M8 exit notes and updates the status line and remaining-milestones table without claiming unrecorded M7 exit evidence.
+- requirements.md gets an 'M8 verification' table with per-suite .NET and Vitest passed, failed and skipped counts plus Playwright counts, all from this task's own run. APP-01, APP-02 and DEMO-01 status cells link to evidence and stay Partial for anything not demonstrated. Other rows change only where M8 ran their evidence.
+- All relative links in the changed Markdown resolve, and the full solution and npm checks pass.
+- Do not edit Moav.slnx or Directory.Packages.props: list needed projects/packages in the summary (the orchestrator adds them)
+If C:/Workspaces/moav/.agents/reviews/T-97-findings.md exists (absolute path, outside this worktree), fix every listed blocker in it first.
+Write tests first where the docs require it. Use only invented synthetic data.
+Before finishing run: dotnet build and dotnet test for your projects (-c Release, warnings are errors), dotnet format <csproj> --verify-no-changes, and for npm work: npm run lint, npm run format:check, npm test. Fix failures. Do NOT commit; leave changes in the working tree. End with a short summary of files changed and test results.
+
+ADDITIONAL INSTRUCTIONS (this round):
+Notes for T-97 (M8 exit record, demo runbook, roadmap and requirements evidence):
+- M8 tasks T-90 to T-96 and the UI gate fixes T-108 are merged. The gate reviews are in .agents/reviews/M8-gate-*.md. The backend findings were all rejected on verification (.agents/reviews/M8-gate-backend-verify.md); the UI findings were fixed in T-108.
+- The demo runbook (in apps/demo/README.md and/or docs/development.md) must let a presenter run the full live demo from a clean checkout:
+  - prerequisites;
+  - the one command to start everything (Aspire AppHost);
+  - the seven workflows as a step-by-step script with what to click and what the audience should see, and the expected result of each, referencing the screenshots in docs/implementation/m8-screenshots/;
+  - how to trigger the source-interruption and recovery moments;
+  - troubleshooting.
+- Update the status line at the top of docs/implementation/roadmap.md: M0 to M8 are implemented and verified in CI (GitHub Actions). Record counts factually. Do not mark M9 rows.
+- Keep runs bounded; raw outputs go to the ignored artifacts/ folder.
+- Run every verify command exactly as listed.
+
+Work only inside C:/Workspaces/wt-T-97. Do not commit, push, or change git branches.
+The orchestrator runs the task verify commands EXACTLY as listed (same paths, same script arguments). Before finishing, run every one of them yourself and make each pass; do not rename projects or change script interfaces away from them.
+End with a concise summary per acceptance criterion.

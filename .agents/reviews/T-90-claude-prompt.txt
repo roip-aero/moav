@@ -1,0 +1,23 @@
+Implement task T-90: Demo foundation: shell, design tokens, feature registry, shared session store and e2e stack harness.
+You are working in an isolated git worktree of the Moav repository on branch agent/T-90-m8-foundation.
+Read C:/Workspaces/moav/.agents/GOAL.md and C:/Workspaces/moav/.agents/context/architecture.md (absolute paths in the main checkout; the "Orchestrator decisions" section is binding and newer than any copy in this worktree), and these ADR/spec references: docs/decisions/README.md, .agents/context/architecture.md, .agents/context/roadmap-map.md#milestone-m8.
+Files you own (do not touch anything else): apps/demo/**.
+NEVER edit Moav.slnx or Directory.Packages.props: build/test your projects by path (dotnet build <csproj>, dotnet test <csproj>); if you need a NuGet package not centrally declared, use VersionOverride on the PackageReference.
+Acceptance criteria:
+- APP-01, sdk.md 'Reference consumers': the app loads workspaces from apps/demo/src/features/<id>/index.ts through import.meta.glob. Each default export is {id, title, order, icon, component}. Adding a feature folder needs no edit to App.vue, main.ts or the Vuetify plugin. A Vitest test proves ordering and rejects duplicate ids.
+- sdk.md: stores/session.ts owns exactly one CommunicationClient and exposes connection state, catalog with revision, system health, a client accessor and a session epoch that changes on reconnect. Start, stop, resume and page-hide/restore tests keep passing, with no client leaked (spy asserts one dispose per client).
+- stores/investigation.ts holds the cross-workspace context (selected stream keys, [from,to) interval, observationRef, target workspace id). Vitest covers set, clear and pruning of keys that are absent from a new catalog revision (simulation.md 'Composition rules' 6).
+- The existing single-signal view, its store and its tests move unchanged in behaviour to src/features/live/ and test/features/live/. The existing Playwright assertions pass from e2e/features/live.spec.ts.
+- Shell: app bar with connection state, health summary and light/dark toggle. The theme follows prefers-color-scheme on first load and persists the override under a key scoped by deployment and adapter. Navigation is keyboard operable, has a nav landmark and aria-current, and collapses to a drawer below 960 px.
+- Shared components EmptyState, LoadingState, ErrorState (with retry) and DegradedBanner have Vitest or Playwright coverage. Design tokens (type scale, spacing, semantic status colours for both themes) live in one file.
+- vuetify.ts registers every component wave 2 needs (tabs, navigation drawer, data table, text field, textarea, switch, checkbox, dialog, tooltip, progress, list, expansion panels, snackbar).
+- e2e/support/** starts the real gateway with any Provider__Type (default Demo), History__Enabled=true and temporary History__Path and Requests__Path. It provides a TCP proxy that can cut and restore the client connection and a gateway restart on the same port. Temporary files and processes are removed after each test.
+- SIM-01, DEMO-01: source-rules.test.ts also rejects every identity found in synthetic/*/catalog.json (B, station and simulation A included) under src/, and still forbids direct HTTP, WebSocket or SignalR use.
+- Do not edit Moav.slnx or Directory.Packages.props: list needed projects/packages in the summary (the orchestrator adds them)
+If C:/Workspaces/moav/.agents/reviews/T-90-findings.md exists (absolute path, outside this worktree), fix every listed blocker in it first.
+Write tests first where the docs require it. Use only invented synthetic data.
+Before finishing run: dotnet build and dotnet test for your projects (-c Release, warnings are errors), dotnet format <csproj> --verify-no-changes, and for npm work: npm run lint, npm run format:check, npm test. Fix failures. Do NOT commit; leave changes in the working tree. End with a short summary of files changed and test results.
+
+Work only inside C:/Workspaces/wt-T-90. Do not commit, push, or change git branches.
+The orchestrator runs the task verify commands EXACTLY as listed (same paths, same script arguments). Before finishing, run every one of them yourself and make each pass; do not rename projects or change script interfaces away from them.
+End with a concise summary per acceptance criterion.

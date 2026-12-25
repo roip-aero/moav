@@ -18,7 +18,7 @@ Local Windows run on 2026-12-23 with .NET SDK 10.0.405 and Node 24.21.0. [Fast v
 | [@moav/client](../../packages/client/test/) | 440 |
 | [@moav/demo](../../apps/demo/) | 59 |
 
-Separately, both [Edge tests](../../apps/demo/e2e/live-signal.spec.ts) passed. The [smoke runs](../development.md#smoke-test-and-trace-evidence) covered PowerShell with both SDKs and Git Bash with Vue included. GitHub Actions CI ([ci.yml](../../.github/workflows/ci.yml)) runs verify on Ubuntu and Windows with Node 20 and 24, plus the smoke test on Ubuntu. Its first run passed every job except verify on Ubuntu with Node 24. That result describes the first run only.
+Separately, both Edge tests in `live-signal.spec.ts` passed. The [M8 browser suite](m8-evidence.md#workflows) has since replaced that file. The [smoke runs](../development.md#smoke-test-and-trace-evidence) covered PowerShell with both SDKs and Git Bash with Vue included. GitHub Actions CI ([ci.yml](../../.github/workflows/ci.yml)) runs verify on Ubuntu and Windows with Node 20 and 24, plus the smoke test on Ubuntu. Its first run passed every job except verify on Ubuntu with Node 24. That result describes the first run only.
 
 ## M2 verification
 
@@ -151,6 +151,35 @@ Local Windows x64 Release run on 2026-12-25 with .NET SDK 10.0.405 and Node 24.2
 
 Skips are harness entry points for parity, replay and crash children.
 
+## M8 verification
+
+Local Windows x64 Release run on 2026-12-25 with Node 24.21.0. Each .NET project count comes from running that project alone. See the [M8 exit record](m8-evidence.md) for commands, steps not run and limits.
+
+| Suite | Passed | Failed | Skipped |
+| --- | ---: | ---: | ---: |
+| Moav.AppHost.Tests | 4 | 0 | 0 |
+| Moav.Application.Tests | 600 | 0 | 0 |
+| Moav.Architecture.Tests | 113 | 0 | 0 |
+| Moav.Client.Tests | 423 | 0 | 2 |
+| Moav.Contracts.Tests | 101 | 0 | 0 |
+| Moav.Domain.Tests | 107 | 0 | 0 |
+| Moav.Examples.Bff.Tests | 72 | 0 | 0 |
+| Moav.Gateway.Tests | 479 | 0 | 2 |
+| Moav.Provider.Benchmark.Tests | 19 | 0 | 0 |
+| Moav.Provider.Conformance.Tests | 147 | 0 | 0 |
+| Moav.Provider.GroundStation.Tests | 67 | 0 | 0 |
+| Moav.Provider.SyntheticUavA.Tests | 118 | 0 | 0 |
+| Moav.Provider.SyntheticUavB.Tests | 64 | 0 | 0 |
+| Moav.Simulation.Tests | 90 | 0 | 0 |
+| **.NET total** | **2,404** | **0** | **4** |
+| @moav/client | 712 | 0 | 1 |
+| @moav/demo | 268 | 0 | 0 |
+| Root Node gate tests | 2 | 0 | 0 |
+| **npm total** | **982** | **0** | **1** |
+| Playwright, `apps/demo` | 30 | 0 | 0 |
+
+The AppHost row is from the solution run. In one of four further runs alone, one of its four tests failed (3 passed, 1 failed). The [exit record](m8-evidence.md#verification-run) describes it. Skips are harness entry points for parity, replay and crash children.
+
 ## Requirements
 
 | ID | Interview | Required behavior and acceptance evidence | Gate | Status |
@@ -167,7 +196,7 @@ Skips are harness entry points for parity, replay and crash children.
 | STO-02 | Q58–61 | Receipt-time retention, disk pressure, repeated samples and preservation through export verified | M4 | M4 passed · [Receipt cutoff, pressure, tie handling and WAL accounting](../../tests/Moav.Application.Tests/History/Maintenance/), [repeated samples through export](../../tests/Moav.Gateway.Tests/History/Export/) and [SDK export parity](m4-evidence.md#expected-and-actual) passed. Two-hour retention and endurance remain M9 |
 | HIS-01 | Q62–67 | Multi-stream filters, clocks, cursors and preceding values pass concurrent writes and retention cases | M4 | M4 passed · [Raw pages, clocks, preceding values and concurrent reads](../../tests/Moav.Application.Tests/History/Reading/), [filters and cursors](../../tests/Moav.Gateway.Tests/History/Api/) and [SDK traversal parity](m4-evidence.md#expected-and-actual) passed. Query benchmarks remain M9 |
 | HIS-02 | Q68–74 | Preserve peaks, transitions, empty buckets and parent links. Validate CSV and self-contained bundle | M4–M9 | M4 passed · [Buckets and transitions](../../tests/Moav.Application.Tests/History/Aggregation/), [CSV and bundle](../../tests/Moav.Gateway.Tests/History/Export/) and [SDK parity](m4-evidence.md#expected-and-actual) passed. M8 investigation workflows and M9 measurements remain |
-| API-01 | Q75–81 | REST works offline from hub, ETags, structured errors, versioned OpenAPI and single JSON hub verified | M4 | Partial · [History REST](../../tests/Moav.Gateway.Tests/History/Api/), [ETags](../../tests/Moav.Gateway.Tests/RestApiTests.cs), [OpenAPI drift](#m6-verification) and [resource boundaries](m6-evidence.md#sdk-results) passed. [Provider, health and diagnostics routes](../../tests/Moav.Gateway.Tests/Health/HealthTests.cs) passed. The `/system/capabilities` route is not implemented |
+| API-01 | Q75–81 | REST works offline from hub, ETags, structured errors, versioned OpenAPI and single JSON hub verified | M4 | Partial · [History REST](../../tests/Moav.Gateway.Tests/History/Api/), [ETags](../../tests/Moav.Gateway.Tests/RestApiTests.cs), [OpenAPI drift](#m6-verification) and [resource boundaries](m6-evidence.md#sdk-results) passed. [Provider, health and diagnostics routes](../../tests/Moav.Gateway.Tests/Health/HealthTests.cs) passed. The [`/system/capabilities` route](../../tests/Moav.Gateway.Tests/Telemetry/CapabilitiesTests.cs) passed in the [M8 run](#m8-verification) |
 | SUB-01 | Q82–89 | Atomic updates, snapshot boundary, mode-specific queues, discontinuities and slow clients tested | M4 | M7 passed · [Snapshot boundary](../../tests/Moav.Application.Tests/LiveSubscriptionTests.cs), [dispatcher races and slow clients](../../tests/Moav.Gateway.Tests/DispatcherRaceTests.cs), [Latest coalescing](../../tests/Moav.Gateway.Tests/Delivery/) and [SDK delivery parity](m4-evidence.md#expected-and-actual) passed for signals and reports. [Request events](evidence/m5/README.md#cross-sdk-parity) passed at M5 and [health events](evidence/m7/README.md#walkthrough) at M7 |
 | REC-01 | Q90–96 | Restore valid handles independently, reconcile version and coverage, enforce anonymous ceilings | M4–M6 | Partial · [Lifecycle](../../tests/Moav.Client.Tests/LifecycleTests.cs), [backfill snapshots and anonymous ceilings](m6-evidence.md#sdk-results) passed. Broader failure recovery and endurance remain M9 |
 | OPS-01 | Q97–105 | Registered schema-only operations, target validation and durable idempotent submission under races | M5 | M5 passed · [Target and schema validation](../../tests/Moav.Application.Tests/Requests/Admission/), [durable admission under races](../../tests/Moav.Application.Tests/Requests/Sqlite/AdmissionTests.cs), [process-kill boundaries](evidence/m5/README.md#crash-boundaries) and [SDK parity](evidence/m5/README.md#cross-sdk-parity) passed |
@@ -176,8 +205,8 @@ Skips are harness entry points for parity, replay and crash children.
 | SDK-01 | Q121–130 | Language-native parity, explicit connection, .NET DI and browser and Node consumption | M6 | Partial · [C# DI](../../tests/Moav.Client.Tests/SdkFeatureTests.cs), [parity](m6-evidence.md#sdk-results) and [installed Node 24 and browser clients](m6-evidence.md#package-and-smoke-results) passed. Node 20 consumption was not run locally. Health, diagnostics and wider compatibility remain open |
 | SDK-02 | Q131–139 | Validate typed reads, bounded caches, retries, independent cancellation and disposal | M6 | M6 verified · [Typed reads, bounded caches, retry budgets, independent cancellation and disposal](m6-evidence.md#sdk-results) passed |
 | PKG-01 | Q140–142 | Isolated packages and shared fixtures run through both example suites | M6 | M6 verified · [Five local packages, missing-artifact checks and isolated examples](m6-evidence.md#package-and-smoke-results) passed. Wider release matrix remains M9 |
-| APP-01 | Q143–152 | Direct consumer discovers capabilities, compares entities and drills into parent reports | M8 | Partial · [Edge tests](../../apps/demo/e2e/live-signal.spec.ts) cover discovery, live values and disconnect. Comparison and drill-down pending |
-| APP-02 | Q153–159 | Generic JSON operations, bounded buffers and seven workflows pass without JSONForms | M8 | Planned |
+| APP-01 | Q143–152 | Direct consumer discovers capabilities, compares entities and drills into parent reports | M8 | M8 passed locally · [Discovery, comparison and drill-down to parent reports](m8-evidence.md#workflows) in browser tests |
+| APP-02 | Q153–159 | Generic JSON operations, bounded buffers and seven workflows pass without JSONForms | M8 | Partial · [Generic JSON operations, bounded buffers and the seven workflows](m8-evidence.md#workflows) passed locally without JSONForms. Through the BFF only downstream cancellation was shown, not a saturated consumer |
 | BFF-01 | Q160–169 | One long-lived upstream client, two downstream consumers, isolated contracts, storage and recovery | M6–M9 | Partial · [Sharing, independent release, recovery and transactional collection](m6-evidence.md#bff-measurements) passed. Provider health and wider failure scenarios remain open |
 | SIM-01 | Q170–178 | Recoverable delivery, seeded generators and controlled reset yield repeatable logical sequences | M7 | M7 passed · [Seeded scheduling and scenarios](../../tests/Moav.Simulation.Tests/), [deterministic A](../../tests/Moav.Provider.SyntheticUavA.Tests/GenerationTests.cs), [replay and session reset](m2-evidence.md#quality-and-sessions) and [recovery after interruption](evidence/m7/README.md#walkthrough) passed |
 | SIM-02 | Q179–187 | Compare attempted and emitted counts to observed anomalies. Prove independent implementations | M7 | M7 passed · [Every anomaly row through the gateway](evidence/m7/README.md#anomaly-matrix) with exact counts, using independent A, B and station implementations checked by the [dependency rules](../../tests/Moav.Architecture.Tests/DependencyTests.cs) |
@@ -189,7 +218,7 @@ Skips are harness entry points for parity, replay and crash children.
 | TST-02 | Q220–226 | Crash, races, two workload profiles, mixed run and endurance targets backed by measurements | M9 | Planned |
 | CI-01 | Q227–230 | Enforce boundaries and coverage and verify clean package consumption | M9 | Partial · [M6 package consumption](m6-evidence.md#package-and-smoke-results) passed locally and is wired into [CI](../../.github/workflows/ci.yml). Coverage gates and broader release verification remain M9 |
 | REP-01 | Q231–241 | Moav project names, dependency graph, workspace and coordinated package metadata checked | M0–M6 | M6 verified · [Dependency rules](../../tests/Moav.Architecture.Tests/DependencyTests.cs), [workspace builds and package metadata](#m6-verification) passed |
-| DOC-01 | Q242–250 | Maintain glossary, decision records, staged acceptance criteria and evidence at every exit | M0–M9 | Partial · [M0 and M1](#m0-and-m1-verification), [M2](m2-evidence.md), [M3](evidence/m3/README.md), [M4](m4-evidence.md), [M5](evidence/m5/README.md), [M6](m6-evidence.md) and [M7](evidence/m7/README.md) recorded. Continue through M9 including CI and compatibility evidence |
+| DOC-01 | Q242–250 | Maintain glossary, decision records, staged acceptance criteria and evidence at every exit | M0–M9 | Partial · [M0 and M1](#m0-and-m1-verification), [M2](m2-evidence.md), [M3](evidence/m3/README.md), [M4](m4-evidence.md), [M5](evidence/m5/README.md), [M6](m6-evidence.md), [M7](evidence/m7/README.md) and [M8](m8-evidence.md) recorded. Continue through M9 including CI and compatibility evidence |
 | COV-01 | Q251–253 | Reconcile coverage, compatible revision history and persisted checkpoints after restart and reset | M4 | M4 passed · [Coverage, gaps and restart](../../tests/Moav.Gateway.Tests/History/Hosting/), [pinned recovery](../../tests/Moav.Gateway.Tests/History/Api/), [restart, expiry and new lineage](../../tests/Moav.Gateway.Tests/History/Integration/M4RecoveryTests.cs) and [SDK parity](m4-evidence.md#restart-and-coverage) passed. Crash behavior is simulated, process-kill tests remain M9 |
 | ARC-01 | Q254–258 | Optional capabilities, isolation, independent hosting and generic JSON input verified before release | M9 | Planned |
-| DEMO-01 | Q259–260 and final scope | Two independent synthetic UAV providers and exactly one station operate together. Interrupt B without stopping A or station. Repeat standalone | M7–M8 | Partial · M7 passed the [real three-source walkthrough](evidence/m7/README.md#walkthrough) through both SDKs and the BFF, including B interruption and standalone restarts. The M8 demonstration in the Vue application remains |
+| DEMO-01 | Q259–260 and final scope | Two independent synthetic UAV providers and exactly one station operate together. Interrupt B without stopping A or station. Repeat standalone | M7–M8 | M8 passed locally · The Vue application showed [three sources, B's interruption and standalone restarts](m8-evidence.md#workflows) in browser tests, after M7's [walkthrough through both SDKs and the BFF](evidence/m7/README.md#walkthrough). The presenter's [manual script was not rehearsed](m8-evidence.md#not-run) |

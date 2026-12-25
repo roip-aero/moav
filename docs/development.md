@@ -91,6 +91,68 @@ node scripts/m6-example-host.mjs --port 5080
 
 In another run `dotnet run --project examples/Moav.Examples.Bff/Moav.Examples.Bff.csproj -c Release`. Open [status](http://127.0.0.1:5090/api/status) and [collection](http://127.0.0.1:5090/api/collection). The [BFF](../examples/Moav.Examples.Bff/README.md) keeps its own SQLite records while the gateway uses temporary history. Stop each with Ctrl+C. For a disposable two-consumer run use `node scripts/m6-bff-smoke.mjs --output artifacts/m6/bff.json`.
 
+## Live demo
+
+The full script, with clicks, expected results, screenshots and troubleshooting, is the
+[live demo runbook](../apps/demo/README.md#live-demo-runbook). From the repository root, set up once:
+
+```sh
+npm ci
+npm run build --workspace @moav/client
+npm run build --workspace @moav/demo
+```
+
+Start the gateway with all three sources and history, then, in a second terminal, the application on
+<http://127.0.0.1:4173>:
+
+```sh
+dotnet run --project src/Moav.Gateway -c Release -- --Provider:Type=Demo --Provider:Seed=17 --Provider:IntervalMs=200 --History:Enabled=true
+```
+
+```sh
+npm run preview --workspace @moav/demo
+```
+
+Then:
+
+1. [Discover, subscribe and release](../apps/demo/README.md#1-discover-subscribe-release) on **Live**.
+2. [Compare history, zoom, open a report and export](../apps/demo/README.md#2-compare-history-zoom-open-the-report-export).
+3. [Inject repeated, late and invalid observations](../apps/demo/README.md#3-repeated-late-and-invalid-observations).
+4. [Follow requests to each ending](../apps/demo/README.md#4-requests-and-each-way-they-end) on **Operations**.
+5. [Lose a source, then the connection](../apps/demo/README.md#5-lose-a-source-then-the-connection).
+6. [Restart with each standalone source](#standalone-restarts), keeping the page open.
+7. [Burst with a slow consumer](../apps/demo/README.md#7-a-burst-and-a-slow-consumer):
+   `npm run test:e2e --workspace @moav/demo -- w7.spec.ts --headed`.
+
+### Standalone restarts
+
+Stop the gateway with Ctrl+C, then start one of these. Stop it before the next one.
+
+```sh
+dotnet run --project src/Moav.Gateway -c Release -- --Provider:Type=SyntheticUavA --Provider:Dataset=Simulation --Provider:Seed=17 --Provider:IntervalMs=200 --History:Enabled=true
+```
+
+```sh
+dotnet run --project src/Moav.Gateway -c Release -- --Provider:Type=SyntheticUavB --Provider:Seed=17 --Provider:IntervalMs=200 --History:Enabled=true
+```
+
+```sh
+dotnet run --project src/Moav.Gateway -c Release -- --Provider:Type=GroundStation --Provider:Seed=17 --Provider:IntervalMs=200 --History:Enabled=true
+```
+
+### BFF run
+
+With the `Demo` gateway running, start the [reference BFF](../examples/Moav.Examples.Bff/README.md) in another terminal
+and open its [status](http://127.0.0.1:5090/api/status). The
+[runbook](../apps/demo/README.md#optional-the-reference-bff) shows two downstream consumers.
+
+```sh
+dotnet run --project examples/Moav.Examples.Bff -c Release
+```
+
+The headless form of the three-source walkthrough, two BFF consumers and the restarts is
+`node scripts/m8-walkthrough.mjs --output artifacts/m8/walkthrough.json`. The M8 record did not run it.
+
 ## Run the demo
 
 Run commands from the repository root. For either UI path, install the locked dependencies with `npm ci` and run `npm run build --workspace @moav/client` to populate the SDK's `dist` exports. Repeat the build after SDK changes. Choose one path at a time because both use the same ports.

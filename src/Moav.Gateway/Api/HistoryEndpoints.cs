@@ -144,9 +144,11 @@ internal static partial class HistoryEndpoints
     private static async Task<HistoryAvailability> MetadataAsync(HttpContext context, ReceiptInterval interval, CancellationToken token)
     {
         var runtime = context.RequestServices.GetRequiredService<HistoryRuntime>();
+        // Ask on both sides of the read: evidence may be stored, or a write may fail, while it runs.
+        var uncertain = runtime.Recorder!.IsUncertain(interval);
         var coverage = await Store(context).GetCoverageAsync(interval, token).ConfigureAwait(false);
-        var status = runtime.Recorder!.Status;
-        var continuity = runtime.Recorder.IsUncertain(interval) ? Continuity.Unknown : coverage.Status switch
+        var status = runtime.Recorder.Status;
+        var continuity = uncertain || runtime.Recorder.IsUncertain(interval) ? Continuity.Unknown : coverage.Status switch
         {
             CoverageStatus.Complete => Continuity.Complete,
             CoverageStatus.Partial => Continuity.Partial,

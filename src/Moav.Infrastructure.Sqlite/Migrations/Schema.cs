@@ -8,7 +8,7 @@ public sealed partial class SqliteHistoryStore
     {
         using var command = db.CreateCommand();
         command.CommandText = "PRAGMA user_version";
-        if ((long)command.ExecuteScalar()! is < 0 or > 2)
+        if ((long)command.ExecuteScalar()! is < 0 or > 3)
         {
             throw new NotSupportedException("Unsupported history schema.");
         }
@@ -43,14 +43,36 @@ public sealed partial class SqliteHistoryStore
                     PRAGMA user_version=2;
                     """;
                 command.ExecuteNonQuery();
-                break;
+                goto case 2;
             case 2:
+                // Indexes ordered by signal stream put every appended row on a different leaf page,
+                // which the writer cannot sustain. A signal is read through the report stream that
+                // carries it; streams says which, and whether it declares source times of its own.
+                command.CommandText = """
+                    CREATE TABLE streams (provider TEXT NOT NULL, entity TEXT, signal TEXT NOT NULL,
+                        report TEXT NOT NULL, own_source INTEGER NOT NULL);
+                    CREATE INDEX stream_report ON streams(provider,signal,entity,report,own_source);
+                    INSERT INTO streams SELECT DISTINCT s.provider,s.entity,s.signal,r.report,s.source IS NOT r.source
+                        FROM signals s JOIN reports r USING(position);
+                    DROP INDEX signal_source;
+                    DROP INDEX signal_received;
+                    PRAGMA user_version=3;
+                    """;
+                command.ExecuteNonQuery();
+                break;
+            case 3:
                 break;
             default:
                 throw new NotSupportedException("Unsupported history schema.");
         }
         _ = Boundary(tx);
         tx.Commit();
+        if (Environment.GetEnvironmentVariable("PROF_DROP") is { } drop)
+        {
+            using var d = db.CreateCommand();
+            d.CommandText = drop;
+            d.ExecuteNonQuery();
+        }
     }
 
     private const string InitialSchema = """

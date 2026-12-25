@@ -21,7 +21,8 @@ public sealed record RecordingOptions(int Capacity = 2048, int BatchSize = 100)
 
 /// <summary>Queued counts successful admissions including later evictions. Lost counts accepted
 /// occurrences only. IngestionLost precedes validation. Waits counts worker waits for data or flush.
-/// Lag uses receipt time of the oldest outstanding occurrence.</summary>
+/// Lag uses receipt time of the oldest outstanding occurrence. Uncertain means some receipts are lost
+/// or unproven and storage does not say so yet.</summary>
 public sealed record RecordingStatus(long Accepted, long Queued, long Committed, long Lost,
     int Depth, int InFlight, long Overflows, long Waits, long Retries, long Failures,
     long Unresolved, StoragePosition? Position, TimeSpan Lag, bool Uncertain, long IngestionLost = 0);
@@ -32,10 +33,18 @@ public sealed class HistoryRecorder : IAsyncDisposable
     private readonly object gate = new();
     private readonly Queue<(AcceptedOccurrence Item, long Stamp)> queue = new();
     private readonly HashSet<string> pending = new(StringComparer.Ordinal);
-    private readonly Queue<RecordingGap> gaps = new();
+    // Loss evidence that is not yet durable. Every batch takes all of it, so no committed report lies
+    // between two write or queue losses that are still here.
+    private readonly List<RecordingGap> gaps = [];
+    private RecordingGap[] saving = [];
     private readonly IHistoryCoverage? coverage;
-    private DateTimeOffset? savingEvidence;
-    private DateTimeOffset? uncertainFrom;
+    // Receipts whose loss could not be queued as evidence. Stored as one uncertain gap when possible.
+    private ReceiptInterval? unproven;
+    // Receipts whose evidence this recorder can no longer store.
+    private ReceiptInterval? abandoned;
+    private bool unbounded;
+    private DateTimeOffset offeredThrough = DateTimeOffset.MinValue;
+    private long? evidenceFailedAt;
     private Task cancellation = Task.CompletedTask;
     private bool finished;
     // Receipt times of admissions the processor has not resolved yet.
@@ -73,22 +82,42 @@ public sealed class HistoryRecorder : IAsyncDisposable
 
     public Task Completion => worker;
 
+    /// <summary>Whether the interval holds receipts that are lost or unproven and not yet disclosed in storage.
+    /// Once an uncertain gap is stored, the store's own coverage answers for its interval.</summary>
     public bool IsUncertain(ReceiptInterval interval)
     {
         ArgumentNullException.ThrowIfNull(interval);
         lock (gate)
         {
-            return uncertainFrom < interval.To;
+            return Overlaps(abandoned) || Overlaps(unproven) ||
+                gaps.Concat(saving).Any(g => g.Uncertain && Overlaps(g.Interval));
         }
+
+        bool Overlaps(ReceiptInterval? other) => other is not null && other.From < interval.To && other.To > interval.From;
     }
 
-    private void MarkUncertain(DateTimeOffset receipt)
+    // Called under gate.
+    private bool Unsettled => unbounded || abandoned is not null || unproven is not null ||
+        gaps.Any(g => g.Uncertain) || saving.Any(g => g.Uncertain);
+
+    // A receipt at the end of time has no half-open interval.
+    private static ReceiptInterval? Instant(DateTimeOffset receipt) => receipt == DateTimeOffset.MaxValue
+        ? null
+        : new(receipt.ToUniversalTime(), receipt.ToUniversalTime().AddTicks(1));
+
+    private static ReceiptInterval Hull(ReceiptInterval? first, ReceiptInterval second) => first is null
+        ? second
+        : new(first.From < second.From ? first.From : second.From, first.To > second.To ? first.To : second.To);
+
+    // Called under gate.
+    private void Abandon(ReceiptInterval? interval)
     {
-        if (uncertainFrom is null || receipt < uncertainFrom)
+        if (interval is null)
         {
-            uncertainFrom = receipt;
+            unbounded = true;
+            return;
         }
-        status = status with { Uncertain = true };
+        abandoned = Hull(abandoned, interval);
     }
 
     // The deadline bounds the host wait. This task still owns the token and any
@@ -147,7 +176,7 @@ public sealed class HistoryRecorder : IAsyncDisposable
             {
                 var oldest = writingSince ?? (queue.TryPeek(out var head) ? head.Item.Report.ReceivedTimestamp : (DateTimeOffset?)null);
                 var lag = oldest.HasValue ? time.GetUtcNow() - oldest.Value : TimeSpan.Zero;
-                return status with { Depth = queue.Count, Lag = lag > TimeSpan.Zero ? lag : TimeSpan.Zero };
+                return status with { Depth = queue.Count, Lag = lag > TimeSpan.Zero ? lag : TimeSpan.Zero, Uncertain = Unsettled };
             }
         }
     }
@@ -189,14 +218,14 @@ public sealed class HistoryRecorder : IAsyncDisposable
     }
 
     /// <summary>Advance coverage as far as the oldest receipt that is not yet durable: admitted, queued,
-    /// being written, awaiting loss evidence or uncertain. A clean stop requires that none is outstanding.</summary>
+    /// being written or awaiting loss evidence. A clean stop requires that none is outstanding.</summary>
     public async Task CheckpointAsync(string session, RecorderEvent kind, CancellationToken token)
     {
         DateTimeOffset through;
         lock (gate)
         {
             if (coverage is null || aborted || kind == RecorderEvent.Stopped &&
-                (admissions.Count != 0 || savingEvidence.HasValue || gaps.Count != 0 || status.Uncertain))
+                (admissions.Count != 0 || saving.Length != 0 || gaps.Count != 0 || Unsettled))
             {
                 return;
             }
@@ -205,9 +234,12 @@ public sealed class HistoryRecorder : IAsyncDisposable
             Bound(writingSince);
             Bound(queue.TryPeek(out var head) ? head.Item.Report.ReceivedTimestamp : null);
             Bound(admissions.Count == 0 ? null : admissions.Keys.First());
-            Bound(savingEvidence);
-            Bound(gaps.Count == 0 ? null : gaps.Min(g => g.Interval.From));
-            Bound(uncertainFrom);
+            foreach (var gap in saving.Concat(gaps))
+            {
+                Bound(gap.Interval.From);
+            }
+            Bound(unproven?.From);
+            Bound(abandoned?.From);
             if (kind == RecorderEvent.Checkpoint && through <= checkpointed)
             {
                 return;
@@ -245,9 +277,13 @@ public sealed class HistoryRecorder : IAsyncDisposable
         lock (gate)
         {
             status = status with { Accepted = status.Accepted + 1 };
+            if (item.Report.ReceivedTimestamp > offeredThrough)
+            {
+                offeredThrough = item.Report.ReceivedTimestamp;
+            }
             if (closing)
             {
-                MarkUncertain(item.Report.ReceivedTimestamp);
+                Abandon(Instant(item.Report.ReceivedTimestamp));
                 status = status with { Lost = status.Lost + 1 };
                 return;
             }
@@ -255,7 +291,8 @@ public sealed class HistoryRecorder : IAsyncDisposable
             {
                 var evicted = queue.Dequeue().Item.Report;
                 pending.Remove(evicted.ObservationRef);
-                AddGap(evicted.ReceivedTimestamp, "recordingOverflow");
+                // Evictions leave the head in order; nothing between them is committed.
+                AddLoss(evicted.ReceivedTimestamp, "recordingOverflow", mergeable: true);
                 status = status with { Lost = status.Lost + 1, Overflows = status.Overflows + 1 };
             }
             pending.Add(item.Report.ObservationRef);
@@ -277,25 +314,103 @@ public sealed class HistoryRecorder : IAsyncDisposable
             Release(received);
             if (closing)
             {
-                MarkUncertain(received);
+                Abandon(Instant(received));
                 return;
             }
-            AddGap(received, "ingestionOverflow");
+            AddLoss(received, "ingestionOverflow", NothingSurvivedSinceLastIngestionLoss(received));
         }
     }
 
-    // Called under gate. Bound evidence independently so a stalled store cannot grow memory.
-    private void AddGap(DateTimeOffset received, string reason, bool uncertain = false)
+    // Called under gate. A merged interval must not reach across a report that may still be committed.
+    private bool NothingSurvivedSinceLastIngestionLoss(DateTimeOffset received)
     {
-        if (coverage is null ||
-            received == DateTimeOffset.MaxValue || gaps.Count >= Math.Max(64, options.Capacity))
+        var index = gaps.FindLastIndex(g => g.Reason == "ingestionOverflow");
+        if (index < 0)
         {
-            MarkUncertain(received);
+            return false;
+        }
+        var through = gaps[index].Interval.To;
+        if (offeredThrough >= through)
+        {
+            return false;
+        }
+        foreach (var admitted in admissions.Keys)
+        {
+            if (admitted >= received)
+            {
+                break;
+            }
+            if (admitted >= through)
+            {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    // Called under gate.
+    private void AddLoss(DateTimeOffset received, string reason, bool mergeable)
+    {
+        if (Instant(received) is not { } interval)
+        {
+            unbounded = true;
             return;
         }
-        var start = received.ToUniversalTime();
-        gaps.Enqueue(new(new(start, start.AddTicks(1)), reason, uncertain, 1));
-        wake?.TrySetResult();
+        AddGap(new(interval, reason, false, 1), mergeable);
+    }
+
+    // Called under gate. Bound evidence independently so a stalled store cannot grow memory.
+    private void AddGap(RecordingGap gap, bool mergeable)
+    {
+        if (coverage is null)
+        {
+            Abandon(gap.Interval);
+            return;
+        }
+        var index = mergeable ? gaps.FindLastIndex(g => g.Reason == gap.Reason) : -1;
+        if (index >= 0)
+        {
+            var last = gaps[index];
+            gaps[index] = last with { Interval = Hull(last.Interval, gap.Interval), LostCount = last.LostCount + gap.LostCount };
+        }
+        else if (gaps.Count < Math.Max(64, options.Capacity))
+        {
+            gaps.Add(gap);
+        }
+        else
+        {
+            unproven = Hull(unproven, gap.Interval);
+        }
+        // Queued reports carry the evidence with them; only an idle worker needs waking for it.
+        if (queue.Count == 0)
+        {
+            wake?.TrySetResult();
+        }
+    }
+
+    // Called under gate.
+    private RecordingGap[] TakeEvidence()
+    {
+        if (unproven is not null)
+        {
+            gaps.Add(new(unproven, "unproven", true));
+            unproven = null;
+        }
+        saving = [.. gaps];
+        gaps.Clear();
+        return saving;
+    }
+
+    // Called under gate. Keep failed evidence for the next write. Nothing was committed since it
+    // was taken, so write and queue losses may be joined; ingestion losses may straddle survivors.
+    private void Requeue(IEnumerable<RecordingGap> failed)
+    {
+        var newer = gaps.ToArray();
+        gaps.Clear();
+        foreach (var gap in failed.Concat(newer))
+        {
+            AddGap(gap, mergeable: gap.Reason is "writeFailure" or "recordingOverflow" or "unproven");
+        }
     }
 
     private async Task DrainAsync(CancellationToken token)
@@ -304,24 +419,47 @@ public sealed class HistoryRecorder : IAsyncDisposable
         {
             RecordingGap[] evidence = [];
             Task? wait = null;
-            ImmutableArray<AcceptedOccurrence> batch = default;
+            ImmutableArray<AcceptedOccurrence> batch = [];
             lock (gate)
             {
-                if (aborted || (closing && queue.Count == 0 && gaps.Count == 0))
+                var owed = gaps.Count > 0 || unproven is not null;
+                if (aborted || (closing && queue.Count == 0 && !owed))
                 {
                     return;
-                }
-                if (gaps.Count > 0)
-                {
-                    evidence = gaps.ToArray();
-                    gaps.Clear();
-                    savingEvidence = evidence.Min(g => g.Interval.From);
                 }
                 var delay = queue.TryPeek(out var head)
                     ? options.FlushInterval - time.GetElapsedTime(head.Stamp)
                     : Timeout.InfiniteTimeSpan;
-                if (queue.Count == 0 || (!closing && queue.Count < options.BatchSize && delay >= TimeSpan.FromMilliseconds(1)))
+                if (queue.Count != 0 && (closing || queue.Count >= options.BatchSize || delay < TimeSpan.FromMilliseconds(1)))
                 {
+                    wake = null;
+                    var items = ImmutableArray.CreateBuilder<AcceptedOccurrence>(Math.Min(options.BatchSize, queue.Count));
+                    while (items.Count < items.Capacity)
+                    {
+                        items.Add(queue.Dequeue().Item);
+                    }
+                    batch = items.MoveToImmutable();
+                    evidence = TakeEvidence();
+                    writingSince = batch[0].Report.ReceivedTimestamp;
+                    status = status with { InFlight = batch.Length };
+                }
+                else
+                {
+                    // With nothing queued, write the evidence alone, pacing retries against a failing store.
+                    if (queue.Count == 0 && owed)
+                    {
+                        var backoff = evidenceFailedAt is { } failed && !closing
+                            ? options.MaxRetryDelay - time.GetElapsedTime(failed)
+                            : TimeSpan.Zero;
+                        if (backoff < TimeSpan.FromMilliseconds(1))
+                        {
+                            evidence = TakeEvidence();
+                        }
+                        else
+                        {
+                            delay = backoff;
+                        }
+                    }
                     if (evidence.Length == 0)
                     {
                         status = status with { Waits = status.Waits + 1 };
@@ -334,18 +472,6 @@ public sealed class HistoryRecorder : IAsyncDisposable
                         }
                     }
                 }
-                else
-                {
-                    wake = null;
-                    var items = ImmutableArray.CreateBuilder<AcceptedOccurrence>(Math.Min(options.BatchSize, queue.Count));
-                    while (items.Count < items.Capacity)
-                    {
-                        items.Add(queue.Dequeue().Item);
-                    }
-                    batch = items.MoveToImmutable();
-                    writingSince = batch[0].Report.ReceivedTimestamp;
-                    status = status with { InFlight = batch.Length };
-                }
             }
             if (wait != null)
             {
@@ -355,70 +481,105 @@ public sealed class HistoryRecorder : IAsyncDisposable
                 }
                 catch (TimeoutException)
                 {
-                    // Oldest occurrence reached its flush deadline.
+                    // Oldest occurrence reached its flush deadline, or evidence is due again.
                 }
                 continue;
             }
 
-            foreach (var gap in evidence)
+            await StoreAsync(batch, evidence, token).ConfigureAwait(false);
+        }
+    }
+
+    private async Task StoreAsync(ImmutableArray<AcceptedOccurrence> batch, RecordingGap[] evidence, CancellationToken token)
+    {
+        StoragePosition? position = null;
+        // An evidence writer commits the gaps with the batch, in one transaction.
+        var combined = writer as IHistoryEvidenceWriter;
+        var stored = 0;
+        if (combined is null)
+        {
+            while (stored < evidence.Length)
             {
                 token.ThrowIfCancellationRequested();
+                var gap = evidence[stored];
                 if (!await TryStoreAsync(() => coverage!.RecordLossAsync(gap, token), token).ConfigureAwait(false))
                 {
-                    lock (gate)
-                    {
-                        MarkUncertain(gap.Interval.From);
-                    }
+                    break;
                 }
+                stored++;
             }
-            lock (gate)
-            {
-                savingEvidence = null;
-            }
-            if (batch.IsDefault)
-            {
-                continue;
-            }
-            StoragePosition? position = null;
+        }
+        var written = false;
+        if (!batch.IsEmpty || (combined is not null && evidence.Length != 0))
+        {
             var started = time.GetTimestamp();
-            await TryStoreAsync(async () =>
+            written = await TryStoreAsync(async () =>
             {
-                position = await writer.WriteBatchAsync(batch, token).ConfigureAwait(false);
+                position = combined is null
+                    ? await writer.WriteBatchAsync(batch, token).ConfigureAwait(false)
+                    : await combined.WriteBatchAsync(batch, [.. evidence], token).ConfigureAwait(false);
             }, token).ConfigureAwait(false);
-            options.BatchWritten?.Invoke(time.GetElapsedTime(started));
-            lock (gate)
+            if (!batch.IsEmpty)
             {
-                foreach (var item in batch)
+                options.BatchWritten?.Invoke(time.GetElapsedTime(started));
+            }
+        }
+        lock (gate)
+        {
+            foreach (var item in batch)
+            {
+                pending.Remove(item.Report.ObservationRef);
+            }
+            if (aborted)
+            {
+                if (!batch.IsEmpty && written)
                 {
-                    pending.Remove(item.Report.ObservationRef);
-                }
-                if (aborted)
-                {
-                    if (position is not null)
+                    status = status with
                     {
-                        status = status with
-                        {
-                            Committed = status.Committed + batch.Length,
-                            Position = position,
-                            Unresolved = status.Unresolved - batch.Length
-                        };
-                    }
-                    return;
+                        Committed = status.Committed + batch.Length,
+                        Position = position,
+                        Unresolved = status.Unresolved - batch.Length
+                    };
                 }
-                writingSince = null;
-                if (position is null)
+                return;
+            }
+            writingSince = null;
+            saving = [];
+            RecordingGap[] failed = combined is null ? evidence[stored..] : written ? [] : evidence;
+            evidenceFailedAt = batch.IsEmpty && failed.Length != 0 ? time.GetTimestamp() : null;
+            if (closing && batch.IsEmpty)
+            {
+                // No later write will come for it.
+                foreach (var gap in failed)
                 {
-                    status = status with { Lost = status.Lost + batch.Length, InFlight = 0 };
-                    foreach (var item in batch)
-                    {
-                        MarkUncertain(item.Report.ReceivedTimestamp);
-                        AddGap(item.Report.ReceivedTimestamp, "writeFailure", uncertain: true);
-                    }
+                    Abandon(gap.Interval);
+                }
+                failed = [];
+            }
+            RecordingGap[] lost = [];
+            if (!batch.IsEmpty && !written)
+            {
+                status = status with { Lost = status.Lost + batch.Length };
+                var from = batch.Min(i => i.Report.ReceivedTimestamp).ToUniversalTime();
+                var through = batch.Max(i => i.Report.ReceivedTimestamp).ToUniversalTime();
+                if (through == DateTimeOffset.MaxValue)
+                {
+                    unbounded = true;
                 }
                 else
                 {
-                    status = status with { Committed = status.Committed + batch.Length, Position = position, InFlight = 0 };
+                    lost = [new(new(from, through.AddTicks(1)), "writeFailure", true, batch.Length)];
                 }
+            }
+            else if (!batch.IsEmpty)
+            {
+                status = status with { Committed = status.Committed + batch.Length, Position = position };
+            }
+            status = status with { InFlight = 0 };
+            // Older evidence first, then this batch, then whatever was lost while it was being written.
+            if (failed.Length != 0 || lost.Length != 0)
+            {
+                Requeue(failed.Concat(lost));
             }
         }
     }
@@ -486,23 +647,25 @@ public sealed class HistoryRecorder : IAsyncDisposable
                 aborted = true;
                 if (writingSince is { } writing)
                 {
-                    MarkUncertain(writing);
+                    Abandon(Instant(writing));
                 }
-                if (savingEvidence is { } saving)
+                foreach (var gap in saving.Concat(gaps))
                 {
-                    MarkUncertain(saving);
+                    Abandon(gap.Interval);
                 }
-                foreach (var gap in gaps)
+                if (unproven is not null)
                 {
-                    MarkUncertain(gap.Interval.From);
+                    Abandon(unproven);
+                    unproven = null;
                 }
                 foreach (var (item, _) in queue)
                 {
-                    MarkUncertain(item.Report.ReceivedTimestamp);
+                    Abandon(Instant(item.Report.ReceivedTimestamp));
                     pending.Remove(item.Report.ObservationRef);
                 }
                 status = status with { Unresolved = queue.Count + status.InFlight, InFlight = 0 };
                 gaps.Clear();
+                saving = [];
                 queue.Clear();
                 writingSince = null;
                 cancellation = stop.CancelAsync();

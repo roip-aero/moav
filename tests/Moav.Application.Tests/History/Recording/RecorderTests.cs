@@ -284,6 +284,8 @@ public class RecorderTests
     public async Task Checkpoint_certifies_receipts_before_a_later_write_failure()
     {
         writer.FailuresRemaining = 1;
+        // Until the failure's gap is stored, coverage may not pass the failed receipt.
+        writer.GapFailuresRemaining = int.MaxValue;
         writer.Release.SetResult();
         await using var recorder = new HistoryRecorder(writer, fixture.Time, new(BatchSize: 1) { MaxAttempts = 1 });
         fixture.Time.Advance(TimeSpan.FromSeconds(1));
@@ -291,7 +293,7 @@ public class RecorderTests
         Processor(recorder).Process(new AdmittedReport(TestFixture.Make("unit-a", 1, TestFixture.Start), failed));
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(Token);
         timeout.CancelAfter(TimeSpan.FromSeconds(10));
-        while (!recorder.Status.Uncertain)
+        while (recorder.Status.Lost == 0)
         {
             timeout.Token.ThrowIfCancellationRequested();
             await Task.Yield();
@@ -307,6 +309,7 @@ public class RecorderTests
     {
         public readonly List<RecorderMarker> Markers = [];
         public int FailuresRemaining;
+        public int GapFailuresRemaining;
         public bool IgnoreCancellation;
         public readonly TaskCompletionSource Entered = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public readonly TaskCompletionSource Release = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -314,6 +317,10 @@ public class RecorderTests
 
         public Task RecordLossAsync(RecordingGap gap, CancellationToken cancellationToken)
         {
+            if (GapFailuresRemaining-- > 0)
+            {
+                return Task.FromException(new IOException("synthetic unavailable store"));
+            }
             Gaps.Add(gap);
             return Task.CompletedTask;
         }

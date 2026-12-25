@@ -7,7 +7,7 @@ public sealed partial class SqliteHistoryStore
 {
     private static RawPage<TKey, T> MergeReceived<TKey, T>(RawQuery<TKey> query, StoragePosition boundary,
         Func<TKey, (string Provider, string? Entity, string Id)> key, Func<SqliteDataReader, T> decode,
-        Func<SqliteCommand> build, CancellationToken token) where TKey : notnull
+        Func<TKey, SqliteCommand?> build, CancellationToken token) where TKey : notnull
     {
         var comparer = Comparer<(long Time, long Order, string Id)>.Create((a, b) =>
         {
@@ -19,14 +19,15 @@ public sealed partial class SqliteHistoryStore
             return result == 0 ? StringComparer.Ordinal.Compare(a.Id, b.Id) : result;
         });
         var queue = new PriorityQueue<int, (long Time, long Order, string Id)>(comparer);
-        var cursors = new List<SqliteDataReader>();
+        // A stream with no recorded parent has no cursor.
+        var cursors = new SqliteDataReader?[query.Streams.Length];
         var commands = new List<SqliteCommand>();
         var items = query.Streams.Select(_ => new List<HistoryItem<T>>()).ToArray();
 
         void Advance(int index)
         {
             token.ThrowIfCancellationRequested();
-            var row = cursors[index];
+            var row = cursors[index]!;
             if (row.Read())
             {
                 queue.Enqueue(index, (row.GetInt64(row.FieldCount - 2), row.GetInt64(0), key(query.Streams[index]).Id));
@@ -37,18 +38,16 @@ public sealed partial class SqliteHistoryStore
         {
             for (int i = 0; i < query.Streams.Length; i++)
             {
-                var (provider, entity, id) = key(query.Streams[i]);
-                var command = build();
-                commands.Add(command);
-                command.Parameters[0].Value = provider;
-                command.Parameters[1].Value = (object?)entity ?? DBNull.Value;
-                command.Parameters[2].Value = id;
-                cursors.Add(command.ExecuteReader());
-                Advance(i);
+                if (build(query.Streams[i]) is { } command)
+                {
+                    commands.Add(command);
+                    cursors[i] = command.ExecuteReader();
+                    Advance(i);
+                }
             }
             for (int n = 0; n < query.Limit && queue.TryDequeue(out int index, out var head); n++)
             {
-                items[index].Add(new(decode(cursors[index]), Position(boundary.Lineage, head.Order), Time(head.Time), false));
+                items[index].Add(new(decode(cursors[index]!), Position(boundary.Lineage, head.Order), Time(head.Time), false));
                 Advance(index);
             }
             return new(PositionStatus.Available, boundary,
@@ -58,7 +57,7 @@ public sealed partial class SqliteHistoryStore
         {
             foreach (var cursor in cursors)
             {
-                cursor.Dispose();
+                cursor?.Dispose();
             }
             foreach (var command in commands)
             {

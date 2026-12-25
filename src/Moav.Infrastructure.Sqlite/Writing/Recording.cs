@@ -72,13 +72,15 @@ public sealed partial class SqliteHistoryStore
     }
 
     public Task RecordLossAsync(RecordingGap gap, CancellationToken cancellationToken) =>
-        WriteAsync(tx =>
-        {
-            using var insert = Query(tx, "INSERT INTO gaps VALUES($a,$b,$reason,$uncertain,$count,$provider)",
-                ("$a", gap.Interval.From.UtcTicks), ("$b", gap.Interval.To.UtcTicks), ("$reason", gap.Reason),
-                ("$uncertain", gap.Uncertain), ("$count", gap.LostCount), ("$provider", gap.ProviderId));
-            return insert.ExecuteNonQuery();
-        }, cancellationToken);
+        WriteAsync(tx => InsertGap(tx, gap), cancellationToken);
+
+    private static int InsertGap(SqliteTransaction tx, RecordingGap gap)
+    {
+        using var insert = Query(tx, "INSERT INTO gaps VALUES($a,$b,$reason,$uncertain,$count,$provider)",
+            ("$a", gap.Interval.From.UtcTicks), ("$b", gap.Interval.To.UtcTicks), ("$reason", gap.Reason),
+            ("$uncertain", gap.Uncertain), ("$count", gap.LostCount), ("$provider", gap.ProviderId));
+        return insert.ExecuteNonQuery();
+    }
 
     public Task<HistoryCoverage> GetCoverageAsync(ReceiptInterval interval, CancellationToken cancellationToken) =>
         ReadAsync(tx =>

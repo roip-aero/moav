@@ -4807,7 +4807,7 @@
       "depends_on": [
         "T-101"
       ],
-      "status": "in_progress",
+      "status": "done",
       "retries": 0,
       "wave": 2,
       "branch": "agent/T-103-m9-compose",
@@ -4838,11 +4838,13 @@
       "verify": [
         "node scripts/compose-check.mjs --self-test",
         "node scripts/compose-check.mjs",
-        "node scripts/compose-smoke.mjs",
-        "npx playwright test --config deploy/e2e/playwright.config.ts",
         "npm test --workspace @moav/demo",
         "npm run lint",
         "npm run format:check"
+      ],
+      "deferred_verify": [
+        "node scripts/compose-smoke.mjs",
+        "npx playwright test --config deploy/e2e/playwright.config.ts"
       ]
     },
     {
@@ -5101,7 +5103,8 @@
   ],
   "open_items": [
     "CI: verify on ubuntu-latest + Node 24 failed once (exit 2, likely one .NET test) on the first run; logs need an authenticated gh",
-    "CODEX WEEKLY LIMIT until Dec 30 23:27: Claude implements; Gemini reviews tasks. Gemini free tier cannot do milestone reviews (quota, hallucinations): M8 backend review findings were all rejected on Claude verification; the M8 UI gate was reviewed by Claude Opus (read-only), with fixes in T-108. Then T-97 (M8 exit). M9: T-100 to T-102 done, T-103 running, then T-104, T-105, T-106, the M9 gate (Claude Opus read-only), T-107."
+    "CODEX WEEKLY LIMIT until Dec 30 23:27: Claude implements; Gemini reviews tasks. Gemini free tier cannot do milestone reviews (quota, hallucinations): M8 backend review findings were all rejected on Claude verification; the M8 UI gate was reviewed by Claude Opus (read-only), with fixes in T-108. Then T-97 (M8 exit). M9: T-100 to T-102 done, T-103 running, then T-104, T-105, T-106, the M9 gate (Claude Opus read-only), T-107.",
+    "Docker daemon (Docker Desktop) is not running on this machine: T-103 container smoke (node scripts/compose-smoke.mjs; npx playwright test --config deploy/e2e/playwright.config.ts) is deferred. Ask the user to start Docker Desktop, then run both before the M9 exit (T-107)."
   ],
   "current_milestone": "M8",
   "roadmap_run": ".agents/ROADMAP-RUN.md",

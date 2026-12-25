@@ -1,145 +1,147 @@
-import { readFile, writeFile } from 'node:fs/promises';
-import path from 'node:path';
-import type { Page } from '@playwright/test';
-import { repoRoot } from '../support/processes';
-import { expect, test } from '../support/stack';
+import type { Locator, Page } from '@playwright/test';
+import { expect, expectConnected, test } from '../support/stack';
 import type { Stack } from '../support/stack';
 
-// The tests may use fixture knowledge to decide what to look for; the application itself discovers everything.
-const LEVEL_SIGNAL_ID = 'a.level';
-
-interface CatalogSignal {
-  readonly providerId: string;
-  readonly id: string;
-  readonly displayName: string;
-  readonly unit?: string;
-}
-
+// The tests read the running gateway's catalog to decide what to look for; the application discovers everything itself.
 interface Catalog {
-  readonly sources: readonly { readonly providerId: string; readonly displayName: string }[];
-  readonly entities: readonly { readonly providerId: string; readonly id: string; readonly displayName: string }[];
-  readonly signals: readonly CatalogSignal[];
+  readonly sources: readonly { readonly providerId: string }[];
+  readonly entities: readonly { readonly providerId: string; readonly id: string }[];
+  readonly reports: readonly { readonly providerId: string; readonly id: string; readonly entityScoped: boolean }[];
+  readonly signals: readonly {
+    readonly providerId: string;
+    readonly id: string;
+    readonly valueType: string;
+    readonly unit?: string;
+    readonly tags: readonly string[];
+  }[];
 }
 
-interface Target {
-  readonly source: string;
-  readonly entity: { readonly id: string; readonly displayName: string };
-  readonly signal: CatalogSignal;
-}
-
-/** The level stream as the running gateway publishes it. */
-async function findTarget(stack: Stack): Promise<Target> {
+async function readCatalog(stack: Stack): Promise<Catalog> {
   const response = await fetch(`${stack.gateway.url}/api/v1/catalog`);
   expect(response.status).toBe(200);
-  const catalog = (await response.json()) as Catalog;
-  const signal = catalog.signals.find((s) => s.id === LEVEL_SIGNAL_ID);
-  const entity = catalog.entities.find((e) => e.providerId === signal?.providerId);
-  const source = catalog.sources.find((s) => s.providerId === signal?.providerId);
-  if (!signal?.unit || !entity || !source) {
-    throw new Error('The catalog lacks the level signal with a unit, its entity or its source.');
-  }
-  return { source: source.displayName, entity, signal };
+  return (await response.json()) as Catalog;
 }
 
-function labelOf(signal: CatalogSignal): string {
-  return `${signal.displayName} (${signal.unit ?? ''})`;
-}
-
-async function pick(page: Page, testId: string, option: string): Promise<void> {
-  await page.getByTestId(testId).click();
-  const item = page.getByRole('option', { name: option, exact: true });
-  await expect(item).toBeVisible();
-  await item.click();
-  await expect(page.getByRole('listbox')).toBeHidden();
-}
-
-/** Opens the app, waits for the connection and selects the target stream by the label the picker must show. */
-async function selectStream(page: Page, url: string, t: Target, label: string): Promise<void> {
-  await page.goto(url);
-  await expect(page.getByTestId('connection-state').filter({ hasText: /^\s*connected\s*$/ })).toBeVisible({
-    timeout: 30_000,
+/** One comparable numeric signal of each of the three sources. */
+function comparable(catalog: Catalog) {
+  return catalog.sources.map(({ providerId }) => {
+    const signal = catalog.signals.find(
+      (s) => s.providerId === providerId && s.tags.includes('comparable') && /int|float|decimal/.test(s.valueType),
+    );
+    if (!signal) throw new Error(`Source ${providerId} has no comparable numeric signal.`);
+    return signal;
   });
-  await pick(page, 'source-select', t.source);
-  await pick(page, 'entity-select', t.entity.displayName);
-  await page.getByTestId('signal-select').click();
-  await expect(page.getByRole('option', { name: label, exact: true })).toBeVisible();
-  await page.getByRole('option', { name: label, exact: true }).click();
-  await expect(page.getByTestId('signal-select')).toContainText(label);
 }
 
-/**
- * Samples the live row until at least two distinct finite numeric values and two distinct deliveries have been shown.
- * Every sample must belong to the selected stream and carry `unit`.
- */
-async function expectLiveValues(page: Page, t: Target, unit: string): Promise<void> {
-  await expect(page.getByTestId('stream-status')).toHaveText('live');
-  const unitSuffix = ` ${unit}`;
-  const deliveries = new Set<string>();
-  const values = new Set<number>();
-  await expect
-    .poll(
-      async () => {
-        const text = async (id: string): Promise<string> => (await page.getByTestId(id).textContent()) ?? '';
-        const [provider, entityId, signalId, value, received, sequence] = await Promise.all([
-          text('provider-id'),
-          text('entity-id'),
-          text('signal-id'),
-          text('value'),
-          text('received-timestamp'),
-          text('ingestion-sequence'),
-        ]);
-        expect([provider, entityId, signalId]).toEqual([t.signal.providerId, t.entity.id, t.signal.id]);
-        expect(value.endsWith(unitSuffix), `value '${value}' ends with '${unitSuffix}'`).toBe(true);
-        const numeric = Number(value.slice(0, -unitSuffix.length));
-        expect(Number.isFinite(numeric), `value '${value}' is a finite number`).toBe(true);
-        values.add(numeric);
-        deliveries.add(`${received}#${sequence}`);
-        return Math.min(values.size, deliveries.size);
-      },
-      { timeout: 20_000, intervals: [200] },
-    )
-    .toBeGreaterThanOrEqual(2);
-  await expect(page.getByTestId('received-timestamp')).toHaveText(/^\d{4}-\d{2}-\d{2}T/);
+function checkbox(page: Page, providerId: string, signalId: string): Locator {
+  return page.locator(`input[data-provider="${providerId}"][data-signal="${signalId}"]`).first();
 }
 
-test('discovers the published descriptor and shows live values', async ({ page, launch }) => {
-  const stack = await launch({ providerType: 'SyntheticUavA' });
-  const t = await findTarget(stack);
-  await selectStream(page, stack.app.url, t, labelOf(t.signal));
-  await expectLiveValues(page, t, t.signal.unit ?? '');
-});
+function row(page: Page, providerId: string, signalId: string): Locator {
+  return page.locator(`[data-testid="stream-row"][data-provider="${providerId}"][data-signal="${signalId}"]`);
+}
 
-test('discovers a changed descriptor, keeps the live stream and makes a gateway stop visible', async ({
+/** Waits until the cell has shown two different texts. */
+async function expectAdvance(cell: Locator): Promise<void> {
+  await expect(cell).not.toHaveText('');
+  const first = (await cell.textContent()) ?? '';
+  await expect(cell).not.toHaveText(first, { timeout: 30_000 });
+}
+
+test('subscribes three comparable signals and a report, shows them advancing and removes them all', async ({
   page,
   launch,
 }) => {
-  const stack = await launch({
-    providerType: 'SyntheticUavA',
-    prepare: async (directory) => {
-      const fixture = await readFile(path.join(repoRoot, 'contracts/fixtures/a-overview/catalog.json'), 'utf8');
-      const catalog = JSON.parse(fixture) as Catalog;
-      const signals = catalog.signals.map((signal) =>
-        signal.id === LEVEL_SIGNAL_ID ? { ...signal, displayName: 'Revised level', unit: 'ticks' } : signal,
-      );
-      const catalogPath = path.join(directory, 'catalog.json');
-      await writeFile(catalogPath, JSON.stringify({ ...catalog, revision: 'demo-a-r2', signals }));
-      return { catalogPath };
-    },
-  });
-  const t = await findTarget(stack);
-  expect(t.signal).toMatchObject({ displayName: 'Revised level', unit: 'ticks' });
+  const stack = await launch();
+  const catalog = await readCatalog(stack);
+  const signals = comparable(catalog);
+  const report = catalog.reports.find((r) => r.providerId === signals[0]?.providerId);
+  if (!report) throw new Error('The first source has no report.');
 
-  await test.step('the picker shows the changed display name and unit', async () => {
-    await selectStream(page, stack.app.url, t, labelOf(t.signal));
+  await page.goto(stack.app.url);
+  await expectConnected(page);
+  await expect(page.getByTestId('no-stream')).toContainText('Pick a source');
+
+  await test.step('the tree shows all three origins and is searchable', async () => {
+    await expect(page.getByTestId('tree-source')).toHaveCount(3);
+    await page.getByTestId('tree-search').locator('input').fill('nothing like this');
+    await expect(page.getByTestId('tree-no-match')).toBeVisible();
+    await page.getByTestId('tree-search').locator('input').fill('');
   });
 
-  await test.step('live values from the real gateway keep updating with the changed unit', async () => {
-    await expectLiveValues(page, t, 'ticks');
+  await test.step('three signals advance, each with its unit and quality', async () => {
+    for (const s of signals) await checkbox(page, s.providerId, s.id).check();
+    await expect(page.getByTestId('stream-row')).toHaveCount(3);
+    for (const s of signals) {
+      const stream = row(page, s.providerId, s.id);
+      await expect(stream.getByTestId('stream-status')).toHaveText('live');
+      await expect(stream.getByTestId('unit')).toHaveText(s.unit ?? '');
+      await expect(stream.getByTestId('validity')).toHaveText(/^(valid|invalid)$/);
+      await expect(stream.getByTestId('availability')).toHaveText(/^(present|null|absent)$/);
+      await expect(stream.getByTestId('freshness')).toHaveText(/^(fresh|stale)$/);
+      await expect(stream.getByTestId('delivery')).toContainText('everyObservation');
+      await expect(stream.getByTestId('source-timestamp')).toContainText(/\d{4}-\d{2}-\d{2}T|not provided/);
+      await expectAdvance(stream.getByTestId('received-timestamp'));
+      await expectAdvance(stream.getByTestId('value'));
+    }
+    const units = new Set(signals.map((s) => s.unit));
+    await expect(page.getByTestId('unit-chart')).toHaveCount(units.size);
+    await expect(page.getByTestId('chart-series')).toHaveCount(3);
   });
 
-  await test.step('killing the gateway shows a visible interrupted or disconnected state within 15 s', async () => {
-    await stack.gateway.stop();
-    const down = page.getByTestId('connection-state').filter({ hasText: /^\s*(interrupted|disconnected)\s*$/ });
-    await expect(down).toBeVisible({ timeout: 15_000 });
+  await test.step('a report subscription shows its latest payload', async () => {
+    await page
+      .locator(`[data-testid="report-toggle"][data-provider="${report.providerId}"][data-report="${report.id}"]`)
+      .first()
+      .click();
+    const card = page.getByTestId('report-card');
+    await expect(card.getByTestId('report-status')).toHaveText('live');
+    await expect(card.getByTestId('report-payload')).toContainText('{');
+    await expectAdvance(card.getByTestId('report-received'));
   });
+
+  await test.step('a cut connection is shown and delivery recovers', async () => {
+    const [first] = signals;
+    const stream = row(page, first?.providerId ?? '', first?.id ?? '');
+    stack.proxy.cut();
+    await expect(stream.getByTestId('stream-status')).toHaveText('interrupted', { timeout: 30_000 });
+    stack.proxy.restore();
+    await expect(stream.getByTestId('stream-status')).toHaveText('live', { timeout: 60_000 });
+    await expectAdvance(stream.getByTestId('received-timestamp'));
+  });
+
+  await test.step('the page does not scroll sideways on a phone', async () => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBeLessThanOrEqual(0);
+    await page.setViewportSize({ width: 1280, height: 720 });
+  });
+
+  await test.step('removing everything empties the workspace', async () => {
+    await page.getByTestId('remove-all').click();
+    await expect(page.getByTestId('stream-row')).toHaveCount(0);
+    await expect(page.getByTestId('report-card')).toHaveCount(0);
+    await expect(page.getByTestId('no-stream')).toBeVisible();
+    for (const s of signals) await expect(checkbox(page, s.providerId, s.id)).not.toBeChecked();
+  });
+});
+
+test('shows loading and catalog-error states', async ({ page, launch }) => {
+  const stack = await launch();
+  let answer: () => void = () => undefined;
+  const held = new Promise<void>((resolve) => (answer = resolve));
+  await page.route('**/api/v1/catalog*', async (route) => {
+    await held;
+    await route.fulfill({ status: 404 });
+  });
+  await page.goto(stack.app.url);
+  await expect(page.getByTestId('catalog-loading')).toBeVisible();
+  answer();
+  const error = page.getByTestId('catalog-error');
+  await expect(error).toContainText('Catalog unavailable');
+  await expect(page.getByTestId('catalog-loading')).toBeHidden();
+  await expectConnected(page);
+  await page.unroute('**/api/v1/catalog*');
+  await error.getByRole('button', { name: 'Retry' }).click();
+  await expect(error).toBeHidden();
+  await expect(page.getByTestId('discovery-tree')).toBeVisible();
 });

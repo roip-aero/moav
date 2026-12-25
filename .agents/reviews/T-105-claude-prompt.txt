@@ -1,0 +1,20 @@
+Implement task T-105: Benchmark, endurance and process-kill recovery harnesses with measured evidence.
+You are working in an isolated git worktree of the Moav repository on branch agent/T-105-m9-perf-recovery.
+Read C:/Workspaces/moav/.agents/GOAL.md and C:/Workspaces/moav/.agents/context/architecture.md (absolute paths in the main checkout; the "Orchestrator decisions" section is binding and newer than any copy in this worktree), and these ADR/spec references: docs/decisions/README.md, .agents/context/architecture.md, .agents/context/roadmap-map.md#milestone-m9.
+Files you own (do not touch anything else): scripts/load/**, scripts/load.ps1, scripts/load.sh, tests/Moav.Application.Tests/Recovery/**, docs/implementation/evidence/m9/performance/**.
+NEVER edit Moav.slnx or Directory.Packages.props: build/test your projects by path (dotnet build <csproj>, dotnet test <csproj>); if you need a NuGet package not centrally declared, use VersionOverride on the PackageReference.
+Acceptance criteria:
+- TST-02, verification.md 'Workloads': the harness runs one gateway with the in-process Benchmark provider in the interactive (15x200), backend (5x2000, mixed policies) and mixed profiles, with sustained, peak-burst and deliberate-overload phases, using the published C# SDK surface. Short correctness mode (--smoke) runs in under 3 minutes and exits nonzero on unexplained loss.
+- TST-02: the output JSON records build, machine, dataset revision, seed, rates, SDK modes, concurrency, storage settings, offered and admitted rates, drops, backpressure, percentile method and raw samples. A run whose offered rate falls below target is marked failed, not passed.
+- TST-02: all six p95 targets are measured with export disabled, and the sustained profile is repeated with OTLP export enabled. Each row is reported pass or fail against the unchanged target. BenchmarkDotNet covers the extraction and serialization hot paths.
+- TST-02, STO-02, REL-01: an endurance mode takes --duration and samples memory, GC, worker and subscription counts, database and WAL size, latency, gaps and backlog. Run the 15-minute smoke, and the 2-hour retention run when feasible. Record the 8-hour run as not run unless it was actually completed.
+- REL-01, COV-01, verification.md 'Test suites': child-process kill tests during a history storage transaction, retention and catalog initialization assert no partial batches, consistent coverage and a successful restart. Failure points are reached by deterministic signals, not timing.
+- DOC-01: evidence/m9/performance/README.md gives exact commands, results, failures and limits.
+- Do not edit Moav.slnx or Directory.Packages.props: list needed projects/packages in the summary (the orchestrator adds them)
+If C:/Workspaces/moav/.agents/reviews/T-105-findings.md exists (absolute path, outside this worktree), fix every listed blocker in it first.
+Write tests first where the docs require it. Use only invented synthetic data.
+Before finishing run: dotnet build and dotnet test for your projects (-c Release, warnings are errors), dotnet format <csproj> --verify-no-changes, and for npm work: npm run lint, npm run format:check, npm test. Fix failures. Do NOT commit; leave changes in the working tree. End with a short summary of files changed and test results.
+
+Work only inside C:/Workspaces/wt-T-105. Do not commit, push, or change git branches.
+The orchestrator runs the task verify commands EXACTLY as listed (same paths, same script arguments). Before finishing, run every one of them yourself and make each pass; do not rename projects or change script interfaces away from them.
+End with a concise summary per acceptance criterion.

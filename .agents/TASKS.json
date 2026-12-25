@@ -5022,7 +5022,10 @@
         "T-103",
         "T-104",
         "T-105",
-        "T-106"
+        "T-106",
+        "T-110",
+        "T-111",
+        "T-109"
       ],
       "status": "pending",
       "retries": 0,
@@ -5049,7 +5052,8 @@
         "DOC-01: an M9 verification table gives per-project .NET, per-workspace Vitest and root node test counts, with failures and skips, taken from three consecutive actual runs. Earlier historical tables are unchanged.",
         "TST-01, verification.md 'Seven acceptance workflows': the evidence record maps each of the seven workflows and ARC-01 to a named test and its observed result, or marks it open.",
         "DEP-01: development.md documents native, hybrid, Aspire and Compose startup, volumes, origin allowlist, telemetry export, coverage, load and endurance commands. Each documented command was run, or is marked as not run.",
-        "Do not edit Moav.slnx or Directory.Packages.props: list needed projects/packages in the summary (the orchestrator adds them)"
+        "Do not edit Moav.slnx or Directory.Packages.props: list needed projects/packages in the summary (the orchestrator adds them)",
+        "Resolves M9 gate findings H2, H3, M4 and L4 in C:/Workspaces/moav/.agents/reviews/T-107x-findings.md: rerun the benchmarks after T-110 and report the latency targets honestly; run the required two-hour and eight-hour runs (in the background; record real results); meet the branch-coverage targets by adding tests, or record honestly any that are still unmet; update the specification statement about benchmarks."
       ],
       "verify": [
         "dotnet build Moav.slnx -c Release",
@@ -5133,12 +5137,95 @@
         "dotnet test --project tests/Moav.Examples.Bff.Tests/Moav.Examples.Bff.Tests.csproj -c Release",
         "dotnet format tests/Moav.Examples.Bff.Tests/Moav.Examples.Bff.Tests.csproj --verify-no-changes"
       ]
+    },
+    {
+      "id": "T-110",
+      "key": "m9-gate-history",
+      "milestone": "M9",
+      "title": "M9 gate fixes: history throughput at the supported sustained rate; recovery from uncertain coverage",
+      "owner": "claude",
+      "reviewer": "gemini",
+      "reviewer_fallback": "codex",
+      "depends_on": [
+        "T-106"
+      ],
+      "status": "pending",
+      "retries": 0,
+      "wave": 5,
+      "branch": "agent/T-110-m9-gate-history",
+      "worktree": "../wt-T-110",
+      "adr_refs": [
+        ".agents/reviews/M9-gate-review.md"
+      ],
+      "files": [
+        "src/Moav.Application/History/**",
+        "src/Moav.Infrastructure.Sqlite/**",
+        "src/Moav.Gateway/Api/HistoryEndpoints.cs",
+        "tests/Moav.Application.Tests/History/**",
+        "tests/Moav.Infrastructure.Sqlite.Tests/**",
+        "tests/Moav.Gateway.Tests/History/**"
+      ],
+      "acceptance_criteria": [
+        "Fix every finding in C:/Workspaces/moav/.agents/reviews/T-110-findings.md, each with a deterministic regression test (or a harness self-check) that fails before the fix",
+        "No regression: all verify commands pass (tests 3 times); build 0 warnings; formatters and linters clean",
+        "Do not edit Moav.slnx or Directory.Packages.props",
+        "Measured with the M9 load harness, at the supported sustained rate in docs/specification/verification.md: history records every accepted report with no unexplained loss in a 15-minute run; record the before and after figures in your summary"
+      ],
+      "verify": [
+        "dotnet build src/Moav.Gateway/Moav.Gateway.csproj -c Release",
+        "dotnet test --project tests/Moav.Application.Tests/Moav.Application.Tests.csproj -c Release",
+        "dotnet test --project tests/Moav.Gateway.Tests/Moav.Gateway.Tests.csproj -c Release",
+        "dotnet run --project scripts/load/Moav.Load.csproj -c Release -- --smoke",
+        "dotnet run --project scripts/load/Moav.Load.csproj -c Release -- --duration 00:15:00"
+      ]
+    },
+    {
+      "id": "T-111",
+      "key": "m9-gate-harness-ci",
+      "milestone": "M9",
+      "title": "M9 gate fixes: load and endurance job verdicts, demo Playwright in CI, compose BFF proof, tool manifest",
+      "owner": "claude",
+      "reviewer": "gemini",
+      "reviewer_fallback": "codex",
+      "depends_on": [
+        "T-106"
+      ],
+      "status": "pending",
+      "retries": 0,
+      "wave": 5,
+      "branch": "agent/T-111-m9-gate-harness-ci",
+      "worktree": "../wt-T-111",
+      "adr_refs": [
+        ".agents/reviews/M9-gate-review.md"
+      ],
+      "files": [
+        "scripts/load/**",
+        "scripts/compose-smoke.mjs",
+        "scripts/coverage.mjs",
+        "deploy/**",
+        ".github/**",
+        "dotnet-tools.json"
+      ],
+      "acceptance_criteria": [
+        "Fix every finding in C:/Workspaces/moav/.agents/reviews/T-111-findings.md, each with a deterministic regression test (or a harness self-check) that fails before the fix",
+        "No regression: all verify commands pass (tests 3 times); build 0 warnings; formatters and linters clean",
+        "Do not edit Moav.slnx or Directory.Packages.props"
+      ],
+      "verify": [
+        "dotnet build scripts/load/Moav.Load.csproj -c Release",
+        "dotnet run --project scripts/load/Moav.Load.csproj -c Release -- --smoke",
+        "node scripts/coverage.mjs --self-test",
+        "node scripts/compose-check.mjs",
+        "npm run lint",
+        "npm run format:check"
+      ]
     }
   ],
   "open_items": [
     "CI: verify on ubuntu-latest + Node 24 failed once (exit 2, likely one .NET test) on the first run; logs need an authenticated gh",
     "CODEX WEEKLY LIMIT until Dec 30 23:27: Claude implements; Gemini reviews tasks. Gemini free tier cannot do milestone reviews (quota, hallucinations): M8 backend review findings were all rejected on Claude verification; the M8 UI gate was reviewed by Claude Opus (read-only), with fixes in T-108. Then T-97 (M8 exit). M9: T-100 to T-102 done, T-103 running, then T-104, T-105, T-106, the M9 gate (Claude Opus read-only), T-107.",
-    "Docker daemon (Docker Desktop) is not running on this machine: T-103 container smoke (node scripts/compose-smoke.mjs; npx playwright test --config deploy/e2e/playwright.config.ts) is deferred. Ask the user to start Docker Desktop, then run both before the M9 exit (T-107)."
+    "Docker daemon (Docker Desktop) is not running on this machine: T-103 container smoke (node scripts/compose-smoke.mjs; npx playwright test --config deploy/e2e/playwright.config.ts) is deferred. Ask the user to start Docker Desktop, then run both before the M9 exit (T-107).",
+    "M9 gate NOT READY (1C/3H/4M/4L, Claude Opus review). Fixes: T-110 (history throughput, uncertain coverage) and T-111 (harness, CI, compose); T-107 covers H2, H3, M4 and L4, including the two-hour and eight-hour runs. Claude weekly budget at 57% (guard 65%, resets Dec 28 13:00): if the guard is reached, pause new implementation until the reset."
   ],
   "current_milestone": "M9",
   "roadmap_run": ".agents/ROADMAP-RUN.md",

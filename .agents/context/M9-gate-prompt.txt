@@ -1,0 +1,18 @@
+Milestone gate review for M9, hardening and release (findings only; do not edit any files). M9 is defined by:
+- the tasks with milestone "M9" in .agents/TASKS.json (their acceptance criteria);
+- docs/implementation/roadmap.md (the M9 exit criteria and V1 release readiness);
+- docs/specification/, especially verification, operations and deployment.
+
+Review the change with `git diff 309b61f HEAD -- src providers tests packages apps contracts scripts deploy .github examples`, reading the full files for context. Evidence is under docs/implementation/evidence/m9/.
+
+Report only concrete, verifiable defects, quoting the actual code for each:
+1. crashes or unobserved exceptions;
+2. data-correctness or durability bugs;
+3. security problems: origin allowlist, configuration validation, secrets in logs or telemetry, Compose defaults;
+4. release blockers: CI that can pass without running what it claims, coverage gates that measure nothing, a clean-installation check that is not clean, Compose or Aspire paths that cannot work;
+5. evidence that misreports results;
+6. M9 acceptance or roadmap exit gaps.
+
+Known and accepted: the Docker daemon is not running on this machine, so the container smoke (node scripts/compose-smoke.mjs; deploy/e2e Playwright) is deferred until the user starts Docker Desktop. Do not report that as a defect, but do report defects in those scripts themselves.
+
+Output Markdown with sections Critical, High, Medium and Low, one "### <ID>. <title>" heading per finding (IDs C1, H1, M1, L1 ...), each with a file:line, the quoted code, a concrete failure scenario and a minimal fix. End with "**M9 exit verdict: READY**" or "**M9 exit verdict: NOT READY** — <reason>".

@@ -15,6 +15,7 @@ The BFF listens on `http://127.0.0.1:5090` and accepts loopback host names only.
 | `Bff:DatabasePath` | `data/bff-records.db` | The application's own SQLite file |
 | `Bff:CollectIntervalMs` | `1000` | Background collection period |
 | `Bff:RetryDelayMs` | `500` | Reconnect and resubscribe delay |
+| `Bff:ReconnectStallMs` | `35000` | How long an answering gateway may stay unreconnected before the connection is replaced |
 | `Bff:MaxStreamsPerConsumer` | `100` | Streams one live request may select |
 
 The Aspire AppHost can run it beside the gateway: `dotnet run --project src/Moav.AppHost -- --Bff:Enabled=true`. The

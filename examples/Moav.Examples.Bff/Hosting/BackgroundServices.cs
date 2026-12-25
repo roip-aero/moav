@@ -10,7 +10,7 @@ namespace Moav.Examples.Bff.Hosting;
 /// Owns the connection lifecycle of every client: connects without blocking start-up (local reads work while a gateway is
 /// down), connects again after the SDK gave up, and releases subscriptions and clients on shutdown.
 /// </summary>
-internal sealed partial class GatewayConnector(IEnumerable<GatewayLink> links, IOptions<BffOptions> options, ILogger<GatewayConnector> logger) : BackgroundService
+internal sealed partial class GatewayConnector(IEnumerable<GatewayLink> links, IOptions<BffOptions> options, TimeProvider time, ILogger<GatewayConnector> logger) : BackgroundService
 {
     protected override Task ExecuteAsync(CancellationToken stoppingToken) =>
         Task.WhenAll(links.Select(link => MaintainAsync(link, stoppingToken)));
@@ -28,6 +28,7 @@ internal sealed partial class GatewayConnector(IEnumerable<GatewayLink> links, I
     private async Task MaintainAsync(GatewayLink link, CancellationToken stoppingToken)
     {
         UpstreamState? reported = null;
+        long? answering = null;
         while (!stoppingToken.IsCancellationRequested)
         {
             try
@@ -36,9 +37,12 @@ internal sealed partial class GatewayConnector(IEnumerable<GatewayLink> links, I
                 {
                     await link.Client.ConnectAsync(stoppingToken).ConfigureAwait(false);
                 }
+
+                answering = await ReplaceStalledAsync(link, answering, stoppingToken).ConfigureAwait(false);
             }
             catch (MoavException error)
             {
+                answering = null;
                 var reason = error.GetType().Name;
                 LogConnectFailed(logger, link.Name, reason);
             }
@@ -57,6 +61,36 @@ internal sealed partial class GatewayConnector(IEnumerable<GatewayLink> links, I
             await Task.Delay(options.Value.RetryDelayMs, stoppingToken).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
         }
     }
+
+    /// <summary>
+    /// One reconnect attempt of the SDK can wait minutes for an answer that never comes, although the gateway is back.
+    /// When the gateway has answered for <see cref="BffOptions.ReconnectStallMs"/> and the connection is still
+    /// reconnecting, the connection is dropped so that the next round opens a new one; consumers then subscribe again.
+    /// Returns when the gateway started answering during this reconnect, or null.
+    /// </summary>
+    private async Task<long?> ReplaceStalledAsync(GatewayLink link, long? answering, CancellationToken stoppingToken)
+    {
+        if (link.Client.Status != ConnectionStatus.Reconnecting)
+        {
+            return null;
+        }
+
+        // Throws while the gateway is down, which leaves the reconnect to the SDK and restarts the clock.
+        await link.Client.GetSystemInfoAsync(stoppingToken).ConfigureAwait(false);
+        var since = answering ?? time.GetTimestamp();
+        if (time.GetElapsedTime(since).TotalMilliseconds < options.Value.ReconnectStallMs
+            || link.Client.Status != ConnectionStatus.Reconnecting)
+        {
+            return since;
+        }
+
+        LogStalled(logger, link.Name);
+        await link.Client.DisconnectAsync(stoppingToken).ConfigureAwait(false);
+        return null;
+    }
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "Gateway {Gateway} answers but the connection did not recover; replacing it")]
+    private static partial void LogStalled(ILogger logger, string gateway);
 
     [LoggerMessage(Level = LogLevel.Debug, Message = "Gateway {Gateway} is not reachable: {Error}")]
     private static partial void LogConnectFailed(ILogger logger, string gateway, string error);

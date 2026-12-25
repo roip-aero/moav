@@ -34,7 +34,7 @@ const banner = computed(() => {
   if (session.started && (session.linkStatus === 'interrupted' || session.linkStatus === 'disconnected')) {
     return `Connection ${session.linkStatus}: what is shown may be out of date.`;
   }
-  return degradation(session.health);
+  return degradation(session.health, session.catalog?.sources);
 });
 
 const content = ref<{ $el: { focus(): void } } | null>(null);

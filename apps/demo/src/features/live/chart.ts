@@ -110,6 +110,28 @@ export function valueRange(series: readonly (readonly (readonly Vertex[])[])[]):
   return min === max ? { min: min - 1, max: max + 1 } : { min, max };
 }
 
+/**
+ * Where a key moves the keyboard cursor, which stands at `at` (or nowhere yet): arrows go to the previous or next time
+ * that has a value, Home and End to the first and last. `undefined` for other keys and for an empty chart.
+ */
+export function stepTime(lines: readonly (readonly Vertex[])[], at: number | null, key: string): number | undefined {
+  const times = lines.flatMap((line) => line.map((v) => v.at)).sort((a, b) => a - b);
+  const first = times[0];
+  const last = times.at(-1);
+  switch (key) {
+    case 'Home':
+      return first;
+    case 'End':
+      return last;
+    case 'ArrowLeft':
+      return at === null ? last : (times.filter((t) => t < at).at(-1) ?? first);
+    case 'ArrowRight':
+      return at === null ? last : (times.find((t) => t > at) ?? last);
+    default:
+      return undefined;
+  }
+}
+
 /** The vertex closest in time to `at`, or `undefined` when nothing is within `tolerance`. */
 export function nearest(lines: readonly (readonly Vertex[])[], at: number, tolerance: number): Vertex | undefined {
   let best: Vertex | undefined;

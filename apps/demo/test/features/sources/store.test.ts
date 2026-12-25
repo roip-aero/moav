@@ -2,8 +2,9 @@ import { MoavApiError, MoavConnectionError } from '@moav/client';
 import type * as Sdk from '@moav/client';
 import { createPinia, setActivePinia } from 'pinia';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { TIMELINE_LIMIT, useSourcesStore } from '../../../src/features/sources/store';
+import { useSourcesStore } from '../../../src/features/sources/store';
 import { useSessionStore } from '../../../src/stores/session';
+import { TIMELINE_LIMIT, useTimelineStore } from '../../../src/stores/timeline';
 import { observation } from '../../catalog-fixture';
 import { FakeClient, lastClient, origin } from './fake-client';
 
@@ -66,13 +67,10 @@ describe('sources store', () => {
 
   it('shows pushed health changes on the affected source only', async () => {
     const { store, client } = await opened();
-    expect(store.banner).toBeNull();
     interruptTwo(client);
     await flush();
     expect(card(store, 'p.two').state.kind).toBe('interrupted');
     expect(card(store, 'p.one').state.kind).toBe('active');
-    expect(store.banner).toContain('Source two');
-    expect(store.banner).not.toContain('Source one');
     expect(kinds(store)).toContain('source');
   });
 
@@ -204,5 +202,71 @@ describe('sources store', () => {
     expect(store.timeline).toHaveLength(TIMELINE_LIMIT);
     await store.deactivate();
     expect(client.handles.every((h) => h.ended)).toBe(true);
+  });
+
+  it('has recorded an interruption that happened before Sources was first opened', async () => {
+    const session = useSessionStore();
+    useTimelineStore();
+    await session.start({ baseUrl: 'http://gateway.test' });
+    const client = lastClient();
+    await flush();
+    client.move('reconnecting');
+    await flush();
+    client.move('connected');
+    await flush();
+    const store = useSourcesStore();
+    expect(kinds(store)).toEqual(['reconnect', 'disconnect']);
+    // Nothing was subscribed, so it cannot be said that nothing was missed.
+    expect(store.timeline[0]?.text).toContain('not checked');
+  });
+
+  it('says so when it is left during an outage, before recovery could be seen', async () => {
+    const { store, client } = await opened();
+    client.move('reconnecting');
+    await flush();
+    await store.deactivate();
+    expect(store.timeline[0]).toMatchObject({ kind: 'gap' });
+    expect(store.timeline[0]?.text).toContain('not checked');
+  });
+
+  it('follows a request that is still running after a reconnect to its outcome', async () => {
+    const { store, client } = await opened();
+    client.outcome = new MoavConnectionError('lost');
+    await store.run('p.one', control(store, 'pause'), {});
+    client.getRequest.mockResolvedValueOnce({ requestId: 'req-1', revision: '2', status: 'running' } as never);
+    client.move('reconnecting');
+    await flush();
+    client.move('connected');
+    await flush();
+    expect(lastRequest(store)).toMatchObject({ status: 'running', open: true });
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(lastRequest(store)).toMatchObject({ status: 'succeeded', open: false, error: null });
+  });
+
+  it('keeps the input and id of each request, to tell them apart', async () => {
+    const { store } = await opened();
+    await store.run('p.one', control(store, 'scenario'), { scenario: 'calm' });
+    await store.run('p.one', control(store, 'scenario'), { scenario: 'rough' });
+    expect(card(store, 'p.one').requests.map((r) => [r.input, r.requestId])).toEqual([
+      ['scenario: rough', 'req-2'],
+      ['scenario: calm', 'req-1'],
+    ]);
+  });
+
+  it('warns on the card when it gives up watching a source, and can try again', async () => {
+    const { store, client } = await opened();
+    const streamsOfOne = () =>
+      client.handles.filter((h) => (h.options.streams[0] as { providerId: string }).providerId === 'p.one');
+    for (let i = 0; i < 4; i++) {
+      defined(streamsOfOne().at(-1)).end({ state: 'faulted', error: new Error('delivery lost') });
+      await flush();
+    }
+    expect(streamsOfOne()).toHaveLength(4);
+    expect(card(store, 'p.one').watchError).toContain('delivery lost');
+    expect(card(store, 'p.two').watchError).toBeNull();
+    store.retryWatch('p.one');
+    await flush();
+    expect(streamsOfOne()).toHaveLength(5);
+    expect(card(store, 'p.one').watchError).toBeNull();
   });
 });

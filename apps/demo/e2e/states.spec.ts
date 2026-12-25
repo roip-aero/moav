@@ -136,9 +136,9 @@ test('Operations and Sources have empty, loading, error and degraded states', as
 
   await test.step('degraded: the affected source is named, and a refused request says why', async () => {
     await runScenario(sourceCard(page, B), 'interrupted');
-    await expect(page.getByTestId('sources-banner')).toContainText('Synthetic UAV B');
+    await expect(page.getByTestId('degraded-banner')).toContainText('Synthetic UAV B');
     await openWorkspace(page, 'Operations');
-    await expect(page.getByTestId('degraded-banner')).toContainText(B);
+    await expect(page.getByTestId('degraded-banner')).toContainText('Synthetic UAV B (interrupted)');
     await page.locator('[data-testid="operation"][data-operation="b.sim.pause"]').click();
     await page.getByTestId('submit').click();
     await expect(page.getByTestId('submission')).toContainText('did not accept');

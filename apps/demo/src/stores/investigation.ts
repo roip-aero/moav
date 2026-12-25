@@ -9,6 +9,8 @@ import { useSessionStore } from './session';
 export interface TimeInterval {
   readonly from: string;
   readonly to: string;
+  /** Which timestamp of an observation the interval is in; left out when the producer does not say. */
+  readonly timeBasis?: 'source' | 'received';
 }
 
 /** What one workspace hands to another. Members left out are not changed. */

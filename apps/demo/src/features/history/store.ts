@@ -49,6 +49,8 @@ export interface Result {
   readonly rows: readonly Row[];
   readonly transitions: readonly TransitionRow[];
   readonly nextCursor: string | undefined;
+  /** The form as it was when the query was run. */
+  readonly criteria: QueryCriteria;
 }
 
 export interface ExportState {
@@ -106,8 +108,10 @@ export const useHistoryStore = defineStore('history', () => {
   const moreFailure = shallowRef<Failure | null>(null);
   const parent = shallowRef<ParentState | null>(null);
   const exporting = shallowRef<ExportState>({ status: 'idle', bytes: 0 });
-  /** The interval and mode to return to after zooming. */
-  const zoomedFrom = shallowRef<(TimeInterval & { readonly mode: QueryMode }) | null>(null);
+  /** The interval and mode to return to after zooming, and the rest of the query the zoom started from. */
+  const zoomedFrom = shallowRef<(TimeInterval & { readonly mode: QueryMode; readonly query?: QueryCriteria }) | null>(
+    null,
+  );
 
   const full = computed(() => (result.value?.rows.length ?? 0) >= MAX_ROWS);
 
@@ -141,6 +145,7 @@ export const useHistoryStore = defineStore('history', () => {
       if (appliedInterval) {
         form.from = appliedInterval.from;
         form.to = appliedInterval.to;
+        form.timeBasis = appliedInterval.timeBasis ?? form.timeBasis;
         zoomedFrom.value = null;
       }
     }
@@ -182,10 +187,12 @@ export const useHistoryStore = defineStore('history', () => {
     };
   }
 
-  function toResult(query: SignalHistoryQuery, mode: QueryMode, page: SignalHistoryPage): Result {
+  function toResult(query: SignalHistoryQuery, wanted: QueryCriteria, page: SignalHistoryPage): Result {
+    const { mode } = wanted;
     return {
       mode,
       query,
+      criteria: wanted,
       page,
       empty: pageIsEmpty(page) && !page.hasMore,
       rows: mode === 'raw' ? rawRows(page) : [],
@@ -212,14 +219,17 @@ export const useHistoryStore = defineStore('history', () => {
     const wanted = criteria();
     const query = buildQuery(wanted);
     // Share the selection with the other workspaces, without reading it back as a new request.
-    investigation.set({ streams: wanted.streams, interval: { from: wanted.from, to: wanted.to } });
+    investigation.set({
+      streams: wanted.streams,
+      interval: { from: wanted.from, to: wanted.to, timeBasis: wanted.timeBasis },
+    });
     appliedStreams = investigation.streams;
     appliedInterval = investigation.interval;
     loading.value = true;
     try {
       const page = await client.signals(query, { signal: abort.signal });
       if (queryAbort === abort) {
-        result.value = toResult(query, wanted.mode, page);
+        result.value = toResult(query, wanted, page);
         blocked.value = null;
       }
     } catch (error) {
@@ -262,9 +272,23 @@ export const useHistoryStore = defineStore('history', () => {
     }
   }
 
+  /** Puts the streams and filters of an earlier query back into the form. */
+  function restore(query: QueryCriteria): void {
+    form.selected = query.streams.map(streamKeyToString);
+    form.timeBasis = query.timeBasis;
+    form.qualityPolicy = query.qualityPolicy;
+    form.flags = { ...query.flags };
+    form.bucketCount = query.bucketCount;
+  }
+
   /** Re-queries raw observations of a bucket range (workflow 2). */
   async function zoom(from: string, to: string): Promise<void> {
-    const before = { from: form.from, to: form.to, mode: form.mode };
+    // The buckets belong to the query that produced them; the form may have been edited since.
+    const query = result.value?.criteria;
+    const before = query
+      ? { from: query.from, to: query.to, mode: query.mode, query }
+      : { from: form.from, to: form.to, mode: form.mode };
+    if (query) restore(query);
     form.from = from;
     form.to = to;
     form.mode = 'raw';
@@ -277,6 +301,7 @@ export const useHistoryStore = defineStore('history', () => {
     if (!before) {
       return;
     }
+    if (before.query) restore(before.query);
     form.from = before.from;
     form.to = before.to;
     form.mode = before.mode;

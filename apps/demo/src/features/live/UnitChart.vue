@@ -1,9 +1,9 @@
 <script setup lang="ts">
 // The legend is the readout: each stream's colour, name and current value, or its value under the pointer.
 import { computed, ref } from 'vue';
-import { formatAxis, formatClock, formatValue } from '../../format';
+import { formatAxis, formatClock, formatCount, formatValue } from '../../format';
 import { seriesColors } from '../../tokens';
-import { nearest } from './chart';
+import { nearest, stepTime } from './chart';
 import type { Vertex } from './chart';
 import { useMoavStore } from './store';
 import type { Chart } from './store';
@@ -40,6 +40,19 @@ function onMove(clientX: number, plot: unknown): void {
   hover.value = props.from + ((clientX - box.left) / box.width) * span.value;
 }
 
+/** The keyboard way to what the pointer shows: arrows, Home and End move the cursor, Escape removes it. */
+function onKey(event: { key: string; preventDefault(): void }): void {
+  if (event.key === 'Escape') {
+    hover.value = null;
+    return;
+  }
+  const lines = props.chart.series.flatMap((series) => series.lines);
+  const at = stepTime(lines, hover.value, event.key);
+  if (at === undefined) return;
+  event.preventDefault();
+  hover.value = at;
+}
+
 const readout = computed(() =>
   props.chart.series.map((series) => {
     const latest = store.data.signals.get(series.id)?.latest;
@@ -48,9 +61,17 @@ const readout = computed(() =>
       at === null
         ? latest && formatValue(latest, undefined)
         : nearest(series.lines, at, span.value / 50)?.y.toLocaleString('en', { maximumFractionDigits: 6 });
-    return { id: series.id, slot: series.slot, name: series.name, origin: series.origin, value: value ?? '–' };
+    const { id, slot, name, origin, skipped } = series;
+    return { id, slot, name, origin, skipped, value: value ?? '–' };
   }),
 );
+
+/** What a screen reader says for the cursor. Without one it stays the same, so arriving samples are not announced. */
+const spoken = computed(() => {
+  if (hover.value === null) return 'Newest values. Press an arrow key to read the values over time.';
+  const values = readout.value.map((entry) => `${entry.name}, ${entry.origin}: ${entry.value}`).join('; ');
+  return `Values at ${formatClock(hover.value)}. ${values}`;
+});
 </script>
 
 <template>
@@ -68,10 +89,17 @@ const readout = computed(() =>
       class="plot"
       :viewBox="`0 0 ${WIDTH} ${HEIGHT}`"
       preserveAspectRatio="none"
-      role="img"
-      :aria-label="`${chart.title} over receipt time, from ${formatAxis(chart.min)} to ${formatAxis(chart.max)}. The table of current values below has the same streams.`"
+      role="slider"
+      tabindex="0"
+      :aria-label="`${chart.title} over receipt time, from ${formatAxis(chart.min)} to ${formatAxis(chart.max)}. Arrow keys read earlier values.`"
+      :aria-valuemin="from"
+      :aria-valuemax="to"
+      :aria-valuenow="Math.round(hover ?? from)"
+      :aria-valuetext="spoken"
       @pointermove="onMove($event.clientX, $event.currentTarget)"
       @pointerleave="hover = null"
+      @keydown="onKey"
+      @blur="hover = null"
     >
       <line v-for="(tick, index) in ticks" :key="index" class="grid" x1="0" :x2="WIDTH" :y1="y(tick)" :y2="y(tick)" />
       <line v-if="hover !== null" class="crosshair" :x1="x(hover)" :x2="x(hover)" y1="0" :y2="HEIGHT" />
@@ -105,6 +133,9 @@ const readout = computed(() =>
         <span class="who">
           <span class="name">{{ entry.name }}</span>
           <span class="moav-muted">{{ entry.origin }}</span>
+          <span v-if="entry.skipped" class="moav-muted" data-testid="chart-skipped">
+            {{ formatCount(entry.skipped) }} late or duplicate observations not drawn; see History
+          </span>
         </span>
         <span class="value moav-display">{{ entry.value }}</span>
       </li>
@@ -148,6 +179,11 @@ figcaption {
   grid-area: plot;
   width: 100%;
   height: 10rem;
+}
+
+.plot:focus-visible {
+  outline: 2px solid rgb(var(--v-theme-primary));
+  outline-offset: 2px;
 }
 
 .times {

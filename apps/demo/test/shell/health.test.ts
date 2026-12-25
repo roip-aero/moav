@@ -28,8 +28,17 @@ describe('health summary', () => {
   });
 
   it('names only the affected sources and components', () => {
-    expect(degradation(HEALTH)).toBe('System degraded: p.two (disconnected), p.three (silent), requests (degraded)');
+    expect(degradation(HEALTH)).toBe(
+      'System degraded: p.two (unavailable), p.three (silent (unexpected)), requests (degraded)',
+    );
     expect(degradation({ ...HEALTH, status: 'healthy' })).toBeNull();
     expect(degradation(null)).toBeNull();
+  });
+
+  it('names a source as its card does: by display name and state', () => {
+    const health = { ...HEALTH, sources: [source('p.two', 'reconnecting', 'unavailable')] };
+    expect(degradation(health, [{ providerId: 'p.two', displayName: 'Source two' }])).toBe(
+      'System degraded: Source two (interrupted), requests (degraded)',
+    );
   });
 });

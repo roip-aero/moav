@@ -8,7 +8,7 @@ export class FakeClient {
   private state: ConnectionState = 'disconnected';
   readonly listeners = new Set<(state: ConnectionState) => void>();
   readonly healthListeners: ((health: SystemHealth) => void)[] = [];
-  readonly healthHandles: { state: string }[] = [];
+  readonly healthHandles: { state: string; end(state: 'closed' | 'faulted'): void }[] = [];
   catalog: CatalogManifest = CATALOG;
 
   constructor() {
@@ -41,7 +41,15 @@ export class FakeClient {
   readonly connect = vi.fn(async () => this.move('connected'));
   readonly dispose = vi.fn(async () => this.move('disposed'));
   readonly subscribeHealth = vi.fn(async (callback: (health: SystemHealth) => void) => {
-    const handle = { state: 'live' };
+    let close: (info: { state: string }) => void = () => undefined;
+    const handle = {
+      state: 'live',
+      closed: new Promise<{ state: string }>((resolve) => (close = resolve)),
+      end(state: 'closed' | 'faulted') {
+        handle.state = state;
+        close({ state });
+      },
+    };
     this.healthListeners.push(callback);
     this.healthHandles.push(handle);
     return handle;

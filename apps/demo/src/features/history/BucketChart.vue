@@ -19,6 +19,8 @@ const store = useHistoryStore();
 const range = ref<{ readonly start: number; readonly end: number } | null>(null);
 /** One bucket per chart is in the tab order; the arrow keys move between buckets. */
 const cursor = ref(0);
+/** The bucket a range is extended from, so that it can also shrink again. */
+let anchor = 0;
 watch(
   () => store.result,
   () => {
@@ -73,12 +75,9 @@ function describe(bucket: NumericBucket): string {
 }
 
 function select(index: number, extend: boolean): void {
-  const current = range.value;
   cursor.value = index;
-  range.value =
-    extend && current
-      ? { start: Math.min(current.start, index), end: Math.max(current.end, index) }
-      : { start: index, end: index };
+  if (!extend || !range.value) anchor = index;
+  range.value = { start: Math.min(anchor, index), end: Math.max(anchor, index) };
 }
 
 interface PlotElement {
@@ -91,6 +90,8 @@ function move(event: { key: string; shiftKey: boolean; preventDefault(): void },
   if (target === undefined) return;
   event.preventDefault();
   const index = Math.min(Math.max(target, 0), count - 1);
+  // A range started from the keyboard begins at the bucket that had the focus.
+  if (event.shiftKey && !range.value) select(cursor.value, false);
   cursor.value = index;
   if (event.shiftKey) select(index, true);
   (plot as PlotElement).querySelectorAll('[role="button"]')[index]?.focus();

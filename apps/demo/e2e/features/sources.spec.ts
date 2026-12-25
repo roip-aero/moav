@@ -16,7 +16,7 @@ test('controls one source at a time, shows its status and records recovery', asy
   const a = card(page, A);
   const b = card(page, B);
   const station = card(page, STATION);
-  const banner = page.getByTestId('sources-banner');
+  const banner = page.getByTestId('degraded-banner');
   const timeline = page.getByTestId('timeline-entry');
 
   await test.step('each discovered source has a card with status, controls and counts', async () => {
@@ -57,9 +57,10 @@ test('controls one source at a time, shows its status and records recovery', asy
     const aName = (await a.getByRole('heading', { level: 2 }).textContent()) ?? '';
     await expect(banner).toContainText(bName);
     await expect(banner).not.toContainText(aName);
-    await expect(page.getByTestId('degraded-banner')).toContainText(B);
-    await expect(page.getByTestId('degraded-banner')).not.toContainText(A);
-    await expect(page.getByTestId('degraded-banner')).not.toContainText(STATION);
+    // One banner, naming the source as its card does.
+    await expect(banner).toContainText(`${bName} (interrupted)`);
+    await expect(banner).not.toContainText(B);
+    await expect(page.locator('main .v-alert').filter({ hasText: bName })).toHaveCount(1);
 
     // The gateway refuses work for a disconnected source, and the refusal is shown on that source.
     await b.locator('[data-kind="pause"]').getByRole('button').click();

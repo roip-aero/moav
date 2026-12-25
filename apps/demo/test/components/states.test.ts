@@ -1,3 +1,4 @@
+import { createPinia } from 'pinia';
 import { describe, expect, it } from 'vitest';
 import { createSSRApp } from 'vue';
 import type { Component } from 'vue';
@@ -6,6 +7,8 @@ import DegradedBanner from '../../src/components/DegradedBanner.vue';
 import EmptyState from '../../src/components/EmptyState.vue';
 import ErrorState from '../../src/components/ErrorState.vue';
 import LoadingState from '../../src/components/LoadingState.vue';
+import LiveView from '../../src/features/live/LiveView.vue';
+import { useMoavStore } from '../../src/features/live/store';
 import { vuetify } from '../../src/plugins/vuetify';
 
 // Markup only; the retry click is covered in the browser (e2e/shell.spec.ts).
@@ -38,6 +41,16 @@ describe('shared state components', () => {
     const html = await render(DegradedBanner, { message: 'Partly working.' });
     expect(html).toContain('role="status"');
     expect(html).toContain('Partly working.');
+  });
+
+  it('offers to close the notice about removed selections', async () => {
+    const pinia = createPinia();
+    const app = createSSRApp(LiveView).use(pinia).use(vuetify);
+    useMoavStore(pinia).notice = 'Removed from the selection.';
+    const html = await renderToString(app);
+    await useMoavStore(pinia).deactivate();
+    const notice = html.slice(html.indexOf('data-testid="selection-notice"'));
+    expect(notice.slice(0, notice.indexOf('class="layout'))).toContain('aria-label="Close"');
   });
 
   it('registers every component the workspaces need', () => {

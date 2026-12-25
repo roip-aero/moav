@@ -3,6 +3,7 @@ import { computed } from 'vue';
 import ScrollArea from '../../components/ScrollArea.vue';
 import SectionCard from '../../components/SectionCard.vue';
 import TimeStamp from '../../components/TimeStamp.vue';
+import { formatTimestamp } from '../../format';
 import FlagList from './FlagList.vue';
 import { valueText } from './model';
 import { useHistoryStore } from './store';
@@ -40,7 +41,7 @@ const titles = computed(() => new Map(store.options.map((o) => [o.value, o.title
             <td>
               <v-btn
                 size="x-small"
-                aria-label="Open the original report"
+                :aria-label="`Open the original report of ${titles.get(row.stream) ?? row.stream}, at ${formatTimestamp(row.timestamp)}`"
                 @click="store.openParent(row.observation.observationRef)"
               >
                 Open

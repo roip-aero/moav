@@ -106,7 +106,7 @@ for (const theme of ['light', 'dark'] as const) {
     await test.step('Sources with an interrupted source', async () => {
       await openWorkspace(page, 'Sources');
       await runScenario(sourceCard(page, B), 'interrupted');
-      await expect(page.getByTestId('sources-banner')).toBeVisible();
+      await expect(page.getByTestId('degraded-banner')).toBeVisible();
       await expect(page.getByTestId('timeline-entry').first()).toBeVisible();
       await expectAccessible(page, 'Sources');
       if (theme === 'dark') await evidence(page, 'dark-sources');
@@ -136,8 +136,10 @@ test('announces changes of state, but not every sample', async ({ page, launch }
   const received = streamRow(page, A, COMPARABLE[0].signalId).getByTestId('received-timestamp');
   for (let i = 0; i < 5; i++) await expectAdvance(received);
   expect(await page.evaluate(() => (window as unknown as { announced: number }).announced)).toBe(0);
-  // A chart names itself and points to the table with its values.
-  await expect(page.getByTestId('unit-chart').getByRole('img')).toHaveAccessibleName(/count over receipt time.*table/);
+  // A chart names itself and says how its earlier values are read.
+  await expect(page.getByTestId('unit-chart').getByRole('slider')).toHaveAccessibleName(
+    /count over receipt time.*Arrow keys/,
+  );
 });
 
 /** Presses Tab until the target has the focus, checking that the focus is visible on it. */

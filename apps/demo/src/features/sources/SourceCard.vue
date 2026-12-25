@@ -51,7 +51,17 @@ function actionOf(kind: string): string {
         <TimeStamp :value="card.lastDataAt" missing="none yet" />
       </dd>
     </dl>
-    <v-alert v-if="card.watchError" type="warning" class="mt-3">Stream not watched: {{ card.watchError }}</v-alert>
+    <v-alert v-if="card.watchError" type="warning" class="mt-3" data-testid="watch-error">
+      Stream not watched: {{ card.watchError }}
+      <v-btn
+        size="x-small"
+        class="ml-2"
+        :aria-label="`Watch ${card.name} again`"
+        @click="store.retryWatch(card.providerId)"
+      >
+        Retry
+      </v-btn>
+    </v-alert>
 
     <h3 class="moav-subheading mt-4">Simulation controls</h3>
     <p v-if="!card.controls.length" class="moav-muted" data-testid="no-controls">
@@ -83,6 +93,9 @@ function actionOf(kind: string): string {
             >
               Check status
             </v-btn>
+          </span>
+          <span class="d-block moav-muted" data-testid="request-identity">
+            {{ [request.input, request.requestId].filter(Boolean).join(' · ') }}
           </span>
           <span v-if="request.error" class="d-block" data-testid="request-error">{{ request.error }}</span>
           <details v-if="request.result != null">

@@ -192,4 +192,35 @@ describe('session store', () => {
     expect(session.health).toBeNull();
     expect(session.catalogCurrent).toBe(false);
   });
+
+  it('clears health and subscribes it again when the health watch ends while connected', async () => {
+    vi.useFakeTimers();
+    try {
+      const { session, client } = await started();
+      client.healthListeners[0]?.(HEALTHY);
+      expect(session.health).toEqual(HEALTHY);
+      client.healthHandles[0]?.end('faulted');
+      await settle();
+      expect(session.health).toBeNull();
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(client.subscribeHealth).toHaveBeenCalledTimes(2);
+      client.healthListeners[1]?.(HEALTHY);
+      expect(session.health).toEqual(HEALTHY);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('tries a refused health subscription again while connected', async () => {
+    vi.useFakeTimers();
+    try {
+      const { client } = await started();
+      client.subscribeHealth.mockRejectedValueOnce(new Error('refused'));
+      client.healthHandles[0]?.end('faulted');
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(client.subscribeHealth).toHaveBeenCalledTimes(3);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

@@ -138,7 +138,7 @@ export class FakeClient {
   readonly dispose = vi.fn(async () => this.move('disposed'));
   readonly subscribeHealth = vi.fn(async (callback: (health: SystemHealth) => void) => {
     this.healthListeners.push(callback);
-    return { state: 'live' };
+    return { state: 'live', closed: new Promise<never>(() => undefined) };
   });
   readonly getProviderStatus = vi.fn(async () => ({ sources: this.sources }));
   readonly getSystemDiagnostics = vi.fn(async () => this.diagnostics);

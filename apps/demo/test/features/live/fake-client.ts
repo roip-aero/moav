@@ -109,5 +109,5 @@ export class FakeClient {
   readonly getCatalog = vi.fn(async () => this.catalog);
   readonly connect = vi.fn(async () => this.move('connected'));
   readonly dispose = vi.fn(async () => this.move('disposed'));
-  readonly subscribeHealth = vi.fn(async () => ({ state: 'live' }));
+  readonly subscribeHealth = vi.fn(async () => ({ state: 'live', closed: new Promise<never>(() => undefined) }));
 }

@@ -12,29 +12,19 @@ import type {
 import { defineStore } from 'pinia';
 import { computed, ref, shallowRef, watch } from 'vue';
 import { isNumericSignal, resolveStream } from '../../catalog';
-import { describeError, formatTimestamp } from '../../format';
+import { describeError, exactText } from '../../format';
 import { useSessionStore } from '../../stores/session';
-import { buildInput, degradedMessage, latestHealth, parseFields, simulationControls, sourceState } from './model';
+import { progressOf, useTimelineStore } from '../../stores/timeline';
+import type { Progress } from '../../stores/timeline';
+import { buildInput, parseFields, simulationControls, sourceState } from './model';
 import type { DeclaredControl, Field, FieldValues, SourceState } from './model';
 
 const TICK_MS = 250;
 const POLL_MS = 2000;
-export const TIMELINE_LIMIT = 100;
 const REQUEST_LIMIT = 5;
 const BACKFILL_MS = 5 * 60 * 1000;
 /** How many times in a row a lost subscription is replaced before the source is left unwatched. */
 const RESUBSCRIBE_LIMIT = 3;
-
-export type TimelineKind = 'disconnect' | 'reconnect' | 'revalidation' | 'backfill' | 'gap' | 'source' | 'request';
-
-export interface TimelineEntry {
-  readonly id: number;
-  readonly at: string;
-  readonly kind: TimelineKind;
-  /** Display name of the source, or `null` for the client connection. */
-  readonly source: string | null;
-  readonly text: string;
-}
 
 export interface RequestEntry {
   readonly id: number;
@@ -42,6 +32,8 @@ export interface RequestEntry {
   readonly operationId: string;
   readonly kind: string;
   readonly requestId: string | null;
+  /** What was sent, to tell requests of one kind apart. */
+  readonly input: string;
   readonly status: string;
   readonly error: string | null;
   readonly result: unknown;
@@ -78,9 +70,7 @@ interface Probe {
   backfill: boolean;
   subscribed: boolean;
   failures: number;
-  recoveries: number;
-  discontinuities: number;
-  recovered: number;
+  seen: Progress;
 }
 
 interface Schema {
@@ -110,38 +100,26 @@ function probeStream(catalog: CatalogManifest, providerId: string): StreamKey | 
 
 export const useSourcesStore = defineStore('sources', () => {
   const session = useSessionStore();
+  const recorder = useTimelineStore();
   const probes = new Map<string, Probe>();
+  /** Open requests that are read again until they have an outcome. */
+  const following = new Map<number, ReturnType<typeof setTimeout>>();
   let active = false;
   let timer: ReturnType<typeof setInterval> | undefined;
   let polledAt = 0;
   let sequence = 0;
-  let wasDisconnected = false;
 
-  /** The newest state seen of each source, pushed or polled; kept while the connection is away. */
-  const known = shallowRef<ReadonlyMap<string, OriginHealth>>(new Map());
   const originCounts = shallowRef<readonly OriginCounters[]>([]);
   const gatewayCounts = shallowRef<GatewayCounters | null>(null);
   const pollError = ref<string | null>(null);
   const schemas = shallowRef<ReadonlyMap<string, Schema>>(new Map());
   const requests = shallowRef<readonly RequestEntry[]>([]);
-  const timeline = shallowRef<readonly TimelineEntry[]>([]);
   const lastData = shallowRef<ReadonlyMap<string, string>>(new Map());
   const watchErrors = shallowRef<ReadonlyMap<string, string>>(new Map());
   const watched = shallowRef<ReadonlyMap<string, string>>(new Map());
 
   function sourceName(providerId: string): string {
     return session.catalog?.sources.find((s) => s.providerId === providerId)?.displayName || providerId;
-  }
-
-  function record(kind: TimelineKind, providerId: string | null, text: string): void {
-    const entry = {
-      id: ++sequence,
-      at: new Date().toISOString(),
-      kind,
-      source: providerId === null ? null : sourceName(providerId),
-      text,
-    };
-    timeline.value = [entry, ...timeline.value].slice(0, TIMELINE_LIMIT);
   }
 
   function withEntry<T>(map: ReadonlyMap<string, T>, key: string, value: T | undefined): ReadonlyMap<string, T> {
@@ -153,33 +131,11 @@ export const useSourcesStore = defineStore('sources', () => {
 
   // ---- Cards --------------------------------------------------------------------------------------------------------
 
-  /** A pushed state always applies; a polled one only when it is newer than what is known. */
-  function learn(sources: readonly OriginHealth[], pushed: boolean): void {
-    const next = new Map(known.value);
-    for (const source of sources) {
-      const newest = pushed ? source : latestHealth(next.get(source.providerId), source);
-      if (newest) next.set(source.providerId, newest);
-    }
-    known.value = next;
-  }
-
-  watch(
-    () => session.health,
-    (health) => {
-      if (health) learn(health.sources, true);
-    },
-    { immediate: true },
-  );
-
-  const healthBySource = computed(
-    () => new Map((session.catalog?.sources ?? []).map((s) => [s.providerId, known.value.get(s.providerId)])),
-  );
-
   const cards = computed<SourceCard[]>(() => {
     const manifest = session.catalog;
     if (!manifest) return [];
     return manifest.sources.map(({ providerId }) => {
-      const health = healthBySource.value.get(providerId);
+      const health = recorder.healthBySource.get(providerId);
       const mine = requests.value.filter((r) => r.providerId === providerId);
       return {
         providerId,
@@ -204,7 +160,6 @@ export const useSourcesStore = defineStore('sources', () => {
     });
   });
 
-  const banner = computed(() => degradedMessage(cards.value));
   /** True while what the cards show was read before the connection was lost. */
   const stale = computed(() => session.connectionState !== 'connected');
 
@@ -263,6 +218,7 @@ export const useSourcesStore = defineStore('sources', () => {
       operationId: operation.id,
       kind: control.kind,
       requestId: null,
+      input: '',
       status: 'submitting',
       error: null,
       result: undefined,
@@ -273,7 +229,8 @@ export const useSourcesStore = defineStore('sources', () => {
       addRequest({ ...entry, status: 'invalid input', error: built.error });
       return;
     }
-    addRequest(entry);
+    const sent = Object.entries(built.input).map(([name, value]) => `${name}: ${exactText(value)}`);
+    addRequest({ ...entry, input: [...(entityId ? [`entity: ${entityId}`] : []), ...sent].join(', ') });
     let handle;
     try {
       handle = await client.submit({
@@ -304,14 +261,35 @@ export const useSourcesStore = defineStore('sources', () => {
     }
   }
 
-  /** Reads an accepted request again; its ledger entry is authoritative. */
+  function unfollow(id: number): void {
+    clearTimeout(following.get(id));
+    following.delete(id);
+  }
+
+  /**
+   * Reads an accepted request again; its ledger entry is authoritative. A request that has no outcome yet is read again
+   * until it has one, or a read fails (then "Check status" and the next reconnect take over).
+   */
   async function revalidate(entry: RequestEntry): Promise<void> {
     const client = session.client();
     if (!client || !entry.requestId) return;
+    unfollow(entry.id);
+    const before = requests.value.find((r) => r.id === entry.id)?.status;
+    const unknown = !!requests.value.find((r) => r.id === entry.id)?.error;
     try {
       const detail = await client.getRequest(entry.requestId);
+      if (session.client() !== client) return;
       settle(entry.id, detail);
-      record('request', entry.providerId, `Request ${entry.requestId} revalidated: ${detail.status}`);
+      if (unknown || detail.status !== before) {
+        recorder.record('request', entry.providerId, `Request ${entry.requestId} revalidated: ${detail.status}`);
+      }
+      if (!detail.outcome && requests.value.some((r) => r.id === entry.id)) {
+        unfollow(entry.id);
+        following.set(
+          entry.id,
+          setTimeout(() => void revalidate(entry), POLL_MS),
+        );
+      }
     } catch (error) {
       updateRequest(entry.id, { error: `Outcome unknown: ${describeError(error)}` });
     }
@@ -326,7 +304,7 @@ export const useSourcesStore = defineStore('sources', () => {
     try {
       const [status, diagnostics] = await Promise.all([client.getProviderStatus(), client.getSystemDiagnostics()]);
       if (session.client() !== client) return;
-      learn(status.sources, false);
+      recorder.learn(status.sources, false);
       originCounts.value = diagnostics.sources;
       gatewayCounts.value = diagnostics.gateway;
       pollError.value = null;
@@ -351,9 +329,7 @@ export const useSourcesStore = defineStore('sources', () => {
           backfill: true,
           subscribed: false,
           failures: 0,
-          recoveries: 0,
-          discontinuities: 0,
-          recovered: 0,
+          seen: progressOf(),
         };
         probes.set(providerId, probe);
       }
@@ -402,17 +378,19 @@ export const useSourcesStore = defineStore('sources', () => {
       return;
     }
     probe.handle = handle;
-    probe.recoveries = handle.recoveries;
-    probe.discontinuities = handle.discontinuities;
-    probe.recovered = 0;
+    probe.seen = progressOf(handle);
     watchErrors.value = withEntry(watchErrors.value, probe.providerId, undefined);
     if (probe.subscribed) {
-      record('revalidation', probe.providerId, 'Handle revalidated with a new subscription (current state only)');
+      recorder.record(
+        'revalidation',
+        probe.providerId,
+        'Handle revalidated with a new subscription (current state only)',
+      );
     }
     probe.subscribed = true;
     handle.onBatch((batch) => {
       if (probe.handle !== handle) return;
-      if (batch.recovered) probe.recovered += batch.observations.length;
+      if (batch.recovered) probe.seen.recovered += batch.observations.length;
       else probe.failures = 0;
       for (const observation of batch.observations) observed(probe.providerId, observation);
     });
@@ -429,33 +407,33 @@ export const useSourcesStore = defineStore('sources', () => {
       probe.abort = undefined;
       probe.failures++;
       const why = info.error ? describeError(info.error) : 'the subscription closed';
-      record('gap', probe.providerId, `Gap: observations may be missing, ${why}`);
+      recorder.record('gap', probe.providerId, `Gap: observations may be missing, ${why}`);
+      if (probe.failures > RESUBSCRIBE_LIMIT) {
+        watchErrors.value = withEntry(
+          watchErrors.value,
+          probe.providerId,
+          `The subscription ended ${probe.failures} times in a row: ${why}`,
+        );
+      }
       sync();
     });
   }
 
+  /** Tries again to watch a source that was given up on. */
+  function retryWatch(providerId: string): void {
+    const probe = probes.get(providerId);
+    if (probe) probe.failures = 0;
+    watchErrors.value = withEntry(watchErrors.value, providerId, undefined);
+    sync();
+  }
+
   /** Looks at what each handle went through since the last look. */
   function inspect(probe: Probe): void {
-    const handle = probe.handle;
-    if (!handle) return;
-    const id = probe.providerId;
-    if (handle.discontinuities > probe.discontinuities) {
-      probe.discontinuities = handle.discontinuities;
-      record('gap', id, 'Gap: a live batch was lost');
-    }
-    if (handle.recoveries > probe.recoveries && handle.state === 'live') {
-      probe.recoveries = handle.recoveries;
-      record('revalidation', id, `Handle revalidated (gateway session ${handle.ack.gatewaySessionId})`);
-      if (handle.recoveryError) {
-        record('gap', id, `Gap: backfill incomplete, ${handle.recoveryError.message}`);
-      } else if (probe.backfill) {
-        record('backfill', id, `Backfill complete: ${probe.recovered} recovered observations`);
-      } else {
-        record('gap', id, 'Gap: observations during the outage were not backfilled (no history)');
-      }
-      probe.recovered = 0;
-    }
+    if (probe.handle) recorder.inspect(probe.providerId, probe.handle, probe.seen, probe.backfill);
   }
+
+  const held = (): number => [...probes.values()].filter((probe) => probe.handle).length;
+  recorder.holding(held);
 
   async function releaseAll(): Promise<void> {
     const releases = [...probes.values()].map(async (probe) => {
@@ -493,38 +471,10 @@ export const useSourcesStore = defineStore('sources', () => {
     active = false;
     clearInterval(timer);
     timer = undefined;
+    for (const probe of probes.values()) inspect(probe);
+    if (session.started && session.connectionState !== 'connected' && held()) recorder.abandoned('Sources');
     await releaseAll();
   }
-
-  watch(
-    () => session.connectionState,
-    (state, previous) => {
-      if (previous === 'connected' && state !== 'connected') {
-        wasDisconnected = true;
-        record('disconnect', null, `Client connection ${state === 'reconnecting' ? 'lost, reconnecting' : state}`);
-      } else if (state === 'connected' && wasDisconnected) {
-        wasDisconnected = false;
-        record('reconnect', null, 'Client connection restored');
-      }
-    },
-    { flush: 'sync' },
-  );
-
-  // A state transition of a source, recorded on that source only.
-  watch(healthBySource, (next, previous) => {
-    for (const [providerId, health] of next) {
-      const before = previous.get(providerId);
-      if (!before || !health) continue;
-      const from = sourceState(before);
-      const to = sourceState(health);
-      if (from.kind === to.kind) continue;
-      record('source', providerId, `${from.label} → ${to.label}`);
-      if (from.kind === 'interrupted' || from.kind === 'silent') {
-        const interval = `${formatTimestamp(before.changedAt)} to ${formatTimestamp(health.changedAt)}`;
-        record('gap', providerId, `Gap: no observations from ${interval}`);
-      }
-    }
-  });
 
   watch(
     () => session.catalog,
@@ -549,6 +499,7 @@ export const useSourcesStore = defineStore('sources', () => {
       refresh();
     },
     onStopping: async () => {
+      for (const id of following.keys()) unfollow(id);
       await releaseAll();
       return undefined;
     },
@@ -556,13 +507,14 @@ export const useSourcesStore = defineStore('sources', () => {
 
   return {
     cards,
-    banner,
     stale,
     gatewayCounts,
     pollError,
-    timeline,
+    timeline: computed(() => recorder.entries),
+    since: recorder.since,
     run,
     revalidate,
+    retryWatch,
     loadSchemas,
     activate,
     deactivate,

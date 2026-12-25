@@ -34,7 +34,7 @@ test('W5 recovers from a lost source and from a lost connection, each on its own
   await test.step('one source is interrupted, the others go on', async () => {
     await runScenario(cardB, 'interrupted');
     await expect(cardB.getByTestId('source-state')).toHaveText('Interrupted');
-    await expect(page.getByTestId('sources-banner')).toContainText('Synthetic UAV B');
+    await expect(page.getByTestId('degraded-banner')).toContainText('Synthetic UAV B (interrupted)');
     for (const other of [A, STATION]) {
       await expect(sourceCard(page, other).getByTestId('source-state')).toHaveText('Active');
       await expectAdvance(sourceCard(page, other).getByTestId('source-last-data'));
@@ -45,7 +45,7 @@ test('W5 recovers from a lost source and from a lost connection, each on its own
   await test.step('restored, it leaves an explicit gap', async () => {
     await runScenario(cardB, 'normal');
     await expect(cardB.getByTestId('source-state')).toHaveText('Active');
-    await expect(page.getByTestId('sources-banner')).toBeHidden();
+    await expect(page.getByTestId('degraded-banner')).toBeHidden();
     await expect(entries('gap').first()).toContainText('Synthetic UAV B: Gap: no observations');
     await expectAdvance(cardB.getByTestId('source-last-data'));
   });
@@ -103,7 +103,8 @@ test('W5 recovers from a lost source and from a lost connection, each on its own
     stack.proxy.restore();
     await expectConnected(page);
     await expect(entries('reconnect').first()).toBeVisible();
-    await expect(entries('backfill')).toHaveCount(3, { timeout: 60_000 });
+    // Three streams recovered on Live during the first outage, and the three sources watched here during this one.
+    await expect(entries('backfill')).toHaveCount(6, { timeout: 60_000 });
     await expect(entries('backfill').first()).toContainText('Backfill complete');
     await evidence(page, 'w5-recovery-timeline');
   });

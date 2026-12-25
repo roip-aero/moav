@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue';
+import { computed, nextTick, ref, watch } from 'vue';
 import DataView from '../../components/DataView.vue';
 import LoadingState from '../../components/LoadingState.vue';
 import ScrollArea from '../../components/ScrollArea.vue';
@@ -23,8 +23,34 @@ const older = computed(
 interface CardElement {
   scrollIntoView(options: { block: 'nearest' | 'start' }): void;
   querySelector(selector: string): { focus(options: { preventScroll: boolean }): void } | null;
+  contains(other: unknown): boolean;
 }
 const card = ref<{ $el: CardElement } | null>(null);
+
+// The button the report was opened from gets the focus back when the report is closed.
+interface Opener {
+  readonly isConnected: boolean;
+  focus(): void;
+}
+const focused = (): Opener | null =>
+  (globalThis as unknown as { document?: { activeElement: Opener | null } }).document?.activeElement ?? null;
+let opener = focused();
+watch(
+  () => store.parent?.ref,
+  () => {
+    const element = focused();
+    if (element && !card.value?.$el.contains(element)) opener = element;
+  },
+  { flush: 'sync' },
+);
+function close(): void {
+  const back = opener;
+  store.closeParent();
+  void nextTick(() => {
+    if (back?.isConnected) back.focus();
+  });
+}
+
 watch(
   () => store.parent?.data,
   (data) => {
@@ -39,7 +65,7 @@ watch(
 <template>
   <SectionCard v-if="store.parent" ref="card" title="Original report" class="parent" data-testid="history-parent">
     <template #actions>
-      <v-btn size="x-small" aria-label="Close the original report" @click="store.closeParent()">Close</v-btn>
+      <v-btn size="x-small" aria-label="Close the original report" @click="close()">Close</v-btn>
     </template>
     <LoadingState v-if="store.parent.loading" message="Reading the report…" />
     <FailureState

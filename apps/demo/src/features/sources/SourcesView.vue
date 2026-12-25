@@ -1,6 +1,5 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted } from 'vue';
-import DegradedBanner from '../../components/DegradedBanner.vue';
 import EmptyState from '../../components/EmptyState.vue';
 import ErrorState from '../../components/ErrorState.vue';
 import LiveAnnouncer from '../../components/LiveAnnouncer.vue';
@@ -9,7 +8,7 @@ import PageHeader from '../../components/PageHeader.vue';
 import ScrollArea from '../../components/ScrollArea.vue';
 import SectionCard from '../../components/SectionCard.vue';
 import TimeStamp from '../../components/TimeStamp.vue';
-import { formatCount } from '../../format';
+import { formatClock, formatCount } from '../../format';
 import { useSessionStore } from '../../stores/session';
 import SourceCard from './SourceCard.vue';
 import { useSourcesStore } from './store';
@@ -54,7 +53,6 @@ const announcement = computed(() => store.cards.map((c) => `${c.name}: ${c.state
     <v-btn size="small" @click="session.retryCatalog()">Reload catalog</v-btn>
   </EmptyState>
   <template v-else>
-    <DegradedBanner v-if="store.banner" :message="store.banner" class="mb-4" data-testid="sources-banner" />
     <v-alert v-if="store.pollError" type="warning" class="mb-4" data-testid="poll-error">
       Status could not be read: {{ store.pollError }}. It is read again every two seconds.
     </v-alert>
@@ -80,9 +78,13 @@ const announcement = computed(() => store.cards.map((c) => `${c.name}: ${c.state
         </table>
       </SectionCard>
       <SectionCard title="Connection timeline" note="Newest first">
+        <p class="moav-muted moav-caption mb-2" data-testid="timeline-coverage">
+          Recorded since the application started at {{ formatClock(Date.parse(store.since)) }}. Backfills are seen only
+          for streams subscribed by Live or Sources while one of them is open.
+        </p>
         <EmptyState
           v-if="!store.timeline.length"
-          title="No interruption yet"
+          title="Nothing recorded"
           message="Lost connections, source state changes, backfills and gaps are listed here as they happen."
           data-testid="timeline-empty"
         />

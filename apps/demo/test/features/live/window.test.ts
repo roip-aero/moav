@@ -77,4 +77,13 @@ describe('live window', () => {
     expect(window.total).toBe(0);
     expect(window.earliest()).toBeUndefined();
   });
+
+  it('stops reporting truncation once the discarded observations are older than the window', () => {
+    const window = new LiveWindow({ durationMs: 100, perStream: 2, total: 10 });
+    for (const at of [10, 20, 30]) add(window, 'a', at);
+    window.prune(105);
+    expect(window.truncated('a')).toBe(1);
+    window.prune(111);
+    expect(window.truncated('a')).toBe(0);
+  });
 });

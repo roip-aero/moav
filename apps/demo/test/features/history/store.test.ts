@@ -102,6 +102,34 @@ describe('history queries', () => {
     expect([store.form.mode, store.form.from, store.form.to]).toEqual(['numericBuckets', at(0), at(30)]);
   });
 
+  it('takes over the time basis of a handed-over interval', async () => {
+    const { store } = await setup();
+    store.form.timeBasis = 'source';
+    useInvestigationStore().set({ interval: { from: at(1), to: at(2), timeBasis: 'received' } });
+    store.applyContext();
+    expect(store.form.timeBasis).toBe('received');
+  });
+
+  it('zooms with the query that produced the buckets, not with later edits of the form', async () => {
+    const { store } = await setup();
+    history.signals.mockResolvedValue(page());
+    store.form.mode = 'numericBuckets';
+    await store.run();
+    const original = history.signals.mock.calls[0]?.[0];
+    store.form.selected = [first.value];
+    store.form.timeBasis = 'source';
+    store.form.qualityPolicy = 'validOnly' as never;
+    await store.zoom(at(1), at(2));
+    const zoomed = history.signals.mock.calls[1]?.[0];
+    expect(zoomed).toMatchObject({ mode: 'raw', from: at(1), to: at(2) });
+    for (const member of ['streams', 'timeBasis', 'qualityPolicy'] as const) {
+      expect(zoomed?.[member]).toEqual(original?.[member]);
+    }
+    expect(store.form.selected).toEqual([first.value, second.value]);
+    await store.zoomBack();
+    expect(history.signals.mock.calls[2]?.[0]).toEqual(original);
+  });
+
   it('shows that history is disabled', async () => {
     const { store } = await setup();
     history.availability.mockRejectedValue(new MoavApiError(503, { code: 'HISTORY_DISABLED' }));

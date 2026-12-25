@@ -30,6 +30,9 @@ export function linkStatusOf(state: ConnectionState): LinkStatus {
 /** How long to wait before asking again while the gateway's provider starts. */
 export const PROVIDER_START_RETRY_MS = 1000;
 
+/** How long to wait before subscribing health again after it ended or was refused while connected. */
+export const HEALTH_RETRY_MS = 2000;
+
 /** A gateway that has just started accepts connections before its provider has published a catalog. */
 export function isProviderStarting(error: unknown): boolean {
   return error instanceof MoavApiError && error.code === 'PROVIDER_UNAVAILABLE';
@@ -379,14 +382,36 @@ export const useSessionStore = defineStore('session', () => {
       });
       if (healthOwner === owner) {
         healthWatch = watch;
+        // The SDK ends the watch when it cannot restore it: what it last reported is then not current any more.
+        void watch.closed.then(() => {
+          if (owned !== owner || healthWatch !== watch) {
+            return;
+          }
+          healthWatch = undefined;
+          reportedHealth.value = null;
+          retryHealth(owner);
+        });
       }
     } catch {
-      // Health stays unknown; the next connection tries again.
+      // Health stays unknown until the retry, or the next connection, succeeds.
+      retryHealth(owner);
     } finally {
       if (healthOwner === owner) {
         healthPending = false;
       }
     }
+  }
+
+  /** While disconnected nothing is scheduled: the next connection subscribes. */
+  function retryHealth(owner: CommunicationClient): void {
+    if (owned !== owner || owner.connectionState !== 'connected') {
+      return;
+    }
+    setTimeout(() => {
+      if (owned === owner && owner.connectionState === 'connected') {
+        void watchHealth(owner);
+      }
+    }, HEALTH_RETRY_MS);
   }
 
   return {

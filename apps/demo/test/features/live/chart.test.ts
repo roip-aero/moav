@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { nearest, segments, silenceLimit, valueRange } from '../../../src/features/live/chart';
+import { nearest, segments, silenceLimit, stepTime, valueRange } from '../../../src/features/live/chart';
 import type { SegmentOptions } from '../../../src/features/live/chart';
 import type { Point } from '../../../src/features/live/window';
 
@@ -41,5 +41,23 @@ describe('chart geometry', () => {
     expect(valueRange([segments(points([0, 4]), options)])).toEqual({ min: 3, max: 5 });
     expect(nearest(lines, 480, 50)?.y).toBe(7);
     expect(nearest(lines, 250, 50)).toBeUndefined();
+  });
+
+  it('steps a keyboard cursor through the times of all series and stops at the ends', () => {
+    const lines = [
+      [
+        { at: 10, y: 1 },
+        { at: 30, y: 2 },
+      ],
+      [{ at: 20, y: 3 }],
+    ];
+    expect(stepTime(lines, null, 'ArrowLeft')).toBe(30);
+    expect(stepTime(lines, 30, 'ArrowLeft')).toBe(20);
+    expect(stepTime(lines, 10, 'ArrowLeft')).toBe(10);
+    expect(stepTime(lines, 10, 'ArrowRight')).toBe(20);
+    expect(stepTime(lines, 20, 'Home')).toBe(10);
+    expect(stepTime(lines, 20, 'End')).toBe(30);
+    expect(stepTime(lines, 20, 'a')).toBeUndefined();
+    expect(stepTime([], null, 'End')).toBeUndefined();
   });
 });

@@ -16,9 +16,11 @@ import type {
 import { defineStore } from 'pinia';
 import { computed, ref, shallowRef, watch } from 'vue';
 import { compareSequence, findSignal, sourceOptions } from '../../catalog';
-import { describeError, exactText } from '../../format';
+import { describeError, exactText, formatClock } from '../../format';
 import { useInvestigationStore } from '../../stores/investigation';
 import { PROVIDER_START_RETRY_MS, isProviderStarting, useSessionStore } from '../../stores/session';
+import { progressOf, useTimelineStore } from '../../stores/timeline';
+import type { Progress } from '../../stores/timeline';
 import { segments, silenceLimit, valueRange } from './chart';
 import type { Vertex } from './chart';
 import {
@@ -86,6 +88,8 @@ export interface ChartSeries {
   /** Stable for as long as the stream is selected. */
   readonly slot: number;
   readonly lines: readonly (readonly Vertex[])[];
+  /** Duplicate and late occurrences of the window, which are not drawn. */
+  readonly skipped: number;
 }
 
 export interface Chart {
@@ -125,6 +129,8 @@ interface Subscription {
   /** The handle's snapshot promise already listened to; the SDK makes a new one after a reconnect. */
   snapshot?: Promise<unknown>;
   discontinuities: number;
+  /** What the connection timeline has recorded of the handle. */
+  seen: Progress;
 }
 
 /** Everything known about one selected stream while the workspace is open. */
@@ -132,6 +138,10 @@ interface Runtime {
   sub?: Subscription | undefined;
   error: string | null;
   notice: string | null;
+  /** When `notice` was raised; it is dropped once that has left the window. */
+  noticeAt: number;
+  /** True once a subscription existed, so that a later one is a revalidation. */
+  subscribed: boolean;
   gapRetries: number;
   signal?: SignalObservation | undefined;
   report?: ReportObservation | undefined;
@@ -146,7 +156,7 @@ interface Runtime {
 }
 
 function freshRuntime(): Runtime {
-  return { error: null, notice: null, gapRetries: 0, updates: 0, interrupted: false };
+  return { error: null, notice: null, noticeAt: 0, subscribed: false, gapRetries: 0, updates: 0, interrupted: false };
 }
 
 function browserStorage(): PreferenceStorage | undefined {
@@ -188,6 +198,7 @@ function plotValue(observation: SignalObservation): number | null {
 export const useMoavStore = defineStore('live', () => {
   const session = useSessionStore();
   const investigation = useInvestigationStore();
+  const recorder = useTimelineStore();
   const storage = browserStorage();
   // Not reactive: handles and observations are owned here; templates see the published `data` only.
   const runtimes = new Map<string, Runtime>();
@@ -229,8 +240,13 @@ export const useMoavStore = defineStore('live', () => {
     slots.set(id, slot);
   }
 
+  function dismissNotice(): void {
+    notice.value = null;
+  }
+
   function add(selected: Selected | undefined): void {
     refusal.value = null;
+    notice.value = null;
     if (!selected || selectedIds.value.has(selected.id)) {
       return;
     }
@@ -269,12 +285,14 @@ export const useMoavStore = defineStore('live', () => {
 
   function remove(id: string): void {
     refusal.value = null;
+    notice.value = null;
     drop(id);
     persist();
   }
 
   function removeAll(): void {
     refusal.value = null;
+    notice.value = null;
     for (const { id } of selections.value) drop(id);
     persist();
   }
@@ -343,7 +361,12 @@ export const useMoavStore = defineStore('live', () => {
   }
 
   async function subscribe(client: CommunicationClient, selected: Selected, runtime: Runtime): Promise<void> {
-    const sub: Subscription = { abort: new AbortController(), backfill: !historyUnavailable, discontinuities: 0 };
+    const sub: Subscription = {
+      abort: new AbortController(),
+      backfill: !historyUnavailable,
+      discontinuities: 0,
+      seen: progressOf(),
+    };
     runtime.sub = sub;
     const recovery: SubscribeSignalsOptions['recovery'] = sub.backfill
       ? { mode: 'historicalBackfill', durationMs: WINDOW_LIMITS.durationMs }
@@ -379,6 +402,12 @@ export const useMoavStore = defineStore('live', () => {
       return;
     }
     sub.handle = handle;
+    sub.seen = progressOf(handle);
+    if (runtime.subscribed) {
+      const text = `${describe(selected).name}: Handle revalidated with a new subscription`;
+      recorder.record('revalidation', selected.key.providerId, text);
+    }
+    runtime.subscribed = true;
     attach(selected, runtime, sub, handle);
   }
 
@@ -391,6 +420,7 @@ export const useMoavStore = defineStore('live', () => {
     if (selected.kind === 'signal') {
       (handle as SignalSubscription).onBatch((batch) => {
         if (runtime.sub !== sub) return;
+        if (batch.recovered) sub.seen.recovered += batch.observations.length;
         for (const observation of batch.observations) {
           if (!batch.recovered) {
             const offset = Date.parse(observation.receivedTimestamp) - Date.now();
@@ -403,6 +433,7 @@ export const useMoavStore = defineStore('live', () => {
     } else {
       (handle as ReportSubscription).onBatch((batch) => {
         if (runtime.sub !== sub) return;
+        if (batch.recovered) sub.seen.recovered += batch.observations.length;
         for (const observation of batch.observations) {
           acceptReport(runtime, observation, batch.recovered ? 'recovered' : 'live');
         }
@@ -414,6 +445,8 @@ export const useMoavStore = defineStore('live', () => {
       runtime.sub = undefined;
       interrupt(selected.id, runtime);
       if (info.error) {
+        const why = `${describe(selected).name}: Gap: observations may be missing, ${describeError(info.error)}`;
+        recorder.record('gap', selected.key.providerId, why);
         failed(selected, runtime, info.error);
       }
       dirty = true;
@@ -453,11 +486,13 @@ export const useMoavStore = defineStore('live', () => {
   }
 
   function acceptSignal(id: string, runtime: Runtime, observation: SignalObservation, origin: Origin): void {
-    // Duplicate and late occurrences never replace current state and are not drawn.
+    const at = Date.parse(observation.receivedTimestamp);
+    // Duplicate and late occurrences never replace current state and are not drawn; they are counted.
     if (observation.flags.includes('duplicate') || observation.flags.includes('outOfOrder')) {
+      liveWindow.skip(id, observation.observationRef, at);
+      dirty = true;
       return;
     }
-    const at = Date.parse(observation.receivedTimestamp);
     liveWindow.add(id, { at, ref: observation.observationRef, y: plotValue(observation) });
     if (supersedes(observation, runtime.signal)) {
       runtime.signal = observation;
@@ -488,7 +523,9 @@ export const useMoavStore = defineStore('live', () => {
       interrupt(selected.id, runtime);
       if (runtime.gapRetries < GAP_RESUBSCRIBE_LIMIT) {
         runtime.gapRetries++;
-        runtime.notice = `Delivery gap (${error.gap.lost} observations lost), resubscribed`;
+        runtime.noticeAt = Date.now();
+        const time = formatClock(runtime.noticeAt);
+        runtime.notice = `Delivery gap (${error.gap.lost} observations lost) at ${time}, resubscribed`;
         sync();
       } else {
         runtime.notice = null;
@@ -575,6 +612,16 @@ export const useMoavStore = defineStore('live', () => {
     return !state || state === 'pending' ? 'subscribing' : state;
   }
 
+  function inspect(selected: Selected, sub: Subscription): void {
+    if (sub.handle) {
+      const { providerId } = selected.key;
+      recorder.inspect(providerId, sub.handle, sub.seen, sub.backfill, describe(selected).name);
+    }
+  }
+
+  const held = (): number => [...runtimes.values()].filter((runtime) => runtime.sub?.handle).length;
+  recorder.holding(held);
+
   function serverNow(): number {
     return Date.now() + (clockOffset ?? 0);
   }
@@ -585,6 +632,7 @@ export const useMoavStore = defineStore('live', () => {
       if (!runtime?.sub?.handle) continue;
       const handle = runtime.sub.handle;
       listenForSnapshot(selected, runtime, runtime.sub);
+      inspect(selected, runtime.sub);
       if (handle.discontinuities > runtime.sub.discontinuities) {
         runtime.sub.discontinuities = handle.discontinuities;
         const at = liveWindow.lastTime(selected.id);
@@ -633,6 +681,7 @@ export const useMoavStore = defineStore('live', () => {
       const runtime = runtimes.get(selected.id) ?? freshRuntime();
       const status = statusOf(runtime);
       runtime.publishedStatus = status;
+      if (runtime.notice && Date.now() - runtime.noticeAt > WINDOW_LIMITS.durationMs) runtime.notice = null;
       const row: Row = {
         status,
         error: runtime.error ?? null,
@@ -700,6 +749,7 @@ export const useMoavStore = defineStore('live', () => {
         origin: [source, entity].filter(Boolean).join(', '),
         slot: slots.get(selected.id) ?? 0,
         lines,
+        skipped: liveWindow.skippedCount(selected.id),
       });
     }
     return [...groups].map(([key, group]) => ({ key, ...group, ...valueRange(group.series.map((s) => s.lines)) }));
@@ -732,6 +782,11 @@ export const useMoavStore = defineStore('live', () => {
     clearInterval(timer);
     timer = undefined;
     refusal.value = null;
+    for (const selected of selections.value) {
+      const sub = runtimes.get(selected.id)?.sub;
+      if (sub) inspect(selected, sub);
+    }
+    if (session.started && session.connectionState !== 'connected' && held()) recorder.abandoned('Live');
     await releaseAll();
   }
 
@@ -745,7 +800,7 @@ export const useMoavStore = defineStore('live', () => {
     investigation.open(HISTORY_WORKSPACE_ID, {
       streams,
       // Half-open [from, to): the newest point is included.
-      interval: { from: new Date(from).toISOString(), to: new Date(to + 1).toISOString() },
+      interval: { from: new Date(from).toISOString(), to: new Date(to + 1).toISOString(), timeBasis: 'received' },
     });
     return true;
   }
@@ -777,6 +832,7 @@ export const useMoavStore = defineStore('live', () => {
     data,
     refusal,
     notice,
+    dismissNotice,
     describe,
     addSignal,
     addReport,

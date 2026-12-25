@@ -3,7 +3,7 @@ import { computed } from 'vue';
 import ScrollArea from '../../components/ScrollArea.vue';
 import SectionCard from '../../components/SectionCard.vue';
 import TimeStamp from '../../components/TimeStamp.vue';
-import { formatCount } from '../../format';
+import { formatCount, formatTimestamp } from '../../format';
 import FailureState from './FailureState.vue';
 import FlagList from './FlagList.vue';
 import { valueText } from './model';
@@ -44,7 +44,7 @@ const streams = computed(() => new Map(store.options.map((o) => [o.value, o])));
             <td>
               <v-btn
                 size="x-small"
-                aria-label="Open the original report"
+                :aria-label="`Open the original report of ${streams.get(row.stream)?.title ?? row.stream}, received ${formatTimestamp(row.observation.receivedTimestamp)}`"
                 data-testid="history-open-parent"
                 @click="store.openParent(row.observation.observationRef)"
               >

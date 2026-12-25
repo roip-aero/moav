@@ -8,6 +8,7 @@ import { reportSelectionId, signalSelectionId } from '../../../src/features/live
 import { useMoavStore } from '../../../src/features/live/store';
 import { useInvestigationStore } from '../../../src/stores/investigation';
 import { useSessionStore } from '../../../src/stores/session';
+import { useTimelineStore } from '../../../src/stores/timeline';
 import { CATALOG, observation, signal } from '../../catalog-fixture';
 import { FakeClient } from './fake-client';
 import type { FakeHandle } from './fake-client';
@@ -371,6 +372,7 @@ describe('live store', () => {
     const investigation = useInvestigationStore();
     expect(investigation.targetWorkspaceId).toBe('history');
     expect(investigation.streams).toEqual([DEPTH]);
+    expect(investigation.interval?.timeBasis).toBe('received');
     expect(investigation.interval?.from).toBe(new Date(START + 250).toISOString());
     expect(Date.parse(investigation.interval?.to ?? '')).toBeGreaterThan(START + 1000);
   });
@@ -476,5 +478,89 @@ describe('live store', () => {
     answer(CATALOG);
     await advance(250);
     expect(client.subscribeSignals).toHaveBeenCalledTimes(1);
+  });
+
+  it('records the recovery of its own subscriptions in the connection timeline', async () => {
+    const { store, client } = await open();
+    const timeline = useTimelineStore();
+    store.addSignal(DEPTH);
+    await advance(250);
+    const live = handle(client);
+    client.move('reconnecting');
+    live.state = 'interrupted';
+    await advance(250);
+    client.move('connected');
+    live.emit([now(DEPTH, 1)], true);
+    live.state = 'live';
+    live.recoveries = 1;
+    await advance(250);
+    const entries = [...timeline.entries].reverse();
+    expect(entries.map((e) => e.kind)).toEqual(['disconnect', 'reconnect', 'revalidation', 'backfill']);
+    expect(entries[3]?.text).toContain('Depth');
+    expect(entries[3]?.text).toContain('1 recovered');
+  });
+
+  it('records a gap in the timeline when a batch or a subscription of its own is lost', async () => {
+    const { store, client } = await open();
+    const timeline = useTimelineStore();
+    store.addSignal(DEPTH);
+    await advance(250);
+    handle(client).discontinuities = 1;
+    await advance(250);
+    handle(client).end({ state: 'faulted', error: new Error('delivery lost') });
+    await advance(250);
+    expect(timeline.entries.filter((e) => e.kind === 'gap')).toHaveLength(2);
+  });
+
+  it('counts the duplicate and late observations it does not draw, for as long as the window', async () => {
+    const { store, client } = await open();
+    store.addSignal(DEPTH);
+    await advance(0);
+    handle(client).emit([
+      now(DEPTH, 1),
+      now(DEPTH, 2, { flags: ['duplicate'] }),
+      now(DEPTH, 3, { flags: ['outOfOrder'] }),
+    ]);
+    await advance(250);
+    expect(chartLines(store)).toEqual([[1]]);
+    expect(store.data.charts[0]?.series[0]?.skipped).toBe(2);
+    await advance(301_000);
+    expect(store.data.charts[0]?.series[0]?.skipped).toBe(0);
+  });
+
+  it('lets the removal notice be dismissed, and drops it on the next selection change', async () => {
+    const { store } = await open();
+    store.notice = 'Removed from the selection.';
+    store.dismissNotice();
+    expect(store.notice).toBeNull();
+    store.notice = 'Removed from the selection.';
+    store.addSignal(DEPTH);
+    expect(store.notice).toBeNull();
+    store.notice = 'Removed from the selection.';
+    store.remove(DEPTH_ID);
+    expect(store.notice).toBeNull();
+  });
+
+  it('says when a delivery gap happened and stops saying it once it left the window', async () => {
+    const { store, client } = await open();
+    store.addSignal(DEPTH);
+    await advance(0);
+    handle(client).end({
+      state: 'faulted',
+      error: new MoavDeliveryGapError({
+        gatewaySessionId: 'session-1',
+        generation: '1',
+        subscriptionId: 'x',
+        subscriptionRevision: 1,
+        afterBatchSequence: '1',
+        lost: '7',
+        reason: 'queueOverflow',
+        closed: true,
+      }),
+    });
+    await advance(250);
+    expect(store.data.signals.get(DEPTH_ID)?.notice).toContain('at 12:00:00');
+    await advance(301_000);
+    expect(store.data.signals.get(DEPTH_ID)?.notice).toBeNull();
   });
 });

@@ -24,6 +24,10 @@ class Series {
   private head = 0;
   /** Observations dropped because of a count limit (never because of age). */
   truncated = 0;
+  /** Time of the newest of them; once it has left the window, the window holds all it should. */
+  truncatedAt = -Infinity;
+  /** Occurrences that are not drawn (duplicate or late), with their times. */
+  readonly skipped = new Map<string, number>();
   /** Times after which the line must not continue into the next point. */
   gaps: number[] = [];
 
@@ -95,12 +99,27 @@ export class LiveWindow {
     return this.count;
   }
 
-  add(id: string, point: Point): void {
+  private seriesOf(id: string): Series {
     let series = this.series.get(id);
     if (!series) {
       series = new Series();
       this.series.set(id, series);
     }
+    return series;
+  }
+
+  /** Counts an occurrence that is not drawn, for as long as it falls into the window. */
+  skip(id: string, ref: string, at: number): void {
+    const { skipped } = this.seriesOf(id);
+    if (skipped.size < this.limits.perStream) skipped.set(ref, at);
+  }
+
+  skippedCount(id: string): number {
+    return this.series.get(id)?.skipped.size ?? 0;
+  }
+
+  add(id: string, point: Point): void {
+    const series = this.seriesOf(id);
     if (!series.insert(point)) {
       return;
     }
@@ -134,6 +153,10 @@ export class LiveWindow {
         this.count--;
       }
       series.gaps = series.gaps.filter((at) => at >= cutoff);
+      if (series.truncatedAt < cutoff) series.truncated = 0;
+      for (const [ref, at] of series.skipped) {
+        if (at < cutoff) series.skipped.delete(ref);
+      }
     }
   }
 
@@ -176,6 +199,7 @@ export class LiveWindow {
   }
 
   private truncate(series: Series): void {
+    series.truncatedAt = Math.max(series.truncatedAt, series.first?.at ?? -Infinity);
     series.shift();
     series.truncated++;
     this.count--;

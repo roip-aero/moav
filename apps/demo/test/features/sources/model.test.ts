@@ -3,7 +3,6 @@ import { describe, expect, it } from 'vitest';
 import {
   buildInput,
   defaultValues,
-  degradedMessage,
   latestHealth,
   parseFields,
   simulationControls,
@@ -47,19 +46,6 @@ describe('source state', () => {
     const same = { ...older };
     expect(latestHealth(older, same)).toBe(older);
     expect(latestHealth(undefined, older)).toBe(older);
-  });
-
-  it('names only the affected sources in the degraded message', () => {
-    const sources = [
-      { name: 'One', state: sourceState(health('connected', 'active')) },
-      { name: 'Two', state: sourceState(health('reconnecting', 'unavailable', 'interrupted')) },
-      { name: 'Three', state: sourceState(health('connected', 'paused')) },
-    ];
-    const message = degradedMessage(sources);
-    expect(message).toContain('Two');
-    expect(message).not.toContain('One');
-    expect(message).not.toContain('Three');
-    expect(degradedMessage(sources.filter((s) => s.name !== 'Two'))).toBeNull();
   });
 });
 

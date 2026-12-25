@@ -63,7 +63,16 @@ const announcement = computed(() => statusSummary(statuses.value));
   <v-alert v-if="session.connectionError" type="warning" class="mb-4" data-testid="connection-error">
     {{ session.connectionError }}
   </v-alert>
-  <v-alert v-if="store.notice" type="info" class="mb-4" data-testid="selection-notice">{{ store.notice }}</v-alert>
+  <v-alert
+    v-if="store.notice"
+    type="info"
+    class="mb-4"
+    closable
+    data-testid="selection-notice"
+    @click:close="store.dismissNotice()"
+  >
+    {{ store.notice }}
+  </v-alert>
   <v-alert v-if="store.refusal" type="warning" role="alert" class="mb-4" data-testid="selection-refusal">
     {{ store.refusal }}
   </v-alert>

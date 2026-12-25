@@ -1,0 +1,23 @@
+Implement task T-85: Combined demo with real sources, operation routing and startup selection of all providers.
+You are working in an isolated git worktree of the Moav repository on branch agent/T-85-m7-composition.
+Read C:/Workspaces/moav/.agents/GOAL.md and C:/Workspaces/moav/.agents/context/architecture.md (absolute paths in the main checkout; the "Orchestrator decisions" section is binding and newer than any copy in this worktree), and these ADR/spec references: docs/decisions/README.md, .agents/context/architecture.md, .agents/context/roadmap-map.md#milestone-m7.
+Files you own (do not touch anything else): providers/Moav.Provider.Demo/**, src/Moav.Gateway/Composition/**, src/Moav.Gateway/Runtime/**, src/Moav.Gateway/Moav.Gateway.csproj, src/Moav.Gateway/appsettings*.json, tests/Moav.Gateway.Tests/Composition/**, tests/Moav.Gateway.Tests/ConfigValidationTests.cs, tests/Moav.Provider.Conformance.Tests/**.
+NEVER edit Moav.slnx or Directory.Packages.props: build/test your projects by path (dotnet build <csproj>, dotnet test <csproj>); if you need a NuGet package not centrally declared, use VersionOverride on the PackageReference.
+Acceptance criteria:
+- PRV-01: Provider:Type accepts None, Demo, SyntheticUavA, SyntheticUavB, GroundStation and Benchmark, and Provider:Dataset selects A's dataset. Demo defaults to instance ID demo.combined. --validate-config exits 0 for each type and 1 with the option path for bad values (operations.md#configuration-and-startup).
+- DEMO-01: Demo composes the real A (simulation dataset), B and station with independent per-origin seeds and publishes one catalog of three origins and three entities with a comparable count signal from each. Source providerId and revision are preserved (simulation.md#composition-rules 1-3).
+- The merged catalog includes operations and their schemas. Duplicate operation, report or signal IDs, conflicting schemas, dangling references and a missing source catalog fail before readiness, with a test for each.
+- ADR-004: DemoProvider routes each operation, session-generation query, health and diagnostics to the owning origin only. An unknown or mismatched origin is rejected and nothing is broadcast. A station scenario change leaves both UAV sequences identical to a control run.
+- Controlled tests show a paused, interrupted, faulted or blocked source does not stall the other two, per-source arrival order holds, and queues stay bounded (composition-rules 4).
+- Reset of one origin lets its new values become current even when synthetic time rewinds. Late reports of the old session do not replace current state.
+- The same Moav.Provider.Testing suite passes for A, B and station standalone and combined, using the real providers in place of the B and station fakes wherever the test is not injecting a fault (composition-rules 6).
+- Gateway tests start each provider type to ready and read catalog, current values and health without any consumer-side configuration. Benchmark reaches ready with 5,000 signals.
+- Provider type names appear only in Composition/.
+- Do not edit Moav.slnx or Directory.Packages.props: list needed projects/packages in the summary (the orchestrator adds them)
+If C:/Workspaces/moav/.agents/reviews/T-85-findings.md exists (absolute path, outside this worktree), fix every listed blocker in it first.
+Write tests first where the docs require it. Use only invented synthetic data.
+Before finishing run: dotnet build and dotnet test for your projects (-c Release, warnings are errors), dotnet format <csproj> --verify-no-changes, and for npm work: npm run lint, npm run format:check, npm test. Fix failures. Do NOT commit; leave changes in the working tree. End with a short summary of files changed and test results.
+
+Work only inside C:/Workspaces/wt-T-85. Do not commit, push, or change git branches.
+The orchestrator runs the task verify commands EXACTLY as listed (same paths, same script arguments). Before finishing, run every one of them yourself and make each pass; do not rename projects or change script interfaces away from them.
+End with a concise summary per acceptance criterion.

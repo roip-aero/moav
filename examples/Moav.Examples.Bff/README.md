@@ -17,8 +17,14 @@ The BFF listens on `http://127.0.0.1:5090` and accepts loopback host names only.
 | `Bff:RetryDelayMs` | `500` | Reconnect and resubscribe delay |
 | `Bff:MaxStreamsPerConsumer` | `100` | Streams one live request may select |
 
+The Aspire AppHost can run it beside the gateway: `dotnet run --project src/Moav.AppHost -- --Bff:Enabled=true`. The
+AppHost supplies the gateway address and enables recorded history. Traces, metrics and logs are exported when
+`OTEL_EXPORTER_OTLP_ENDPOINT` is set.
+
 | Endpoint | Returns |
 | --- | --- |
+| `GET /health/live` | `200` while the process runs |
+| `GET /health/ready` | Own health (`503` when the database is unreadable) and, separately, each upstream as `connected`, `reconnecting` or `unavailable`. An unreachable gateway does not fail it |
 | `GET /api/status` | Upstream state per gateway |
 | `GET /api/gateways/{name}/streams` | Streams discovered from the catalog |
 | `GET /api/gateways/{name}/current?stream=` | Current transformed readings |

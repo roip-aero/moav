@@ -18,6 +18,18 @@ public sealed class GatewayLink(string name, ICommunicationClient client, TimePr
 
     public bool IsConnected => client.Status == ConnectionStatus.Connected;
 
+    /// <summary>The connection alone, for the readiness probe; <see cref="Status"/> says how current the data is.</summary>
+    public UpstreamConnection Connection()
+    {
+        var everConnected = Status().LastConnected is not null;
+        return client.Status switch
+        {
+            ConnectionStatus.Connected => UpstreamConnection.Connected,
+            ConnectionStatus.Reconnecting or ConnectionStatus.Connecting when everConnected => UpstreamConnection.Reconnecting,
+            _ => UpstreamConnection.Unavailable,
+        };
+    }
+
     public GatewayStatusDto Status()
     {
         var status = client.Status;

@@ -1,0 +1,14 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- Distributed tests: the AppHost starts the gateway and the BFF as real processes. No Docker or npm needed. -->
+  <ItemGroup>
+    <PackageReference Include="Aspire.Hosting.Testing" />
+    <!-- As in the AppHost: override Aspire's transitive 18.1.0 until it includes the fix for GHSA-r5w3-c3gf-w53h. -->
+    <PackageReference Include="YamlDotNet" VersionOverride="18.1.2" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\Moav.AppHost\Moav.AppHost.csproj" />
+  </ItemGroup>
+
+</Project>

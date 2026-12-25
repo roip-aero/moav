@@ -117,6 +117,13 @@ public sealed class RecordStore
             row.IsDBNull(3) ? null : Time(row.GetString(3)), row.GetBoolean(4)) : null;
     }
 
+    /// <summary>Throws <see cref="SqliteException"/> when the database cannot be read.</summary>
+    public void Probe()
+    {
+        using var db = Open();
+        Scalar(db, "SELECT count(*) FROM (SELECT 1 FROM checkpoints LIMIT 1)");
+    }
+
     public long Count(string gateway)
     {
         using var db = Open();

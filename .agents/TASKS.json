@@ -4154,6 +4154,408 @@
         "node scripts/pack-m6.mjs --output artifacts/m6/packages",
         "dotnet test --project tests/Moav.Application.Tests/Moav.Application.Tests.csproj -c Release"
       ]
+    },
+    {
+      "id": "T-90",
+      "key": "m8-foundation",
+      "milestone": "M8",
+      "title": "Demo foundation: shell, design tokens, feature registry, shared session store and e2e stack harness",
+      "owner": "codex",
+      "reviewer": "gemini",
+      "reviewer_fallback": "claude",
+      "depends_on": [
+        "T-86"
+      ],
+      "status": "pending",
+      "retries": 0,
+      "wave": 1,
+      "branch": "agent/T-90-m8-foundation",
+      "worktree": "../wt-T-90",
+      "adr_refs": [
+        "docs/decisions/README.md",
+        ".agents/context/architecture.md",
+        ".agents/context/roadmap-map.md#milestone-m8"
+      ],
+      "files": [
+        "apps/demo/**"
+      ],
+      "needs_projects": [],
+      "needs_packages": [],
+      "acceptance_criteria": [
+        "APP-01, sdk.md 'Reference consumers': the app loads workspaces from apps/demo/src/features/<id>/index.ts through import.meta.glob. Each default export is {id, title, order, icon, component}. Adding a feature folder needs no edit to App.vue, main.ts or the Vuetify plugin. A Vitest test proves ordering and rejects duplicate ids.",
+        "sdk.md: stores/session.ts owns exactly one CommunicationClient and exposes connection state, catalog with revision, system health, a client accessor and a session epoch that changes on reconnect. Start, stop, resume and page-hide/restore tests keep passing, with no client leaked (spy asserts one dispose per client).",
+        "stores/investigation.ts holds the cross-workspace context (selected stream keys, [from,to) interval, observationRef, target workspace id). Vitest covers set, clear and pruning of keys that are absent from a new catalog revision (simulation.md 'Composition rules' 6).",
+        "The existing single-signal view, its store and its tests move unchanged in behaviour to src/features/live/ and test/features/live/. The existing Playwright assertions pass from e2e/features/live.spec.ts.",
+        "Shell: app bar with connection state, health summary and light/dark toggle. The theme follows prefers-color-scheme on first load and persists the override under a key scoped by deployment and adapter. Navigation is keyboard operable, has a nav landmark and aria-current, and collapses to a drawer below 960 px.",
+        "Shared components EmptyState, LoadingState, ErrorState (with retry) and DegradedBanner have Vitest or Playwright coverage. Design tokens (type scale, spacing, semantic status colours for both themes) live in one file.",
+        "vuetify.ts registers every component wave 2 needs (tabs, navigation drawer, data table, text field, textarea, switch, checkbox, dialog, tooltip, progress, list, expansion panels, snackbar).",
+        "e2e/support/** starts the real gateway with any Provider__Type (default Demo), History__Enabled=true and temporary History__Path and Requests__Path. It provides a TCP proxy that can cut and restore the client connection and a gateway restart on the same port. Temporary files and processes are removed after each test.",
+        "SIM-01, DEMO-01: source-rules.test.ts also rejects every identity found in synthetic/*/catalog.json (B, station and simulation A included) under src/, and still forbids direct HTTP, WebSocket or SignalR use.",
+        "Do not edit Moav.slnx or Directory.Packages.props: list needed projects/packages in the summary (the orchestrator adds them)"
+      ],
+      "verify": [
+        "npm run build --workspace @moav/client",
+        "npm run build --workspace @moav/demo",
+        "npm run test --workspace @moav/demo",
+        "npm run test:e2e --workspace @moav/demo",
+        "npm run lint",
+        "npm run format:check"
+      ]
+    },
+    {
+      "id": "T-91",
+      "key": "m8-walkthrough",
+      "milestone": "M8",
+      "title": "Headless three-source acceptance walkthrough, BFF two-consumer run and backend gap fixes",
+      "owner": "codex",
+      "reviewer": "gemini",
+      "reviewer_fallback": "claude",
+      "depends_on": [
+        "T-86"
+      ],
+      "status": "pending",
+      "retries": 0,
+      "wave": 1,
+      "branch": "agent/T-91-m8-walkthrough",
+      "worktree": "../wt-T-91",
+      "adr_refs": [
+        "docs/decisions/README.md",
+        ".agents/context/architecture.md",
+        ".agents/context/roadmap-map.md#milestone-m8"
+      ],
+      "files": [
+        "scripts/m8-*.mjs",
+        "tests/Moav.Gateway.Tests/Demo/**",
+        "tests/Moav.Examples.Bff.Tests/Demo/**",
+        "src/**",
+        "providers/**",
+        "examples/Moav.Examples.Bff/**",
+        "packages/client/**",
+        "synthetic/**"
+      ],
+      "needs_projects": [],
+      "needs_packages": [],
+      "acceptance_criteria": [
+        "DEMO-01, simulation.md 'Three-source acceptance walkthrough': scripts/m8-walkthrough.mjs starts its own gateway with Provider:Type=Demo and, using only @moav/client, discovers exactly the origins demo.uav-a, demo.uav-b and demo.station. It subscribes one comparable 'count' signal from each plus a report, and resolves each parent observationRef to the matching providerId.",
+        "Interrupting B through its scenario operation leaves A and station updating, and only B shows degraded health. Restoring B reconciles snapshot and history with no duplicate current update (compare ingestionSequence). A station scenario change leaves both UAV scenarios and counters on the normal path.",
+        "BFF-01: the script runs the reference BFF against the combined gateway with two downstream consumers, cancels one and asserts the other keeps receiving (verification.md workflow 7). It then restarts in SyntheticUavA, SyntheticUavB and GroundStation modes with the same consumer code (workflow 6).",
+        "APP-02, verification.md workflow 4: tests in tests/Moav.Gateway.Tests/Demo prove that the combined adapter yields success, schema rejection, cancellation, timeout (timeoutMs) and invalid output through registered operations. If simulation A lacks an operation or a simulation.* capability these need, add it to synthetic/provider code with a test.",
+        "OBS-02, verification.md workflow 3: a test activates duplicate, late, malformed and no-source-time scenarios per source and asserts the exact flags, rejection diagnostics and unchanged current state.",
+        "SUB-01, verification.md workflow 7: a test with one deliberately stalled consumer during a burst shows a DeliveryGap for that consumer only, while a second consumer receives without a gap.",
+        "The script exits non-zero on any failed step, writes a JSON result when --output is given and kills every process it started. Any backend fix comes with a failing-first regression test. No OpenAPI drift.",
+        "Do not edit Moav.slnx or Directory.Packages.props: list needed projects/packages in the summary (the orchestrator adds them)"
+      ],
+      "verify": [
+        "dotnet build src/Moav.Gateway/Moav.Gateway.csproj -c Release",
+        "dotnet test --project tests/Moav.Gateway.Tests/Moav.Gateway.Tests.csproj -c Release",
+        "dotnet test --project tests/Moav.Examples.Bff.Tests/Moav.Examples.Bff.Tests.csproj -c Release",
+        "npm run build --workspace @moav/client",
+        "npm test",
+        "node scripts/m8-walkthrough.mjs --output artifacts/m8/walkthrough.json",
+        "npm run lint",
+        "npm run format:check"
+      ]
+    },
+    {
+      "id": "T-92",
+      "key": "m8-live",
+      "milestone": "M8",
+      "title": "Discovery tree, up to 20 live streams and cross-source comparison",
+      "owner": "codex",
+      "reviewer": "gemini",
+      "reviewer_fallback": "claude",
+      "depends_on": [
+        "T-90",
+        "T-86"
+      ],
+      "status": "pending",
+      "retries": 0,
+      "wave": 2,
+      "branch": "agent/T-92-m8-live",
+      "worktree": "../wt-T-92",
+      "adr_refs": [
+        "docs/decisions/README.md",
+        ".agents/context/architecture.md",
+        ".agents/context/roadmap-map.md#milestone-m8"
+      ],
+      "files": [
+        "apps/demo/src/features/live/**",
+        "apps/demo/test/features/live/**",
+        "apps/demo/e2e/features/live*.ts"
+      ],
+      "needs_projects": [],
+      "needs_packages": [],
+      "acceptance_criteria": [
+        "APP-01: a searchable tree shows every source, entity, report (including nested categoryPath) and signal from the catalog, built only from descriptors, with all three origins and no preconfigured ids.",
+        "APP-01, sdk.md: the user selects up to 20 numeric streams across sources; the 21st is refused with a visible message. A chart drawn in plain SVG with no new dependency, plus a table, show original unit, validity, availability, freshness, source and receipt timestamps and delivery mode. Different units are never put on one axis.",
+        "The application-owned live window is bounded to 5 minutes, 20,000 observations per stream and 200,000 total, with truncation disclosed. Vitest with controlled time covers each limit. Rendering is throttled to at most 4 Hz.",
+        "SUB-01, REC-01: initial snapshot, live batches, interrupted and recovering states and gaps are visible; a gap is drawn as a break, never interpolated. Recovery uses the SDK recovery policy. A report subscription can be added and its latest payload inspected.",
+        "Removing a stream or leaving the workspace releases its subscription (activeSubscriptionCount returns to the baseline). Persisted selections are scoped by deployment, adapter and source and revalidated against the catalog; stale or type-changed entries are dropped with a notice (workflow 6).",
+        "'Investigate in history' sends the selected streams and visible interval to stores/investigation.ts.",
+        "Playwright: with Provider=Demo, subscribe three comparable signals and one report, see values advance for each, then remove all. Empty, loading and catalog-error states are asserted.",
+        "Do not edit Moav.slnx or Directory.Packages.props: list needed projects/packages in the summary (the orchestrator adds them)"
+      ],
+      "verify": [
+        "npm run build --workspace @moav/client",
+        "npm run build --workspace @moav/demo",
+        "npm run test --workspace @moav/demo",
+        "npm run test:e2e --workspace @moav/demo -- e2e/features/live",
+        "npm run lint",
+        "npm run format:check"
+      ]
+    },
+    {
+      "id": "T-93",
+      "key": "m8-history",
+      "milestone": "M8",
+      "title": "Historical investigation: raw, buckets, transitions, parent drill-down and export",
+      "owner": "codex",
+      "reviewer": "gemini",
+      "reviewer_fallback": "claude",
+      "depends_on": [
+        "T-90",
+        "T-86"
+      ],
+      "status": "pending",
+      "retries": 0,
+      "wave": 2,
+      "branch": "agent/T-93-m8-history",
+      "worktree": "../wt-T-93",
+      "adr_refs": [
+        "docs/decisions/README.md",
+        ".agents/context/architecture.md",
+        ".agents/context/roadmap-map.md#milestone-m8"
+      ],
+      "files": [
+        "apps/demo/src/features/history/**",
+        "apps/demo/test/features/history/**",
+        "apps/demo/e2e/features/history*.ts"
+      ],
+      "needs_projects": [],
+      "needs_packages": [],
+      "acceptance_criteria": [
+        "APP-01, HIS-01: the user picks streams and a [from,to) interval (prefilled from stores/investigation.ts), source or receipt time basis and quality policy, then pages raw observations through client.history with bounded rows and a visible 'load more'.",
+        "HIS-02: numericBuckets mode plots min, max and average with empty buckets shown as empty. stateTransitions mode lists boolean and enum changes with the previous value. Zooming a bucket range re-queries raw observations for that interval (workflow 2).",
+        "HIS-02: selecting an observation opens its parent report via history.parent, showing providerId, catalog and schema revision, source and receipt time, flags and the generic JSON payload, including for an older revision.",
+        "COV-01: coverage and availability are shown with each result. Partial coverage, gaps and retention-expired ranges have distinct warnings. Duplicate, late and no-source-time flags are filterable and labelled with text, not colour alone (workflow 3).",
+        "STO-02: export offers each format declared by ExportRequest, streams with progress and cancel, and saves a file only after the export iterator completes successfully. A failed or cancelled export saves nothing (Vitest).",
+        "History disabled or unavailable, no results, loading and query-limit errors each have their own state with the next action.",
+        "Playwright against Provider=Demo with history enabled: compare two sources over an interval, zoom to raw, open a parent report and download an export that contains coverage.",
+        "Do not edit Moav.slnx or Directory.Packages.props: list needed projects/packages in the summary (the orchestrator adds them)"
+      ],
+      "verify": [
+        "npm run build --workspace @moav/client",
+        "npm run build --workspace @moav/demo",
+        "npm run test --workspace @moav/demo",
+        "npm run test:e2e --workspace @moav/demo -- e2e/features/history",
+        "npm run lint",
+        "npm run format:check"
+      ]
+    },
+    {
+      "id": "T-94",
+      "key": "m8-operations",
+      "milestone": "M8",
+      "title": "Operation discovery, JSON submission and request lifecycle tracking",
+      "owner": "codex",
+      "reviewer": "gemini",
+      "reviewer_fallback": "claude",
+      "depends_on": [
+        "T-90",
+        "T-86"
+      ],
+      "status": "pending",
+      "retries": 0,
+      "wave": 2,
+      "branch": "agent/T-94-m8-operations",
+      "worktree": "../wt-T-94",
+      "adr_refs": [
+        "docs/decisions/README.md",
+        ".agents/context/architecture.md",
+        ".agents/context/roadmap-map.md#milestone-m8"
+      ],
+      "files": [
+        "apps/demo/src/features/operations/**",
+        "apps/demo/test/features/operations/**",
+        "apps/demo/e2e/features/operations*.ts"
+      ],
+      "needs_projects": [],
+      "needs_packages": [],
+      "acceptance_criteria": [
+        "APP-02: operations are listed by source from getOperations with version, capabilities, target policy, timeout bounds, cancellable and progress support. No operation id is hardcoded and JSONForms is not used.",
+        "APP-02, ADR-015: a JSON editor is seeded from the input schema and validated with compileSchema before submit, with each violation listed by path. Target entity is offered or required per the target policy, and timeoutMs is bounded by the descriptor.",
+        "OPS-01: submit shows the durable 202 requestId at once. An ambiguous network failure retries with the same idempotency key; an edited input gets a new key (Vitest).",
+        "OPS-02, OPS-03: a request list and detail view follow lifecycle status, progress, event log, result or error through watchRequests, reconciled with getRequest after reconnect. Rejected, succeeded, failed, cancelled, timed out and invalid output are visually and textually distinct. Cancel is offered only for cancellable non-terminal requests.",
+        "Request tracking stays active while other workspaces are open and releases its watch on stop. The list is bounded and shows a truncation notice.",
+        "Playwright against Provider=Demo covers workflow 4: success with progress, client-side schema rejection, cancellation, timeout and invalid output.",
+        "Do not edit Moav.slnx or Directory.Packages.props: list needed projects/packages in the summary (the orchestrator adds them)"
+      ],
+      "verify": [
+        "npm run build --workspace @moav/client",
+        "npm run build --workspace @moav/demo",
+        "npm run test --workspace @moav/demo",
+        "npm run test:e2e --workspace @moav/demo -- e2e/features/operations",
+        "npm run lint",
+        "npm run format:check"
+      ]
+    },
+    {
+      "id": "T-95",
+      "key": "m8-sources",
+      "milestone": "M8",
+      "title": "Sources: health, diagnostics, capability-based simulation controls and recovery status",
+      "owner": "codex",
+      "reviewer": "gemini",
+      "reviewer_fallback": "claude",
+      "depends_on": [
+        "T-90",
+        "T-86"
+      ],
+      "status": "pending",
+      "retries": 0,
+      "wave": 2,
+      "branch": "agent/T-95-m8-sources",
+      "worktree": "../wt-T-95",
+      "adr_refs": [
+        "docs/decisions/README.md",
+        ".agents/context/architecture.md",
+        ".agents/context/roadmap-map.md#milestone-m8"
+      ],
+      "files": [
+        "apps/demo/src/features/sources/**",
+        "apps/demo/test/features/sources/**",
+        "apps/demo/e2e/features/sources*.ts"
+      ],
+      "needs_projects": [],
+      "needs_packages": [],
+      "acceptance_criteria": [
+        "DEMO-01, APP-01: one card per discovered source shows connectivity, activity, health and last update from subscribeHealth and getProviderStatus, and keeps intentional pause distinct from silence and interruption.",
+        "APP-02: pause, resume, step, reset, speed, scenario, sample and statistics controls appear only when an operation declares the matching simulation.* capability. Scenario choices and input member names come from the operation input schema (A and B name the speed member differently). A source without them shows a read-only explanation.",
+        "SIM-02: provider statistics (attempted, suppressed, emitted, duplicate, delayed, malformed) are shown beside gateway diagnostics counts and labelled by which side produced them (workflow 3).",
+        "REL-01: a degraded banner names the affected source only. A client connection timeline records disconnect, reconnect, handle revalidation, backfill and explicit gaps (workflow 5).",
+        "Every control names its target source, is never broadcast to other sources, and shows the resulting request status or error.",
+        "Playwright against Provider=Demo: interrupt B while A and station stay live, restore it, cut and restore the client proxy, and change the station scenario without changing either UAV scenario.",
+        "Do not edit Moav.slnx or Directory.Packages.props: list needed projects/packages in the summary (the orchestrator adds them)"
+      ],
+      "verify": [
+        "npm run build --workspace @moav/client",
+        "npm run build --workspace @moav/demo",
+        "npm run test --workspace @moav/demo",
+        "npm run test:e2e --workspace @moav/demo -- e2e/features/sources",
+        "npm run lint",
+        "npm run format:check"
+      ]
+    },
+    {
+      "id": "T-96",
+      "key": "m8-polish",
+      "milestone": "M8",
+      "title": "UI polish, seven-workflow Playwright suite and screenshot evidence",
+      "owner": "codex",
+      "reviewer": "gemini",
+      "reviewer_fallback": "claude",
+      "depends_on": [
+        "T-92",
+        "T-93",
+        "T-94",
+        "T-95",
+        "T-91",
+        "T-86"
+      ],
+      "status": "pending",
+      "retries": 0,
+      "wave": 3,
+      "branch": "agent/T-96-m8-polish",
+      "worktree": "../wt-T-96",
+      "adr_refs": [
+        "docs/decisions/README.md",
+        ".agents/context/architecture.md",
+        ".agents/context/roadmap-map.md#milestone-m8"
+      ],
+      "files": [
+        "apps/demo/**",
+        "package-lock.json",
+        "docs/implementation/m8-screenshots/**",
+        "apps/demo/package.json"
+      ],
+      "needs_projects": [],
+      "needs_packages": [
+        "@axe-core/playwright"
+      ],
+      "acceptance_criteria": [
+        "APP-02, verification.md 'Seven acceptance workflows': e2e/workflows/w1.spec.ts to w7.spec.ts run one workflow each against the real gateway. W6 restarts each standalone provider with an unchanged app. W7 runs a burst with a slow second consumer and asserts the UI stays responsive and ungapped. All specs pass twice in a row with retries=0.",
+        "Visual coherence: all workspaces use the shared typography, spacing and semantic colour tokens (a test forbids literal hex colours in src/**/*.vue), with consistent page headers, card layout and timestamp and number formatting, in both light and dark themes.",
+        "Every workspace has distinct, actionable empty, loading, error and degraded states, each reached by at least one Playwright or component test.",
+        "Responsive: at 390x844, 768x1024 and 1440x900 there is no horizontal page scroll (asserted), wide tables scroll inside their container and navigation stays reachable.",
+        "Accessibility: axe reports no serious or critical violations on every workspace in both themes, including contrast. Every input has a programmatic label, charts have a text or table equivalent, and status changes use aria-live without announcing each sample. A keyboard-only test completes select stream, submit request and cancel request with visible focus.",
+        "Screenshot evidence: with MOAV_SCREENSHOTS=1 the suite writes PNGs to docs/implementation/m8-screenshots/, at least one per workflow (w1-*.png to w7-*.png) plus one dark and one narrow view. Each is at most 300 KB and the folder at most 4 MB, committed with a README.md index. Without the variable, no tracked file changes. A Vitest or script check asserts presence and size limits.",
+        "Each screenshot is opened and inspected; none shows a loading spinner, clipped content or an unintended error.",
+        "SDK boundary and identity rules (source-rules.test.ts) stay green, and the browser console has no unexpected errors during the workflow specs.",
+        "Do not edit Moav.slnx or Directory.Packages.props: list needed projects/packages in the summary (the orchestrator adds them)"
+      ],
+      "verify": [
+        "npm ci",
+        "npm run build --workspace @moav/client",
+        "npm run build --workspace @moav/demo",
+        "npm run test --workspace @moav/demo",
+        "npm run test:e2e --workspace @moav/demo",
+        "npm run test:e2e --workspace @moav/demo",
+        "npm run lint",
+        "npm run format:check"
+      ]
+    },
+    {
+      "id": "T-97",
+      "key": "m8-exit",
+      "milestone": "M8",
+      "title": "M8 exit record, demo runbook, roadmap and requirements evidence",
+      "owner": "codex",
+      "reviewer": "gemini",
+      "reviewer_fallback": "claude",
+      "depends_on": [
+        "T-96",
+        "T-91",
+        "T-86"
+      ],
+      "status": "pending",
+      "retries": 0,
+      "wave": 4,
+      "branch": "agent/T-97-m8-exit",
+      "worktree": "../wt-T-97",
+      "adr_refs": [
+        "docs/decisions/README.md",
+        ".agents/context/architecture.md",
+        ".agents/context/roadmap-map.md#milestone-m8"
+      ],
+      "files": [
+        "docs/implementation/roadmap.md",
+        "docs/implementation/requirements.md",
+        "docs/implementation/m8-evidence.md",
+        "docs/development.md",
+        "apps/demo/README.md",
+        "README.md"
+      ],
+      "needs_projects": [],
+      "needs_packages": [],
+      "acceptance_criteria": [
+        "DOC-01: docs/implementation/m8-evidence.md records the exact commands, environment, results, each of the seven workflows mapped to its spec, script or test and screenshot, and every step not run or limit.",
+        "docs/development.md and apps/demo/README.md give a copy-and-run live demo: start the gateway with Provider:Type=Demo and history enabled, start the app, then numbered steps for all seven workflows, the standalone restarts and the BFF run. The commands are executed once as written.",
+        "roadmap.md gains M8 exit notes and updates the status line and remaining-milestones table without claiming unrecorded M7 exit evidence.",
+        "requirements.md gets an 'M8 verification' table with per-suite .NET and Vitest passed, failed and skipped counts plus Playwright counts, all from this task's own run. APP-01, APP-02 and DEMO-01 status cells link to evidence and stay Partial for anything not demonstrated. Other rows change only where M8 ran their evidence.",
+        "All relative links in the changed Markdown resolve, and the full solution and npm checks pass.",
+        "Do not edit Moav.slnx or Directory.Packages.props: list needed projects/packages in the summary (the orchestrator adds them)"
+      ],
+      "verify": [
+        "dotnet build Moav.slnx -c Release",
+        "dotnet test --solution Moav.slnx -c Release",
+        "dotnet format Moav.slnx --verify-no-changes",
+        "npm run build",
+        "npm test",
+        "npm run test:e2e --workspace @moav/demo",
+        "node scripts/m8-walkthrough.mjs --output artifacts/m8/walkthrough.json",
+        "npm run lint",
+        "npm run format:check"
+      ]
     }
   ],
   "open_items": [
@@ -4167,5 +4569,6 @@
   "m4_notes": "M3 storage, retention, recovery and raw REST code exists, but its feasibility gate is not recorded in the roadmap. Confirm that gate before expanding history. Raw queries currently truncate without cursors. Signal delivery modes exist, while report subscriptions, replacement and automatic handle restoration remain open. Specify cursor lifetime, aggregate precision and export completion semantics in shared fixtures. Regenerate OpenAPI types after each REST change. M4 targets Gateway and SDK behavior. Demo investigation UI remains M8, and BFF checkpoint integration remains M6.",
   "m5_notes": "The checkout has partial M4 infrastructure, including report subscriptions and history recovery, but no operation registry or request ledger. Reuse existing SQLite, Corvus, SignalR and OpenAPI infrastructure. Keep requests.db independent of optional history. Specify canonicalization, replay response shape and cancellation race precedence in shared fixtures before parallel work. Use an opt-in synthetic operation fixture so existing catalog revisions remain valid. OPS-03 remains partial until M7 provider-wide scenarios. The generic demo operations UI belongs to APP-02 in M8, so M5 has no apps/demo changes.",
   "m6_notes": "Start after M5 request SDK tasks T-57 and T-58 and their exit gate merge. The current checkout contains the gateway request implementation but lacks those SDK surfaces. Preserve existing M4 delivery, history, retry and DI implementations. Resolve the unspecified post-backfill snapshot behavior consistently in both SDKs. Reuse existing anonymous limits and verify their enforcement. Node 24 is the development baseline, with Node 20 consumer compatibility checked separately and the full CI matrix deferred to M9. M6 covers the BFF and standalone examples. The Vue investigation UI remains M8, and health subscriptions remain M7. Local package verification must never publish artifacts.",
-  "m7_notes": "Current state: DemoProvider and FairMerge exist, but B and station are test fakes, the merged catalog drops operations, the gateway composes only SyntheticUavA, and it serves no health, provider or diagnostics routes. No task touches apps/demo, so there are no UI or Playwright criteria; demo controls and switching the AppHost default to Demo are left to M8. Planning decisions to confirm: (1) B may use Moav.Simulation's anomaly and control primitives but not its generators; (2) standalone A keeps the a-overview fixture (revision demo-a-r1) unless Provider:Dataset=Simulation, while Demo always uses the simulation datasets; (3) health events and REST routes are in M7 because M4 exit notes and SUB-01 leave them open. Risks: each distinct schema takes about 0.5 s to compile, so Benchmark must share schemas; signature changes to admission availability ripple into Application tests; session generation must rise on every reset or new values are fenced as late; timing-sensitive isolation tests must use FakeTimeProvider and barriers. Benchmark latency and throughput measurement, endurance and deployment checks remain M9. Orchestrator adds to Moav.slnx: Moav.Simulation, SyntheticUavB, GroundStation, Benchmark and their test projects."
+  "m7_notes": "Current state: DemoProvider and FairMerge exist, but B and station are test fakes, the merged catalog drops operations, the gateway composes only SyntheticUavA, and it serves no health, provider or diagnostics routes. No task touches apps/demo, so there are no UI or Playwright criteria; demo controls and switching the AppHost default to Demo are left to M8. Planning decisions to confirm: (1) B may use Moav.Simulation's anomaly and control primitives but not its generators; (2) standalone A keeps the a-overview fixture (revision demo-a-r1) unless Provider:Dataset=Simulation, while Demo always uses the simulation datasets; (3) health events and REST routes are in M7 because M4 exit notes and SUB-01 leave them open. Risks: each distinct schema takes about 0.5 s to compile, so Benchmark must share schemas; signature changes to admission availability ripple into Application tests; session generation must rise on every reset or new values are fenced as late; timing-sensitive isolation tests must use FakeTimeProvider and barriers. Benchmark latency and throughput measurement, endurance and deployment checks remain M9. Orchestrator adds to Moav.slnx: Moav.Simulation, SyntheticUavB, GroundStation, Benchmark and their test projects.",
+  "m8_notes": "Risks and ambiguities: (1) M7 providers are in the tree, but roadmap.md has no M7 exit notes and the M7 rows (PRV-01, SIM-01, SIM-02, DEMO-01) are still Partial or pending. M8 must not mark M7 gates passed without running their evidence. (2) The demo may only use @moav/client, so it cannot call the reference BFF. The BFF parts of the walkthrough and workflow 7 are proven by script, not in the UI. (3) A browser cannot reliably saturate the gateway's per-consumer queue, so workflow 7 uses a slow Node consumer alongside the UI. (4) History is off by default, so demo and e2e startup must set History:Enabled and use temporary database paths. (5) The combined A uses the simulation dataset, while standalone A defaults to the fixture. Operation and scenario availability must come from the catalog, and workflow 4 needs a simulation or fixture catalog that exposes a.run-steps and a.invalid-output (verify early). (6) Plotting 20 live streams needs throttled rendering and bounded buffers. (7) Playwright defaults to the system Edge channel and demo e2e is not evidently run in CI; wiring it into CI is left to M9. (8) Wave 2 depends on the wave 1 extension contract, so that task should be reviewed carefully before wave 2 starts."
 }

@@ -1,0 +1,12 @@
+You are the planning engineer for milestone M8 of this repository. Do not edit any files.
+Read: .agents/context/roadmap-map.md (section "Milestone M8"), docs/implementation/roadmap.md, docs/implementation/requirements.md, the spec sections that the map cites, .agents/context/architecture.md and docs/decisions/README.md. Also read the current code (src/, providers/, tests/, packages/, apps/, contracts/, scripts/) to see what earlier milestones already built.
+Decompose M8 into 3 to 8 implementation tasks, each sized for one Codex session (roughly 300 to 1500 changed lines).
+Hard rules:
+- Tasks in the same wave have DISJOINT file globs. Later waves may depend on earlier ones.
+- Moav.slnx and Directory.Packages.props are orchestrator-owned: no task lists them, but a task may name a new project or package it needs.
+- Every task has concrete, deterministic, testable acceptance criteria that cite requirement IDs and spec sections, and exact verification commands (dotnet build/test on specific csproj files, npm scripts).
+- The last task updates docs/implementation/roadmap.md (M8 exit notes) and the docs/implementation/requirements.md status cells and test counts.
+- If M8 involves the demo UI (apps/demo), include UI-polish acceptance criteria and Playwright checks: a clear layout, empty, loading and error states, accessibility (roles, labels, contrast), and responsive behaviour.
+Output ONLY a JSON object: {"milestone":"M8","notes":"<short risks and ambiguities>","tasks":[{"key":"m8-<slug>","title":"...","wave":1,"files":["glob",...],"needs_projects":[],"needs_packages":[],"depends_on":["m8-..."],"acceptance_criteria":["..."],"verify":["command"]}]}
+
+Extra requirement for M8 (user directive): the demo UI must be polished and ready for a full live demo of all seven demo workflows in the spec. Include a dedicated UI-polish task (apps/demo/**) whose acceptance criteria require: a coherent visual design (typography, spacing, colour, dark/light), clear empty/loading/error/degraded states, responsive layout, accessibility basics (labels, contrast, keyboard), and Playwright screenshot evidence of every workflow committed as compact PNGs under docs/implementation/m8-screenshots/. Keep demo-app tasks on disjoint files within a wave.

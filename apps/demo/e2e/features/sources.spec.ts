@@ -1,30 +1,12 @@
-import type { Locator, Page } from '@playwright/test';
+import type { Locator } from '@playwright/test';
+import { A, B, STATION, sourceCard as card, expectAdvance, runScenario as selectScenario } from '../support/demo';
 import { expect, expectConnected, test } from '../support/stack';
-
-// The invented sources of the combined demo adapter; the application itself discovers them.
-const A = 'demo.uav-a';
-const B = 'demo.uav-b';
-const STATION = 'demo.station';
-
-const card = (page: Page, providerId: string): Locator =>
-  page.locator(`[data-testid="source-card"][data-provider="${providerId}"]`);
-
-async function selectScenario(source: Locator, scenario: string): Promise<void> {
-  const control = source.locator('[data-testid="control"][data-kind="scenario"]');
-  await control.locator('select[data-field="scenario"]').selectOption(scenario);
-  await control.getByRole('button').click();
-  const request = source.getByTestId('request').first();
-  await expect(request).toHaveAttribute('data-kind', 'scenario');
-  await expect(request.getByTestId('request-status')).toHaveText('succeeded', { timeout: 30_000 });
-  await expect(request.getByTestId('request-result')).toContainText(`"scenario":"${scenario}"`);
-}
 
 /** Waits until new observations of the source arrive. */
 async function expectData(source: Locator): Promise<void> {
   const cell = source.getByTestId('source-last-data');
-  await expect(cell).toContainText('T');
-  const first = (await cell.textContent()) ?? '';
-  await expect(cell).not.toHaveText(first, { timeout: 30_000 });
+  await expect(cell).toContainText(/\d{2}:\d{2}:\d{2}\.\d{3}/);
+  await expectAdvance(cell);
 }
 
 test('controls one source at a time, shows its status and records recovery', async ({ page, launch }) => {
@@ -44,10 +26,11 @@ test('controls one source at a time, shows its status and records recovery', asy
       await expect(source.getByTestId('source-connectivity')).toHaveText('connected');
       await expect(source.getByTestId('source-health')).toHaveText('healthy');
       await expect(source.getByTestId('control')).toHaveCount(8);
-      await expect(source.getByTestId('provider-counts').locator('[data-count="attempted"]')).toHaveText(/^\d+$/);
-      await expect(source.getByTestId('gateway-counts').locator('[data-count="accepted"]')).toHaveText(/^\d+$/);
+      await expect(source.getByTestId('provider-counts').locator('[data-count="attempted"]')).toHaveText(/^[\d,]+$/);
       await expectData(source);
     }
+    // The gateway counts all sources together, so its counts are shown once.
+    await expect(page.getByTestId('gateway-counts').locator('[data-count="accepted"]')).toHaveText(/^[\d,]+$/);
     // The speed member is named by each source's own schema.
     await expect(a.locator('[data-kind="speed"] [data-field="speed"]')).toBeVisible();
     await expect(b.locator('[data-kind="speed"] [data-field="multiplier"]')).toBeVisible();
@@ -70,8 +53,8 @@ test('controls one source at a time, shows its status and records recovery', asy
     await expect(station.getByTestId('source-state')).toHaveText('Active');
     await expectData(a);
     await expectData(station);
-    const bName = (await b.locator('.v-card-title').textContent())?.split('Interrupted')[0]?.trim() ?? '';
-    const aName = (await a.locator('.v-card-title').textContent())?.split('Active')[0]?.trim() ?? '';
+    const bName = (await b.getByRole('heading', { level: 2 }).textContent()) ?? '';
+    const aName = (await a.getByRole('heading', { level: 2 }).textContent()) ?? '';
     await expect(banner).toContainText(bName);
     await expect(banner).not.toContainText(aName);
     await expect(page.getByTestId('degraded-banner')).toContainText(B);

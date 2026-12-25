@@ -1,9 +1,10 @@
+import { MoavApiError } from '@moav/client';
 import type * as Sdk from '@moav/client';
 import type { SystemHealth } from '@moav/client';
 import { createPinia, setActivePinia } from 'pinia';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { installPageLifecycle } from '../../src/lifecycle';
-import { useSessionStore } from '../../src/stores/session';
+import { PROVIDER_START_RETRY_MS, useSessionStore } from '../../src/stores/session';
 import { CATALOG } from '../catalog-fixture';
 import { FakeClient, lastClient, settle } from './fake-client';
 
@@ -44,6 +45,38 @@ describe('session store', () => {
     expect(session.linkStatus).toBe('connected');
     expect(session.catalogRevision).toBe('test-r1');
     expect(session.catalogCurrent).toBe(true);
+  });
+
+  it('asks for the catalog again by itself while the provider of a restarted gateway starts', async () => {
+    const { session, client } = await started();
+    vi.useFakeTimers();
+    try {
+      const starting = new MoavApiError(503, { code: 'PROVIDER_UNAVAILABLE' } as never);
+      client.getCatalog.mockRejectedValueOnce(starting).mockRejectedValueOnce(starting);
+      client.catalog = { ...CATALOG, revision: 'test-r2' };
+      const onReady = vi.fn();
+      session.extend({ onReady });
+      client.move('reconnecting');
+      await settle();
+      client.move('connected');
+      await settle();
+      expect(session.catalogError).toContain('PROVIDER_UNAVAILABLE');
+      expect(session.catalogCurrent).toBe(false);
+      await vi.advanceTimersByTimeAsync(2 * PROVIDER_START_RETRY_MS);
+      expect(session.catalogRevision).toBe('test-r2');
+      expect(session.catalogError).toBeNull();
+      expect(session.catalogCurrent).toBe(true);
+      expect(onReady).toHaveBeenCalled();
+
+      // Any other failure waits for the user.
+      const calls = client.getCatalog.mock.calls.length;
+      client.getCatalog.mockRejectedValueOnce(new MoavApiError(404, undefined));
+      await session.retryCatalog();
+      await vi.advanceTimersByTimeAsync(5 * PROVIDER_START_RETRY_MS);
+      expect(client.getCatalog).toHaveBeenCalledTimes(calls + 1);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('changes the epoch on every reconnect', async () => {

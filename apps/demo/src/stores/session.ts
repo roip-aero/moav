@@ -1,4 +1,4 @@
-import { CommunicationClient } from '@moav/client';
+import { CommunicationClient, MoavApiError } from '@moav/client';
 import type { CatalogManifest, ConnectionState, HealthSubscription, SystemHealth } from '@moav/client';
 import { defineStore } from 'pinia';
 import { computed, ref, shallowRef } from 'vue';
@@ -25,6 +25,14 @@ export function linkStatusOf(state: ConnectionState): LinkStatus {
     case 'disposed':
       return 'disconnected';
   }
+}
+
+/** How long to wait before asking again while the gateway's provider starts. */
+export const PROVIDER_START_RETRY_MS = 1000;
+
+/** A gateway that has just started accepts connections before its provider has published a catalog. */
+export function isProviderStarting(error: unknown): boolean {
+  return error instanceof MoavApiError && error.code === 'PROVIDER_UNAVAILABLE';
 }
 
 /**
@@ -217,6 +225,11 @@ export const useSessionStore = defineStore('session', () => {
       } catch (error) {
         if (stillCurrent()) {
           catalogError.value = describeError(error);
+          if (connected && isProviderStarting(error)) {
+            setTimeout(() => {
+              if (owned === owner && catalogEpoch === epochAtStart && !catalogCurrent.value) void retryCatalog();
+            }, PROVIDER_START_RETRY_MS);
+          }
         }
         return false;
       }

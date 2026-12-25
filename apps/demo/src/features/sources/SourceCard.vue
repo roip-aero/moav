@@ -1,9 +1,15 @@
 <script setup lang="ts">
 import { computed } from 'vue';
 import { entityOptions } from '../../catalog';
-import { formatLocalTime } from '../../format';
+import DataView from '../../components/DataView.vue';
+import SectionCard from '../../components/SectionCard.vue';
+import TimeStamp from '../../components/TimeStamp.vue';
+import ToneChip from '../../components/ToneChip.vue';
+import { formatCount } from '../../format';
 import { useSessionStore } from '../../stores/session';
 import ControlForm from './ControlForm.vue';
+import { CONTROL_KINDS, CONTROL_LABELS } from './model';
+import type { ControlKind } from './model';
 import type { SourceCard } from './store';
 import { useSourcesStore } from './store';
 
@@ -13,163 +19,156 @@ const store = useSourcesStore();
 
 const entities = computed(() => (session.catalog ? entityOptions(session.catalog, props.card.providerId) : []));
 const counted = ['attempted', 'suppressed', 'emitted', 'duplicate', 'delayed', 'malformed'] as const;
-const classified = [
-  ['accepted', 'Accepted'],
-  ['rejected', 'Rejected'],
-  ['duplicates', 'Duplicates'],
-  ['identityConflicts', 'Identity conflicts'],
-  ['outOfOrder', 'Out of order'],
-  ['duplicateWindowEvictions', 'Duplicate window evictions'],
-] as const;
+
+/** Controls without inputs first, so they share one line. */
+const controls = computed(() =>
+  [...props.card.controls].sort((a, b) => Number(!!a.fields?.length) - Number(!!b.fields?.length)),
+);
+
+function actionOf(kind: string): string {
+  return CONTROL_KINDS.includes(kind as ControlKind) ? CONTROL_LABELS[kind as ControlKind] : kind;
+}
 </script>
 
 <template>
-  <v-card variant="outlined" class="mb-4" data-testid="source-card" :data-provider="card.providerId">
-    <v-card-title class="d-flex flex-wrap align-center ga-2">
-      {{ card.name }}
-      <v-chip :color="card.state.tone" variant="tonal" size="small" data-testid="source-state">
-        {{ card.state.label }}
-      </v-chip>
-      <span class="text-caption text-medium-emphasis">{{ card.providerId }}</span>
-    </v-card-title>
-    <v-card-text>
-      <dl class="moav-facts">
-        <dt>Connectivity</dt>
-        <dd data-testid="source-connectivity">{{ card.health?.connectivity ?? 'unknown' }}</dd>
-        <dt>Activity</dt>
-        <dd data-testid="source-activity">{{ card.health?.activity ?? 'unknown' }}</dd>
-        <dt>Health</dt>
-        <dd data-testid="source-health">{{ card.state.health }}{{ store.stale ? ' (last known)' : '' }}</dd>
-        <dt>State changed</dt>
-        <dd data-testid="source-changed" :title="card.health?.changedAt">
-          {{ formatLocalTime(card.health?.changedAt) || '—' }}
-        </dd>
-        <dt>Last observation</dt>
-        <dd data-testid="source-last-data" :title="card.watched ?? undefined">{{ card.lastDataAt ?? 'none yet' }}</dd>
-      </dl>
-      <p v-if="card.watchError" class="text-error">Stream not watched: {{ card.watchError }}</p>
+  <SectionCard :title="card.name" data-testid="source-card" :data-provider="card.providerId">
+    <template #status>
+      <ToneChip :tone="card.state.tone" data-testid="source-state">{{ card.state.label }}</ToneChip>
+    </template>
+    <dl class="moav-facts">
+      <dt>Provider</dt>
+      <dd>{{ card.providerId }}</dd>
+      <dt>Connectivity</dt>
+      <dd data-testid="source-connectivity">{{ card.health?.connectivity ?? 'unknown' }}</dd>
+      <dt>Activity</dt>
+      <dd data-testid="source-activity">{{ card.health?.activity ?? 'unknown' }}</dd>
+      <dt>Health</dt>
+      <dd data-testid="source-health">{{ card.state.health }}{{ store.stale ? ' (last known)' : '' }}</dd>
+      <dt>State changed</dt>
+      <dd data-testid="source-changed"><TimeStamp :value="card.health?.changedAt" missing="unknown" /></dd>
+      <dt>Last observation</dt>
+      <dd data-testid="source-last-data" :title="card.watched ?? undefined">
+        <TimeStamp :value="card.lastDataAt" missing="none yet" />
+      </dd>
+    </dl>
+    <v-alert v-if="card.watchError" type="warning" class="mt-3">Stream not watched: {{ card.watchError }}</v-alert>
 
-      <h3 class="moav-heading">Controls for {{ card.name }}</h3>
-      <p v-if="!card.controls.length" class="text-medium-emphasis" data-testid="no-controls">
-        This source declares no simulation controls. Its state is read-only here.
-      </p>
-      <div v-else class="moav-controls">
-        <ControlForm
-          v-for="control in card.controls"
-          :key="control.operation.id"
-          :provider-id="card.providerId"
-          :source-name="card.name"
-          :control="control"
-          :entities="entities"
-        />
-      </div>
+    <h3 class="moav-subheading mt-4">Simulation controls</h3>
+    <p v-if="!card.controls.length" class="moav-muted" data-testid="no-controls">
+      This source declares no simulation controls. Its state is read-only here.
+    </p>
+    <div v-else class="controls">
+      <ControlForm
+        v-for="control in controls"
+        :key="control.operation.id"
+        :provider-id="card.providerId"
+        :source-name="card.name"
+        :control="control"
+        :entities="entities"
+      />
+    </div>
 
-      <ul v-if="card.requests.length" class="moav-requests" :aria-label="`Requests to ${card.name}`">
+    <template v-if="card.requests.length">
+      <h3 class="moav-subheading mt-4">Latest requests</h3>
+      <ul class="requests" :aria-label="`Requests to ${card.name}`">
         <li v-for="request in card.requests" :key="request.id" data-testid="request" :data-kind="request.kind">
-          {{ request.kind }} → {{ card.name }}:
-          <strong data-testid="request-status">{{ request.status }}</strong>
-          <span v-if="request.requestId" class="text-caption text-medium-emphasis"> {{ request.requestId }}</span>
-          <span v-if="request.error" class="text-error" data-testid="request-error"> {{ request.error }}</span>
-          <v-btn v-if="request.open && request.error" size="small" variant="text" @click="store.revalidate(request)">
-            Check status
-          </v-btn>
-          <pre v-if="request.result != null" data-testid="request-result">{{ JSON.stringify(request.result) }}</pre>
+          <span class="line">
+            {{ actionOf(request.kind) }}
+            <strong data-testid="request-status">{{ request.status }}</strong>
+            <v-btn
+              v-if="request.open && request.error"
+              size="x-small"
+              :aria-label="`Check the status of ${actionOf(request.kind)}`"
+              @click="store.revalidate(request)"
+            >
+              Check status
+            </v-btn>
+          </span>
+          <span v-if="request.error" class="d-block" data-testid="request-error">{{ request.error }}</span>
+          <details v-if="request.result != null">
+            <summary class="moav-muted">Result of {{ actionOf(request.kind).toLowerCase() }}</summary>
+            <DataView :value="request.result" label="Request result" testid="request-result" />
+          </details>
         </li>
       </ul>
+    </template>
 
-      <div class="moav-counts">
-        <table data-testid="provider-counts">
-          <caption>
-            Produced by the source (reported by the provider)
-          </caption>
-          <tbody v-if="card.counts">
-            <tr v-for="name in counted" :key="name">
-              <th scope="row">{{ name }}</th>
-              <td :data-count="name">{{ card.counts[name] }}</td>
-            </tr>
-          </tbody>
-          <tbody v-else>
-            <tr>
-              <td>The source reports no production counts.</td>
-            </tr>
-          </tbody>
-        </table>
-        <table data-testid="gateway-counts">
-          <caption>
-            Classified by the gateway (all sources together)
-          </caption>
-          <tbody v-if="store.gatewayCounts">
-            <tr v-for="[name, label] in classified" :key="name">
-              <th scope="row">{{ label }}</th>
-              <td :data-count="name">{{ store.gatewayCounts[name] }}</td>
-            </tr>
-          </tbody>
-          <tbody v-else>
-            <tr>
-              <td>Not read yet.</td>
-            </tr>
-          </tbody>
-        </table>
-      </div>
-    </v-card-text>
-  </v-card>
+    <h3 class="moav-subheading mt-4">Produced by the source</h3>
+    <table class="counts" data-testid="provider-counts" aria-label="Reports the source says it produced">
+      <tbody v-if="card.counts">
+        <tr v-for="name in counted" :key="name">
+          <th scope="row">{{ name }}</th>
+          <td :data-count="name">{{ formatCount(card.counts[name]) }}</td>
+        </tr>
+      </tbody>
+      <tbody v-else>
+        <tr>
+          <td class="none">The source reports no production counts.</td>
+        </tr>
+      </tbody>
+    </table>
+  </SectionCard>
 </template>
 
 <style scoped>
-.moav-facts {
-  display: grid;
-  grid-template-columns: max-content 1fr;
-  gap: var(--moav-space-xs) var(--moav-space-md);
-}
-
-.moav-facts dd {
-  overflow-wrap: anywhere;
-}
-
-.moav-heading {
-  font-size: var(--moav-text-body);
-  margin: var(--moav-space-md) 0 var(--moav-space-sm);
-}
-
-.moav-controls {
+.controls {
   display: flex;
-  flex-direction: column;
+  flex-wrap: wrap;
   gap: var(--moav-space-sm);
 }
 
-.moav-requests {
-  list-style: none;
+.requests {
+  margin: 0;
   padding: 0;
-  margin-top: var(--moav-space-sm);
+  list-style: none;
+  font-size: var(--moav-text-caption);
   overflow-wrap: anywhere;
 }
 
-.moav-requests pre {
-  max-height: 8rem;
-  overflow: auto;
-  white-space: pre-wrap;
+.requests li {
+  padding: var(--moav-space-xs) 0;
+}
+
+.requests li + li {
+  border-top: 1px solid rgba(var(--v-border-color), var(--v-border-opacity));
+}
+
+.line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--moav-space-xs) var(--moav-space-sm);
+}
+
+.counts {
+  width: 100%;
+  border-collapse: collapse;
   font-size: var(--moav-text-caption);
 }
 
-.moav-counts {
+/* Two pairs a line. */
+.counts tbody {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0 var(--moav-space-lg);
+}
+
+.counts tr {
   display: flex;
-  flex-wrap: wrap;
-  gap: var(--moav-space-lg);
-  margin-top: var(--moav-space-md);
+  justify-content: space-between;
 }
 
-.moav-counts caption {
-  text-align: left;
-  font-weight: 600;
-}
-
-.moav-counts th {
-  text-align: left;
+.counts th {
   font-weight: 400;
-  padding-right: var(--moav-space-md);
+  text-transform: capitalize;
+  color: rgba(var(--v-theme-on-surface), var(--v-medium-emphasis-opacity));
 }
 
-.moav-counts td {
-  text-align: right;
+.counts td {
+  font-variant-numeric: tabular-nums;
+}
+
+.counts tr:has(.none) {
+  grid-column: 1 / -1;
 }
 </style>

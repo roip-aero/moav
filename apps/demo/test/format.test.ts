@@ -1,7 +1,18 @@
 import { MoavSubscriptionError } from '@moav/client';
 import type { SignalObservation } from '@moav/client';
 import { describe, expect, it } from 'vitest';
-import { describeError, exactText, formatLocalTime, formatValue } from '../src/format';
+import {
+  describeError,
+  exactJson,
+  exactText,
+  formatBytes,
+  formatCount,
+  formatDuration,
+  formatLocalTime,
+  formatTimestamp,
+  formatValue,
+  inWords,
+} from '../src/format';
 import { observation } from './catalog-fixture';
 
 const KEY = { providerId: 'p.one', entityId: 'e1', signalId: 'depth' };
@@ -32,6 +43,30 @@ describe('formatting', () => {
     expect(formatLocalTime('2026-01-01T10:00:00.1234567Z')).not.toBe('');
     expect(formatLocalTime('not a time')).toBe('');
     expect(formatLocalTime(undefined)).toBe('');
+  });
+
+  it('shows timestamps in one form, cut to milliseconds and never rounded', () => {
+    expect(formatTimestamp('2026-01-31T09:30:00.9999999Z')).toBe('2026-01-31 09:30:00.999');
+    expect(formatTimestamp('2026-01-31T09:30:00+00:00')).toBe('2026-01-31 09:30:00.000');
+    expect(formatTimestamp('2026-01-31T09:30:00.5Z', true)).toBe('09:30:00.500');
+    // Not UTC: unchanged rather than wrong.
+    expect(formatTimestamp('2026-01-31T09:30:00+02:00')).toBe('2026-01-31T09:30:00+02:00');
+  });
+
+  it('shows counts, durations and sizes in one form', () => {
+    expect(['999', 1000, '12345678901234567890'].map(formatCount)).toEqual([
+      '999',
+      '1,000',
+      '12,345,678,901,234,567,890',
+    ]);
+    expect([250, 1500, 90_000].map(formatDuration)).toEqual(['250 ms', '1.5 s', '1.5 min']);
+    expect([999, 1500, 2_000_000].map(formatBytes)).toEqual(['999 bytes', '1.5 kB', '2 MB']);
+    expect(inWords('everyObservation')).toBe('every observation');
+  });
+
+  it('indents JSON and keeps the digits of lossless numbers', () => {
+    const value = { a: [1, { isLosslessNumber: true, value: '9007199254740993' }], b: {}, c: null };
+    expect(exactJson(value)).toBe('{\n  "a": [\n    1,\n    9007199254740993\n  ],\n  "b": {},\n  "c": null\n}');
   });
 
   it('describes subscription rejections', () => {

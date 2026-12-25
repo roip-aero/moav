@@ -1,0 +1,224 @@
+/* Application-wide rules on top of Vuetify. Values come from tokens.ts. */
+
+.v-application,
+.v-overlay-container {
+  font-family: var(--moav-font-text);
+  font-size: var(--moav-text-body);
+  line-height: 1.5;
+}
+
+/* Vuetify sets its own family on these. */
+.v-application :is(.v-btn, .v-card-title, [class*='text-']),
+.v-overlay-container :is(.v-btn, .v-list-item-title, .v-tooltip) {
+  font-family: inherit;
+  letter-spacing: normal;
+}
+
+.v-application .v-btn {
+  text-transform: none;
+  letter-spacing: normal;
+  font-weight: 600;
+}
+
+.v-application .v-card {
+  border-radius: var(--moav-radius-card);
+}
+
+.v-application :is(.v-btn:not(.v-btn--icon), .v-chip, .v-alert, .v-field) {
+  border-radius: var(--moav-radius-control);
+}
+
+code,
+pre,
+.moav-code {
+  font-family: var(--moav-font-code);
+  font-size: var(--moav-text-caption);
+}
+
+pre {
+  margin: 0;
+  white-space: pre;
+}
+
+.moav-muted {
+  color: rgba(var(--v-theme-on-surface), var(--v-medium-emphasis-opacity));
+}
+
+.moav-caption {
+  font-size: var(--moav-text-caption);
+}
+
+.moav-display {
+  font-family: var(--moav-font-display);
+  font-variant-numeric: tabular-nums;
+}
+
+.moav-subheading {
+  margin: 0 0 var(--moav-space-sm);
+  font-family: var(--moav-font-display);
+  font-size: var(--moav-text-body);
+  font-weight: 600;
+}
+
+/* Name and value pairs. */
+.moav-facts {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: var(--moav-space-xs) var(--moav-space-md);
+  margin: 0;
+  font-size: var(--moav-text-caption);
+}
+
+.moav-facts dt {
+  color: rgba(var(--v-theme-on-surface), var(--v-medium-emphasis-opacity));
+}
+
+.moav-facts dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+/* A list to pick one thing from; the picked one carries the bar. */
+.moav-choices {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.moav-choices button {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  width: 100%;
+  padding: var(--moav-space-sm);
+  border-left: 3px solid transparent;
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+
+.moav-choices button:hover {
+  background: rgba(var(--v-theme-on-surface), 0.05);
+}
+
+.moav-choices button[aria-current] {
+  border-left-color: rgb(var(--v-theme-primary));
+  background: rgba(var(--v-theme-primary), 0.1);
+}
+
+.moav-choices .name {
+  font-weight: 600;
+}
+
+.moav-choices :is(button) .moav-muted {
+  color: rgba(var(--v-theme-on-surface), 0.76);
+}
+
+/* Wide tables scroll inside this container, never the page. */
+.moav-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: var(--moav-text-caption);
+}
+
+.moav-table th {
+  text-align: left;
+  font-weight: 400;
+}
+
+.moav-table thead th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: rgb(var(--v-theme-surface));
+  box-shadow: inset 0 -1px rgba(var(--v-border-color), 0.32);
+  color: rgba(var(--v-theme-on-surface), 0.76);
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.moav-table :is(th, td) {
+  padding: var(--moav-space-sm) var(--moav-space-sm);
+  vertical-align: top;
+}
+
+.moav-table :is(th, td):first-child {
+  padding-left: 0;
+}
+
+.moav-table tbody tr + tr {
+  border-top: 1px solid rgba(var(--v-border-color), var(--v-border-opacity));
+}
+
+.moav-table .number {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.moav-table .time {
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+summary {
+  cursor: pointer;
+}
+
+.v-application :is(a, button, input, select, textarea, summary, [tabindex]):focus-visible {
+  outline: 3px solid rgb(var(--v-theme-primary));
+  outline-offset: 2px;
+}
+
+/* A picked item shows its whole name, on two lines if it must. */
+.v-application .v-field .v-chip {
+  height: auto;
+  min-height: 24px;
+  max-width: 100%;
+  padding-block: 2px;
+  white-space: normal;
+}
+
+.v-application .v-field input::placeholder {
+  color: rgb(var(--v-theme-on-surface));
+  opacity: 0.76;
+}
+
+/* The field frame carries the ring of the controls inside it. */
+.v-application .v-field :is(input, textarea):focus-visible {
+  outline: none;
+}
+
+.v-application .v-field:has(:focus-visible) {
+  outline: 3px solid rgb(var(--v-theme-primary));
+  outline-offset: 1px;
+}
+
+.v-application .v-navigation-drawer :focus-visible {
+  outline-color: rgb(var(--v-theme-on-rail));
+  outline-offset: -3px;
+}
+
+/* Alerts read as text with a coloured edge, not as coloured text. */
+.v-application .v-alert__content {
+  color: rgb(var(--v-theme-on-surface));
+  overflow-wrap: anywhere;
+}
+
+.v-application .v-alert-title {
+  font-family: var(--moav-font-display);
+  font-size: var(--moav-text-body);
+  font-weight: 600;
+  line-height: 1.5;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  ::before,
+  ::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}

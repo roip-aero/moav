@@ -12,7 +12,7 @@ import type {
 import { defineStore } from 'pinia';
 import { computed, ref, shallowRef, watch } from 'vue';
 import { isNumericSignal, resolveStream } from '../../catalog';
-import { describeError } from '../../format';
+import { describeError, formatTimestamp } from '../../format';
 import { useSessionStore } from '../../stores/session';
 import { buildInput, degradedMessage, latestHealth, parseFields, simulationControls, sourceState } from './model';
 import type { DeclaredControl, Field, FieldValues, SourceState } from './model';
@@ -520,7 +520,8 @@ export const useSourcesStore = defineStore('sources', () => {
       if (from.kind === to.kind) continue;
       record('source', providerId, `${from.label} → ${to.label}`);
       if (from.kind === 'interrupted' || from.kind === 'silent') {
-        record('gap', providerId, `Gap: no observations from ${before.changedAt} to ${health.changedAt}`);
+        const interval = `${formatTimestamp(before.changedAt)} to ${formatTimestamp(health.changedAt)}`;
+        record('gap', providerId, `Gap: no observations from ${interval}`);
       }
     }
   });

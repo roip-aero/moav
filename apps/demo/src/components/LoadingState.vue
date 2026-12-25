@@ -3,7 +3,7 @@ withDefaults(defineProps<{ message?: string }>(), { message: 'Loading…' });
 </script>
 
 <template>
-  <div class="moav-state d-flex align-center ga-3 text-medium-emphasis" role="status">
+  <div class="moav-state moav-muted d-flex align-center ga-3" role="status">
     <v-progress-circular indeterminate size="20" width="2" aria-hidden="true" />
     <span>{{ message }}</span>
   </div>

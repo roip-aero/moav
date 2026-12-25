@@ -1,7 +1,7 @@
 import { readFile } from 'node:fs/promises';
-import { inflateRawSync } from 'node:zlib';
-import type { Page } from '@playwright/test';
+import { pick } from '../support/demo';
 import { expect, expectConnected, test } from '../support/stack';
+import { unzip } from '../support/zip';
 
 // The test may use fixture knowledge to decide what to look for; the application itself discovers everything.
 const COMPARED = ['a.level', 'b.review-score'];
@@ -34,30 +34,6 @@ async function labels(gatewayUrl: string): Promise<[Stream, Stream]> {
     };
   });
   return streams as [Stream, Stream];
-}
-
-async function pick(page: Page, testId: string, option: string): Promise<void> {
-  await page.getByTestId(testId).click();
-  await page.getByRole('option', { name: option, exact: true }).click();
-}
-
-/** The entries of a ZIP archive, read from its central directory. */
-function unzip(data: Buffer): Map<string, Buffer> {
-  const end = data.lastIndexOf(Buffer.from([0x50, 0x4b, 0x05, 0x06]));
-  const entries = new Map<string, Buffer>();
-  let offset = data.readUInt32LE(end + 16);
-  for (let i = 0; i < data.readUInt16LE(end + 10); i++) {
-    const method = data.readUInt16LE(offset + 10);
-    const size = data.readUInt32LE(offset + 20);
-    const nameLength = data.readUInt16LE(offset + 28);
-    const local = data.readUInt32LE(offset + 42);
-    const name = data.toString('utf8', offset + 46, offset + 46 + nameLength);
-    const start = local + 30 + data.readUInt16LE(local + 26) + data.readUInt16LE(local + 28);
-    const raw = data.subarray(start, start + size);
-    entries.set(name, method === 8 ? inflateRawSync(raw) : raw);
-    offset += 46 + nameLength + data.readUInt16LE(offset + 30) + data.readUInt16LE(offset + 32);
-  }
-  return entries;
 }
 
 test('compares two sources, zooms to raw, opens a parent report and exports with coverage', async ({
@@ -107,7 +83,9 @@ test('compares two sources, zooms to raw, opens a parent report and exports with
     await expect(page.getByTestId('history-parent-provider')).toHaveText(streams[1].providerId);
     await expect(page.getByTestId('history-parent-schema')).toContainText('version');
     await expect(page.getByTestId('history-parent-catalog')).not.toBeEmpty();
-    await expect(page.getByTestId('history-parent-received')).toHaveText(/^\d{4}-\d{2}-\d{2}T/);
+    await expect(page.getByTestId('history-parent-received')).toHaveText(
+      /^\s*\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\.\d{3}\s*$/,
+    );
     await expect(page.getByTestId('history-parent-payload')).toContainText('{');
   });
 

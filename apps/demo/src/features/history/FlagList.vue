@@ -7,8 +7,10 @@ defineProps<{ flags: SignalObservation['flags']; validity?: SignalObservation['v
 
 <template>
   <span class="d-inline-flex flex-wrap ga-1">
-    <v-chip v-for="flag in flags" :key="flag" size="x-small" variant="outlined">{{ FLAG_LABELS[flag] }}</v-chip>
-    <v-chip v-if="validity === 'invalid'" size="x-small" variant="outlined">Invalid</v-chip>
-    <span v-if="!flags.length && validity !== 'invalid'" class="text-medium-emphasis">none</span>
+    <v-chip v-for="flag in flags" :key="flag" size="x-small" color="warning" variant="tonal">
+      {{ FLAG_LABELS[flag] }}
+    </v-chip>
+    <v-chip v-if="validity === 'invalid'" size="x-small" color="error" variant="tonal">Invalid</v-chip>
+    <span v-if="!flags.length && validity !== 'invalid'" class="moav-muted">none</span>
   </span>
 </template>

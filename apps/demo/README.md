@@ -34,8 +34,9 @@ but then the gateway must accept the page's origin.
   `session.extend(...)`.
 - `src/stores/investigation.ts` carries selected streams, a `[from, to)` interval, an observation reference and the
   target workspace from one workspace to another. Streams missing from a new catalog revision are dropped.
-- `src/components/` holds the shared empty, loading, error and degraded states. `src/tokens.ts` holds the type scale,
-  spacing and both themes.
+- `src/components/` holds the shared empty, loading, error and degraded states, the page header, cards, timestamps and
+  the field view of JSON values. `src/tokens.ts` holds the type scale, spacing and both themes; a component never
+  contains a literal colour. `src/format.ts` is the one place that formats times, counts, durations and sizes.
 - The theme follows `prefers-color-scheme` until the user overrides it; the override is stored per deployment and
   adapter. The navigation is a drawer below 960 px.
 
@@ -46,7 +47,7 @@ but then the gateway must accept the page's origin.
   the live view subscribes the selected stream again.
 - The live panel subscribes to the selected stream with a snapshot. It releases the subscription when the selection
   changes or the panel unmounts.
-- Timestamps are shown exactly as the SDK delivers them. A local-time rendering appears next to them. Values are shown
+- Timestamps are shown in UTC, cut to milliseconds. The exact text and the local time are in the tooltip. Values are shown
   as exact text: 64-bit integers and decimals are decimal strings and are never converted to `number`.
 - When a subscription ends (interruption, delivery gap, failure), the last value stays visible but is marked stale.
   Every new subscription clears it first, so nothing from a previous subscription or gateway session appears live; the
@@ -61,7 +62,8 @@ but then the gateway must accept the page's origin.
   Retry) is shown but never current. After every successful connect the store revalidates the catalog and reconciles the
   selection, and only then subscribes again, so new values never show outdated metadata. Responses to catalog requests
   from an earlier connection or client, or older than an already applied response, are ignored. If the revalidation fails, the panel shows the error with Retry and
-  does not subscribe.
+  does not subscribe. While a restarted gateway still answers `PROVIDER_UNAVAILABLE`, the catalog and the subscriptions
+  are asked for again every second.
 - Selection rule: after any revalidation, if the exact stream key that was chosen (provider, entity, signal) is not a
   numeric stream of the new catalog, for whatever reason (removed signal, entity or source, changed type, a report that
   became entity-scoped or unscoped), the signal selection is cleared, the stream is released and the panel says so. A
@@ -77,21 +79,23 @@ npm run test:e2e --workspace @moav/demo
 ```
 
 `test/source-rules.test.ts` fails when anything under `src/` uses `fetch`, `XMLHttpRequest`, `EventSource`, `WebSocket`
-or `@microsoft/signalr` directly, or hardcodes an identity from the shared fixture catalog or any `synthetic/*/catalog.json`.
+or `@microsoft/signalr` directly, hardcodes an identity from the shared fixture catalog or any `synthetic/*/catalog.json`,
+or when a component contains a literal colour. `test/screenshots.test.ts` checks the committed screenshots.
 
-`test:e2e` builds `@moav/client` and the application. For each test, `e2e/support` starts the real gateway
-(`dotnet run`, ephemeral loopback port, `Provider__Type=Demo` unless the test asks otherwise, history enabled with
+`test:e2e` builds `@moav/client` and the application, and the gateway once (`e2e/support/global-setup.ts`). For each test,
+`e2e/support` starts the real gateway (`dotnet run --no-build`, ephemeral loopback port, `Provider__Type=Demo` unless the test asks otherwise, history enabled with
 temporary databases), a TCP proxy that the test can cut and restore, and `vite preview` proxying through it. The
-gateway can be restarted on the same port. Processes and temporary files are removed after the test. Specs of a
-workspace live in `e2e/features/`. The live specs run synthetic provider A:
+gateway can be restarted on the same port. Processes and temporary files are removed after the test. Every
+test has its own ports and storage, so four files run side by side; `npm run test:e2e --workspace @moav/demo -- --workers=1` runs them one by one.
 
-- The published descriptor: the `a.level` display name and unit from `GET /api/v1/catalog` appear in the signal select,
-  and live values update. At least two distinct finite numeric values and two distinct deliveries appear, always with
-  the matching provider, entity and signal IDs and the unit.
-- A changed descriptor: Playwright writes a revised synthetic catalog and launches a fresh gateway with
-  `Provider__CatalogPath` pointing to it. The select shows the changed label, and live values from the gateway's hub keep updating
-  with the changed unit. Then the test kills the gateway, and the connection chip must be visible with `interrupted` or
-  `disconnected` within 15 s.
+- `e2e/workflows/w1.spec.ts` to `w7.spec.ts`: the seven acceptance workflows. They also fail on an unexpected browser
+  console error.
+- `e2e/features/`: the specs of each workspace. `states.spec.ts`: their empty, loading, error and degraded states.
+- `responsive.spec.ts`: no sideways page scroll at 390, 768 and 1440 px. `accessibility.spec.ts`: axe on every workspace
+  in both themes, announcements, and a request submitted and cancelled with the keyboard alone.
+
+The workflows save screenshots in `test-results/`. With `MOAV_SCREENSHOTS=1` they also write them to
+`docs/implementation/m8-screenshots/`.
 
 Set `MOAV_E2E_SERVER=dev` to run the same tests against the Vite dev server instead of `vite preview`. The tests need
 the .NET SDK and use the installed Microsoft Edge

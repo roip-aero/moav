@@ -4463,7 +4463,7 @@
         "T-91",
         "T-86"
       ],
-      "status": "pending",
+      "status": "in_progress",
       "retries": 0,
       "wave": 3,
       "branch": "agent/T-96-m8-polish",
@@ -4642,6 +4642,420 @@
         "npm test --workspace @moav/client",
         "npm run lint"
       ]
+    },
+    {
+      "id": "T-100",
+      "key": "m9-test-hardening",
+      "milestone": "M9",
+      "title": "Remove the three known load flakes: shutdown timing, request parity and request metrics",
+      "owner": "claude",
+      "reviewer": "gemini",
+      "reviewer_fallback": "codex",
+      "depends_on": [],
+      "status": "pending",
+      "retries": 0,
+      "wave": 1,
+      "branch": "agent/T-100-m9-test-hardening",
+      "worktree": "../wt-T-100",
+      "adr_refs": [
+        "docs/decisions/README.md",
+        ".agents/context/architecture.md",
+        ".agents/context/roadmap-map.md#milestone-m9"
+      ],
+      "files": [
+        "tests/Moav.Gateway.Tests/ScriptedProviderTests.cs",
+        "tests/Moav.Gateway.Tests/Requests/**",
+        "tests/Moav.Client.Tests/Requests/**",
+        "scripts/requests/parity.json",
+        "packages/client/test/requests-parity.test.ts",
+        "src/Moav.Gateway/Runtime/GatewayLedger.cs",
+        "src/Moav.Gateway/Runtime/RequestRuntime.cs",
+        "src/Moav.Gateway/Runtime/ProviderHostedService.cs",
+        "scripts/stress-flaky.mjs"
+      ],
+      "needs_projects": [],
+      "needs_packages": [],
+      "acceptance_criteria": [
+        "TST-01, REL-01, operations.md 'Configuration and startup' step 5: ScriptedProviderTests.Immediate_start_then_stop_completes_far_below_the_shutdown_deadline and Stop_right_after_readiness_completes_far_below_the_shutdown_deadline run in an xUnit collection with parallelization disabled. The 3-second bound, the 15-second deadline and the three iterations are unchanged. If profiling shows a product delay, fix it in src and add a deterministic test that fails without the fix.",
+        "TST-01, OPS-01, OPS-03: RequestParityTests.SharedOutcomesAcrossIndependentClients no longer depends on machine speed. No wait in it can expire under load before the 90-second guard. The timeout case cannot time out before the provider is invoked (the M7 record shows 3 invocations instead of 4 with the 200 ms timeout). It still asserts status TimedOut and the exact invocation count. C# and TypeScript still read the same scripts/requests/parity.json and both pass.",
+        "TST-01, TEL-01: RequestSubscriptionTests.MetricsDistinguishRequestOutcomesWithoutHighCardinalityLabels tears down without failing to delete requests.db. The host releases every SQLite handle (including pooled connections) before LedgerDirectory deletes the directory. A test asserts that the directory can be deleted immediately after host disposal. Metric assertions are unchanged.",
+        "No test is skipped, retried automatically or deleted, and no assertion is weakened.",
+        "TST-02: scripts/stress-flaky.mjs takes --runs N, runs the three tests N times each while a parallel CPU load is active, prints pass and fail counts per test, stops its load processes on exit and exits nonzero on any failure. `node scripts/stress-flaky.mjs --runs 10` reports 30 of 30 passed.",
+        "Do not edit Moav.slnx or Directory.Packages.props: list needed projects/packages in the summary (the orchestrator adds them)"
+      ],
+      "verify": [
+        "dotnet build tests/Moav.Gateway.Tests/Moav.Gateway.Tests.csproj -c Release",
+        "dotnet test --project tests/Moav.Gateway.Tests/Moav.Gateway.Tests.csproj -c Release",
+        "dotnet test --project tests/Moav.Client.Tests/Moav.Client.Tests.csproj -c Release",
+        "npm test --workspace @moav/client -- requests-parity",
+        "node scripts/stress-flaky.mjs --runs 10"
+      ]
+    },
+    {
+      "id": "T-101",
+      "key": "m9-gateway-config",
+      "milestone": "M9",
+      "title": "Gateway configuration and limits: origin allowlist, catalog ceilings, benchmark profile and config validation",
+      "owner": "claude",
+      "reviewer": "gemini",
+      "reviewer_fallback": "codex",
+      "depends_on": [],
+      "status": "pending",
+      "retries": 0,
+      "wave": 1,
+      "branch": "agent/T-101-m9-gateway-config",
+      "worktree": "../wt-T-101",
+      "adr_refs": [
+        "docs/decisions/README.md",
+        ".agents/context/architecture.md",
+        ".agents/context/roadmap-map.md#milestone-m9"
+      ],
+      "files": [
+        "src/Moav.Gateway/Composition/**",
+        "src/Moav.Gateway/Program.cs",
+        "src/Moav.Gateway/appsettings*.json",
+        "src/Moav.Application/Catalog/**",
+        "tests/Moav.Gateway.Tests/Configuration/**",
+        "tests/Moav.Application.Tests/Catalog/**"
+      ],
+      "needs_projects": [],
+      "needs_packages": [],
+      "acceptance_criteria": [
+        "ENV-01, operations.md 'Development modes': a typed option lists allowed browser origins. By default, requests without an Origin header and loopback origins on any port are accepted. Any other origin gets 403 on /api/v1 and on the hub negotiate and WebSocket upgrade. A configured origin is accepted. Health probes are unaffected. Tests cover each case with a real Kestrel connection for WebSockets.",
+        "ENV-01, operations.md 'Resource ceilings': a catalog with more than 100 entities or more than 100,000 active stream identities fails preparation with a message naming the limit. Exactly 100 and 100,000 are accepted. Limits are options with those defaults, and invalid values fail with their option path.",
+        "DEP-01, operations.md 'Configuration and startup': tests prove the precedence appsettings.json < environment-specific file < environment variables with double underscores < command line, for at least Provider, History and Requests options.",
+        "DEP-01: --validate-config exits 0 for each ProviderType with valid settings. It exits 1 and prints the option path for an invalid origin, ceiling, profile, path or catalog. It creates no database and starts no ingestion.",
+        "TST-02, verification.md 'Workloads': Provider:Profile (Sustained or Peak) reaches BenchmarkOptions.Profile. Supplying it for another provider type fails validation with path Provider:Profile.",
+        "Do not edit Moav.slnx or Directory.Packages.props: list needed projects/packages in the summary (the orchestrator adds them)"
+      ],
+      "verify": [
+        "dotnet build src/Moav.Gateway/Moav.Gateway.csproj -c Release",
+        "dotnet test --project tests/Moav.Gateway.Tests/Moav.Gateway.Tests.csproj -c Release",
+        "dotnet test --project tests/Moav.Application.Tests/Moav.Application.Tests.csproj -c Release",
+        "dotnet test --project tests/Moav.Architecture.Tests/Moav.Architecture.Tests.csproj -c Release",
+        "npm test --workspace @moav/client"
+      ]
+    },
+    {
+      "id": "T-102",
+      "key": "m9-telemetry",
+      "milestone": "M9",
+      "title": "Telemetry completeness, degraded-operation evidence and /system/capabilities",
+      "owner": "claude",
+      "reviewer": "gemini",
+      "reviewer_fallback": "codex",
+      "depends_on": [
+        "T-100",
+        "T-101"
+      ],
+      "status": "pending",
+      "retries": 0,
+      "wave": 2,
+      "branch": "agent/T-102-m9-telemetry",
+      "worktree": "../wt-T-102",
+      "adr_refs": [
+        "docs/decisions/README.md",
+        ".agents/context/architecture.md",
+        ".agents/context/roadmap-map.md#milestone-m9"
+      ],
+      "files": [
+        "src/Moav.ServiceDefaults/**",
+        "src/Moav.Gateway/Diagnostics/**",
+        "src/Moav.Gateway/Health/**",
+        "src/Moav.Gateway/Hubs/**",
+        "src/Moav.Gateway/Runtime/**",
+        "src/Moav.Gateway/Api/**",
+        "src/Moav.Gateway/Composition/GatewayComposition.cs",
+        "src/Moav.Application/Ingestion/**",
+        "src/Moav.Application/History/**",
+        "src/Moav.Contracts/System/**",
+        "packages/client/src/generated/**",
+        "tests/Moav.Gateway.Tests/Telemetry/**",
+        "tests/Moav.Application.Tests/Telemetry/**"
+      ],
+      "needs_projects": [],
+      "needs_packages": [],
+      "acceptance_criteria": [
+        "TEL-01, operations.md 'Evidence and degradation': the Moav.Ingestion, Moav.Gateway and Moav.Gateway.Requests meters are all registered for export. An in-memory exporter test observes at least one measurement from each.",
+        "TEL-01: there are instruments for report intake, accepted and rejected, extraction, duplicates, late arrivals, known loss, queue depth and wait, persistence lag and batch duration, database size, retention and query duration, clients, subscriptions, batch latency, gaps, slow consumers, and request count, duration, timeout and indeterminate outcomes. A table-driven MeterListener test asserts each instrument name and drives it at least once. Existing instruments keep their names.",
+        "TEL-01: activity counters or state transitions distinguish paused, silent, degraded and unavailable sources. Source gaps are counted separately from gateway loss. Tests use FakeTimeProvider.",
+        "TEL-01: every metric label comes from a fixed allowlist with bounded values. A test run with a sentinel string in report data and operation input finds it in no log record, span attribute or metric tag. Repeated identical failures are rate-limited (asserted with controlled time).",
+        "TEL-01, REL-01: with OTEL_EXPORTER_OTLP_ENDPOINT pointing at a closed port, the gateway becomes ready, ingests, serves current queries and shuts down within 15 seconds.",
+        "API-01, ARC-01, api.md 'REST under /api/v1': GET /api/v1/system/capabilities returns the supported features and limits, including those from m9-gateway-config. A read-only provider (Benchmark) advertises no operation capability, and history disabled advertises no history capability. OpenAPI and packages/client/src/generated/rest.ts are regenerated with no drift.",
+        "Do not edit Moav.slnx or Directory.Packages.props: list needed projects/packages in the summary (the orchestrator adds them)"
+      ],
+      "verify": [
+        "dotnet build src/Moav.Gateway/Moav.Gateway.csproj -c Release",
+        "dotnet test --project tests/Moav.Gateway.Tests/Moav.Gateway.Tests.csproj -c Release",
+        "dotnet test --project tests/Moav.Application.Tests/Moav.Application.Tests.csproj -c Release",
+        "dotnet test --project tests/Moav.Contracts.Tests/Moav.Contracts.Tests.csproj -c Release",
+        "npm test --workspace @moav/client",
+        "npm run lint",
+        "npm run format:check"
+      ]
+    },
+    {
+      "id": "T-103",
+      "key": "m9-compose",
+      "milestone": "M9",
+      "title": "Docker Compose path with gateway, demo, persistent volumes and bff/benchmark profiles",
+      "owner": "claude",
+      "reviewer": "gemini",
+      "reviewer_fallback": "codex",
+      "depends_on": [
+        "T-101"
+      ],
+      "status": "pending",
+      "retries": 0,
+      "wave": 2,
+      "branch": "agent/T-103-m9-compose",
+      "worktree": "../wt-T-103",
+      "adr_refs": [
+        "docs/decisions/README.md",
+        ".agents/context/architecture.md",
+        ".agents/context/roadmap-map.md#milestone-m9"
+      ],
+      "files": [
+        "deploy/**",
+        ".dockerignore",
+        "scripts/compose-*.mjs",
+        "apps/demo/src/**",
+        "apps/demo/test/**"
+      ],
+      "needs_projects": [],
+      "needs_packages": [],
+      "acceptance_criteria": [
+        "DEP-01, operations.md 'Development modes': deploy/compose.yaml starts gateway and demo by default, with profiles bff and benchmark and no empty profile. History and requests use separate named volumes that contain the databases and their WAL files. No external collector, broker or database service is required.",
+        "ENV-01: every published port binds 127.0.0.1. Services talk over an internal network. AllowedHosts and the origin allowlist are set explicitly. Containers run as non-root and define health checks on the existing probes.",
+        "`node scripts/compose-check.mjs` checks the two criteria above from the Compose and Docker files without needing Docker. It has a --self-test with a violating fixture that must fail.",
+        "DEP-01, REL-01: `node scripts/compose-smoke.mjs` builds and starts the stack, waits for readiness, reads the catalog and a live value through the demo origin, restarts the gateway and confirms that history and a completed request survive, then removes containers and test volumes. Without Docker it exits nonzero with a clear message, and the task report says it was not run.",
+        "Demo served by Compose, Playwright under deploy/e2e: the catalog and a live value are visible in a clear layout with named landmarks (banner, navigation, main). Loading, empty and error states are each asserted, the error state by stopping or blocking the gateway, followed by recovery. An @axe-core/playwright scan reports no serious or critical violations, including contrast. All controls have an accessible role and name. At 375x812 and 1440x900 there is no horizontal page scroll. apps/demo source changes are made only to fix failures of these checks.",
+        "DEP-01, ENV-01: the demo image is built from the locked package-lock.json, and no image contains .git, .agents, node_modules from the host or local databases.",
+        "Do not edit Moav.slnx or Directory.Packages.props: list needed projects/packages in the summary (the orchestrator adds them)"
+      ],
+      "verify": [
+        "node scripts/compose-check.mjs --self-test",
+        "node scripts/compose-check.mjs",
+        "node scripts/compose-smoke.mjs",
+        "npx playwright test --config deploy/e2e/playwright.config.ts",
+        "npm test --workspace @moav/demo",
+        "npm run lint",
+        "npm run format:check"
+      ]
+    },
+    {
+      "id": "T-104",
+      "key": "m9-aspire-bff",
+      "milestone": "M9",
+      "title": "Aspire distributed tests, optional BFF resource and BFF upstream health",
+      "owner": "claude",
+      "reviewer": "gemini",
+      "reviewer_fallback": "codex",
+      "depends_on": [
+        "T-101"
+      ],
+      "status": "pending",
+      "retries": 0,
+      "wave": 2,
+      "branch": "agent/T-104-m9-aspire-bff",
+      "worktree": "../wt-T-104",
+      "adr_refs": [
+        "docs/decisions/README.md",
+        ".agents/context/architecture.md",
+        ".agents/context/roadmap-map.md#milestone-m9"
+      ],
+      "files": [
+        "src/Moav.AppHost/**",
+        "examples/Moav.Examples.Bff/**",
+        "tests/Moav.AppHost.Tests/**",
+        "tests/Moav.Examples.Bff.Tests/Health/**"
+      ],
+      "needs_projects": [
+        "tests/Moav.AppHost.Tests"
+      ],
+      "needs_packages": [
+        "Aspire.Hosting.Testing"
+      ],
+      "acceptance_criteria": [
+        "DEP-01, operations.md 'Development modes': the AppHost orchestrates gateway, demo and an optional BFF (off by default, enabled by configuration). The BFF resolves the gateway through the AppHost-provided endpoint. The demo resource can be disabled so the distributed tests run on a clean checkout before npm ci.",
+        "TST-01, verification.md 'Test suites': Aspire.Hosting.Testing tests cover cross-process discovery, gateway readiness, BFF health, and a gateway restart after which the BFF reconnects and receives new values without restarting. All waits are bounded and condition-based, with no fixed sleeps.",
+        "BFF-01, operations.md 'Configuration and startup' step 4: the BFF exposes /health/ready and reports its own health and upstream state separately (connected, reconnecting, unavailable). With the gateway down, liveness stays 200, upstream state is not connected and locally stored application data stays readable.",
+        "TEL-01: a distributed test shows that one downstream BFF request and the resulting gateway request share a W3C trace ID. BFF logs contain no observation or operation payloads.",
+        "REP-01: the BFF still references only Moav.Client and Moav.Contracts, and the architecture tests pass.",
+        "Do not edit Moav.slnx or Directory.Packages.props: list needed projects/packages in the summary (the orchestrator adds them)"
+      ],
+      "verify": [
+        "dotnet build src/Moav.AppHost/Moav.AppHost.csproj -c Release",
+        "dotnet test --project tests/Moav.AppHost.Tests/Moav.AppHost.Tests.csproj -c Release",
+        "dotnet test --project tests/Moav.Examples.Bff.Tests/Moav.Examples.Bff.Tests.csproj -c Release",
+        "dotnet test --project tests/Moav.Architecture.Tests/Moav.Architecture.Tests.csproj -c Release",
+        "node scripts/m6-bff-smoke.mjs"
+      ]
+    },
+    {
+      "id": "T-105",
+      "key": "m9-perf-recovery",
+      "milestone": "M9",
+      "title": "Benchmark, endurance and process-kill recovery harnesses with measured evidence",
+      "owner": "claude",
+      "reviewer": "gemini",
+      "reviewer_fallback": "codex",
+      "depends_on": [
+        "T-101",
+        "T-102"
+      ],
+      "status": "pending",
+      "retries": 0,
+      "wave": 3,
+      "branch": "agent/T-105-m9-perf-recovery",
+      "worktree": "../wt-T-105",
+      "adr_refs": [
+        "docs/decisions/README.md",
+        ".agents/context/architecture.md",
+        ".agents/context/roadmap-map.md#milestone-m9"
+      ],
+      "files": [
+        "scripts/load/**",
+        "scripts/load.ps1",
+        "scripts/load.sh",
+        "tests/Moav.Application.Tests/Recovery/**",
+        "docs/implementation/evidence/m9/performance/**"
+      ],
+      "needs_projects": [
+        "scripts/load/Moav.Load.csproj (kept outside Moav.slnx, like scripts/history-load)"
+      ],
+      "needs_packages": [
+        "BenchmarkDotNet"
+      ],
+      "acceptance_criteria": [
+        "TST-02, verification.md 'Workloads': the harness runs one gateway with the in-process Benchmark provider in the interactive (15x200), backend (5x2000, mixed policies) and mixed profiles, with sustained, peak-burst and deliberate-overload phases, using the published C# SDK surface. Short correctness mode (--smoke) runs in under 3 minutes and exits nonzero on unexplained loss.",
+        "TST-02: the output JSON records build, machine, dataset revision, seed, rates, SDK modes, concurrency, storage settings, offered and admitted rates, drops, backpressure, percentile method and raw samples. A run whose offered rate falls below target is marked failed, not passed.",
+        "TST-02: all six p95 targets are measured with export disabled, and the sustained profile is repeated with OTLP export enabled. Each row is reported pass or fail against the unchanged target. BenchmarkDotNet covers the extraction and serialization hot paths.",
+        "TST-02, STO-02, REL-01: an endurance mode takes --duration and samples memory, GC, worker and subscription counts, database and WAL size, latency, gaps and backlog. Run the 15-minute smoke, and the 2-hour retention run when feasible. Record the 8-hour run as not run unless it was actually completed.",
+        "REL-01, COV-01, verification.md 'Test suites': child-process kill tests during a history storage transaction, retention and catalog initialization assert no partial batches, consistent coverage and a successful restart. Failure points are reached by deterministic signals, not timing.",
+        "DOC-01: evidence/m9/performance/README.md gives exact commands, results, failures and limits.",
+        "Do not edit Moav.slnx or Directory.Packages.props: list needed projects/packages in the summary (the orchestrator adds them)"
+      ],
+      "verify": [
+        "dotnet build scripts/load/Moav.Load.csproj -c Release",
+        "dotnet format scripts/load/Moav.Load.csproj --verify-no-changes",
+        "dotnet run --project scripts/load/Moav.Load.csproj -c Release -- --smoke",
+        "dotnet run --project scripts/load/Moav.Load.csproj -c Release -- --duration 00:15:00",
+        "dotnet test --project tests/Moav.Application.Tests/Moav.Application.Tests.csproj -c Release"
+      ]
+    },
+    {
+      "id": "T-106",
+      "key": "m9-ci-release",
+      "milestone": "M9",
+      "title": "Coverage gates, clean-installation check and full CI workflow",
+      "owner": "claude",
+      "reviewer": "gemini",
+      "reviewer_fallback": "codex",
+      "depends_on": [
+        "T-100",
+        "T-102",
+        "T-103",
+        "T-104"
+      ],
+      "status": "pending",
+      "retries": 0,
+      "wave": 3,
+      "branch": "agent/T-106-m9-ci-release",
+      "worktree": "../wt-T-106",
+      "adr_refs": [
+        "docs/decisions/README.md",
+        ".agents/context/architecture.md",
+        ".agents/context/roadmap-map.md#milestone-m9"
+      ],
+      "files": [
+        ".github/**",
+        ".config/dotnet-tools.json",
+        "scripts/coverage*",
+        "scripts/verify-clean*",
+        "scripts/verify.ps1",
+        "scripts/verify.sh",
+        "packages/client/package.json",
+        "packages/client/vitest*.config.ts",
+        "package-lock.json"
+      ],
+      "needs_projects": [],
+      "needs_packages": [
+        "dotnet-coverage (local dotnet tool)",
+        "@vitest/coverage-v8"
+      ],
+      "acceptance_criteria": [
+        "CI-01, verification.md 'Test suites': scripts/coverage.mjs measures branch coverage, excluding generated code, for four groups: domain, ordering, quality and request lifecycle (target 90%); C# SDK core and recovery (85%); TypeScript SDK core and recovery (85%); application services (80%). It prints measured against target and exits nonzero below the gate. --self-test with fixture reports covers pass and fail.",
+        "CI-01: a group that meets its target gates at the target. A group below it gates at its measured value rounded down, is listed as an open shortfall in the output and the task report, and is not described as met.",
+        "CI-01, DEP-01: scripts/verify-clean.mjs clones HEAD into a new temporary directory with its own NuGet and npm caches, restores, builds, tests, packs and consumes both SDKs from isolated examples, then removes the directory. It uses no private feed and exits nonzero on any failure.",
+        "CI-01, TST-01: ci.yml keeps the existing Ubuntu and Windows, Node 20 and 24 matrix and the smoke and m6 jobs. It adds coverage, Aspire distributed tests, Playwright, compose-check and compose-smoke (Ubuntu), the load --smoke run and clean installation. Permissions stay contents: read and nothing is published.",
+        "TST-02: two-hour and eight-hour endurance runs are only in a manually dispatched or scheduled workflow, with artifacts uploaded.",
+        "Do not edit Moav.slnx or Directory.Packages.props: list needed projects/packages in the summary (the orchestrator adds them)"
+      ],
+      "verify": [
+        "node scripts/coverage.mjs --self-test",
+        "node scripts/coverage.mjs",
+        "node scripts/verify-clean.mjs",
+        "pwsh -File scripts/verify.ps1",
+        "npm run lint",
+        "npm run format:check"
+      ]
+    },
+    {
+      "id": "T-107",
+      "key": "m9-exit",
+      "milestone": "M9",
+      "title": "M9 exit: final verification, documentation and requirements evidence",
+      "owner": "claude",
+      "reviewer": "gemini",
+      "reviewer_fallback": "codex",
+      "depends_on": [
+        "T-100",
+        "T-101",
+        "T-102",
+        "T-103",
+        "T-104",
+        "T-105",
+        "T-106"
+      ],
+      "status": "pending",
+      "retries": 0,
+      "wave": 4,
+      "branch": "agent/T-107-m9-exit",
+      "worktree": "../wt-T-107",
+      "adr_refs": [
+        "docs/decisions/README.md",
+        ".agents/context/architecture.md",
+        ".agents/context/roadmap-map.md#milestone-m9"
+      ],
+      "files": [
+        "docs/implementation/roadmap.md",
+        "docs/implementation/requirements.md",
+        "docs/implementation/evidence/m9/README.md",
+        "docs/development.md",
+        "README.md"
+      ],
+      "needs_projects": [],
+      "needs_packages": [],
+      "acceptance_criteria": [
+        "DOC-01, roadmap.md 'Remaining milestones': roadmap.md gains M9 exit notes stating what passed, what was not run (including the 8-hour endurance run or container checks, if applicable) and what remains before V1 release.",
+        "DOC-01: requirements.md updates the status cells of DEP-01, TEL-01, ENV-01, TST-01, TST-02, CI-01, ARC-01, REL-01, API-01, REC-01, BFF-01 and every other row that names M9, each linked to executable evidence. A requirement with any unmet part stays Partial.",
+        "DOC-01: an M9 verification table gives per-project .NET, per-workspace Vitest and root node test counts, with failures and skips, taken from three consecutive actual runs. Earlier historical tables are unchanged.",
+        "TST-01, verification.md 'Seven acceptance workflows': the evidence record maps each of the seven workflows and ARC-01 to a named test and its observed result, or marks it open.",
+        "DEP-01: development.md documents native, hybrid, Aspire and Compose startup, volumes, origin allowlist, telemetry export, coverage, load and endurance commands. Each documented command was run, or is marked as not run.",
+        "Do not edit Moav.slnx or Directory.Packages.props: list needed projects/packages in the summary (the orchestrator adds them)"
+      ],
+      "verify": [
+        "dotnet build Moav.slnx -c Release",
+        "dotnet test --solution Moav.slnx -c Release",
+        "dotnet format Moav.slnx --verify-no-changes",
+        "npm run lint",
+        "npm run format:check",
+        "npm run build",
+        "npm test",
+        "node scripts/coverage.mjs",
+        "node scripts/compose-check.mjs"
+      ]
     }
   ],
   "open_items": [
@@ -4658,5 +5072,6 @@
   "m5_notes": "The checkout has partial M4 infrastructure, including report subscriptions and history recovery, but no operation registry or request ledger. Reuse existing SQLite, Corvus, SignalR and OpenAPI infrastructure. Keep requests.db independent of optional history. Specify canonicalization, replay response shape and cancellation race precedence in shared fixtures before parallel work. Use an opt-in synthetic operation fixture so existing catalog revisions remain valid. OPS-03 remains partial until M7 provider-wide scenarios. The generic demo operations UI belongs to APP-02 in M8, so M5 has no apps/demo changes.",
   "m6_notes": "Start after M5 request SDK tasks T-57 and T-58 and their exit gate merge. The current checkout contains the gateway request implementation but lacks those SDK surfaces. Preserve existing M4 delivery, history, retry and DI implementations. Resolve the unspecified post-backfill snapshot behavior consistently in both SDKs. Reuse existing anonymous limits and verify their enforcement. Node 24 is the development baseline, with Node 20 consumer compatibility checked separately and the full CI matrix deferred to M9. M6 covers the BFF and standalone examples. The Vue investigation UI remains M8, and health subscriptions remain M7. Local package verification must never publish artifacts.",
   "m7_notes": "Current state: DemoProvider and FairMerge exist, but B and station are test fakes, the merged catalog drops operations, the gateway composes only SyntheticUavA, and it serves no health, provider or diagnostics routes. No task touches apps/demo, so there are no UI or Playwright criteria; demo controls and switching the AppHost default to Demo are left to M8. Planning decisions to confirm: (1) B may use Moav.Simulation's anomaly and control primitives but not its generators; (2) standalone A keeps the a-overview fixture (revision demo-a-r1) unless Provider:Dataset=Simulation, while Demo always uses the simulation datasets; (3) health events and REST routes are in M7 because M4 exit notes and SUB-01 leave them open. Risks: each distinct schema takes about 0.5 s to compile, so Benchmark must share schemas; signature changes to admission availability ripple into Application tests; session generation must rise on every reset or new values are fenced as late; timing-sensitive isolation tests must use FakeTimeProvider and barriers. Benchmark latency and throughput measurement, endurance and deployment checks remain M9. Orchestrator adds to Moav.slnx: Moav.Simulation, SyntheticUavB, GroundStation, Benchmark and their test projects.",
-  "m8_notes": "Risks and ambiguities: (1) M7 providers are in the tree, but roadmap.md has no M7 exit notes and the M7 rows (PRV-01, SIM-01, SIM-02, DEMO-01) are still Partial or pending. M8 must not mark M7 gates passed without running their evidence. (2) The demo may only use @moav/client, so it cannot call the reference BFF. The BFF parts of the walkthrough and workflow 7 are proven by script, not in the UI. (3) A browser cannot reliably saturate the gateway's per-consumer queue, so workflow 7 uses a slow Node consumer alongside the UI. (4) History is off by default, so demo and e2e startup must set History:Enabled and use temporary database paths. (5) The combined A uses the simulation dataset, while standalone A defaults to the fixture. Operation and scenario availability must come from the catalog, and workflow 4 needs a simulation or fixture catalog that exposes a.run-steps and a.invalid-output (verify early). (6) Plotting 20 live streams needs throttled rendering and bounded buffers. (7) Playwright defaults to the system Edge channel and demo e2e is not evidently run in CI; wiring it into CI is left to M9. (8) Wave 2 depends on the wave 1 extension contract, so that task should be reviewed carefully before wave 2 starts."
+  "m8_notes": "Risks and ambiguities: (1) M7 providers are in the tree, but roadmap.md has no M7 exit notes and the M7 rows (PRV-01, SIM-01, SIM-02, DEMO-01) are still Partial or pending. M8 must not mark M7 gates passed without running their evidence. (2) The demo may only use @moav/client, so it cannot call the reference BFF. The BFF parts of the walkthrough and workflow 7 are proven by script, not in the UI. (3) A browser cannot reliably saturate the gateway's per-consumer queue, so workflow 7 uses a slow Node consumer alongside the UI. (4) History is off by default, so demo and e2e startup must set History:Enabled and use temporary database paths. (5) The combined A uses the simulation dataset, while standalone A defaults to the fixture. Operation and scenario availability must come from the catalog, and workflow 4 needs a simulation or fixture catalog that exposes a.run-steps and a.invalid-output (verify early). (6) Plotting 20 live streams needs throttled rendering and bounded buffers. (7) Playwright defaults to the system Edge channel and demo e2e is not evidently run in CI; wiring it into CI is left to M9. (8) Wave 2 depends on the wave 1 extension contract, so that task should be reviewed carefully before wave 2 starts.",
+  "m9_notes": "Risks and ambiguities: (1) I could not confirm that Docker is installed. Compose has static checks that run without it, but the container smoke needs Docker. Without it, DEP-01 and ENV-01 stay Partial. (2) The 8-hour endurance run (verification.md) is unlikely to fit an agent session, so TST-02 stays Partial unless the orchestrator runs it detached. (3) Benchmark targets may be missed. Report them as measured and do not relax them. (4) Branch coverage has never been measured, so the 90/85/80% targets may not be met. (5) Code gaps found: only the Moav.Gateway.Requests meter is registered for export; /system/capabilities, a browser origin allowlist, and the 100-entity and 100,000-stream ceilings appear to be missing. (6) Public API compatibility checks (verification.md) have no task beyond the existing OpenAPI drift check. M9 exit should list this as open. (7) The earlier CI failure on Ubuntu with Node 24 is still undiagnosed because its logs need an authenticated gh. (8) Orchestrator must add tests/Moav.AppHost.Tests to Moav.slnx and centralise any VersionOverride packages. (9) Timing-sensitive tasks (hardening, benchmarks) should not be judged while other agents load the machine, except in the deliberate stress run."
 }

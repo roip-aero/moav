@@ -1,0 +1,37 @@
+Implement task T-96: UI polish, seven-workflow Playwright suite and screenshot evidence.
+You are working in an isolated git worktree of the Moav repository on branch agent/T-96-m8-polish.
+Read C:/Workspaces/moav/.agents/GOAL.md and C:/Workspaces/moav/.agents/context/architecture.md (absolute paths in the main checkout; the "Orchestrator decisions" section is binding and newer than any copy in this worktree), and these ADR/spec references: docs/decisions/README.md, .agents/context/architecture.md, .agents/context/roadmap-map.md#milestone-m8.
+Files you own (do not touch anything else): apps/demo/**, package-lock.json, docs/implementation/m8-screenshots/**, apps/demo/package.json.
+NEVER edit Moav.slnx or Directory.Packages.props: build/test your projects by path (dotnet build <csproj>, dotnet test <csproj>); if you need a NuGet package not centrally declared, use VersionOverride on the PackageReference.
+Acceptance criteria:
+- APP-02, verification.md 'Seven acceptance workflows': e2e/workflows/w1.spec.ts to w7.spec.ts run one workflow each against the real gateway. W6 restarts each standalone provider with an unchanged app. W7 runs a burst with a slow second consumer and asserts the UI stays responsive and ungapped. All specs pass twice in a row with retries=0.
+- Visual coherence: all workspaces use the shared typography, spacing and semantic colour tokens (a test forbids literal hex colours in src/**/*.vue), with consistent page headers, card layout and timestamp and number formatting, in both light and dark themes.
+- Every workspace has distinct, actionable empty, loading, error and degraded states, each reached by at least one Playwright or component test.
+- Responsive: at 390x844, 768x1024 and 1440x900 there is no horizontal page scroll (asserted), wide tables scroll inside their container and navigation stays reachable.
+- Accessibility: axe reports no serious or critical violations on every workspace in both themes, including contrast. Every input has a programmatic label, charts have a text or table equivalent, and status changes use aria-live without announcing each sample. A keyboard-only test completes select stream, submit request and cancel request with visible focus.
+- Screenshot evidence: with MOAV_SCREENSHOTS=1 the suite writes PNGs to docs/implementation/m8-screenshots/, at least one per workflow (w1-*.png to w7-*.png) plus one dark and one narrow view. Each is at most 300 KB and the folder at most 4 MB, committed with a README.md index. Without the variable, no tracked file changes. A Vitest or script check asserts presence and size limits.
+- Each screenshot is opened and inspected; none shows a loading spinner, clipped content or an unintended error.
+- SDK boundary and identity rules (source-rules.test.ts) stay green, and the browser console has no unexpected errors during the workflow specs.
+- Do not edit Moav.slnx or Directory.Packages.props: list needed projects/packages in the summary (the orchestrator adds them)
+If C:/Workspaces/moav/.agents/reviews/T-96-findings.md exists (absolute path, outside this worktree), fix every listed blocker in it first.
+Write tests first where the docs require it. Use only invented synthetic data.
+Before finishing run: dotnet build and dotnet test for your projects (-c Release, warnings are errors), dotnet format <csproj> --verify-no-changes, and for npm work: npm run lint, npm run format:check, npm test. Fix failures. Do NOT commit; leave changes in the working tree. End with a short summary of files changed and test results.
+
+ADDITIONAL INSTRUCTIONS (this round):
+Notes for T-96 (UI polish, the seven-workflow Playwright suite and screenshot evidence). The user's directive is that the UI be polished and ready for a full live demo.
+
+- **Design.** Before changing visuals, invoke the `frontend-design` skill (Skill tool, `frontend-design:frontend-design`) if it's available, and follow its guidance:
+  - commit to one clear, intentional aesthetic suited to an operations and telemetry console (calm, dense but legible, strong hierarchy);
+  - use a distinctive but readable type pairing (self-host the fonts or use system stacks; no network font loading at runtime);
+  - a restrained palette with semantic status colours;
+  - consistent spacing rhythm;
+  - purposeful, subtle motion that respects prefers-reduced-motion.
+  - Avoid generic template defaults. Keep Vuetify, but theme it through the shared tokens.
+- **Scope.** The four workspaces (live, history, operations, sources) and the shell come from T-90, T-92, T-93 and T-94/T-95. Polish them in place. Do not change their SDK usage or behaviour, except to fix real bugs, which you say so in your summary.
+- **Inspection.** Open and inspect every screenshot with the Read tool. Iterate until each one looks demo-ready: no spinners, no clipped or overlapping content, no raw JSON dumps where a formatted view is expected, and a readable dark theme.
+- **Dependencies.** If you need @axe-core/playwright, add it to apps/demo/package.json devDependencies and update package-lock.json through npm (npm install is not on your allowed list; if it fails, say so in your summary and the orchestrator will add it).
+- **Verify.** Run every verify command exactly as listed; e2e runs twice.
+
+Work only inside C:/Workspaces/wt-T-96. Do not commit, push, or change git branches.
+The orchestrator runs the task verify commands EXACTLY as listed (same paths, same script arguments). Before finishing, run every one of them yourself and make each pass; do not rename projects or change script interfaces away from them.
+End with a concise summary per acceptance criterion.

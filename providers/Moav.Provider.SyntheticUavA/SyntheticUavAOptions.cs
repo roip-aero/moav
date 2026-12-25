@@ -1,10 +1,23 @@
 namespace Moav.Provider.SyntheticUavA;
 
+/// <summary>What <see cref="SyntheticUavAProvider"/> produces.</summary>
+public enum SyntheticUavADataset
+{
+    /// <summary>The <c>a-overview</c> fixture: two entities from hand-written generators.</summary>
+    Fixture,
+
+    /// <summary>The declarative dataset <c>synthetic/demo.uav-a/</c> with simulation controls and scenarios.</summary>
+    Simulation,
+}
+
 /// <summary>Settings for <see cref="SyntheticUavAProvider"/>. Read once when the provider is constructed.</summary>
 public sealed class SyntheticUavAOptions
 {
     /// <summary>Suggested configuration section for binding.</summary>
     public const string SectionName = "Providers:SyntheticUavA";
+
+    /// <summary>The dataset to produce. Defaults to <see cref="SyntheticUavADataset.Fixture"/>.</summary>
+    public SyntheticUavADataset Dataset { get; set; }
 
     /// <summary>Optional synthetic catalog file supplied by the host.</summary>
     public string? CatalogPath { get; set; }
@@ -28,7 +41,8 @@ public sealed class SyntheticUavAOptions
     public int Seed { get; set; } = DefaultSeed;
 
     /// <summary>
-    /// Production period in milliseconds. Null uses the report's catalog <c>expectedIntervalMs</c> (1000 ms in the fixture).
+    /// Production period in milliseconds. Null uses the report's catalog <c>expectedIntervalMs</c> in fixture mode and the
+    /// dataset's <c>periodMs</c> in simulation mode (both 1000 ms).
     /// </summary>
     public int? IntervalMs { get; set; }
 

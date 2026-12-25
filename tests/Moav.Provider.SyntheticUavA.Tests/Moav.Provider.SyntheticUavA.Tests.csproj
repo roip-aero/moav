@@ -1,6 +1,12 @@
 <Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <!-- Corvus.Json.Validator compiles schema validators with Roslyn at runtime and needs the compile context. -->
+    <PreserveCompilationContext>true</PreserveCompilationContext>
+  </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="..\..\providers\Moav.Provider.SyntheticUavA\Moav.Provider.SyntheticUavA.csproj" />
+    <ProjectReference Include="..\..\src\Moav.Application\Moav.Application.csproj" />
+    <ProjectReference Include="..\..\src\Moav.Provider.Testing\Moav.Provider.Testing.csproj" />
   </ItemGroup>
   <ItemGroup>
     <PackageReference Include="Corvus.Json.Validator" />
@@ -9,5 +15,7 @@
   <ItemGroup>
     <None Include="..\..\contracts\fixtures\a-overview\catalog.json" Link="fixtures\a-overview\catalog.json" CopyToOutputDirectory="PreserveNewest" />
     <None Include="..\..\contracts\fixtures\requests\operations-catalog.json" Link="fixtures\requests\operations-catalog.json" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="..\..\synthetic\schemas\dataset.schema.json" Link="synthetic\schemas\dataset.schema.json" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="..\..\synthetic\demo.uav-a\*.json" Link="synthetic\demo.uav-a\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>

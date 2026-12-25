@@ -1,0 +1,58 @@
+{
+  "$schema": "../schemas/dataset.schema.json",
+  "datasetRevision": "demo-a-sim-r1",
+  "providerId": "demo.uav-a",
+  "entities": [
+    {
+      "id": "unit-a",
+      "reports": [
+        {
+          "id": "a.overview",
+          "schemaVersion": 1,
+          "periodMs": 1000,
+          "data": {
+            "type": "object",
+            "id": "overview",
+            "properties": {
+              "sampleLevel": { "type": "boundedWalk", "id": "sampleLevel", "min": 0, "max": 100, "maxStep": 4, "decimals": 0 },
+              "available": { "type": "toggle", "id": "available", "initial": true, "probability": 0.05 },
+              "phase": {
+                "type": "weightedEnum",
+                "id": "phase",
+                "choices": [
+                  { "value": "idle", "weight": 1 },
+                  { "value": "survey", "weight": 3 },
+                  { "value": "return", "weight": 1 }
+                ]
+              },
+              "readings": {
+                "type": "object",
+                "id": "readings",
+                "properties": {
+                  "x": { "type": "periodic", "id": "x", "amplitude": 10, "periodSamples": 24, "noise": 0.5 },
+                  "y": { "type": "periodic", "id": "y", "amplitude": 10, "periodSamples": 24, "phaseSamples": 6 }
+                }
+              }
+            }
+          }
+        }
+      ]
+    }
+  ],
+  "scenarios": [
+    { "name": "normal", "behaviors": [] },
+    { "name": "silent", "behaviors": [{ "id": "silent", "type": "silence" }] },
+    { "name": "interrupted", "behaviors": [{ "id": "interrupted", "type": "silence" }] },
+    { "name": "burst", "behaviors": [{ "id": "burst", "type": "burst", "copies": 5 }] },
+    { "name": "suppress-field", "behaviors": [{ "id": "suppress-field", "type": "suppressField", "field": "/readings/y" }] },
+    { "name": "duplicate", "behaviors": [{ "id": "duplicate", "type": "repeatObservationId" }] },
+    {
+      "name": "late",
+      "behaviors": [{ "id": "late", "type": "delayOlder", "delayBy": 2, "durationMs": 1001, "repeatEveryMs": 5000 }]
+    },
+    { "name": "malformed", "behaviors": [{ "id": "malformed", "type": "invalidType", "field": "/sampleLevel" }] },
+    { "name": "null", "behaviors": [{ "id": "null", "type": "nullValue", "field": "/readings/x" }] },
+    { "name": "out-of-range", "behaviors": [{ "id": "out-of-range", "type": "outOfRange", "field": "/sampleLevel", "value": 500 }] },
+    { "name": "no-source-time", "behaviors": [{ "id": "no-source-time", "type": "omitSourceTime" }] }
+  ]
+}

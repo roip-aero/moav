@@ -1,15 +1,18 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <RootNamespace>Moav.Provider.SyntheticUavA</RootNamespace>
-    <Description>Deterministic synthetic source A (demo.uav-a): seeded, TimeProvider-driven a.overview reports for two fictional entities.</Description>
+    <Description>Deterministic synthetic source A (demo.uav-a): seeded, TimeProvider-driven a.overview reports, as a fixture or a controllable simulation.</Description>
   </PropertyGroup>
   <ItemGroup>
     <InternalsVisibleTo Include="Moav.Provider.SyntheticUavA.Tests" />
     <ProjectReference Include="..\..\src\Moav.Contracts\Moav.Contracts.csproj" />
     <ProjectReference Include="..\..\src\Moav.Provider.Abstractions\Moav.Provider.Abstractions.csproj" />
+    <ProjectReference Include="..\Moav.Simulation\Moav.Simulation.csproj" />
   </ItemGroup>
   <ItemGroup>
     <!-- The shared fixture stays the single source of truth for the catalog: it is linked, never copied. -->
     <EmbeddedResource Include="..\..\contracts\fixtures\a-overview\catalog.json" Link="Catalog\catalog.json" LogicalName="Moav.Provider.SyntheticUavA.catalog.json" />
+    <EmbeddedResource Include="..\..\synthetic\demo.uav-a\catalog.json" Link="Simulation\catalog.json" LogicalName="Moav.Provider.SyntheticUavA.simulation-catalog.json" />
+    <EmbeddedResource Include="..\..\synthetic\demo.uav-a\dataset.json" Link="Simulation\dataset.json" LogicalName="Moav.Provider.SyntheticUavA.dataset.json" />
   </ItemGroup>
 </Project>

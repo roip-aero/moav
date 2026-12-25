@@ -17,7 +17,7 @@ namespace Moav.Provider.SyntheticUavA;
 /// room and then resumes, so source time may lag the clock while the reader is slow. No report is ever skipped or discarded
 /// while the session runs.</para>
 /// </remarks>
-internal sealed class ProductionSession : IDisposable
+internal sealed class ProductionSession : IProductionSession, IDisposable
 {
     private readonly TimeProvider time;
     private readonly TimeProvider retryClock;
@@ -26,8 +26,8 @@ internal sealed class ProductionSession : IDisposable
     private readonly TimeSpan period;
     private readonly EntityGenerator[] generators;
     private readonly ProductionCounters counters;
-    private readonly Action<ProductionSession> commitFault;
-    private readonly Action<ProductionSession> onFault;
+    private readonly Action<IProductionSession> commitFault;
+    private readonly Action<IProductionSession> onFault;
     private readonly Channel<IncomingReport> reports;
     private static readonly TimeSpan Millisecond = TimeSpan.FromMilliseconds(1);
 
@@ -45,8 +45,8 @@ internal sealed class ProductionSession : IDisposable
         int capacity,
         IEnumerable<EntityGenerator> generators,
         ProductionCounters counters,
-        Action<ProductionSession> commitFault,
-        Action<ProductionSession> onFault)
+        Action<IProductionSession> commitFault,
+        Action<IProductionSession> onFault)
     {
         this.commitFault = commitFault;
         this.onFault = onFault;

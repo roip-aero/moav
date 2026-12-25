@@ -1,0 +1,39 @@
+[
+  { "name": "health without components", "kind": "health", "body": { "status": "healthy", "sources": [] } },
+  {
+    "name": "health with a missing known component",
+    "kind": "health",
+    "body": { "status": "healthy", "components": { "provider": "healthy", "history": "healthy" }, "sources": [] }
+  },
+  {
+    "name": "health with a null source",
+    "kind": "health",
+    "body": {
+      "status": "healthy",
+      "components": { "provider": "healthy", "history": "healthy", "requests": "healthy" },
+      "sources": [null]
+    }
+  },
+  {
+    "name": "source without changedAt",
+    "kind": "provider",
+    "body": { "sources": [{ "providerId": "sample.source-1", "connectivity": "connected", "activity": "active" }] }
+  },
+  { "name": "provider without sources", "kind": "provider", "body": { "adapterInstanceId": "sample-adapter-1" } },
+  {
+    "name": "numeric counter",
+    "kind": "diagnostics",
+    "body": {
+      "gateway": {
+        "accepted": 1,
+        "rejected": "0",
+        "duplicates": "0",
+        "identityConflicts": "0",
+        "outOfOrder": "0",
+        "duplicateWindowEvictions": "0"
+      },
+      "sources": []
+    }
+  },
+  { "name": "missing counter", "kind": "diagnostics", "body": { "gateway": { "accepted": "1" }, "sources": [] } }
+]

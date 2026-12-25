@@ -77,6 +77,31 @@ if (cache.TryGet(stream, out var cached) && !cached!.Stale)
 
 A cached value is never used to answer a REST read. It is marked stale while no live subscription maintains it.
 
+## Health, provider and diagnostics
+
+`GetSystemHealthAsync`, `GetProviderStatusAsync` and `GetSystemDiagnosticsAsync` read
+`GET /api/v1/system/health`, `/provider` and `/diagnostics` without a hub connection. Unknown fields and components are
+ignored. A body that lacks a required field throws `MoavConnectionException`.
+
+```csharp
+await client.ConnectAsync(cancellationToken);
+await using var health = await client.SubscribeHealthAsync((state, _) =>
+{
+    Console.WriteLine(state.Status);
+    return Task.CompletedTask;
+}, cancellationToken);
+```
+
+- The callback gets the complete health, first the current state and then each change.
+- Calls for one handle never overlap. While one runs, only the newest state waits, so a slow consumer skips
+  intermediate states. A callback that throws is logged and the handle stays live.
+- After an automatic reconnect each handle registers again and reconciles through REST. An unchanged state is not
+  repeated.
+- `DisposeAsync` or `UnsubscribeAsync` releases one handle without waiting for a running callback. `Completion` ends
+  when the handle does. `DisconnectAsync` and client disposal close handles. A connection that closes by itself faults
+  them.
+- The cancellation token of `SubscribeHealthAsync` only cancels that call.
+
 ## Failures
 
 | Exception | Meaning |

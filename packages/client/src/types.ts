@@ -20,6 +20,20 @@ export type CurrentSignalsQuery = Rest['CurrentSignalsQuery'];
 export type CurrentSignalsResult = Rest['CurrentSignalsResult'];
 export type GatewayLimits = Rest['GatewayLimits'];
 export type SystemInfo = Rest['SystemInfo'];
+export type SystemHealth = Rest['SystemHealth'];
+export type ComponentHealth = Rest['ComponentHealth'];
+export type OriginHealth = Rest['OriginHealth'];
+export type ProviderStatus = Rest['ProviderStatus'];
+export type SystemDiagnostics = Rest['SystemDiagnostics'];
+export type GatewayCounters = Rest['GatewayCounters'];
+export type OriginCounters = Rest['OriginCounters'];
+/** The `HealthChanged` hub envelope: complete replacement state. */
+export interface HealthChanged {
+  readonly gatewaySessionId: string;
+  readonly generation: Int64String;
+  readonly subscriptionId: string;
+  readonly health: SystemHealth;
+}
 export type ProblemDetails = Rest['ProblemDetails'] & { readonly correlationId?: string };
 export type ObservationFlag = Rest['ObservationFlags'][number];
 export type Int64String = SignalObservation['ingestionSequence'];

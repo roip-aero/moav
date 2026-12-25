@@ -311,6 +311,34 @@ can require many REST reads. Notifications trigger fresh detail reads and callba
 revisions, which can skip intermediate progress. Use event history for those transitions. Inspect
 `watch.state` and `watch.error` for failures. Use `await watch.dispose()` to release just that registration.
 
+## Health, provider and diagnostics
+
+`getSystemHealth()`, `getProviderStatus()` and `getSystemDiagnostics()` read `GET /api/v1/system/health`, `/provider`
+and `/diagnostics`. They work without a hub connection and validate the response at runtime. Unknown fields and
+components are kept on the returned object. Counters are decimal strings.
+
+```ts
+await client.connect();
+const handle = await client.subscribeHealth((health) => {
+  console.log(
+    health.status,
+    health.sources.map((source) => `${source.providerId}: ${source.connectivity}`),
+  );
+});
+// Later:
+await handle.unsubscribe(); // or handle.dispose()
+```
+
+- The callback gets the complete health, first the current state and then each change. Changes in components this SDK
+  version does not know are not reported on their own.
+- Calls for one handle never overlap. While one runs, only the newest state waits, so a slow consumer skips
+  intermediate states. A callback that throws or rejects is logged and the handle stays `live`.
+- After an automatic reconnect each handle registers again and reconciles through REST. An unchanged state is not
+  repeated.
+- `handle.state` is `live`, `interrupted`, `recovering`, `closed` or `faulted`, and `handle.closed` resolves when it
+  ends. `disconnect` and `dispose` close handles. A connection that closes by itself faults them.
+- Aborting the `signal` passed to `subscribeHealth` rejects the pending call or ends the subscription.
+
 ## Known limits
 
 - Explicit disconnect closes request watches. Register new watches after connecting again.

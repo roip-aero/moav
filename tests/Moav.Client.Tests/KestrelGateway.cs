@@ -222,6 +222,13 @@ internal sealed class ConnectionTracker : IHubFilter
     }
 }
 
+/// <summary>One accepted health registration, with the means to send it further events.</summary>
+internal sealed record HealthRegistration(IClientProxy Caller, SubscriptionAck Ack)
+{
+    public Task SendAsync(Moav.Contracts.System.SystemHealth health, CancellationToken token) =>
+        Caller.SendAsync(HubNames.HealthChanged, new HealthChanged(Ack.GatewaySessionId, Ack.Generation, Ack.SubscriptionId, health), token);
+}
+
 /// <summary>Fault injection for negative tests only.</summary>
 internal sealed class HubSeams : IHubFilter
 {
@@ -234,6 +241,15 @@ internal sealed class HubSeams : IHubFilter
     public SubscriptionAck? Accepted { get; private set; }
 
     public bool HoldSnapshot { get; set; }
+
+    /// <summary>Accepted health registrations, in registration order.</summary>
+    public ConcurrentQueue<HealthRegistration> HealthRegistrations { get; } = new();
+
+    /// <summary>Accepts health subscriptions without registering them, so no health event follows.</summary>
+    public bool SilenceHealth { get; set; }
+
+    /// <summary>Runs after the gateway registered a health subscription, before its invocation completes.</summary>
+    public Func<Task>? AfterHealthRegistration { get; set; }
 
     private int unsubscribeInvocations;
 
@@ -268,7 +284,22 @@ internal sealed class HubSeams : IHubFilter
             return pending;
         }
 
+        if (SilenceHealth && invocationContext.HubMethodName == HubNames.SubscribeHealth
+            && invocationContext.HubMethodArguments[0] is SubscribeHealthRequest silent)
+        {
+            return new SubscriptionAck("synthetic", 1, silent.SubscriptionId, 1, true, null, []);
+        }
+
         var result = await next(invocationContext);
+        if (invocationContext.HubMethodName == HubNames.SubscribeHealth && result is SubscriptionAck health)
+        {
+            HealthRegistrations.Enqueue(new(invocationContext.Hub.Clients.Caller, health));
+            if (AfterHealthRegistration is { } after)
+            {
+                await after();
+            }
+        }
+
         if (invocationContext.HubMethodName == HubNames.SubscribeSignals && result is SubscriptionAck { Accepted: true } ack)
         {
             Caller = invocationContext.Hub.Clients.Caller;

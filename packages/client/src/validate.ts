@@ -11,6 +11,10 @@ import type {
   SchemaDescriptor,
   DeliveryGap,
   EntityDescriptor,
+  HealthChanged,
+  ProviderStatus,
+  SystemDiagnostics,
+  SystemHealth,
   Page,
   ReportDescriptor,
   SignalBatch,
@@ -400,6 +404,69 @@ export class Reader {
 }
 
 const ROOT = '$';
+
+/** Health strings are open sets and unknown members (such as new components) are kept. */
+function healthShape(r: Reader, value: unknown, path: string): void {
+  const o = r.object(value, path);
+  r.string(o, 'status', path);
+  const components = r.object(o['components'], `${path}.components`);
+  for (const key of ['provider', 'history', 'requests']) r.string(components, key, `${path}.components`);
+  r.list(o, 'sources', path, (item, at) => originHealth(r, item, at));
+}
+
+function originHealth(r: Reader, value: unknown, path: string): void {
+  const o = r.object(value, path);
+  for (const key of ['providerId', 'connectivity', 'activity']) r.string(o, key, path);
+  r.optionalString(o, 'reasonCode', path);
+  r.timestamp(o, 'changedAt', path);
+}
+
+export function validateSystemHealth(value: unknown, context = 'SystemHealth'): SystemHealth {
+  healthShape(new Reader(context), value, ROOT);
+  return value as SystemHealth;
+}
+
+export function validateProviderStatus(value: unknown, context = 'ProviderStatus'): ProviderStatus {
+  const r = new Reader(context);
+  const o = r.object(value, ROOT);
+  r.optionalString(o, 'adapterInstanceId', ROOT);
+  r.list(o, 'sources', ROOT, (item, path) => originHealth(r, item, path));
+  return value as ProviderStatus;
+}
+
+export function validateSystemDiagnostics(value: unknown, context = 'SystemDiagnostics'): SystemDiagnostics {
+  const r = new Reader(context);
+  const o = r.object(value, ROOT);
+  const gateway = r.object(o['gateway'], `${ROOT}.gateway`);
+  for (const key of [
+    'accepted',
+    'rejected',
+    'duplicates',
+    'identityConflicts',
+    'outOfOrder',
+    'duplicateWindowEvictions',
+  ]) {
+    r.int64(gateway, key, `${ROOT}.gateway`);
+  }
+  r.list(o, 'sources', ROOT, (item, path) => {
+    const source = r.object(item, path);
+    r.string(source, 'providerId', path);
+    for (const key of ['attempted', 'suppressed', 'emitted', 'duplicate', 'delayed', 'malformed']) {
+      r.int64(source, key, path);
+    }
+  });
+  return value as SystemDiagnostics;
+}
+
+export function validateHealthChanged(value: unknown, context = 'HealthChanged'): HealthChanged {
+  const r = new Reader(context);
+  const o = r.object(value, ROOT);
+  r.string(o, 'gatewaySessionId', ROOT);
+  r.int64(o, 'generation', ROOT);
+  r.string(o, 'subscriptionId', ROOT);
+  healthShape(r, o['health'], `${ROOT}.health`);
+  return value as HealthChanged;
+}
 
 export function validateSystemInfo(value: unknown, context = 'SystemInfo'): SystemInfo {
   const r = new Reader(context);

@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+### T-84
+
+- Added `getSystemHealth`, `getProviderStatus` and `getSystemDiagnostics` with runtime validation, and
+  `subscribeHealth`, which returns a `HealthSubscription` with `unsubscribe` and `dispose`.
+- Added the `SystemHealth`, `ProviderStatus`, `SystemDiagnostics` and related types and their validators.
+- `activeSubscriptionCount` now includes health subscriptions.
+
 ### T-70
 
 - Added current-report queries, lazy schema retrieval, descriptor lookup and search, selector-based stream resolution,

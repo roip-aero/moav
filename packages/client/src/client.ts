@@ -1,5 +1,6 @@
 import * as requests from './requests.js';
 import { Watch, type RequestWatch, type RequestFilter } from './request-watch.js';
+import { HealthWatch, type HealthCallback, type HealthSubscription } from './health.js';
 import { backfill } from './recovery.js';
 import { ObservationCache, type CacheOptions, type SubscribedCache } from './cache.js';
 import { selectReports, selectSignals, type StreamSelector } from './catalog.js';
@@ -66,6 +67,9 @@ import type {
   StreamRejection,
   SubscriptionAck,
   SystemInfo,
+  ProviderStatus,
+  SystemDiagnostics,
+  SystemHealth,
 } from './types.js';
 import {
   checkObservationValue,
@@ -76,8 +80,11 @@ import {
   validateCurrentSignals,
   validateDescriptor,
   validatePage,
+  validateProviderStatus,
   validateSchemaDescriptor,
   validateSubscriptionAck,
+  validateSystemDiagnostics,
+  validateSystemHealth,
   validateSystemInfo,
 } from './validate.js';
 
@@ -333,7 +340,7 @@ export class CommunicationClient {
 
   /** Number of subscription handles routed on the current connection (pending or live). */
   get activeSubscriptionCount(): number {
-    return this.#subscriptions.size + this.#watches.size;
+    return this.#subscriptions.size + this.#watches.size + this.#health.size;
   }
 
   // ---- REST ---------------------------------------------------------------------------------------------------------
@@ -342,6 +349,67 @@ export class CommunicationClient {
   async getSystemInfo(options: CallOptions = {}): Promise<SystemInfo> {
     const body = await this.#send({ method: 'GET', path: 'system/info', idempotent: true }, options);
     return validateSystemInfo(body, 'GET system/info');
+  }
+
+  /** `GET /api/v1/system/health`: aggregate, component and source health. */
+  async getSystemHealth(options: CallOptions = {}): Promise<SystemHealth> {
+    const body = await this.#send({ method: 'GET', path: 'system/health', idempotent: true }, options);
+    return validateSystemHealth(body, 'GET system/health');
+  }
+
+  /** `GET /api/v1/system/provider`: the configured adapter and its sources. */
+  async getProviderStatus(options: CallOptions = {}): Promise<ProviderStatus> {
+    const body = await this.#send({ method: 'GET', path: 'system/provider', idempotent: true }, options);
+    return validateProviderStatus(body, 'GET system/provider');
+  }
+
+  /** `GET /api/v1/system/diagnostics`: operational counters. */
+  async getSystemDiagnostics(options: CallOptions = {}): Promise<SystemDiagnostics> {
+    const body = await this.#send({ method: 'GET', path: 'system/diagnostics', idempotent: true }, options);
+    return validateSystemDiagnostics(body, 'GET system/diagnostics');
+  }
+
+  readonly #health = new Set<HealthWatch>();
+
+  /**
+   * Subscribes to health on the shared connection and resolves once the gateway accepted. The current state follows
+   * through `callback`. Requires `connect()` first. Aborting `signal` rejects a pending call, and afterwards
+   * unsubscribes the handle.
+   */
+  async subscribeHealth(callback: HealthCallback, { signal }: CallOptions = {}): Promise<HealthSubscription> {
+    this.#ensureNotDisposed();
+    throwIfAborted(signal);
+    const connection = this.#connection;
+    const session = this.#gatewaySessionId;
+    if (!connection || this.#state !== 'connected' || !session)
+      throw new MoavConnectionError('Call connect() before subscribing to health.');
+    const watch: HealthWatch = new HealthWatch(
+      {
+        hub: connection,
+        read: (read) => this.getSystemHealth({ signal: read }),
+        timeoutMs: this.#requestTimeoutMs,
+        logger: this.#logger,
+        remove: () => this.#health.delete(watch),
+      },
+      callback,
+      signal,
+    );
+    this.#health.add(watch);
+    const id = randomId();
+    try {
+      await watch.start(id, session);
+      throwIfAborted(signal);
+      return watch;
+    } catch (error) {
+      let failure: unknown;
+      if (signal?.aborted) failure = abortReason(signal);
+      else if (this.#isDisposed()) failure = new MoavDisposedError();
+      else if (watch.state === 'closed')
+        failure = new MoavConnectionError('The connection closed before the health subscription was accepted.');
+      else failure = error instanceof MoavError ? error : this.#mapInvokeError(error, id, connection);
+      watch.fail(failure);
+      throw failure;
+    }
   }
 
   /**
@@ -1309,6 +1377,7 @@ export class CommunicationClient {
       this.#routes.clear();
       this.#cache?.markStale();
       for (const watch of this.#watches) watch.interrupt();
+      for (const watch of this.#health) watch.interrupt();
       for (const h of this.#subscriptions.values()) {
         if (h.established && !h.isTerminal) h.interrupt();
         else {
@@ -1370,6 +1439,7 @@ export class CommunicationClient {
   /** Detaches the current connection: no routing, no verification, waiters rejected, every handle ended. */
   #detach(state: 'closed' | 'interrupted', error: Error, waitError: Error = error): void {
     for (const watch of this.#watches) watch.detach();
+    for (const watch of this.#health) watch.detach(state === 'closed' ? undefined : error);
     this.#connection = undefined;
     this.#cancelVerification();
     if (!this.#isDisposed()) {
@@ -1432,6 +1502,7 @@ export class CommunicationClient {
       this.#resetCatalog(info.catalogRevision, info.adapterInstanceId);
       this.#setState('connected');
       for (const watch of this.#watches) watch.restore(randomId(), info.gatewaySessionId);
+      for (const watch of this.#health) watch.restore(randomId(), info.gatewaySessionId);
       const handles = [...this.#subscriptions.values()].filter((h) => h.state === 'interrupted');
       if (handles.length) {
         const refresh = this.#descriptors ? undefined : this.getCatalog({ signal });

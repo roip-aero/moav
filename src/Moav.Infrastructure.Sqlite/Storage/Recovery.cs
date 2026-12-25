@@ -12,19 +12,26 @@ public sealed partial class SqliteHistoryStore
     internal Task<T> ReadAsync<T>(Func<SqliteTransaction, T> read, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
-        using var db = OpenReader();
-        using var tx = db.BeginTransaction(deferred: true);
-        using var registration = token.Register(() => SQLitePCL.raw.sqlite3_interrupt(db.Handle));
+        var db = RentReader();
+        var reusable = false;
         try
         {
+            using var tx = db.BeginTransaction(deferred: true);
+            using var registration = token.Register(() => SQLitePCL.raw.sqlite3_interrupt(db.Handle));
             token.ThrowIfCancellationRequested();
             var result = read(tx);
             token.ThrowIfCancellationRequested();
+            reusable = true;
             return Task.FromResult(result);
         }
         catch (SqliteException ex) when (ex.SqliteErrorCode == SQLitePCL.raw.SQLITE_INTERRUPT && token.IsCancellationRequested)
         {
             throw new OperationCanceledException("History read interrupted.", ex, token);
+        }
+        finally
+        {
+            // The transaction and interrupt registration are gone, so an idle reader holds no snapshot.
+            ReturnReader(db, reusable);
         }
     }
 

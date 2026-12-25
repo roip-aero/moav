@@ -67,12 +67,6 @@ public sealed partial class SqliteHistoryStore
         }
         _ = Boundary(tx);
         tx.Commit();
-        if (Environment.GetEnvironmentVariable("PROF_DROP") is { } drop)
-        {
-            using var d = db.CreateCommand();
-            d.CommandText = drop;
-            d.ExecuteNonQuery();
-        }
     }
 
     private const string InitialSchema = """

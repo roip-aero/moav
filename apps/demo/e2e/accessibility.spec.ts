@@ -40,7 +40,94 @@ function unlabelled(page: Page): Promise<string[]> {
   );
 }
 
+/** Every control a user can reach has a role (its own or its element's) and an accessible name. */
+async function expectNamedControls(page: Page, what: string): Promise<void> {
+  const selector = [
+    'button',
+    'a[href]',
+    'input:not([type="hidden"])',
+    'select',
+    'textarea',
+    'summary',
+    '[role="button"]',
+    '[role="checkbox"]',
+    '[role="combobox"]',
+    '[role="tab"]',
+    '[tabindex]:not([tabindex="-1"])',
+  ].join(', ');
+  const controls = await page.locator(selector).filter({ visible: true }).all();
+  expect(controls.length, what).toBeGreaterThan(0);
+  for (const control of controls) {
+    const { skipped, roleless, markup } = await control.evaluate((e) => ({
+      skipped: e.closest('[aria-hidden="true"], [inert]') !== null || (e as HTMLButtonElement).disabled === true,
+      roleless: !e.getAttribute('role') && !e.matches('button, a[href], input, select, textarea, summary'),
+      markup: e.outerHTML.slice(0, 160),
+    }));
+    if (skipped) continue;
+    expect(roleless, `${what}: no role on ${markup}`).toBe(false);
+    await expect(control, `${what}: no name on ${markup}`).toHaveAccessibleName(/\S/, { timeout: 1_000 });
+  }
+}
+
+/** The visible select fields are these, and each combobox of one (its frame and its input) is named by its label. */
+async function expectSelectsNamedByLabel(page: Page, labels: readonly string[]): Promise<void> {
+  const shown: string[] = [];
+  for (const field of await page.locator('.v-select').filter({ visible: true }).all()) {
+    const label = (await field.locator('.v-field-label').first().textContent())?.trim() ?? '';
+    shown.push(label);
+    const boxes = await field.locator('[role="combobox"]').all();
+    expect(boxes.length, label).toBeGreaterThan(0);
+    for (const box of boxes) await expect(box).toHaveAccessibleName(label, { timeout: 1_000 });
+  }
+  expect(shown).toEqual(labels);
+}
+
 test.use({ contextOptions: { reducedMotion: 'reduce' } });
+
+for (const viewport of [
+  { width: 375, height: 812 },
+  { width: 1440, height: 900 },
+]) {
+  test(`names every control at ${viewport.width}x${viewport.height}`, async ({ page, launch }) => {
+    const stack = await launch();
+    await page.setViewportSize(viewport);
+    await page.goto(`${stack.app.url}/#/live`);
+    await expectConnected(page);
+    await expect(page.getByTestId('tree-source')).toHaveCount(3);
+
+    for (const workspace of WORKSPACES) {
+      await test.step(workspace, async () => {
+        await openWorkspace(page, workspace);
+        await expectNamedControls(page, workspace);
+      });
+    }
+
+    await test.step('History, every select', async () => {
+      await openWorkspace(page, 'History');
+      await pickStreams(page, [COMPARABLE[0].label]);
+      await pick(page, 'history-mode', 'Numeric buckets');
+      await expectNamedControls(page, 'History with a selection');
+      await expectSelectsNamedByLabel(page, [
+        'Streams',
+        'Mode',
+        'Buckets',
+        'Time basis',
+        'Quality policy',
+        'Duplicate observations',
+        'Late (out of order) observations',
+        'No source time observations',
+        'Format',
+      ]);
+    });
+
+    await test.step('Operations with a target', async () => {
+      await openWorkspace(page, 'Operations');
+      await chooseOperation(page, 'a.run-steps');
+      await expectNamedControls(page, 'Operations with a form');
+      await expectSelectsNamedByLabel(page, ['Target entity (optional)']);
+    });
+  });
+}
 
 for (const theme of ['light', 'dark'] as const) {
   test(`has no serious accessibility violations in the ${theme} theme`, async ({ page, launch }) => {

@@ -1,0 +1,76 @@
+name: Endurance
+
+# TST-02: the long runs never gate a push or a pull request.
+on:
+  schedule:
+    # Weekly, the two-hour run only.
+    - cron: '0 2 * * 6'
+  workflow_dispatch:
+    inputs:
+      duration:
+        type: choice
+        options: [two-hour, eight-hour]
+        default: two-hour
+      runner:
+        description: Runner label for the eight-hour run (hosted runners stop a job after six hours)
+        type: string
+        default: self-hosted
+
+permissions:
+  contents: read
+
+jobs:
+  two-hour:
+    if: github.event_name == 'schedule' || inputs.duration == 'two-hour'
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-dotnet@v5
+        with:
+          global-json-file: global.json
+      - run: mkdir -p artifacts/endurance && touch artifacts/endurance/.started
+      - shell: bash
+        run: |
+          dotnet run --project scripts/load/Moav.Load.csproj -c Release -- --duration 02:00:00 2>&1 |
+            tee artifacts/endurance/run.log
+      # Every result file the run wrote, wherever the harness puts it.
+      - if: always()
+        run: |
+          find . \( -name .git -o -name bin -o -name obj -o -name artifacts \) -prune -o -type f \
+            \( -name '*.json' -o -name '*.csv' -o -name '*.md' -o -name '*.log' \) \
+            -newer artifacts/endurance/.started -exec cp --parents -t artifacts/endurance {} +
+      - if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: endurance-two-hour
+          path: artifacts/
+          if-no-files-found: error
+
+  eight-hour:
+    if: github.event_name == 'workflow_dispatch' && inputs.duration == 'eight-hour'
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: 540
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-dotnet@v5
+        with:
+          global-json-file: global.json
+      - shell: bash
+        run: rm -rf artifacts/endurance && mkdir -p artifacts/endurance && touch artifacts/endurance/.started
+      - shell: bash
+        run: |
+          dotnet run --project scripts/load/Moav.Load.csproj -c Release -- --duration 08:00:00 2>&1 |
+            tee artifacts/endurance/run.log
+      - if: always()
+        shell: bash
+        run: |
+          find . \( -name .git -o -name bin -o -name obj -o -name artifacts \) -prune -o -type f \
+            \( -name '*.json' -o -name '*.csv' -o -name '*.md' -o -name '*.log' \) \
+            -newer artifacts/endurance/.started -exec cp --parents -t artifacts/endurance {} +
+      - if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: endurance-eight-hour
+          path: artifacts/
+          if-no-files-found: error

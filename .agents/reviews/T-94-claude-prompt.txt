@@ -1,0 +1,20 @@
+Implement task T-94: Operation discovery, JSON submission and request lifecycle tracking.
+You are working in an isolated git worktree of the Moav repository on branch agent/T-94-m8-operations.
+Read C:/Workspaces/moav/.agents/GOAL.md and C:/Workspaces/moav/.agents/context/architecture.md (absolute paths in the main checkout; the "Orchestrator decisions" section is binding and newer than any copy in this worktree), and these ADR/spec references: docs/decisions/README.md, .agents/context/architecture.md, .agents/context/roadmap-map.md#milestone-m8.
+Files you own (do not touch anything else): apps/demo/src/features/operations/**, apps/demo/test/features/operations/**, apps/demo/e2e/features/operations*.ts.
+NEVER edit Moav.slnx or Directory.Packages.props: build/test your projects by path (dotnet build <csproj>, dotnet test <csproj>); if you need a NuGet package not centrally declared, use VersionOverride on the PackageReference.
+Acceptance criteria:
+- APP-02: operations are listed by source from getOperations with version, capabilities, target policy, timeout bounds, cancellable and progress support. No operation id is hardcoded and JSONForms is not used.
+- APP-02, ADR-015: a JSON editor is seeded from the input schema and validated with compileSchema before submit, with each violation listed by path. Target entity is offered or required per the target policy, and timeoutMs is bounded by the descriptor.
+- OPS-01: submit shows the durable 202 requestId at once. An ambiguous network failure retries with the same idempotency key; an edited input gets a new key (Vitest).
+- OPS-02, OPS-03: a request list and detail view follow lifecycle status, progress, event log, result or error through watchRequests, reconciled with getRequest after reconnect. Rejected, succeeded, failed, cancelled, timed out and invalid output are visually and textually distinct. Cancel is offered only for cancellable non-terminal requests.
+- Request tracking stays active while other workspaces are open and releases its watch on stop. The list is bounded and shows a truncation notice.
+- Playwright against Provider=Demo covers workflow 4: success with progress, client-side schema rejection, cancellation, timeout and invalid output.
+- Do not edit Moav.slnx or Directory.Packages.props: list needed projects/packages in the summary (the orchestrator adds them)
+If C:/Workspaces/moav/.agents/reviews/T-94-findings.md exists (absolute path, outside this worktree), fix every listed blocker in it first.
+Write tests first where the docs require it. Use only invented synthetic data.
+Before finishing run: dotnet build and dotnet test for your projects (-c Release, warnings are errors), dotnet format <csproj> --verify-no-changes, and for npm work: npm run lint, npm run format:check, npm test. Fix failures. Do NOT commit; leave changes in the working tree. End with a short summary of files changed and test results.
+
+Work only inside C:/Workspaces/wt-T-94. Do not commit, push, or change git branches.
+The orchestrator runs the task verify commands EXACTLY as listed (same paths, same script arguments). Before finishing, run every one of them yourself and make each pass; do not rename projects or change script interfaces away from them.
+End with a concise summary per acceptance criterion.

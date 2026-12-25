@@ -55,7 +55,7 @@ internal sealed class GatewayRuntime
         var options = providerOptions.Value;
         GatewaySessionId = NewSessionId();
         IsConfigured = options.Type != ProviderType.None;
-        AdapterInstanceId = IsConfigured ? options.InstanceId : null;
+        AdapterInstanceId = IsConfigured ? options.ResolvedInstanceId : null;
         status = IsConfigured ? RuntimeStatus.Starting : RuntimeStatus.NotConfigured;
         statusDetail = IsConfigured ? "provider starting" : "no provider configured";
     }

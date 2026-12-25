@@ -16,13 +16,11 @@ public sealed partial class CompositionTests
     [InlineData(false)]
     public async Task Requires_each_role_once(bool missing)
     {
-        await using var a = Sources.Fake("A");
-        await using var b = Sources.Fake("B");
-        await using var station = Sources.Fake("Station");
-        var inputs = new List<DemoSource> { Bind(DemoRole.UavA, a), Bind(DemoRole.UavB, b) };
+        await using var trio = new RealTrio();
+        var inputs = new List<DemoSource> { trio.A.Source, trio.B.Source };
         if (!missing)
         {
-            inputs.Add(Bind(DemoRole.UavB, station));
+            inputs.Add(trio.Station.Source with { Role = DemoRole.UavB });
         }
 
         Assert.Throws<ArgumentException>(() => new DemoProvider(inputs));

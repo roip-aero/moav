@@ -1,5 +1,6 @@
 using Microsoft.Extensions.Time.Testing;
 using Moav.Provider.Conformance.Tests.Fakes;
+using Moav.Provider.Demo;
 using Moav.Provider.SyntheticUavA;
 using Moav.Provider.Testing;
 
@@ -15,24 +16,40 @@ internal static class Sources
     public static ControlledSource Fake(string kind, int seed = 17, DateTimeOffset? start = null) =>
         new(SourceProfile.For(kind), new FakeTimeProvider(start ?? Epoch), seed);
 
+    /// <summary>A real provider seen through its ports. "SyntheticUavA" is source A in fixture mode.</summary>
     public static ProviderUnderTest Create(string kind, int seed = 17)
     {
         if (kind == "SyntheticUavA")
         {
             var clock = new FakeTimeProvider(Epoch);
-            var real = new SyntheticUavAProvider(new SyntheticUavAOptions { Seed = seed }, clock);
-            return new(real, real, real, real)
+            var fixture = new SyntheticUavAProvider(new SyntheticUavAOptions { Seed = seed }, clock);
+            return new(fixture, fixture, fixture, fixture)
             {
                 Advance = _ =>
                 {
-                    clock.Advance(real.Period);
+                    clock.Advance(fixture.Period);
                     return Task.CompletedTask;
                 },
                 ReportsPerTick = 2,
             };
         }
 
-        var fake = Fake(kind, seed);
-        return new(fake, fake, fake, fake) { Advance = token => fake.StepAsync(token) };
+        var real = RealSource.Create(
+            kind switch
+            {
+                "A" => DemoRole.UavA,
+                "B" => DemoRole.UavB,
+                "Station" => DemoRole.Station,
+                _ => throw new ArgumentOutOfRangeException(nameof(kind)),
+            },
+            seed);
+        return new(real.Source.Metadata, real.Source.Stream, real.Source.Lifecycle, real.Source.Health)
+        {
+            Advance = _ =>
+            {
+                real.Advance();
+                return Task.CompletedTask;
+            },
+        };
     }
 }

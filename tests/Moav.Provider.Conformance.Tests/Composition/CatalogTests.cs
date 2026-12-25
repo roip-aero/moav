@@ -1,3 +1,5 @@
+using System.Text.Json;
+using Moav.Application.Catalog;
 using Moav.Provider.Abstractions;
 using Moav.Provider.Conformance.Tests.Harness;
 using Moav.Provider.Demo;
@@ -25,14 +27,13 @@ public sealed partial class CompositionTests
         {
             var profile = Fakes.SourceProfile.For("A") with { Origin = id };
             await using var a = new Fakes.ControlledSource(profile, new Microsoft.Extensions.Time.Testing.FakeTimeProvider(), 1);
-            await using var b = Sources.Fake("B");
-            await using var station = Sources.Fake("Station");
+            await using var trio = new RealTrio();
             var part = profile.Catalog();
             var one = part with { Revision = first, Sources = [part.Sources[0] with { Revision = version }] };
-            var two = (await b.LoadCatalogAsync(Token)) with { Revision = second };
+            var two = (await trio.B.Source.Metadata.LoadCatalogAsync(Token)) with { Revision = second };
             await using var demo = new DemoProvider([
                 Bind(DemoRole.UavA, a) with { Metadata = new Metadata(one) },
-                Bind(DemoRole.UavB, b) with { Metadata = new Metadata(two) }, Bind(DemoRole.Station, station)]);
+                trio.B.Source with { Metadata = new Metadata(two) }, trio.Station.Source]);
             return (await demo.LoadCatalogAsync(Token)).Revision;
         }
     }
@@ -48,20 +49,28 @@ public sealed partial class CompositionTests
     [InlineData("missing-schema")]
     [InlineData("owner")]
     [InlineData("target")]
+    [InlineData("operation")]
+    [InlineData("operation-kind")]
+    [InlineData("operation-owner")]
+    [InlineData("operation-input")]
+    [InlineData("operation-output")]
+    [InlineData("operation-executor")]
     [InlineData("local-entity")]
     public async Task Validates_before_publishing(string change)
     {
-        await using var a = Sources.Fake("A");
-        await using var b = Sources.Fake(change == "duplicate" ? "A" : "B");
-        await using var station = Sources.Fake("Station");
-        var left = await a.LoadCatalogAsync(Token);
-        var right = await b.LoadCatalogAsync(Token);
+        await using var trio = new RealTrio();
+        await using var other = new RealTrio();
+        var left = await trio.A.Source.Metadata.LoadCatalogAsync(Token);
+        var right = await trio.B.Source.Metadata.LoadCatalogAsync(Token);
         var signal = right.Signals[0];
+        var operations = right.Operations!;
+        var operation = operations[0];
+        ProviderCatalog Replace(Contracts.Catalog.OperationDescriptor changed) =>
+            right with { Operations = [changed, .. operations.Skip(1)] };
         var candidate = change switch
         {
             "missing" => null!,
             "empty" => right with { Sources = [] },
-            "duplicate" => left,
             "report" => right with
             {
                 Reports = [right.Reports[0] with { Id = left.Reports[0].Id }],
@@ -73,10 +82,23 @@ public sealed partial class CompositionTests
             "missing-schema" => right with { Schemas = [] },
             "owner" => right with { Entities = [right.Entities[0] with { ProviderId = left.Sources[0].ProviderId }] },
             "target" => right with { Signals = [signal with { ReportId = left.Reports[0].Id }] },
+            "operation" => Replace(operation with { Id = left.Operations![0].Id }),
+            "operation-kind" => Replace(operation with { Id = left.Signals[0].Id }),
+            "operation-owner" => Replace(operation with { ProviderId = left.Sources[0].ProviderId }),
+            "operation-input" => Replace(operation with { InputSchema = new("b.missing", 1) }),
+            // A schema of another origin does not resolve a reference.
+            "operation-output" => Replace(operation with { OutputSchema = left.Operations![0].OutputSchema }),
+            "duplicate" or "operation-executor" => right,
             _ => right with { Entities = [right.Entities[0] with { Id = left.Entities[0].Id }] },
         };
-        await using var demo = new DemoProvider([Bind(DemoRole.UavA, a),
-            Bind(DemoRole.UavB, b) with { Metadata = new Metadata(candidate) }, Bind(DemoRole.Station, station)]);
+        var second = change == "duplicate"
+            ? other.A.Source with { Role = DemoRole.UavB }
+            : trio.B.Source with
+            {
+                Metadata = new Metadata(candidate),
+                Operations = change == "operation-executor" ? null : trio.B.Source.Operations,
+            };
+        await using var demo = new DemoProvider([trio.A.Source, second, trio.Station.Source]);
         if (change == "local-entity")
         {
             var catalog = await demo.LoadCatalogAsync(Token);
@@ -90,5 +112,30 @@ public sealed partial class CompositionTests
             Assert.Equal(0, demo.ActiveWorkers);
             Assert.All(demo.Current.Sources, s => Assert.Equal(SourceConnectivity.Initializing, s.Connectivity));
         }
+    }
+
+    [Fact]
+    public async Task Catalog_merges_operations_and_preserves_each_source()
+    {
+        await using var trio = new RealTrio();
+        var parts = new List<ProviderCatalog>();
+        foreach (var source in trio.All)
+        {
+            parts.Add(await source.Source.Metadata.LoadCatalogAsync(Token));
+        }
+
+        var catalog = await trio.Demo.LoadCatalogAsync(Token);
+
+        Assert.Equal(["demo.uav-a", "demo.uav-b", "demo.station"], catalog.Sources.Select(s => s.ProviderId));
+        Assert.Equal(parts.Select(p => p.Sources[0].Revision), catalog.Sources.Select(s => s.Revision));
+        Assert.Equal(3, catalog.Entities.Count);
+        Assert.Equal(parts.SelectMany(p => p.Operations!).Select(o => o.Id), catalog.Operations!.Select(o => o.Id));
+        Assert.All(parts.SelectMany(p => p.Schemas), schema => Assert.Contains(catalog.Schemas, s =>
+            s.SchemaId == schema.SchemaId && s.Version == schema.Version && JsonElement.DeepEquals(s.Schema, schema.Schema)));
+        // One comparable count signal per origin, under distinct IDs.
+        var comparable = catalog.Signals.Where(s => s.Unit == "count" && s.Tags.Contains("comparable")).ToArray();
+        Assert.Equal(catalog.Sources.Select(s => s.ProviderId), comparable.Select(s => s.ProviderId));
+        Assert.Distinct(comparable.Select(s => s.Id));
+        CatalogCompiler.Compile(catalog, "demo.combined");
     }
 }

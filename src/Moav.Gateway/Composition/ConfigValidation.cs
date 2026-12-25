@@ -119,9 +119,9 @@ internal static class ConfigValidation
         {
             await composed.Lifecycle.InitializeAsync(cancellationToken).ConfigureAwait(false);
             var catalog = await composed.Metadata.LoadCatalogAsync(cancellationToken).ConfigureAwait(false);
-            var compiled = CatalogCompiler.Compile(catalog, providerOptions.InstanceId, ingestionOptions.MaxDepth);
+            var compiled = CatalogCompiler.Compile(catalog, providerOptions.ResolvedInstanceId, ingestionOptions.MaxDepth);
             await output.WriteLineAsync(
-                $"Configuration valid: provider {providerOptions.Type} ({providerOptions.InstanceId}), catalog {compiled.Revision} " +
+                $"Configuration valid: provider {providerOptions.Type} ({providerOptions.ResolvedInstanceId}), catalog {compiled.Revision} " +
                 $"with {compiled.Manifest.Reports.Count} report(s) and {compiled.Manifest.Signals.Count} signal(s).").ConfigureAwait(false);
             return 0;
         }

@@ -73,6 +73,17 @@ internal static class CombinedCatalog
                 }
             }
 
+            foreach (var operation in part.Operations ?? [])
+            {
+                if (operation.ProviderId != origin || !ResourceId.IsValidNamespaced(operation.Id) ||
+                    !resources.Add(operation.Id) || source.Operations is null ||
+                    !localSchemas.Contains((operation.InputSchema.SchemaId, operation.InputSchema.Version)) ||
+                    !localSchemas.Contains((operation.OutputSchema.SchemaId, operation.OutputSchema.Version)))
+                {
+                    throw new InvalidDataException($"Invalid or repeated operation '{operation.Id}' for {origin}.");
+                }
+            }
+
             parts.Add(part);
         }
 
@@ -86,6 +97,7 @@ internal static class CombinedCatalog
         var revision = Convert.ToHexStringLower(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(identity)));
         return new(revision, [.. parts.SelectMany(p => p.Sources)],
             [.. parts.SelectMany(p => p.Entities)], [.. parts.SelectMany(p => p.Reports)],
-            [.. parts.SelectMany(p => p.Signals)], [.. schemas.Values]);
+            [.. parts.SelectMany(p => p.Signals)], [.. schemas.Values],
+            parts.Any(p => p.Operations is { Count: > 0 }) ? [.. parts.SelectMany(p => p.Operations ?? [])] : null);
     }
 }

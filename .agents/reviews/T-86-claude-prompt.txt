@@ -1,0 +1,32 @@
+Implement task T-86: Source-isolation walkthrough, anomaly matrix and M7 exit evidence.
+You are working in an isolated git worktree of the Moav repository on branch agent/T-86-m7-walkthrough-exit.
+Read C:/Workspaces/moav/.agents/GOAL.md and C:/Workspaces/moav/.agents/context/architecture.md (absolute paths in the main checkout; the "Orchestrator decisions" section is binding and newer than any copy in this worktree), and these ADR/spec references: docs/decisions/README.md, .agents/context/architecture.md, .agents/context/roadmap-map.md#milestone-m7.
+Files you own (do not touch anything else): tests/Moav.Client.Tests/M7/**, tests/Moav.Examples.Bff.Tests/M7/**, packages/client/test/m7-walkthrough.test.ts, docs/implementation/roadmap.md, docs/implementation/requirements.md, docs/implementation/evidence/m7/**, docs/development.md, tests/Moav.Provider.Conformance.Tests/**, tests/Moav.Provider.SyntheticUavB.Tests/AnomalyTests.cs, docs/implementation/**.
+NEVER edit Moav.slnx or Directory.Packages.props: build/test your projects by path (dotnet build <csproj>, dotnet test <csproj>); if you need a NuGet package not centrally declared, use VersionOverride on the PackageReference.
+Acceptance criteria:
+- DEMO-01: a real-Kestrel test in each SDK runs simulation.md#three-source-acceptance-walkthrough with history enabled: discovers three origins without preconfigured report IDs, subscribes to the three comparable signals plus a report through one client, and resolves parent references to the right origin.
+- REL-01, SIM-01: interrupting B through b.sim.scenario leaves A and station advancing. B's health, freshness and gaps are visible. After recovery, snapshot and history reconcile with no duplicate current update. A station scenario change affects neither UAV.
+- OPS-03: a scenario or pause change is seen by two clients and appears in request history and HealthChanged events.
+- BFF: the walkthrough runs through the reference BFF with two downstream consumers over the three origins, and cancelling one leaves the other live (BFF-01 parts).
+- PRV-01: restarting with each standalone provider uses unchanged client code and shows the changed metadata and supported operations. Old history keeps its origin and revision.
+- SIM-02: a table-driven test asserts the required observable outcome and exact counts for every row of simulation.md#anomaly-tests through the gateway.
+- roadmap.md gains M7 exit notes stating what passed and what remains for M8 and M9. requirements.md updates the status cells for PRV-01, SIM-01, SIM-02, DEMO-01, REL-01, OPS-03, API-01 and SUB-01 and adds an M7 verification table with test counts taken from the actual run, including skips. A requirement with unmet parts stays Partial.
+- evidence/m7/README.md records commands, seeds, dataset revisions, results and limits. It states that no benchmark measurement was run. development.md documents how to start each provider type.
+- Do not edit Moav.slnx or Directory.Packages.props: list needed projects/packages in the summary (the orchestrator adds them)
+- Resolves M7 gate findings H5, H6 and M6 in C:/Workspaces/moav/.agents/reviews/T-86x-findings.md
+If C:/Workspaces/moav/.agents/reviews/T-86-findings.md exists (absolute path, outside this worktree), fix every listed blocker in it first.
+Write tests first where the docs require it. Use only invented synthetic data.
+Before finishing run: dotnet build and dotnet test for your projects (-c Release, warnings are errors), dotnet format <csproj> --verify-no-changes, and for npm work: npm run lint, npm run format:check, npm test. Fix failures. Do NOT commit; leave changes in the working tree. End with a short summary of files changed and test results.
+
+ADDITIONAL INSTRUCTIONS (this round):
+Notes for T-86 (M7 source-isolation walkthrough, anomaly matrix and exit evidence):
+- M7 tasks T-79 to T-85 and the milestone-gate fixes T-98 and T-99 are merged. The gate review is .agents/reviews/M7-gate-review.md.
+- This task must also resolve gate findings H5, H6 and M6, listed in C:/Workspaces/moav/.agents/reviews/T-86x-findings.md: the missing end-to-end source-isolation walkthrough, anomaly tests that must prove the gateway outcomes (through real ingestion, not just provider-side behaviour), and a bounded-backlog test that must prove backpressure was actually hit.
+- If a check exposes a real product bug, fix it minimally and say so in your summary.
+- Keep runs bounded. Raw outputs go to the ignored artifacts/ folder; commit only compact summaries (under 100 KB per file).
+- Update the status line at the top of docs/implementation/roadmap.md: M0 to M7 are implemented and verified in CI (GitHub Actions). Record counts factually. Do not mark M8 rows.
+- Run every verify command exactly as listed, the tests 3 times.
+
+Work only inside C:/Workspaces/wt-T-86. Do not commit, push, or change git branches.
+The orchestrator runs the task verify commands EXACTLY as listed (same paths, same script arguments). Before finishing, run every one of them yourself and make each pass; do not rename projects or change script interfaces away from them.
+End with a concise summary per acceptance criterion.

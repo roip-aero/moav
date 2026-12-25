@@ -27,21 +27,21 @@ internal sealed class StationRun
         int capacity,
         int schemaVersion,
         IReadOnlyDictionary<string, AnomalyPlan> scenarios,
-        Func<long, string> newSessionId)
+        Func<long, string> newSessionId, ReplayJournal replay)
     {
         this.time = time;
         this.schemaVersion = schemaVersion;
         Scheduler = new SimulationScheduler(time, [period]);
         // Every behavior is certain, so the pipeline seed has no influence.
         pipeline = new AnomalyPipeline(seed: 0);
-        Controller = new SimulationController(Scheduler, pipeline, scenarios, StationScenarios.Normal, newSessionId);
+        epoch = time.GetUtcNow();
+        Controller = new SimulationController(Scheduler, pipeline, scenarios, StationScenarios.Normal, newSessionId, replay, epoch);
         Buffer = Channel.CreateBounded<IncomingReport>(new BoundedChannelOptions(capacity)
         {
             SingleReader = true,
             SingleWriter = true,
             FullMode = BoundedChannelFullMode.Wait,
         });
-        epoch = time.GetUtcNow();
         Stopping = stopping.Token;
     }
 
@@ -58,15 +58,27 @@ internal sealed class StationRun
 
     public AnomalyStatistics Statistics => pipeline.Statistics;
 
+    // Called under the provider lock, serialized with Stop and statistics snapshots.
+    public void Admit(IncomingReport report)
+    {
+        if (!Buffer.Writer.TryWrite(report))
+        {
+            throw new InvalidOperationException("The single writer lost its reserved capacity.");
+        }
+
+        pipeline.ConfirmAdmission();
+    }
+
     public void Reset()
     {
-        Controller.Reset();
         epoch = time.GetUtcNow();
+        Controller.Reset(epoch);
     }
 
     /// <summary>Scripts the scheduled report and applies the active scenario. Empty for an event of an earlier session.</summary>
     public IReadOnlyList<IncomingReport> Produce(ScheduledEvent scheduled)
     {
+        Controller.RecordEvent(scheduled);
         var state = Controller.State;
         if (scheduled.Generation != state.Generation)
         {
@@ -85,7 +97,7 @@ internal sealed class StationRun
             state.Generation);
         return
         [
-            .. pipeline.Process(item).Select(emission => new IncomingReport(
+            .. pipeline.Stage(item).Select(emission => new IncomingReport(
                 emission.Item.ProviderId,
                 emission.Item.EntityId,
                 emission.Item.ReportId,
@@ -103,7 +115,7 @@ internal sealed class StationRun
         Abandoned = abandon;
         stopping.Cancel();
         Buffer.Writer.TryComplete();
-        pipeline.Reset(Scheduler.Generation + 1);
+        pipeline.AbandonPending();
         return pipeline.Statistics;
     }
 }

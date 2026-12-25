@@ -4,6 +4,7 @@ using System.Security.Cryptography;
 using Moav.Contracts.Errors;
 using Moav.Contracts.Requests;
 using Moav.Provider.Abstractions;
+using Moav.Simulation.Control;
 using Moav.Simulation.Generators;
 
 namespace Moav.Provider.SyntheticUavA;
@@ -41,6 +42,7 @@ public sealed class SyntheticUavAProvider : IMetadataProvider, IReportSource, IP
     ISyntheticSessions, IProviderDiagnostics
 {
     private const int SessionHistory = 1024;
+    private const int HealthBacklog = 8;
     private readonly TimeProvider time;
     private readonly TimeProvider retryClock;
     private readonly int seed;
@@ -49,7 +51,10 @@ public sealed class SyntheticUavAProvider : IMetadataProvider, IReportSource, IP
     private readonly EmbeddedCatalog catalog;
     private readonly ProductionCounters counters = new();
     private readonly Lock gate = new();
+    // A queue, not only the newest state: a fault is published later than it is committed, so an immediate restart must
+    // not replace it.
     private readonly Queue<ProviderHealthSnapshot> healthOutbox = new();
+    private long skippedHealthTransitions;
     private readonly DatasetDefinition? definition;
     private readonly TimeSpan? periodOverride;
     private readonly Dictionary<string, long> fixtureSessions = new(StringComparer.Ordinal);
@@ -149,6 +154,11 @@ public sealed class SyntheticUavAProvider : IMetadataProvider, IReportSource, IP
 
     /// <inheritdoc />
     public ProviderHealthSnapshot Current => current;
+
+    /// <summary>Oldest pending health snapshots discarded because a busy subscriber let the backlog fill.</summary>
+    public long SkippedHealthTransitions => Interlocked.Read(ref skippedHealthTransitions);
+
+    public IReadOnlyList<ReplaySession> ReplaySessions => simulation?.Replay.Snapshot() ?? [];
 
     /// <inheritdoc />
     /// <remarks>Simulation mode counts resets and restarts, fixture mode counts starts. The latest 1024 are remembered.</remarks>
@@ -251,8 +261,8 @@ public sealed class SyntheticUavAProvider : IMetadataProvider, IReportSource, IP
 
             // Resolve readers waiting for this start before anything else can observe the new state.
             nextSession.TrySetResult(started);
-            var (connectivity, activity, _) = RunningHealth();
-            Transition(connectivity, activity, "started");
+            var (connectivity, activity, reason) = RunningHealth();
+            Transition(connectivity, activity, simulation is null ? "started" : reason);
         }
 
         // A stop or release in the meantime has already cancelled the session; its loop then ends at once.
@@ -397,15 +407,16 @@ public sealed class SyntheticUavAProvider : IMetadataProvider, IReportSource, IP
             return OperationResult.Failure(ErrorCodes.ProviderFailure, "The simulation has not been started.");
         }
 
-        var result = SimulationOperations.Execute(invocation.OperationId, invocation.Input, core);
+        OperationResult result;
         lock (gate)
         {
-            // Read the controller here, so concurrent controls cannot publish an older state last.
+            // Serialize the applied control and its health transition.
+            result = SimulationOperations.Execute(invocation.OperationId, invocation.Input, core);
             if (state == State.Running)
             {
                 var (connectivity, activity, reason) = RunningHealth();
                 var source = current.Sources[0];
-                if (source.Connectivity != connectivity || source.Activity != activity)
+                if (source.Connectivity != connectivity || source.Activity != activity || source.ReasonCode != reason)
                 {
                     Transition(connectivity, activity, reason);
                 }
@@ -420,7 +431,7 @@ public sealed class SyntheticUavAProvider : IMetadataProvider, IReportSource, IP
     private (SourceConnectivity, SourceActivity, string) RunningHealth()
     {
         var control = simulation?.Controller.State;
-        return control switch
+        var (connectivity, activity, reason) = control switch
         {
             { Scenario: SimulationCore.InterruptedScenario } =>
                 (SourceConnectivity.Reconnecting, SourceActivity.Unavailable, "interrupted"),
@@ -428,6 +439,7 @@ public sealed class SyntheticUavAProvider : IMetadataProvider, IReportSource, IP
             { Scenario: SimulationCore.SilentScenario } => (SourceConnectivity.Connected, SourceActivity.Silent, "silent"),
             _ => (SourceConnectivity.Connected, SourceActivity.Active, "producing"),
         };
+        return (connectivity, activity, control is null ? reason : $"{reason}-{control.Scenario}");
     }
 
     // Both session factories run under the gate.
@@ -517,6 +529,12 @@ public sealed class SyntheticUavAProvider : IMetadataProvider, IReportSource, IP
     {
         var snapshot = Health(connectivity, activity, reasonCode);
         current = snapshot;
+        if (healthOutbox.Count == HealthBacklog)
+        {
+            healthOutbox.Dequeue();
+            Interlocked.Increment(ref skippedHealthTransitions);
+        }
+
         healthOutbox.Enqueue(snapshot);
     }
 

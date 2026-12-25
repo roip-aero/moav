@@ -4,7 +4,7 @@ namespace Moav.Simulation.Scheduling;
 public static class SimulationEngine
 {
     /// <summary>Changes whenever equal inputs could give different logical events.</summary>
-    public const string Version = "1";
+    public const string Version = "2";
 }
 
 /// <summary>How logical time currently advances.</summary>
@@ -142,7 +142,6 @@ public sealed class SimulationScheduler
             {
                 anchorTimestamp = time.GetTimestamp();
                 paused = false;
-                pendingSteps = 0;
                 Signal();
             }
         }
@@ -206,16 +205,14 @@ public sealed class SimulationScheduler
                 var next = Peek();
                 signal = changed.Task;
                 reading = time.GetTimestamp();
-                if (paused)
+                if (pendingSteps > 0)
                 {
-                    if (pendingSteps > 0)
-                    {
-                        pendingSteps--;
-                        anchor = next.Elapsed > anchor ? next.Elapsed : anchor;
-                        return Deliver(next);
-                    }
+                    pendingSteps--;
+                    anchor = next.Elapsed > anchor ? next.Elapsed : anchor;
+                    return Deliver(next);
                 }
-                else
+
+                if (!paused)
                 {
                     var now = anchor + Scale(time.GetElapsedTime(anchorTimestamp, reading), multiplier);
                     if (next.Elapsed <= now)

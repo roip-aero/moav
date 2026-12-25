@@ -23,9 +23,57 @@ public sealed class ControlTests
         await harness.ControlAsync("b.sim.scenario", new { scenario = "normal" });
         Assert.Equal(
             (SourceConnectivity.Connected, SourceActivity.Active), (harness.Health.Connectivity, harness.Health.Activity));
-        // Burst leaves health unchanged, so it raises no transition.
-        Assert.Equal(harness.Provider.Current.Sources, (notified ?? harness.Provider.Current).Sources);
-        Assert.Equal(activity != SourceActivity.Active, notified is not null);
+        Assert.Same(harness.Provider.Current, notified);
+        Assert.Equal("active-normal", harness.Health.ReasonCode);
+    }
+
+    [Fact]
+    public async Task Health_observer_sees_active_and_paused_scenario_changes()
+    {
+        await using var h = await Harness.StartedAsync();
+        var reasons = new List<string?>();
+        h.Provider.HealthChanged += (_, snapshot) => reasons.Add(snapshot.Sources[0].ReasonCode);
+        await h.RunAsync("b.sim.scenario", new { scenario = "duplicate" });
+        await h.RunAsync("b.sim.scenario", new { scenario = "malformed" });
+        await h.RunAsync("b.sim.pause");
+        h.Clock.Advance(TimeSpan.FromSeconds(1));
+        await h.RunAsync("b.sim.scenario", new { scenario = "normal" });
+        Assert.Equal(["active-duplicate", "active-malformed", "paused-malformed", "paused-normal"], reasons);
+        Assert.Equal(h.Clock.GetUtcNow(), h.Health.ChangedAt);
+    }
+
+    [Fact]
+    public async Task Blocked_health_subscriber_receives_only_the_latest_pending_state()
+    {
+        await using var h = await Harness.StartedAsync();
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var release = new ManualResetEventSlim();
+        var received = new List<ProviderHealthSnapshot>();
+        h.Provider.HealthChanged += (_, snapshot) =>
+        {
+            received.Add(snapshot);
+            entered.TrySetResult();
+            release.Wait(Harness.Guard, Harness.Token);
+        };
+        var first = Task.Run(() => h.RunAsync("b.sim.pause"), Harness.Token);
+        await entered.Task.WaitAsync(Harness.Guard, Harness.Token);
+        try
+        {
+            for (var i = 0; i < 100; i++)
+            {
+                await h.RunAsync("b.sim.resume");
+                await h.RunAsync("b.sim.pause");
+            }
+        }
+        finally
+        {
+            release.Set();
+        }
+
+        await first;
+        Assert.Equal(199, h.Provider.SkippedHealthTransitions);
+        Assert.Equal(2, received.Count);
+        Assert.Same(h.Provider.Current, received[^1]);
     }
 
     [Fact]

@@ -19,8 +19,8 @@ namespace Moav.Provider.GroundStation;
 /// <para>Each start opens a new session in the normal scenario, running at speed 1. A reset opens a new session inside the
 /// running stream and keeps pause, speed and scenario. Session generations increase across both. Observation IDs and
 /// payloads repeat for equal ordered inputs; source time is the session start plus logical time.</para>
-/// <para>A full buffer makes production wait, so a slow reader never loses reports. Counts are of production: reports still
-/// buffered or in flight when the provider stops stay counted as emitted. <see cref="ReadAsync"/> supports one reader; it
+/// <para>A full buffer makes production wait, so a slow reader never loses reports. Only buffered reports count as
+/// emitted. Stopping suppresses any remaining unbuffered occurrences. <see cref="ReadAsync"/> supports one reader; it
 /// completes on stop after draining the buffer, and at once on release.</para>
 /// </remarks>
 public sealed class GroundStationProvider : IMetadataProvider, IReportSource, IProviderLifecycle, IProviderHealth,
@@ -36,8 +36,10 @@ public sealed class GroundStationProvider : IMetadataProvider, IReportSource, IP
     private readonly IReadOnlyDictionary<string, AnomalyPlan> scenarios;
     private readonly Dictionary<string, long> sessions = new(StringComparer.Ordinal);
     private readonly Queue<string> sessionOrder = new();
-    private readonly Queue<ProviderHealthSnapshot> healthOutbox = new();
+    private ProviderHealthSnapshot? pendingHealth;
+    private long skippedHealthTransitions;
     private State state = State.Created;
+    private ReplayJournal? replay;
     private StationRun? run;
     private TaskCompletionSource<StationRun?> nextRun = NewRunSignal();
     private SyntheticCounts finished;
@@ -91,6 +93,20 @@ public sealed class GroundStationProvider : IMetadataProvider, IReportSource, IP
 
     /// <inheritdoc />
     public ProviderHealthSnapshot Current => current;
+
+    /// <summary>Complete pending snapshots replaced while a health subscriber was busy.</summary>
+    public long SkippedHealthTransitions => Interlocked.Read(ref skippedHealthTransitions);
+
+    public IReadOnlyList<ReplaySession> ReplaySessions
+    {
+        get
+        {
+            lock (gate)
+            {
+                return replay?.Snapshot() ?? [];
+            }
+        }
+    }
 
     /// <inheritdoc />
     /// <remarks>Raised outside the provider's lock, in transition order. Subscriber exceptions are contained.</remarks>
@@ -158,11 +174,12 @@ public sealed class GroundStationProvider : IMetadataProvider, IReportSource, IP
                 return Task.CompletedTask;
             }
 
-            started = new StationRun(time, Period, bufferCapacity, schemaVersion, scenarios, _ => OpenSession());
+            replay ??= new ReplayJournal(ProviderId, StationDefinitions.Catalog.Sources[0].Revision, "station-scenarios-r1", 0, Period);
+            started = new StationRun(time, Period, bufferCapacity, schemaVersion, scenarios, _ => OpenSession(), replay);
             run = started;
             state = State.Running;
             nextRun.TrySetResult(started);
-            Transition(SourceConnectivity.Connected, SourceActivity.Active, "started");
+            Transition(SourceConnectivity.Connected, SourceActivity.Active, "active-normal");
         }
 
         // Runs up to its first wait, outside the lock.
@@ -376,7 +393,16 @@ public sealed class GroundStationProvider : IMetadataProvider, IReportSource, IP
 
                 foreach (var report in batch)
                 {
-                    await producing.Buffer.Writer.WriteAsync(report, stop).ConfigureAwait(false);
+                    if (!await producing.Buffer.Writer.WaitToWriteAsync(stop).ConfigureAwait(false))
+                    {
+                        return;
+                    }
+
+                    lock (gate)
+                    {
+                        stop.ThrowIfCancellationRequested();
+                        producing.Admit(report);
+                    }
                 }
             }
         }
@@ -522,8 +548,9 @@ public sealed class GroundStationProvider : IMetadataProvider, IReportSource, IP
             { Scenario: StationScenarios.Silent } => (SourceConnectivity.Connected, SourceActivity.Silent, "silent"),
             _ => (SourceConnectivity.Connected, SourceActivity.Active, "active"),
         };
+        reason = $"{reason}-{control.Scenario}";
         var source = current.Sources[0];
-        if (source.Connectivity != connectivity || source.Activity != activity)
+        if (source.Connectivity != connectivity || source.Activity != activity || source.ReasonCode != reason)
         {
             Transition(connectivity, activity, reason);
         }
@@ -533,13 +560,18 @@ public sealed class GroundStationProvider : IMetadataProvider, IReportSource, IP
     private void Transition(SourceConnectivity connectivity, SourceActivity activity, string reasonCode)
     {
         current = Health(connectivity, activity, reasonCode);
-        healthOutbox.Enqueue(current);
+        if (pendingHealth is not null)
+        {
+            Interlocked.Increment(ref skippedHealthTransitions);
+        }
+
+        pendingHealth = current;
     }
 
     private ProviderHealthSnapshot Health(SourceConnectivity connectivity, SourceActivity activity, string? reasonCode) =>
         new([new SourceHealth(StationDefinitions.ProviderId, connectivity, activity, reasonCode, time.GetUtcNow())]);
 
-    // Delivers queued transitions outside the gate, one publisher at a time, so handlers see them in order and may call back.
+    // Delivers the newest pending state outside the gate, one publisher at a time, so handlers see them in order and may call back.
     private void PublishHealth()
     {
         lock (gate)
@@ -557,7 +589,9 @@ public sealed class GroundStationProvider : IMetadataProvider, IReportSource, IP
             ProviderHealthSnapshot? next;
             lock (gate)
             {
-                if (!healthOutbox.TryDequeue(out next))
+                next = pendingHealth;
+                pendingHealth = null;
+                if (next is null)
                 {
                     publishingHealth = false;
                     return;

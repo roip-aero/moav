@@ -17,12 +17,13 @@ internal sealed class Harness : IAsyncDisposable
     private IAsyncEnumerator<IncomingReport>? reader;
     private Task<bool>? pending;
 
-    public Harness(int seed = 7, int bufferCapacity = 32)
+    public Harness(int seed = 7, int bufferCapacity = 32, DateTimeOffset? start = null, int? interval = null)
     {
-        Provider = new SyntheticUavBProvider(new SyntheticUavBOptions { Seed = seed, BufferCapacity = bufferCapacity }, Clock);
+        Clock = new FakeTimeProvider(start ?? Epoch);
+        Provider = new SyntheticUavBProvider(new SyntheticUavBOptions { Seed = seed, BufferCapacity = bufferCapacity, IntervalMs = interval }, Clock);
     }
 
-    public FakeTimeProvider Clock { get; } = new(Epoch);
+    public FakeTimeProvider Clock { get; }
 
     public SyntheticUavBProvider Provider { get; }
 
@@ -32,9 +33,9 @@ internal sealed class Harness : IAsyncDisposable
 
     public SyntheticCounts Counts => Assert.Single(Provider.GetCounts());
 
-    public static async Task<Harness> StartedAsync(int seed = 7, int bufferCapacity = 32)
+    public static async Task<Harness> StartedAsync(int seed = 7, int bufferCapacity = 32, DateTimeOffset? start = null, int? interval = null)
     {
-        var harness = new Harness(seed, bufferCapacity);
+        var harness = new Harness(seed, bufferCapacity, start, interval);
         await harness.Provider.InitializeAsync(Token);
         await harness.Provider.StartAsync(Token);
         return harness;

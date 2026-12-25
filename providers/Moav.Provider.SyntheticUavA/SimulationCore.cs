@@ -32,7 +32,16 @@ internal sealed class SimulationCore
         periods = [.. generator.Periods.Select(p => periodOverride ?? p)];
         Scheduler = new SimulationScheduler(time, periods);
         Pipeline = new AnomalyPipeline(seed);
-        Controller = new SimulationController(Scheduler, Pipeline, definition.Scenarios, NormalScenario, _ => newSessionId());
+        var scenarios = new Dictionary<string, AnomalyPlan>(definition.Scenarios, StringComparer.Ordinal);
+        if (periodOverride is { } period)
+        {
+            // Keep the delay window aligned with the first of every five reports.
+            scenarios["late"] = new AnomalyPlan(scenarios["late"].Behaviors.Select(b =>
+                b with { Start = period, Duration = period, RepeatEvery = period * 5 }));
+        }
+
+        Replay = new ReplayJournal(definition.ProviderId, definition.DatasetRevision, "a-scenarios-r1", seed, periods[0], "speed");
+        Controller = new SimulationController(Scheduler, Pipeline, scenarios, NormalScenario, _ => newSessionId(), Replay, Start);
     }
 
     /// <summary>Makes controls atomic with the sampling of an event.</summary>
@@ -41,6 +50,8 @@ internal sealed class SimulationCore
     public SimulationScheduler Scheduler { get; }
 
     public AnomalyPipeline Pipeline { get; }
+
+    public ReplayJournal Replay { get; }
 
     public SimulationController Controller { get; }
 
@@ -57,7 +68,7 @@ internal sealed class SimulationCore
         {
             Start = start;
             generator = new DatasetGenerator(definition, seed, start);
-            Controller.Reset();
+            Controller.Reset(start);
         }
     }
 
@@ -67,8 +78,9 @@ internal sealed class SimulationCore
     /// </summary>
     public (IReadOnlyList<AnomalyEmission> Emissions, string SessionId) Produce(ScheduledEvent scheduled)
     {
+        Controller.RecordEvent(scheduled);
         var sample = generator.Sample(scheduled);
-        return (sample is null ? [] : Pipeline.Process(sample.ToAnomalyItem()), Controller.State.SessionId);
+        return (sample is null ? [] : Pipeline.Stage(sample.ToAnomalyItem()), Controller.State.SessionId);
     }
 
     public IncomingReport ToReport(AnomalyItem item, string sessionId)

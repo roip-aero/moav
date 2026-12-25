@@ -30,7 +30,8 @@ public sealed class BenchmarkProvider : IMetadataProvider, IReportSource, IProvi
     private readonly BenchmarkWorkload workload;
     private readonly Dictionary<string, long> sessions = new(StringComparer.Ordinal);
     private readonly Queue<string> sessionOrder = new();
-    private readonly Queue<ProviderHealthSnapshot> healthOutbox = new();
+    private ProviderHealthSnapshot? pendingHealth;
+    private long skippedHealthTransitions;
     private State state = State.Created;
     private BenchmarkRun? run;
     private TaskCompletionSource<BenchmarkRun?> nextRun = NewRunSignal();
@@ -78,6 +79,9 @@ public sealed class BenchmarkProvider : IMetadataProvider, IReportSource, IProvi
 
     /// <inheritdoc />
     public ProviderHealthSnapshot Current => current;
+
+    /// <summary>Complete pending snapshots replaced while a health subscriber was busy.</summary>
+    public long SkippedHealthTransitions => Interlocked.Read(ref skippedHealthTransitions);
 
     /// <inheritdoc />
     /// <remarks>Raised outside the provider's lock, in transition order. Subscriber exceptions are contained.</remarks>
@@ -404,7 +408,12 @@ public sealed class BenchmarkProvider : IMetadataProvider, IReportSource, IProvi
     private void Transition(SourceConnectivity connectivity, SourceActivity activity, string reasonCode)
     {
         current = Health(connectivity, activity, reasonCode);
-        healthOutbox.Enqueue(current);
+        if (pendingHealth is not null)
+        {
+            Interlocked.Increment(ref skippedHealthTransitions);
+        }
+
+        pendingHealth = current;
     }
 
     private ProviderHealthSnapshot Health(SourceConnectivity connectivity, SourceActivity activity, string? reasonCode) =>
@@ -428,7 +437,9 @@ public sealed class BenchmarkProvider : IMetadataProvider, IReportSource, IProvi
             ProviderHealthSnapshot? next;
             lock (gate)
             {
-                if (!healthOutbox.TryDequeue(out next))
+                next = pendingHealth;
+                pendingHealth = null;
+                if (next is null)
                 {
                     publishingHealth = false;
                     return;

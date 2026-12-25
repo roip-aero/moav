@@ -9,6 +9,54 @@ namespace Moav.Provider.SyntheticUavB.Tests;
 public sealed class GenerationTests
 {
     [Fact]
+    public async Task Reconstruct_a_run_from_its_recorded_inputs_across_reset()
+    {
+        await using var h = await Harness.StartedAsync(seed: 73, interval: 321, start: Harness.Epoch.AddDays(2));
+        await h.RunAsync("b.sim.pause");
+        await h.RunAsync("b.sim.step", new { count = 1 });
+        var first = await h.NextAsync();
+        await h.RunAsync("b.sim.scenario", new { scenario = "duplicate" });
+        await h.RunAsync("b.sim.step", new { count = 1 });
+        var pair = await h.TakeAsync(2);
+        h.Clock.Advance(TimeSpan.FromSeconds(4));
+        await h.RunAsync("b.sim.reset");
+
+        var sessions = h.Provider.ReplaySessions;
+        Assert.Equal(2, sessions.Count);
+        var record = sessions[0];
+        Assert.Equal(first.SourceSessionId, record.Initial.SessionId);
+        Assert.Equal("demo-b-r1", record.DatasetRevision);
+        Assert.Equal("b-scenarios-r1", record.ScenarioRevision);
+        Assert.Equal(Simulation.Scheduling.SimulationEngine.Version, record.EngineVersion);
+        Assert.Equal(Harness.Epoch.AddDays(2), record.Start);
+        Assert.Equal(h.Provider.Period, record.Period);
+        Assert.Equal([0, 0, 1, 1, 2], record.Inputs.Select(i => i.AfterEvents));
+        Assert.Equal(["pause", "step", "scenario", "step", "reset"], record.Inputs.Select(i => i.Command));
+        Assert.Equal(h.Clock.GetUtcNow(), sessions[1].Start);
+        Assert.NotEqual(record.Initial.SessionId, sessions[1].Initial.SessionId);
+        Assert.Equal("duplicate", sessions[1].Initial.Scenario);
+
+        await using var replay = await Harness.StartedAsync(record.Seed, start: record.Start, interval: (int)record.Period.TotalMilliseconds);
+        var reports = new List<IncomingReport>();
+        var copies = 1;
+        foreach (var input in record.Inputs)
+        {
+            var result = await replay.RunAsync("b.sim." + input.Command, input.Arguments);
+            Assert.Null(result.Error);
+            if (input.Command == "scenario")
+            {
+                copies = input.Arguments.GetProperty("scenario").GetString() == "duplicate" ? 2 : 1;
+            }
+            else if (input.Command == "step")
+            {
+                reports.AddRange(await replay.TakeAsync(copies * input.Arguments.GetProperty("count").GetInt32()));
+            }
+        }
+
+        Assert.Equal(new[] { first, pair[0], pair[1] }.Select(Harness.Describe), reports.Select(Harness.Describe));
+    }
+
+    [Fact]
     public async Task Provider_passes_conformance()
     {
         static ProviderUnderTest Create()

@@ -1,0 +1,332 @@
+{
+  "revision": "demo-station-r1",
+  "sources": [
+    {
+      "providerId": "demo.station",
+      "displayName": "Synthetic ground station",
+      "revision": "demo-station-r1",
+      "capabilities": ["entities", "sourceTime", "sourceSession", "observationIdentity", "operations"]
+    }
+  ],
+  "entities": [{ "providerId": "demo.station", "id": "desk-1", "displayName": "Desk 1", "entityType": "fictional-desk" }],
+  "reports": [
+    {
+      "providerId": "demo.station",
+      "id": "station.activity",
+      "displayName": "Station activity",
+      "schemaId": "station.activity",
+      "schemaVersion": 1,
+      "entityScoped": true,
+      "expectedIntervalMs": 1000,
+      "description": "Invented activity of a fictional desk.",
+      "categoryPath": ["Station"],
+      "tags": ["sample"]
+    }
+  ],
+  "signals": [
+    {
+      "providerId": "demo.station",
+      "id": "station.depth",
+      "reportId": "station.activity",
+      "valuePath": "/queueDepth",
+      "valueType": "int32",
+      "displayName": "Queue depth",
+      "unit": "count",
+      "expectedRange": { "minimum": 0, "maximum": 50 },
+      "expectedIntervalMs": 1000,
+      "staleAfterMs": 5000,
+      "categoryPath": ["Station"],
+      "tags": ["sample", "comparable"]
+    },
+    {
+      "providerId": "demo.station",
+      "id": "station.views",
+      "reportId": "station.activity",
+      "valuePath": "/openViews",
+      "valueType": "int32",
+      "displayName": "Open views",
+      "unit": "count",
+      "expectedIntervalMs": 1000,
+      "staleAfterMs": 5000,
+      "categoryPath": ["Station"],
+      "tags": ["sample"]
+    },
+    {
+      "providerId": "demo.station",
+      "id": "station.session",
+      "reportId": "station.activity",
+      "valuePath": "/sessionState",
+      "valueType": "enum",
+      "displayName": "Session state",
+      "enumValues": ["idle", "active", "locked"],
+      "expectedIntervalMs": 1000,
+      "staleAfterMs": 5000,
+      "categoryPath": ["Station"],
+      "tags": ["sample"]
+    },
+    {
+      "providerId": "demo.station",
+      "id": "station.counters",
+      "reportId": "station.activity",
+      "valuePath": "/counters",
+      "valueType": "array",
+      "displayName": "Counters",
+      "expectedIntervalMs": 1000,
+      "staleAfterMs": 5000,
+      "categoryPath": ["Station"],
+      "tags": ["sample"]
+    }
+  ],
+  "schemas": [
+    {
+      "schemaId": "station.activity",
+      "version": 1,
+      "schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["sessionState", "queueDepth", "counters"],
+        "properties": {
+          "openViews": { "type": "integer", "minimum": 0, "maximum": 100 },
+          "sessionState": { "type": "string", "enum": ["idle", "active", "locked"] },
+          "queueDepth": { "type": ["integer", "null"], "minimum": -2147483648, "maximum": 2147483647 },
+          "counters": {
+            "type": "array",
+            "maxItems": 8,
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["name", "value"],
+              "properties": {
+                "name": { "type": "string" },
+                "value": { "type": "integer", "minimum": 0, "maximum": 1000000 }
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "schemaId": "station.sim.empty",
+      "version": 1,
+      "schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {}
+      }
+    },
+    {
+      "schemaId": "station.sim.step.input",
+      "version": 1,
+      "schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["count"],
+        "properties": { "count": { "type": "integer", "minimum": 1, "maximum": 100 } }
+      }
+    },
+    {
+      "schemaId": "station.sim.speed.input",
+      "version": 1,
+      "schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["multiplier"],
+        "properties": { "multiplier": { "type": "number", "minimum": 0.1, "maximum": 100 } }
+      }
+    },
+    {
+      "schemaId": "station.sim.scenario.input",
+      "version": 1,
+      "schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["scenario"],
+        "properties": {
+          "scenario": {
+            "type": "string",
+            "enum": ["normal", "silent", "interrupted", "burst", "suppress-field", "duplicate", "late", "malformed", "null", "out-of-range", "no-source-time"]
+          }
+        }
+      }
+    },
+    {
+      "schemaId": "station.sim.sample.input",
+      "version": 1,
+      "schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["count"],
+        "properties": { "count": { "type": "integer", "minimum": 1, "maximum": 20 } }
+      }
+    },
+    {
+      "schemaId": "station.sim.state",
+      "version": 1,
+      "schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["paused", "speed", "scenario", "generation"],
+        "properties": {
+          "paused": { "type": "boolean" },
+          "speed": { "type": "number", "minimum": 0.1, "maximum": 100 },
+          "scenario": {
+            "type": "string",
+            "enum": ["normal", "silent", "interrupted", "burst", "suppress-field", "duplicate", "late", "malformed", "null", "out-of-range", "no-source-time"]
+          },
+          "generation": { "type": "integer", "minimum": 1, "maximum": 9223372036854775807 }
+        }
+      }
+    },
+    {
+      "schemaId": "station.sim.sample.output",
+      "version": 1,
+      "schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["samples"],
+        "properties": { "samples": { "type": "array", "maxItems": 20, "items": { "type": "object" } } }
+      }
+    },
+    {
+      "schemaId": "station.sim.statistics.output",
+      "version": 1,
+      "schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["attempted", "suppressed", "emitted", "duplicate", "delayed", "malformed", "resets"],
+        "properties": {
+          "attempted": { "type": "integer", "minimum": 0, "maximum": 9223372036854775807 },
+          "suppressed": { "type": "integer", "minimum": 0, "maximum": 9223372036854775807 },
+          "emitted": { "type": "integer", "minimum": 0, "maximum": 9223372036854775807 },
+          "duplicate": { "type": "integer", "minimum": 0, "maximum": 9223372036854775807 },
+          "delayed": { "type": "integer", "minimum": 0, "maximum": 9223372036854775807 },
+          "malformed": { "type": "integer", "minimum": 0, "maximum": 9223372036854775807 },
+          "resets": { "type": "integer", "minimum": 0, "maximum": 9223372036854775807 }
+        }
+      }
+    }
+  ],
+  "operations": [
+    {
+      "providerId": "demo.station",
+      "id": "station.sim.pause",
+      "version": 1,
+      "description": "Pauses production.",
+      "category": "simulation",
+      "capabilities": ["simulation.pause"],
+      "inputSchema": { "schemaId": "station.sim.empty", "version": 1 },
+      "outputSchema": { "schemaId": "station.sim.state", "version": 1 },
+      "target": { "requirement": "none", "entityTypes": [] },
+      "timeout": { "minimumMs": 100, "defaultMs": 30000, "maximumMs": 120000 },
+      "supportsProgress": false,
+      "cancellable": false
+    },
+    {
+      "providerId": "demo.station",
+      "id": "station.sim.resume",
+      "version": 1,
+      "description": "Resumes production.",
+      "category": "simulation",
+      "capabilities": ["simulation.resume"],
+      "inputSchema": { "schemaId": "station.sim.empty", "version": 1 },
+      "outputSchema": { "schemaId": "station.sim.state", "version": 1 },
+      "target": { "requirement": "none", "entityTypes": [] },
+      "timeout": { "minimumMs": 100, "defaultMs": 30000, "maximumMs": 120000 },
+      "supportsProgress": false,
+      "cancellable": false
+    },
+    {
+      "providerId": "demo.station",
+      "id": "station.sim.step",
+      "version": 1,
+      "description": "Produces a number of activity reports while paused.",
+      "category": "simulation",
+      "capabilities": ["simulation.step"],
+      "inputSchema": { "schemaId": "station.sim.step.input", "version": 1 },
+      "outputSchema": { "schemaId": "station.sim.state", "version": 1 },
+      "target": { "requirement": "none", "entityTypes": [] },
+      "timeout": { "minimumMs": 100, "defaultMs": 30000, "maximumMs": 120000 },
+      "supportsProgress": false,
+      "cancellable": false
+    },
+    {
+      "providerId": "demo.station",
+      "id": "station.sim.reset",
+      "version": 1,
+      "description": "Opens a new session and restarts the script.",
+      "category": "simulation",
+      "capabilities": ["simulation.reset"],
+      "inputSchema": { "schemaId": "station.sim.empty", "version": 1 },
+      "outputSchema": { "schemaId": "station.sim.state", "version": 1 },
+      "target": { "requirement": "none", "entityTypes": [] },
+      "timeout": { "minimumMs": 100, "defaultMs": 30000, "maximumMs": 120000 },
+      "supportsProgress": false,
+      "cancellable": false
+    },
+    {
+      "providerId": "demo.station",
+      "id": "station.sim.speed",
+      "version": 1,
+      "description": "Sets the logical clock multiplier.",
+      "category": "simulation",
+      "capabilities": ["simulation.speed"],
+      "inputSchema": { "schemaId": "station.sim.speed.input", "version": 1 },
+      "outputSchema": { "schemaId": "station.sim.state", "version": 1 },
+      "target": { "requirement": "none", "entityTypes": [] },
+      "timeout": { "minimumMs": 100, "defaultMs": 30000, "maximumMs": 120000 },
+      "supportsProgress": false,
+      "cancellable": false
+    },
+    {
+      "providerId": "demo.station",
+      "id": "station.sim.scenario",
+      "version": 1,
+      "description": "Selects an anomaly scenario.",
+      "category": "simulation",
+      "capabilities": ["simulation.scenario"],
+      "inputSchema": { "schemaId": "station.sim.scenario.input", "version": 1 },
+      "outputSchema": { "schemaId": "station.sim.state", "version": 1 },
+      "target": { "requirement": "none", "entityTypes": [] },
+      "timeout": { "minimumMs": 100, "defaultMs": 30000, "maximumMs": 120000 },
+      "supportsProgress": false,
+      "cancellable": false
+    },
+    {
+      "providerId": "demo.station",
+      "id": "station.sim.sample",
+      "version": 1,
+      "description": "Previews the first scripted activity without producing it.",
+      "category": "simulation",
+      "capabilities": ["simulation.sample"],
+      "inputSchema": { "schemaId": "station.sim.sample.input", "version": 1 },
+      "outputSchema": { "schemaId": "station.sim.sample.output", "version": 1 },
+      "target": { "requirement": "none", "entityTypes": [] },
+      "timeout": { "minimumMs": 100, "defaultMs": 30000, "maximumMs": 120000 },
+      "supportsProgress": false,
+      "cancellable": false
+    },
+    {
+      "providerId": "demo.station",
+      "id": "station.sim.statistics",
+      "version": 1,
+      "description": "Returns cumulative production counts.",
+      "category": "simulation",
+      "capabilities": ["simulation.statistics"],
+      "inputSchema": { "schemaId": "station.sim.empty", "version": 1 },
+      "outputSchema": { "schemaId": "station.sim.statistics.output", "version": 1 },
+      "target": { "requirement": "none", "entityTypes": [] },
+      "timeout": { "minimumMs": 100, "defaultMs": 30000, "maximumMs": 120000 },
+      "supportsProgress": false,
+      "cancellable": false
+    }
+  ]
+}

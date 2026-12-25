@@ -1,0 +1,581 @@
+using System.Globalization;
+using System.Runtime.CompilerServices;
+using System.Security.Cryptography;
+using System.Text.Json;
+using Moav.Contracts.Errors;
+using Moav.Contracts.Requests;
+using Moav.Contracts.Serialization;
+using Moav.Provider.Abstractions;
+using Moav.Simulation.Anomalies;
+using Moav.Simulation.Control;
+
+namespace Moav.Provider.GroundStation;
+
+/// <summary>
+/// The synthetic ground station (<c>demo.station</c>): the scripted <c>station.activity</c> of <c>desk-1</c> and the
+/// <c>station.sim.*</c> controls over the shared scheduling and anomaly primitives. It depends on neither synthetic UAV.
+/// </summary>
+/// <remarks>
+/// <para>Each start opens a new session in the normal scenario, running at speed 1. A reset opens a new session inside the
+/// running stream and keeps pause, speed and scenario. Session generations increase across both. Observation IDs and
+/// payloads repeat for equal ordered inputs; source time is the session start plus logical time.</para>
+/// <para>A full buffer makes production wait, so a slow reader never loses reports. Counts are of production: reports still
+/// buffered or in flight when the provider stops stay counted as emitted. <see cref="ReadAsync"/> supports one reader; it
+/// completes on stop after draining the buffer, and at once on release.</para>
+/// </remarks>
+public sealed class GroundStationProvider : IMetadataProvider, IReportSource, IProviderLifecycle, IProviderHealth,
+    IOperationExecutor, ISyntheticSessions, IProviderDiagnostics
+{
+    private const int SessionHistory = 1024;
+
+    private readonly Lock gate = new();
+    private readonly TimeProvider time;
+    private readonly int bufferCapacity;
+    private readonly ProviderCatalog catalog = StationDefinitions.Catalog;
+    private readonly int schemaVersion;
+    private readonly IReadOnlyDictionary<string, AnomalyPlan> scenarios;
+    private readonly Dictionary<string, long> sessions = new(StringComparer.Ordinal);
+    private readonly Queue<string> sessionOrder = new();
+    private readonly Queue<ProviderHealthSnapshot> healthOutbox = new();
+    private State state = State.Created;
+    private StationRun? run;
+    private TaskCompletionSource<StationRun?> nextRun = NewRunSignal();
+    private SyntheticCounts finished;
+    private long generation;
+    private long resets;
+    private bool publishingHealth;
+    private volatile bool released;
+    private int readerActive;
+    private volatile ProviderHealthSnapshot current;
+
+    /// <summary>Creates the provider.</summary>
+    /// <param name="options">Settings, read once. Null uses defaults.</param>
+    /// <param name="timeProvider">Clock and timers. Null uses <see cref="TimeProvider.System"/>.</param>
+    /// <exception cref="ArgumentOutOfRangeException">An option is outside its accepted range.</exception>
+    public GroundStationProvider(GroundStationOptions? options = null, TimeProvider? timeProvider = null)
+    {
+        options ??= new GroundStationOptions();
+        if (options.IntervalMs is { } interval)
+        {
+            ArgumentOutOfRangeException.ThrowIfLessThan(interval, 1, nameof(options));
+            ArgumentOutOfRangeException.ThrowIfGreaterThan(interval, GroundStationOptions.MaxIntervalMs, nameof(options));
+        }
+
+        ArgumentOutOfRangeException.ThrowIfLessThan(options.BufferCapacity, 1, nameof(options));
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(options.BufferCapacity, GroundStationOptions.MaxBufferCapacity, nameof(options));
+
+        time = timeProvider ?? TimeProvider.System;
+        bufferCapacity = options.BufferCapacity;
+        var report = catalog.Reports.Single(r => r.Id == StationDefinitions.ReportId);
+        schemaVersion = report.SchemaVersion;
+        Period = TimeSpan.FromMilliseconds(options.IntervalMs ?? report.ExpectedIntervalMs ?? 1000);
+        scenarios = StationScenarios.Create(Period);
+        finished = new SyntheticCounts(StationDefinitions.ProviderId, 0, 0, 0, 0, 0, 0);
+        current = Health(SourceConnectivity.Initializing, SourceActivity.Unavailable, null);
+    }
+
+    private enum State
+    {
+        Created,
+        Initialized,
+        Running,
+        Stopped,
+        Released,
+    }
+
+    /// <summary>Originating source providerId.</summary>
+    public string ProviderId => catalog.Sources[0].ProviderId;
+
+    /// <summary>Logical time between activity reports.</summary>
+    public TimeSpan Period { get; }
+
+    /// <inheritdoc />
+    public ProviderHealthSnapshot Current => current;
+
+    /// <inheritdoc />
+    /// <remarks>Raised outside the provider's lock, in transition order. Subscriber exceptions are contained.</remarks>
+    public event EventHandler<ProviderHealthSnapshot>? HealthChanged;
+
+    /// <inheritdoc />
+    public ValueTask<ProviderCatalog> LoadCatalogAsync(CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        return ValueTask.FromResult(catalog);
+    }
+
+    /// <inheritdoc />
+    public long? ConfirmedGeneration(string providerId, string sourceSessionId)
+    {
+        lock (gate)
+        {
+            return providerId == ProviderId && sessions.TryGetValue(sourceSessionId, out var known) ? known : null;
+        }
+    }
+
+    /// <inheritdoc />
+    public IReadOnlyList<SyntheticCounts> GetCounts()
+    {
+        lock (gate)
+        {
+            return [run is null ? finished : Add(finished, run.Statistics)];
+        }
+    }
+
+    /// <inheritdoc />
+    public Task InitializeAsync(CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        lock (gate)
+        {
+            ObjectDisposedException.ThrowIf(state == State.Released, this);
+            if (state == State.Created)
+            {
+                state = State.Initialized;
+                Transition(SourceConnectivity.Connected, SourceActivity.Unavailable, "initialized");
+            }
+        }
+
+        PublishHealth();
+        return Task.CompletedTask;
+    }
+
+    /// <inheritdoc />
+    /// <exception cref="InvalidOperationException">The provider has not been initialized.</exception>
+    public Task StartAsync(CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        StationRun started;
+        lock (gate)
+        {
+            ObjectDisposedException.ThrowIf(state == State.Released, this);
+            if (state == State.Created)
+            {
+                throw new InvalidOperationException("InitializeAsync must complete before StartAsync.");
+            }
+
+            if (state == State.Running)
+            {
+                return Task.CompletedTask;
+            }
+
+            started = new StationRun(time, Period, bufferCapacity, schemaVersion, scenarios, _ => OpenSession());
+            run = started;
+            state = State.Running;
+            nextRun.TrySetResult(started);
+            Transition(SourceConnectivity.Connected, SourceActivity.Active, "started");
+        }
+
+        // Runs up to its first wait, outside the lock.
+        _ = ProduceAsync(started);
+        PublishHealth();
+        return Task.CompletedTask;
+    }
+
+    /// <inheritdoc />
+    public Task StopAsync(CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        lock (gate)
+        {
+            if (state is not (State.Initialized or State.Running))
+            {
+                return Task.CompletedTask;
+            }
+
+            nextRun.TrySetResult(null);
+            nextRun = NewRunSignal();
+            EndRun(abandon: false);
+            state = State.Stopped;
+            Transition(SourceConnectivity.Stopped, SourceActivity.Unavailable, "stopped");
+        }
+
+        PublishHealth();
+        return Task.CompletedTask;
+    }
+
+    /// <inheritdoc />
+    /// <remarks>Entirely synchronous, so it completes even for a cancelled token. Buffered reports are abandoned.</remarks>
+    public Task ReleaseAsync(CancellationToken cancellationToken)
+    {
+        lock (gate)
+        {
+            if (state == State.Released)
+            {
+                return Task.CompletedTask;
+            }
+
+            var wasStopped = state == State.Stopped;
+            state = State.Released;
+            released = true;
+            EndRun(abandon: true);
+            nextRun.TrySetResult(null);
+            if (!wasStopped)
+            {
+                Transition(SourceConnectivity.Stopped, SourceActivity.Unavailable, "released");
+            }
+        }
+
+        PublishHealth();
+        return Task.CompletedTask;
+    }
+
+    /// <inheritdoc />
+    public ValueTask DisposeAsync() => new(ReleaseAsync(CancellationToken.None));
+
+    /// <inheritdoc />
+    /// <exception cref="InvalidOperationException">Another enumeration is already active.</exception>
+    public async IAsyncEnumerable<IncomingReport> ReadAsync([EnumeratorCancellation] CancellationToken cancellationToken)
+    {
+        if (Interlocked.CompareExchange(ref readerActive, 1, 0) != 0)
+        {
+            throw new InvalidOperationException("The ground station report source supports a single reader.");
+        }
+
+        try
+        {
+            Task<StationRun?> attaching;
+            lock (gate)
+            {
+                attaching = state switch
+                {
+                    State.Released => Task.FromResult<StationRun?>(null),
+                    State.Running => Task.FromResult(run),
+                    _ => nextRun.Task,
+                };
+            }
+
+            if (await attaching.WaitAsync(cancellationToken) is not { } attached)
+            {
+                yield break;
+            }
+
+            var reader = attached.Buffer.Reader;
+            while (await reader.WaitToReadAsync(cancellationToken))
+            {
+                while (!released && !attached.Abandoned && reader.TryRead(out var report))
+                {
+                    yield return report;
+                    cancellationToken.ThrowIfCancellationRequested();
+                }
+
+                if (released || attached.Abandoned)
+                {
+                    yield break;
+                }
+            }
+        }
+        finally
+        {
+            Volatile.Write(ref readerActive, 0);
+        }
+    }
+
+    /// <inheritdoc />
+    /// <remarks>
+    /// Controls complete at once, also while production is paused or interrupted. They need a running source; sample and
+    /// statistics do not.
+    /// </remarks>
+    public Task<OperationResult> ExecuteAsync(
+        OperationInvocation invocation, IProgress<RequestProgress> progress, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(invocation);
+        ArgumentNullException.ThrowIfNull(progress);
+        ObjectDisposedException.ThrowIf(released, this);
+        cancellationToken.ThrowIfCancellationRequested();
+        if (invocation.ProviderId != ProviderId || catalog.Operations?.Any(o =>
+            o.Id == invocation.OperationId && o.Version == invocation.OperationVersion) != true)
+        {
+            return Failed(ErrorCodes.UnknownOperation, "The operation is not offered by this provider.");
+        }
+
+        if (invocation.EntityId is not null)
+        {
+            return Failed(ErrorCodes.TargetInvalid, "The operation does not address an entity.");
+        }
+
+        OperationResult result;
+        lock (gate)
+        {
+            result = invocation.OperationId switch
+            {
+                StationOperations.Sample => Sample(invocation.Input),
+                StationOperations.Statistics => Statistics(invocation.Input),
+                _ => Control(invocation.OperationId, invocation.Input),
+            };
+        }
+
+        PublishHealth();
+        return Task.FromResult(result);
+    }
+
+    private static Task<OperationResult> Failed(string code, string message) =>
+        Task.FromResult(OperationResult.Failure(code, message));
+
+    private static OperationResult InvalidInput() =>
+        OperationResult.Failure(ErrorCodes.InputSchemaInvalid, "The input is not supported by the operation.");
+
+    private static OperationResult Success<T>(T output) =>
+        OperationResult.Success(JsonSerializer.SerializeToElement(output, MoavJson.Options));
+
+    private static TaskCompletionSource<StationRun?> NewRunSignal() =>
+        new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+    private static SyntheticCounts Add(SyntheticCounts total, AnomalyStatistics run) => new(
+        total.ProviderId,
+        total.Attempted + run.Attempted,
+        total.Suppressed + run.Suppressed,
+        total.Emitted + run.Emitted,
+        total.Duplicate + run.Duplicate,
+        total.Delayed + run.Delayed,
+        total.Malformed + run.Malformed);
+
+    // Called under the gate, once for every new generation.
+    private string OpenSession()
+    {
+        var id = string.Create(
+            CultureInfo.InvariantCulture,
+            $"run-{time.GetUtcNow().UtcDateTime:yyyyMMdd'T'HHmmssfff'Z'}-{RandomNumberGenerator.GetHexString(8, lowercase: true)}");
+        sessions.Add(id, ++generation);
+        sessionOrder.Enqueue(id);
+        if (sessionOrder.Count > SessionHistory)
+        {
+            sessions.Remove(sessionOrder.Dequeue());
+        }
+
+        return id;
+    }
+
+    // Called under the gate.
+    private void EndRun(bool abandon)
+    {
+        if (run is { } ending)
+        {
+            run = null;
+            finished = Add(finished, ending.Stop(abandon));
+        }
+    }
+
+    private async Task ProduceAsync(StationRun producing)
+    {
+        var stop = producing.Stopping;
+        try
+        {
+            while (true)
+            {
+                var scheduled = await producing.Scheduler.NextAsync(stop).ConfigureAwait(false);
+                IReadOnlyList<IncomingReport> batch;
+                lock (gate)
+                {
+                    if (!ReferenceEquals(run, producing))
+                    {
+                        return;
+                    }
+
+                    batch = producing.Produce(scheduled);
+                }
+
+                foreach (var report in batch)
+                {
+                    await producing.Buffer.Writer.WriteAsync(report, stop).ConfigureAwait(false);
+                }
+            }
+        }
+        catch (Exception) when (stop.IsCancellationRequested)
+        {
+            // Stopped while waiting for an event or for buffer room.
+        }
+#pragma warning disable CA1031 // A production fault must reach the reader and health, not crash the host.
+        catch (Exception exception)
+#pragma warning restore CA1031
+        {
+            lock (gate)
+            {
+                if (!ReferenceEquals(run, producing))
+                {
+                    return;
+                }
+
+                // The reader observes the fault after the buffered reports.
+                producing.Buffer.Writer.TryComplete(exception);
+                EndRun(abandon: false);
+                nextRun = NewRunSignal();
+                state = State.Stopped;
+                Transition(SourceConnectivity.Faulted, SourceActivity.Unavailable, "generator-fault");
+            }
+
+            PublishHealth();
+        }
+    }
+
+    // Called under the gate.
+    private OperationResult Control(string operationId, JsonElement input)
+    {
+        if (run is not { } active)
+        {
+            return OperationResult.Failure(ErrorCodes.ProviderUnavailable, "The source is not running.");
+        }
+
+        var controller = active.Controller;
+        switch (operationId)
+        {
+            case StationOperations.Step:
+                if (!StationOperations.TryReadCount(input, StationOperations.MaximumStep, out var count))
+                {
+                    return InvalidInput();
+                }
+
+                if (controller.Step(count).Status != ControlStatus.Applied)
+                {
+                    return OperationResult.Failure(
+                        ErrorCodes.ProviderFailure, "Stepping needs a paused source with room for the pending events.");
+                }
+
+                break;
+            case StationOperations.Speed:
+                if (!StationOperations.TryReadMember(input, "multiplier", out var multiplier)
+                    || multiplier.ValueKind != JsonValueKind.Number
+                    || multiplier.GetDouble() is not (>= StationOperations.MinimumSpeed and <= StationOperations.MaximumSpeed))
+                {
+                    return InvalidInput();
+                }
+
+                controller.SetSpeed(multiplier.GetDouble());
+                break;
+            case StationOperations.Scenario:
+                if (!StationOperations.TryReadMember(input, "scenario", out var name)
+                    || name.ValueKind != JsonValueKind.String
+                    || !scenarios.ContainsKey(name.GetString()!))
+                {
+                    return InvalidInput();
+                }
+
+                controller.SelectScenario(name.GetString()!);
+                break;
+            default:
+                if (!StationOperations.IsEmpty(input))
+                {
+                    return InvalidInput();
+                }
+
+                if (operationId == StationOperations.Pause)
+                {
+                    controller.Pause();
+                }
+                else if (operationId == StationOperations.Resume)
+                {
+                    controller.Resume();
+                }
+                else
+                {
+                    active.Reset();
+                    resets++;
+                }
+
+                break;
+        }
+
+        ApplyControlHealth(active);
+        var applied = controller.State;
+        return Success(new { applied.Paused, applied.Speed, applied.Scenario, Generation = generation });
+    }
+
+    private static OperationResult Sample(JsonElement input)
+    {
+        if (!StationOperations.TryReadCount(input, StationOperations.MaximumSample, out var count))
+        {
+            return InvalidInput();
+        }
+
+        var script = StationDefinitions.Script;
+        return Success(new { Samples = Enumerable.Range(0, count).Select(i => script[i % script.Count]).ToArray() });
+    }
+
+    private OperationResult Statistics(JsonElement input)
+    {
+        if (!StationOperations.IsEmpty(input))
+        {
+            return InvalidInput();
+        }
+
+        var counts = run is null ? finished : Add(finished, run.Statistics);
+        return Success(new
+        {
+            counts.Attempted,
+            counts.Suppressed,
+            counts.Emitted,
+            counts.Duplicate,
+            counts.Delayed,
+            counts.Malformed,
+            Resets = resets,
+        });
+    }
+
+    // Called under the gate. Interruption affects connectivity and so outranks the activity states.
+    private void ApplyControlHealth(StationRun active)
+    {
+        var control = active.Controller.State;
+        var (connectivity, activity, reason) = control switch
+        {
+            { Scenario: StationScenarios.Interrupted } =>
+                (SourceConnectivity.Reconnecting, SourceActivity.Unavailable, "interrupted"),
+            { Paused: true } => (SourceConnectivity.Connected, SourceActivity.Paused, "paused"),
+            { Scenario: StationScenarios.Silent } => (SourceConnectivity.Connected, SourceActivity.Silent, "silent"),
+            _ => (SourceConnectivity.Connected, SourceActivity.Active, "active"),
+        };
+        var source = current.Sources[0];
+        if (source.Connectivity != connectivity || source.Activity != activity)
+        {
+            Transition(connectivity, activity, reason);
+        }
+    }
+
+    // Called under the gate.
+    private void Transition(SourceConnectivity connectivity, SourceActivity activity, string reasonCode)
+    {
+        current = Health(connectivity, activity, reasonCode);
+        healthOutbox.Enqueue(current);
+    }
+
+    private ProviderHealthSnapshot Health(SourceConnectivity connectivity, SourceActivity activity, string? reasonCode) =>
+        new([new SourceHealth(StationDefinitions.ProviderId, connectivity, activity, reasonCode, time.GetUtcNow())]);
+
+    // Delivers queued transitions outside the gate, one publisher at a time, so handlers see them in order and may call back.
+    private void PublishHealth()
+    {
+        lock (gate)
+        {
+            if (publishingHealth)
+            {
+                return;
+            }
+
+            publishingHealth = true;
+        }
+
+        while (true)
+        {
+            ProviderHealthSnapshot? next;
+            lock (gate)
+            {
+                if (!healthOutbox.TryDequeue(out next))
+                {
+                    publishingHealth = false;
+                    return;
+                }
+            }
+
+            foreach (var handler in HealthChanged?.GetInvocationList() ?? [])
+            {
+                try
+                {
+                    ((EventHandler<ProviderHealthSnapshot>)handler)(this, next);
+                }
+#pragma warning disable CA1031 // One subscriber must not stop the others or fault a control or producer.
+                catch (Exception)
+#pragma warning restore CA1031
+                {
+                }
+            }
+        }
+    }
+}

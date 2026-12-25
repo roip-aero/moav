@@ -45,7 +45,51 @@ With a provider configured, the gateway publishes the REST contract at `/openapi
 
 ## Continuous integration
 
-[CI](../.github/workflows/ci.yml) runs on pull requests and pushes to `main`. Each combination of Ubuntu and Windows with Node 20 and 24 uses the .NET 10 SDK from `global.json`. The jobs run `bash scripts/verify.sh` or `./scripts/verify.ps1`, including `npm ci`, Vue and TypeScript linting, formatting, builds and tests. A separate Ubuntu job runs `npm ci` and `bash scripts/smoke.sh` with Node 24. Browser smoke is off by default, so CI skips browser installation.
+[CI](../.github/workflows/ci.yml) runs on pull requests and pushes to `main`. Each combination of Ubuntu and Windows with Node 20 and 24 uses the .NET 10 SDK from `global.json`. The jobs run `bash scripts/verify.sh` or `./scripts/verify.ps1`, including `npm ci`, Vue and TypeScript linting, formatting, builds and tests. A separate Ubuntu job runs `npm ci` and `bash scripts/smoke.sh` with Node 24. That job skips browser installation.
+
+The separate [M6 job](../.github/workflows/ci.yml) installs Chromium and exercises the packages on Node 24 and a separate Node 20 executable.
+
+## Verify M6 and consume local packages
+
+From a clean checkout use the pinned .NET SDK and Node 24. Run these commands at the repository root. To include the Node 20 consumer, set `MOAV_NODE20` to its absolute executable path before verification. Leave Node 24 on PATH for tooling. An unset variable records a skipped consumer. Run the gate on its own, because the tests rebuild .NET projects and other processes can hold those files on Windows.
+
+```sh
+npm ci
+npx playwright install chromium
+node scripts/verify-m6.mjs
+```
+
+Equivalent entry points are `./scripts/verify-m6.ps1` in PowerShell and `sh scripts/verify-m6.sh` in a POSIX shell. On Linux use `npx playwright install --with-deps chromium` if browser libraries are missing. The command builds and tests every .NET test project and npm workspace, checks OpenAPI drift and runs the package probes. It stops with a nonzero exit code at the first failed stage. It prints its fresh directory under `artifacts/m6/`. Keep the five files in its `packages` directory together. The [exit record](implementation/m6-evidence.md) explains the checks.
+
+Pass `--output <file>` to choose where the summary of versions, counts and outcomes goes. To compare the recorded evidence with a summary and to check its relative links, run
+
+```sh
+node scripts/verify-m6.mjs --check-evidence docs/implementation/m6-evidence.md --results artifacts/m6/verification.json
+```
+
+The wrappers accept the same arguments.
+
+To repeat just the clean installation checks, choose a new empty output path and run
+
+```sh
+node scripts/pack-m6.mjs --output artifacts/m6/local
+node scripts/check-package-metadata.mjs --input artifacts/m6/local --self-test
+node scripts/m6-package-smoke.mjs --packages artifacts/m6/local --suite isolation-negative
+node scripts/m6-package-smoke.mjs --packages artifacts/m6/local --suite all
+```
+
+The probes create temporary consumers outside the checkout, restore Moav packages from the local feed with a separate NuGet cache, install the npm tarball, and run the examples against temporary synthetic gateways. Allow registry access for third-party dependencies. Removing each artifact in turn must break the corresponding installation. Nothing is published.
+
+## Start the reference BFF
+
+In one terminal run
+
+```sh
+dotnet build src/Moav.Gateway/Moav.Gateway.csproj -c Release
+node scripts/m6-example-host.mjs --port 5080
+```
+
+In another run `dotnet run --project examples/Moav.Examples.Bff/Moav.Examples.Bff.csproj -c Release`. Open [status](http://127.0.0.1:5090/api/status) and [collection](http://127.0.0.1:5090/api/collection). The [BFF](../examples/Moav.Examples.Bff/README.md) keeps its own SQLite records while the gateway uses temporary history. Stop each with Ctrl+C. For a disposable two-consumer run use `node scripts/m6-bff-smoke.mjs --output artifacts/m6/bff.json`.
 
 ## Run the demo
 

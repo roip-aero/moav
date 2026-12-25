@@ -3977,11 +3977,13 @@
       "reviewer_fallback": "claude",
       "depends_on": [
         "T-85",
-        "T-84"
+        "T-84",
+        "T-98",
+        "T-99"
       ],
       "status": "pending",
       "retries": 0,
-      "wave": 4,
+      "wave": 6,
       "branch": "agent/T-86-m7-walkthrough-exit",
       "worktree": "../wt-T-86",
       "adr_refs": [
@@ -3996,7 +3998,11 @@
         "docs/implementation/roadmap.md",
         "docs/implementation/requirements.md",
         "docs/implementation/evidence/m7/**",
-        "docs/development.md"
+        "docs/development.md",
+        "tests/Moav.Provider.Conformance.Tests/**",
+        "tests/Moav.Provider.SyntheticUavB.Tests/AnomalyTests.cs",
+        "docs/implementation/**",
+        "docs/simulation.md"
       ],
       "needs_projects": [],
       "needs_packages": [],
@@ -4009,7 +4015,8 @@
         "SIM-02: a table-driven test asserts the required observable outcome and exact counts for every row of simulation.md#anomaly-tests through the gateway.",
         "roadmap.md gains M7 exit notes stating what passed and what remains for M8 and M9. requirements.md updates the status cells for PRV-01, SIM-01, SIM-02, DEMO-01, REL-01, OPS-03, API-01 and SUB-01 and adds an M7 verification table with test counts taken from the actual run, including skips. A requirement with unmet parts stays Partial.",
         "evidence/m7/README.md records commands, seeds, dataset revisions, results and limits. It states that no benchmark measurement was run. development.md documents how to start each provider type.",
-        "Do not edit Moav.slnx or Directory.Packages.props: list needed projects/packages in the summary (the orchestrator adds them)"
+        "Do not edit Moav.slnx or Directory.Packages.props: list needed projects/packages in the summary (the orchestrator adds them)",
+        "Resolves M7 gate findings H5, H6 and M6 in C:/Workspaces/moav/.agents/reviews/T-86x-findings.md"
       ],
       "verify": [
         "dotnet build Moav.slnx -c Release",
@@ -4550,11 +4557,97 @@
         "npm run lint",
         "npm run format:check"
       ]
+    },
+    {
+      "id": "T-98",
+      "key": "m7-gate-providers",
+      "milestone": "M7",
+      "title": "M7 gate fixes: simulation scheduling, anomalies, diagnostics counters, health events, bounded queues",
+      "owner": "codex",
+      "reviewer": "gemini",
+      "reviewer_fallback": "claude",
+      "depends_on": [
+        "T-85"
+      ],
+      "status": "pending",
+      "retries": 0,
+      "wave": 5,
+      "branch": "agent/T-98-m7-gate-providers",
+      "worktree": "../wt-T-98",
+      "adr_refs": [
+        ".agents/reviews/M7-gate-review.md",
+        "docs/decisions/README.md"
+      ],
+      "files": [
+        "providers/**",
+        "synthetic/**",
+        "docs/simulation.md",
+        "tests/Moav.Simulation.Tests/**",
+        "tests/Moav.Provider.SyntheticUavA.Tests/**",
+        "tests/Moav.Provider.SyntheticUavB.Tests/**",
+        "tests/Moav.Provider.GroundStation.Tests/**",
+        "tests/Moav.Provider.Benchmark.Tests/**"
+      ],
+      "acceptance_criteria": [
+        "Fix every finding in C:/Workspaces/moav/.agents/reviews/T-98-findings.md, each with a deterministic regression test that fails before the fix",
+        "No regression: all verify commands pass (tests 3 times); build 0 warnings; formatters and linters clean",
+        "Do not edit Moav.slnx or Directory.Packages.props"
+      ],
+      "verify": [
+        "dotnet build providers/Moav.Simulation/Moav.Simulation.csproj -c Release",
+        "dotnet test --project tests/Moav.Simulation.Tests/Moav.Simulation.Tests.csproj -c Release",
+        "dotnet test --project tests/Moav.Provider.SyntheticUavA.Tests/Moav.Provider.SyntheticUavA.Tests.csproj -c Release",
+        "dotnet test --project tests/Moav.Provider.SyntheticUavB.Tests/Moav.Provider.SyntheticUavB.Tests.csproj -c Release",
+        "dotnet test --project tests/Moav.Provider.GroundStation.Tests/Moav.Provider.GroundStation.Tests.csproj -c Release",
+        "dotnet test --project tests/Moav.Provider.Benchmark.Tests/Moav.Provider.Benchmark.Tests.csproj -c Release"
+      ]
+    },
+    {
+      "id": "T-99",
+      "key": "m7-gate-requests-sdk",
+      "milestone": "M7",
+      "title": "M7 gate fixes: execution after origin disconnect, health subscription session checks, handle cancellation",
+      "owner": "codex",
+      "reviewer": "gemini",
+      "reviewer_fallback": "claude",
+      "depends_on": [
+        "T-85"
+      ],
+      "status": "pending",
+      "retries": 0,
+      "wave": 5,
+      "branch": "agent/T-99-m7-gate-requests-sdk",
+      "worktree": "../wt-T-99",
+      "adr_refs": [
+        ".agents/reviews/M7-gate-review.md",
+        "docs/decisions/README.md"
+      ],
+      "files": [
+        "src/Moav.Application/Requests/**",
+        "tests/Moav.Application.Tests/Requests/**",
+        "tests/Moav.Gateway.Tests/Requests/**",
+        "src/Moav.Client/**",
+        "tests/Moav.Client.Tests/**",
+        "packages/client/**"
+      ],
+      "acceptance_criteria": [
+        "Fix every finding in C:/Workspaces/moav/.agents/reviews/T-99-findings.md, each with a deterministic regression test that fails before the fix",
+        "No regression: all verify commands pass (tests 3 times); build 0 warnings; formatters and linters clean",
+        "Do not edit Moav.slnx or Directory.Packages.props"
+      ],
+      "verify": [
+        "dotnet build src/Moav.Gateway/Moav.Gateway.csproj -c Release",
+        "dotnet test --project tests/Moav.Application.Tests/Moav.Application.Tests.csproj -c Release",
+        "dotnet test --project tests/Moav.Gateway.Tests/Moav.Gateway.Tests.csproj -c Release",
+        "dotnet test --project tests/Moav.Client.Tests/Moav.Client.Tests.csproj -c Release",
+        "npm test --workspace @moav/client",
+        "npm run lint"
+      ]
     }
   ],
   "open_items": [
     "CI: verify on ubuntu-latest + Node 24 failed once (exit 2, likely one .NET test) on the first run; logs need an authenticated gh",
-    "T-90, T-92, T-93 merged. Claude runs T-94 (operations) and T-95 (sources), apps/demo only. Codex does the M7 gate review at 05:47; M7 fix tasks must not touch apps/demo/**. Then T-86, then T-91, T-96 (polish), T-97."
+    "M7 gate NOT READY (6H/6M/1L). Codex runs T-98 (providers) and T-99 (requests and SDK health); T-86 handles H5/H6/M6 after them. Claude runs T-94 and T-95 (apps/demo)."
   ],
   "current_milestone": "M7",
   "roadmap_run": ".agents/ROADMAP-RUN.md",

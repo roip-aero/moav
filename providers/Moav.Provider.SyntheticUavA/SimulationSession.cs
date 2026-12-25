@@ -60,8 +60,12 @@ internal sealed class SimulationSession : IProductionSession, IDisposable
             return;
         }
 
-        stopping.Cancel();
-        reports.Writer.TryComplete();
+        lock (core.Gate)
+        {
+            stopping.Cancel();
+            reports.Writer.TryComplete();
+            core.Pipeline.AbandonPending();
+        }
     }
 
     public void Abandon()
@@ -89,13 +93,28 @@ internal sealed class SimulationSession : IProductionSession, IDisposable
                 foreach (var emission in emissions)
                 {
                     var report = core.ToReport(emission.Item, sessionId);
-                    if (!reports.Writer.TryWrite(report))
+                    var ready = reports.Writer.WaitToWriteAsync(stop);
+                    if (!ready.IsCompletedSuccessfully)
                     {
                         counters.Waited();
-                        await reports.Writer.WriteAsync(report, stop).ConfigureAwait(false);
                     }
 
-                    counters.Emitted();
+                    if (!await ready.ConfigureAwait(false))
+                    {
+                        return null;
+                    }
+
+                    lock (core.Gate)
+                    {
+                        stop.ThrowIfCancellationRequested();
+                        if (!reports.Writer.TryWrite(report))
+                        {
+                            throw new InvalidOperationException("The single writer lost its reserved capacity.");
+                        }
+
+                        core.Pipeline.ConfirmAdmission();
+                        counters.Emitted();
+                    }
                 }
 
                 (IReadOnlyList<Simulation.Anomalies.AnomalyEmission>, string) Produce()
@@ -119,6 +138,7 @@ internal sealed class SimulationSession : IProductionSession, IDisposable
         catch (Exception exception)
         {
             Interlocked.Exchange(ref stopped, 1);
+            core.Pipeline.AbandonPending();
             Contain(commitFault);
             reports.Writer.TryComplete(exception);
             ThreadPool.QueueUserWorkItem(static s => s.Contain(s.onFault), this, preferLocal: false);

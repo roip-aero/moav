@@ -7,6 +7,25 @@ public sealed class AnomalyTests
 {
     private static JsonElement Summary(IncomingReport report) => report.Data.GetProperty("summary");
 
+    [Theory]
+    [InlineData("burst", 1, 5, 0)]
+    [InlineData("duplicate", 2, 4, 1)]
+    [InlineData("malformed", 3, 3, 0)]
+    public async Task Stop_suppresses_only_unbuffered_occurrences(string scenario, int steps, int attempted, int duplicates)
+    {
+        await using var h = await Harness.StartedAsync(bufferCapacity: 1);
+        await h.RunAsync("b.sim.pause");
+        await h.RunAsync("b.sim.scenario", new { scenario });
+        await h.RunAsync("b.sim.step", new { count = steps });
+        await h.NextAsync();
+        await Harness.EventuallyAsync(() => h.Counts.Attempted == attempted && h.Counts.Emitted >= 2);
+        await h.Provider.StopAsync(Harness.Token);
+        await h.NextAsync();
+        Assert.False(await h.MoveNext());
+        Assert.Equal(new SyntheticCounts(h.Provider.ProviderId, attempted, attempted - 2, 2, duplicates, 0,
+            scenario == "malformed" ? 2 : 0), h.Counts);
+    }
+
     [Fact]
     public async Task Scripted_anomaly_run_produces_exact_reports_and_counts()
     {

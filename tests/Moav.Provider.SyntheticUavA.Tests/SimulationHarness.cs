@@ -11,9 +11,9 @@ internal sealed class SimulationHarness : IAsyncDisposable
     private IAsyncEnumerator<IncomingReport>? reader;
     private Task<bool>? pending;
 
-    private SimulationHarness(int seed) =>
+    private SimulationHarness(int seed, int? interval, int capacity) =>
         Provider = new SyntheticUavAProvider(
-            new SyntheticUavAOptions { Dataset = SyntheticUavADataset.Simulation, Seed = seed }, Clock);
+            new SyntheticUavAOptions { Dataset = SyntheticUavADataset.Simulation, Seed = seed, IntervalMs = interval, BufferCapacity = capacity }, Clock);
 
     public FakeTimeProvider Clock { get; } = new(Harness.Epoch);
 
@@ -23,9 +23,9 @@ internal sealed class SimulationHarness : IAsyncDisposable
 
     public SyntheticCounts Counts => Assert.Single(Provider.GetCounts());
 
-    public static async Task<SimulationHarness> StartedAsync(int seed = 7, bool paused = false)
+    public static async Task<SimulationHarness> StartedAsync(int seed = 7, bool paused = false, int? interval = null, int capacity = 32)
     {
-        var harness = new SimulationHarness(seed);
+        var harness = new SimulationHarness(seed, interval, capacity);
         await harness.Provider.InitializeAsync(Harness.Token);
         await harness.Provider.StartAsync(Harness.Token);
         if (paused)

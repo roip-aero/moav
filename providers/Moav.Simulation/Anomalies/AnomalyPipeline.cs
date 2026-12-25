@@ -27,7 +27,7 @@ public sealed record AnomalyEmission(AnomalyItem Item, bool IsDuplicate = false,
 /// <c>Attempted</c> counts offered occurrences plus the extra ones created by repeat and burst. <c>Suppressed</c> counts
 /// occurrences that will never be emitted, including overflow and reset discards. <c>Delayed</c> counts occurrences held back.
 /// <c>SuppressedFields</c> counts optional fields removed. <c>Overflowed</c> is the part of <c>Suppressed</c> lost because the
-/// delayed buffer was full. <c>Pending</c> is the number held now.
+/// delayed buffer was full. <c>Pending</c> includes delayed occurrences and the batch awaiting channel admission.
 /// </remarks>
 public sealed record AnomalyStatistics(
     long Attempted,
@@ -52,6 +52,7 @@ public sealed class AnomalyPipeline
     private readonly Lock gate = new();
     private readonly long seed;
     private readonly int capacity;
+    private readonly Queue<AnomalyEmission> pending = new();
     private readonly List<Held> held = [];
     private BehaviorState[] states = [];
     private AnomalyPlan plan = AnomalyPlan.Empty;
@@ -78,7 +79,7 @@ public sealed class AnomalyPipeline
         {
             lock (gate)
             {
-                return new(attempted, suppressed, emitted, duplicate, delayed, malformed, suppressedFields, overflowed, held.Count);
+                return new(attempted, suppressed, emitted, duplicate, delayed, malformed, suppressedFields, overflowed, held.Count + pending.Count);
             }
         }
     }
@@ -142,39 +143,89 @@ public sealed class AnomalyPipeline
         }
     }
 
+    /// <summary>Direct delivery. The caller accepts the full batch on return.</summary>
     public IReadOnlyList<AnomalyEmission> Process(AnomalyItem item)
     {
-        ArgumentNullException.ThrowIfNull(item);
         lock (gate)
         {
-            attempted++;
-            if (item.Generation != generation)
-            {
-                // A late occurrence of an earlier session is never emitted, and never silently.
-                suppressed++;
-                return [];
-            }
-
-            var decided = new List<(BehaviorState State, string? Field)>();
-            foreach (var state in states)
-            {
-                if (state.Selects(item, out var field) && state.IsActive(item.Elapsed)
-                    && state.Random.NextDouble() < state.Behavior.Probability
-                    && (state.Behavior.Limit is not { } limit || state.Applied < limit))
-                {
-                    decided.Add((state, field));
-                }
-            }
-
-            if (decided.Count > 0 && decided[0].State.Behavior.Kind is AnomalyKind.Silence or AnomalyKind.SuppressReport)
-            {
-                decided[0].State.Applied++;
-                suppressed++;
-                return [];
-            }
-
-            return Emit(item, decided);
+            var batch = Generate(item);
+            Count(batch);
+            return batch;
         }
+    }
+
+    /// <summary>Stages one batch for a bounded writer. Confirm each successful write in order.</summary>
+    public IReadOnlyList<AnomalyEmission> Stage(AnomalyItem item)
+    {
+        lock (gate)
+        {
+            if (pending.Count != 0)
+            {
+                throw new InvalidOperationException("The previous batch is still pending.");
+            }
+
+            var batch = Generate(item);
+            foreach (var emission in batch)
+            {
+                pending.Enqueue(emission);
+            }
+
+            return batch;
+        }
+    }
+
+    public void ConfirmAdmission()
+    {
+        lock (gate)
+        {
+            var emission = pending.Dequeue();
+            emitted++;
+            duplicate += emission.IsDuplicate ? 1 : 0;
+            malformed += emission.IsMalformed ? 1 : 0;
+        }
+    }
+
+    /// <summary>Finalizes an interrupted writer, including occurrences still waiting for a newer report.</summary>
+    public void AbandonPending()
+    {
+        lock (gate)
+        {
+            suppressed += pending.Count + held.Count;
+            pending.Clear();
+            held.Clear();
+        }
+    }
+
+    private List<AnomalyEmission> Generate(AnomalyItem item)
+    {
+        ArgumentNullException.ThrowIfNull(item);
+        attempted++;
+        if (item.Generation != generation)
+        {
+            // A late occurrence of an earlier session is never emitted, and never silently.
+            suppressed++;
+            return [];
+        }
+
+        var decided = new List<(BehaviorState State, string? Field)>();
+        foreach (var state in states)
+        {
+            if (state.Selects(item, out var field) && state.IsActive(item.Elapsed)
+                && state.Random.NextDouble() < state.Behavior.Probability
+                && (state.Behavior.Limit is not { } limit || state.Applied < limit))
+            {
+                decided.Add((state, field));
+            }
+        }
+
+        if (decided.Count > 0 && decided[0].State.Behavior.Kind is AnomalyKind.Silence or AnomalyKind.SuppressReport)
+        {
+            decided[0].State.Applied++;
+            suppressed++;
+            return [];
+        }
+
+        return Emit(item, decided);
     }
 
     private List<AnomalyEmission> Emit(AnomalyItem item, List<(BehaviorState State, string? Field)> decided)
@@ -273,7 +324,8 @@ public sealed class AnomalyPipeline
         for (var i = 0; i < held.Count; i++)
         {
             var older = held[i];
-            if (older.Emission.Item.EntityId == item.EntityId && older.Emission.Item.ReportId == item.ReportId
+            if (older.Emission.Item.ProviderId == item.ProviderId
+                && older.Emission.Item.EntityId == item.EntityId && older.Emission.Item.ReportId == item.ReportId
                 && --older.Remaining <= 0)
             {
                 group.Add(older.Emission);
@@ -281,7 +333,6 @@ public sealed class AnomalyPipeline
             }
         }
 
-        Count(group);
         return group;
     }
 

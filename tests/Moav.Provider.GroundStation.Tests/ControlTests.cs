@@ -25,9 +25,8 @@ public sealed class ControlTests
         await harness.ControlAsync("station.sim.scenario", new { scenario = "normal" });
         Assert.Equal(
             (SourceConnectivity.Connected, SourceActivity.Active), (harness.Health.Connectivity, harness.Health.Activity));
-        // Burst leaves health unchanged, so it raises no transition.
-        Assert.Equal(harness.Provider.Current.Sources, (notified ?? harness.Provider.Current).Sources);
-        Assert.Equal(activity != SourceActivity.Active, notified is not null);
+        Assert.Same(harness.Provider.Current, notified);
+        Assert.Equal("active-normal", harness.Health.ReasonCode);
     }
 
     [Fact]

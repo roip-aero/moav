@@ -50,6 +50,14 @@ public sealed class AnomalyTests
         emission.Item.Data.TryGetProperty("level", out var level) ? level.GetRawText() : null;
 
     [Fact]
+    public void Another_origin_cannot_release_a_delayed_local_report()
+    {
+        var (pipeline, _) = Run([Behavior(AnomalyKind.DelayOlder) with { Limit = 1 }], inputs: 1);
+        Assert.Single(pipeline.Process(Item(2) with { ProviderId = "test.other" }));
+        Assert.Equal(["obs-3", "obs-1"], pipeline.Process(Item(3)).Select(e => e.Item.ObservationId));
+    }
+
+    [Fact]
     public void Normal_production_passes_through()
     {
         var (pipeline, output) = Run([]);

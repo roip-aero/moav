@@ -33,6 +33,33 @@ public sealed class SchedulingTests
         return events;
     }
 
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    public async Task Resume_drains_all_steps_even_when_consumer_stalls(int consumed)
+    {
+        var clock = new FakeTimeProvider();
+        var scheduler = new SimulationScheduler(clock, Periods, startPaused: true);
+        Assert.True(scheduler.Step(3));
+        if (consumed == 1)
+        {
+            await scheduler.NextAsync(TestContext.Current.CancellationToken);
+        }
+
+        scheduler.Resume();
+        for (var i = consumed + 1; i <= 3; i++)
+        {
+            var next = scheduler.NextAsync(TestContext.Current.CancellationToken);
+            Assert.True(next.IsCompletedSuccessfully);
+            Assert.Equal(i, (await next).Sequence);
+        }
+
+        var timed = scheduler.NextAsync(TestContext.Current.CancellationToken);
+        Assert.False(timed.IsCompleted);
+        clock.Advance(TimeSpan.FromMilliseconds(100));
+        Assert.Equal(0, (await timed.WaitAsync(Patience, TestContext.Current.CancellationToken)).Stream);
+    }
+
     [Fact]
     public async Task Real_accelerated_and_manual_modes_give_the_same_logical_events()
     {

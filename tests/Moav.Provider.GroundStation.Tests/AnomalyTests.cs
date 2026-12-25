@@ -6,6 +6,25 @@ namespace Moav.Provider.GroundStation.Tests;
 
 public sealed class AnomalyTests
 {
+    [Theory]
+    [InlineData("burst", 1, 5, 0)]
+    [InlineData("duplicate", 2, 4, 1)]
+    [InlineData("malformed", 3, 3, 0)]
+    public async Task Stop_suppresses_only_unbuffered_occurrences(string scenario, int steps, int attempted, int duplicates)
+    {
+        await using var h = await Harness.StartedAsync(bufferCapacity: 1);
+        await h.RunAsync("station.sim.pause");
+        await h.RunAsync("station.sim.scenario", new { scenario });
+        await h.RunAsync("station.sim.step", new { count = steps });
+        await h.NextAsync();
+        await Harness.EventuallyAsync(() => h.Counts.Attempted == attempted && h.Counts.Emitted >= 2);
+        await h.Provider.StopAsync(Harness.Token);
+        await h.NextAsync();
+        Assert.False(await h.MoveNext());
+        Assert.Equal(new SyntheticCounts(h.Provider.ProviderId, attempted, attempted - 2, 2, duplicates, 0,
+            scenario == "malformed" ? 2 : 0), h.Counts);
+    }
+
     [Fact]
     public async Task Suppress_field_removes_the_optional_view_count()
     {

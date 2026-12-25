@@ -133,15 +133,28 @@ jobs:
 
   compose:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v6
       - uses: actions/setup-node@v6
         with:
           node-version: 24
+          cache: npm
       - run: node scripts/compose-check.mjs --self-test
       - run: node scripts/compose-check.mjs
+      - run: node scripts/compose-smoke.mjs --self-test
       - run: node scripts/compose-smoke.mjs
+      # The served demo in a browser: its states, recovery, accessibility and page width, against the Compose stack.
+      - run: npm ci
+      # The suite drives Microsoft Edge (deploy/e2e/playwright.config.ts).
+      - run: npx playwright install --with-deps msedge
+      - run: npx playwright test --config deploy/e2e/playwright.config.ts
+      - if: failure()
+        uses: actions/upload-artifact@v6
+        with:
+          name: compose-playwright-results
+          path: test-results/
+          if-no-files-found: ignore
 
   load-smoke:
     runs-on: ubuntu-latest

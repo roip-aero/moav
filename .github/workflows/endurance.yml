@@ -32,7 +32,7 @@ jobs:
       - run: mkdir -p artifacts/endurance && touch artifacts/endurance/.started
       - shell: bash
         run: |
-          dotnet run --project scripts/load/Moav.Load.csproj -c Release -- --duration 02:00:00 2>&1 |
+          dotnet run --project scripts/load/Moav.Load.csproj -c Release -- --duration 02:00:00 --release 2>&1 |
             tee artifacts/endurance/run.log
       # Every result file the run wrote, wherever the harness puts it.
       - if: always()
@@ -60,7 +60,7 @@ jobs:
         run: rm -rf artifacts/endurance && mkdir -p artifacts/endurance && touch artifacts/endurance/.started
       - shell: bash
         run: |
-          dotnet run --project scripts/load/Moav.Load.csproj -c Release -- --duration 08:00:00 2>&1 |
+          dotnet run --project scripts/load/Moav.Load.csproj -c Release -- --duration 08:00:00 --release 2>&1 |
             tee artifacts/endurance/run.log
       - if: always()
         shell: bash

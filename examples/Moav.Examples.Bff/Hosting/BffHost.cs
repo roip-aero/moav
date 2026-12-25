@@ -23,6 +23,7 @@ public static class BffHost
         // Anonymous reference application: loopback host names only unless configured.
         builder.Configuration["AllowedHosts"] ??= "localhost;127.0.0.1;[::1]";
         configure?.Invoke(builder);
+        builder.AddTelemetry();
 
         var settings = Read(builder.Configuration);
         builder.Services.AddOptions<BffOptions>().Configure(options => builder.Configuration.GetSection(BffOptions.Section).Bind(options));
@@ -58,7 +59,7 @@ public static class BffHost
         // A database the application may not use fails start-up, not the first request.
         app.Services.GetRequiredService<RecordStore>();
         app.UseHostFiltering();
-        app.MapGet("/health/live", () => Results.Ok());
+        app.MapHealth();
         app.MapDownstream();
         return app;
     }

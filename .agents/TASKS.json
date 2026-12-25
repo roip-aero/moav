@@ -5054,6 +5054,50 @@
       ]
     },
     {
+      "id": "T-113",
+      "key": "m9-series-latency",
+      "milestone": "M9",
+      "title": "M9 gate fix H2: 20-series one-hour aggregate query under 2 s p95",
+      "owner": "claude",
+      "reviewer": "gemini",
+      "reviewer_fallback": "codex",
+      "depends_on": [
+        "T-110"
+      ],
+      "status": "pending",
+      "retries": 0,
+      "wave": 4,
+      "branch": "agent/T-113-m9-series-latency",
+      "worktree": "../wt-T-113",
+      "adr_refs": [
+        ".agents/context/architecture.md",
+        "docs/specification/verification.md",
+        ".agents/context/t113-notes.md"
+      ],
+      "files": [
+        "src/Moav.Application/History/**",
+        "src/Moav.Infrastructure.Sqlite/**",
+        "src/Moav.Gateway/Api/HistoryEndpoints.cs",
+        "tests/Moav.Application.Tests/History/**",
+        "tests/Moav.Gateway.Tests/History*"
+      ],
+      "needs_projects": [],
+      "needs_packages": [],
+      "acceptance_criteria": [
+        "Resolves the remaining part of M9 gate finding H2 (C:/Workspaces/moav/.agents/reviews/T-107x-findings.md). Read C:/Workspaces/moav/.agents/context/t113-notes.md first: after T-110 every latency target passes except \"20 series over one hour, 500 buckets each\" at p95 about 10 s (target < 2000 ms), growing with database size.",
+        "Make that query meet p95 < 2000 ms in every window of a 5-minute load run (dotnet run --project scripts/load/Moav.Load.csproj -c Release -- --duration 00:05:00), with no regression in the other rows and history lost 0. Report before/after numbers in the summary.",
+        "Query results stay semantically identical: bucket boundaries, min/max/mean/count, quality, gaps, unknown coverage and receipts. Existing history tests pass unchanged; add tests that pin aggregation equivalence for the new path (including empty buckets, gaps and unknown coverage). Any schema change goes through the existing migration mechanism and works on an existing database.",
+        "Do not edit Moav.slnx or Directory.Packages.props: list needed projects/packages in the summary (the orchestrator adds them)"
+      ],
+      "verify": [
+        "dotnet build Moav.slnx -c Release",
+        "dotnet test --project tests/Moav.Application.Tests/Moav.Application.Tests.csproj -c Release",
+        "dotnet test --project tests/Moav.Gateway.Tests/Moav.Gateway.Tests.csproj -c Release",
+        "dotnet format Moav.slnx --verify-no-changes",
+        "dotnet run --project scripts/load/Moav.Load.csproj -c Release -- --duration 00:05:00"
+      ]
+    },
+    {
       "id": "T-107",
       "key": "m9-exit",
       "milestone": "M9",
@@ -5072,7 +5116,8 @@
         "T-110",
         "T-111",
         "T-109",
-        "T-112"
+        "T-112",
+        "T-113"
       ],
       "status": "pending",
       "retries": 0,

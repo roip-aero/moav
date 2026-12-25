@@ -12,6 +12,14 @@ public interface IHistoryWriter
     Task<StoragePosition> WriteBatchAsync(ImmutableArray<AcceptedOccurrence> batch, CancellationToken cancellationToken);
 }
 
+/// <summary>A writer that can commit loss evidence in the same transaction as a batch.</summary>
+public interface IHistoryEvidenceWriter : IHistoryWriter
+{
+    /// <summary>Atomically append the occurrences and the gaps. Either may be empty.</summary>
+    Task<StoragePosition> WriteBatchAsync(ImmutableArray<AcceptedOccurrence> batch, ImmutableArray<RecordingGap> gaps,
+        CancellationToken cancellationToken);
+}
+
 public interface IHistoryRecovery
 {
     Task<StoragePosition> GetPositionAsync(CancellationToken cancellationToken);

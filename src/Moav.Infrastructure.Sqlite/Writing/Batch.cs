@@ -12,7 +12,7 @@ namespace Moav.Infrastructure.Sqlite;
 
 internal enum WritePoint { Parent, Child, Boundary }
 
-public sealed partial class SqliteHistoryStore : IHistoryStore
+public sealed partial class SqliteHistoryStore : IHistoryStore, IHistoryEvidenceWriter
 {
     internal Action<WritePoint>? OnWriting { get; init; }
     private readonly ConcurrentDictionary<string, byte> pending = new(StringComparer.Ordinal);
@@ -72,12 +72,25 @@ public sealed partial class SqliteHistoryStore : IHistoryStore
 
     private static StoragePosition Position(string lineage, long order) => new(lineage, order.ToString(CultureInfo.InvariantCulture));
 
-    public async Task<StoragePosition> WriteBatchAsync(ImmutableArray<AcceptedOccurrence> batch, CancellationToken cancellationToken)
+    public Task<StoragePosition> WriteBatchAsync(ImmutableArray<AcceptedOccurrence> batch, CancellationToken cancellationToken) =>
+        WriteBatchAsync(batch, [], cancellationToken);
+
+    public async Task<StoragePosition> WriteBatchAsync(ImmutableArray<AcceptedOccurrence> batch,
+        ImmutableArray<RecordingGap> gaps, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
         if (batch.IsEmpty)
         {
-            return await GetPositionAsync(cancellationToken).ConfigureAwait(false);
+            return gaps.IsEmpty
+                ? await GetPositionAsync(cancellationToken).ConfigureAwait(false)
+                : await WriteAsync(tx =>
+                {
+                    foreach (var gap in gaps)
+                    {
+                        InsertGap(tx, gap);
+                    }
+                    return Boundary(tx);
+                }, cancellationToken, append: true).ConfigureAwait(false);
         }
         // The port has no batch ID. Fingerprint the ordered contents so a changed retry
         // still reaches the unique observation-reference check, while its identity is retained.
@@ -88,13 +101,24 @@ public sealed partial class SqliteHistoryStore : IHistoryStore
             hash.AppendData(JsonSerializer.SerializeToUtf8Bytes(item));
         }
         var digest = hash.GetHashAndReset();
-        var result = await WriteAsync(tx => Append(tx, batch, digest, cancellationToken), cancellationToken, append: true).ConfigureAwait(false);
+        var streams = new HashSet<Stream>();
+        var result = await WriteAsync(tx => Append(tx, batch, gaps, digest, streams, cancellationToken), cancellationToken, append: true).ConfigureAwait(false);
+        foreach (var stream in streams)
+        {
+            // Only committed rows are remembered.
+            knownStreams.TryAdd(stream, 0);
+        }
         foreach (var item in batch)
         {
             pending.TryRemove(item.Report.ObservationRef, out _);
         }
         return result;
     }
+
+    private sealed record Stream(string Provider, string? Entity, string Signal, string Report, bool OwnSource);
+
+    // Spares the writer a lookup per signal row. Rows in streams are never removed.
+    private readonly ConcurrentDictionary<Stream, byte> knownStreams = new();
 
     // Access is serialized by the writer. Match the actual stored document because
     // retention can remove an inactive revision and allow its name to be reused.
@@ -112,13 +136,19 @@ public sealed partial class SqliteHistoryStore : IHistoryStore
         return cachedCatalog!;
     }
 
-    private StoragePosition Append(SqliteTransaction tx, ImmutableArray<AcceptedOccurrence> batch, byte[] digest, CancellationToken token)
+    private StoragePosition Append(SqliteTransaction tx, ImmutableArray<AcceptedOccurrence> batch,
+        ImmutableArray<RecordingGap> gaps, byte[] digest, HashSet<Stream> streams, CancellationToken token)
     {
         var current = Boundary(tx);
         using var retry = Query(tx, "SELECT last_position FROM batches WHERE digest=$digest", ("$digest", digest));
         if (retry.ExecuteScalar() is long committed)
         {
             return Position(current.Lineage, committed);
+        }
+        // A retried batch committed its gaps with it, so they follow the check above.
+        foreach (var gap in gaps)
+        {
+            InsertGap(tx, gap);
         }
         long order = long.Parse(current.Token, CultureInfo.InvariantCulture);
         using var identity = Prepare(tx, "INSERT INTO identities VALUES($ref,$p) ON CONFLICT(ref) DO NOTHING", "$ref", "$p");
@@ -130,6 +160,10 @@ public sealed partial class SqliteHistoryStore : IHistoryStore
         using var child = Prepare(tx, """
             INSERT INTO signals VALUES($p,$ordinal,$provider,$entity,$signal,$source,$received,$effective,$value,$availability,$flags)
             """, "$p", "$ordinal", "$provider", "$entity", "$signal", "$source", "$received", "$effective", "$value", "$availability", "$flags");
+        using var route = Prepare(tx, """
+            INSERT INTO streams SELECT $provider,$entity,$signal,$report,$own WHERE NOT EXISTS(SELECT 1 FROM streams
+                WHERE provider=$provider AND signal=$signal AND entity IS $entity AND report=$report AND own_source=$own)
+            """, "$provider", "$entity", "$signal", "$report", "$own");
         var catalogs = new Dictionary<string, CatalogManifest>(StringComparer.Ordinal);
         var definitions = new Dictionary<(string Revision, string Provider, string Report, int Version), HashSet<string>>();
         foreach (var item in batch)
@@ -171,6 +205,13 @@ public sealed partial class SqliteHistoryStore : IHistoryStore
             foreach (var s in item.Signals)
             {
                 token.ThrowIfCancellationRequested();
+                // AcceptedOccurrence guarantees the parent's origin and receipt time, which signal reads rely on.
+                var stream = new Stream(s.ProviderId, s.EntityId, s.SignalId, r.ReportId, s.SourceTimestamp != r.SourceTimestamp);
+                if (!knownStreams.ContainsKey(stream) && streams.Add(stream))
+                {
+                    Bind(route, stream.Provider, stream.Entity, stream.Signal, stream.Report, stream.OwnSource);
+                    route.ExecuteNonQuery();
+                }
                 Bind(child, order, ordinal++, s.ProviderId, s.EntityId, s.SignalId, s.SourceTimestamp?.UtcTicks, s.ReceivedTimestamp.UtcTicks,
                     s.EffectiveTimestamp.UtcTicks, s.Value?.GetRawText(), (int)s.Availability, (int)s.Flags);
                 child.ExecuteNonQuery();

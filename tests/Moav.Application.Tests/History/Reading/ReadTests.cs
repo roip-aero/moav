@@ -111,16 +111,21 @@ public sealed class ReadTests : IDisposable
         using var store = new SqliteHistoryStore(PathName);
         using var reader = store.OpenReader();
         using var command = reader.CreateCommand();
-        var table = kind == "signal" ? "signals t JOIN reports r USING(position)" : "reports t";
-        var value = kind == "signal" ? "t.value,r.revision" : "t.payload,t.revision";
+        // A signal is read through its report stream and then by (position, signal).
+        var signal = kind == "signal";
+        var table = signal
+            ? $"reports t INDEXED BY report_{clock} CROSS JOIN signals s ON s.position=t.position AND s.signal=$id"
+            : "reports t";
+        var value = signal ? "s.value,t.revision" : "t.payload,t.revision";
+        var flags = signal ? "s.flags" : "t.flags";
         command.CommandText = $"""
             EXPLAIN QUERY PLAN SELECT t.position,{value},i.ref
-            FROM {table} JOIN identities i USING(position)
-            WHERE t.provider=$provider AND t.entity IS $entity AND t.{kind}=$id
-            AND t.position<=$end AND (t.flags & $required)=$required AND (t.flags & $excluded)=0
+            FROM {table} JOIN identities i ON i.position=t.position
+            WHERE t.provider=$provider AND t.entity IS $entity AND t.report={(signal ? "$report" : "$id")}
+            AND t.position<=$end AND ({flags} & $required)=$required AND ({flags} & $excluded)=0
             AND t.{clock}>=$from AND t.{clock}<$to ORDER BY t.{clock},t.position LIMIT $limit
             """;
-        foreach (var name in new[] { "$provider", "$entity", "$id", "$end", "$required", "$excluded", "$from", "$to", "$limit" })
+        foreach (var name in new[] { "$provider", "$entity", "$id", "$report", "$end", "$required", "$excluded", "$from", "$to", "$limit" })
         {
             command.Parameters.AddWithValue(name, DBNull.Value);
         }
@@ -130,7 +135,7 @@ public sealed class ReadTests : IDisposable
         {
             steps.Add(plan.GetString(3));
         }
-        Assert.Contains(steps, s => s.Contains($"SEARCH t USING INDEX {kind}_{clock}", StringComparison.Ordinal)
+        Assert.Contains(steps, s => s.Contains($"SEARCH t USING INDEX report_{clock}", StringComparison.Ordinal)
             && s.Contains($"{clock}>?", StringComparison.Ordinal));
         Assert.DoesNotContain(steps, s => s.Contains("TEMP B-TREE", StringComparison.Ordinal));
     }

@@ -1,0 +1,363 @@
+{
+  "revision": "demo-b-r1",
+  "sources": [
+    {
+      "providerId": "demo.uav-b",
+      "displayName": "Synthetic UAV B",
+      "revision": "demo-b-r1",
+      "capabilities": ["entities", "sourceTime", "sourceSession", "observationIdentity", "operations"]
+    }
+  ],
+  "entities": [{ "providerId": "demo.uav-b", "id": "unit-b", "displayName": "Unit B", "entityType": "fictional-vehicle" }],
+  "reports": [
+    {
+      "providerId": "demo.uav-b",
+      "id": "b.inspection",
+      "displayName": "Inspection",
+      "schemaId": "b.inspection",
+      "schemaVersion": 1,
+      "entityScoped": true,
+      "expectedIntervalMs": 1000,
+      "description": "Invented review of a fictional unit.",
+      "categoryPath": ["Inspection"],
+      "tags": ["sample"]
+    }
+  ],
+  "signals": [
+    {
+      "providerId": "demo.uav-b",
+      "id": "b.review-score",
+      "reportId": "b.inspection",
+      "valuePath": "/summary/score",
+      "valueType": "int32",
+      "displayName": "Review score",
+      "unit": "count",
+      "expectedRange": { "minimum": 0, "maximum": 100 },
+      "expectedIntervalMs": 1000,
+      "staleAfterMs": 5000,
+      "categoryPath": ["Inspection"],
+      "tags": ["sample", "comparable"]
+    },
+    {
+      "providerId": "demo.uav-b",
+      "id": "b.review-verdict",
+      "reportId": "b.inspection",
+      "valuePath": "/summary/verdict",
+      "valueType": "enum",
+      "displayName": "Review verdict",
+      "expectedIntervalMs": 1000,
+      "staleAfterMs": 5000,
+      "enumValues": ["hold", "recheck", "pass"],
+      "categoryPath": ["Inspection"],
+      "tags": ["sample"]
+    },
+    {
+      "providerId": "demo.uav-b",
+      "id": "b.review-note",
+      "reportId": "b.inspection",
+      "valuePath": "/summary/note",
+      "valueType": "string",
+      "displayName": "Review note",
+      "expectedIntervalMs": 1000,
+      "staleAfterMs": 5000,
+      "categoryPath": ["Inspection"],
+      "tags": ["sample"]
+    },
+    {
+      "providerId": "demo.uav-b",
+      "id": "b.review-labels",
+      "reportId": "b.inspection",
+      "valuePath": "/labels",
+      "valueType": "array",
+      "displayName": "Review labels",
+      "expectedIntervalMs": 1000,
+      "staleAfterMs": 5000,
+      "categoryPath": ["Inspection"],
+      "tags": ["sample"]
+    },
+    {
+      "providerId": "demo.uav-b",
+      "id": "b.review-samples",
+      "reportId": "b.inspection",
+      "valuePath": "/samples",
+      "valueType": "array",
+      "displayName": "Recent scores",
+      "expectedIntervalMs": 1000,
+      "staleAfterMs": 5000,
+      "categoryPath": ["Inspection"],
+      "tags": ["sample"]
+    }
+  ],
+  "schemas": [
+    {
+      "schemaId": "b.inspection",
+      "version": 1,
+      "schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["summary", "labels", "samples"],
+        "properties": {
+          "summary": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["score", "verdict"],
+            "properties": {
+              "score": { "type": ["integer", "null"], "minimum": -2147483648, "maximum": 2147483647 },
+              "verdict": { "type": "string", "enum": ["hold", "recheck", "pass"] },
+              "note": { "type": ["string", "null"] }
+            }
+          },
+          "labels": { "type": "array", "maxItems": 4, "items": { "type": "string" } },
+          "samples": { "type": "array", "maxItems": 3, "items": { "type": "integer" } }
+        }
+      }
+    },
+    {
+      "schemaId": "b.sim.empty",
+      "version": 1,
+      "schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {}
+      }
+    },
+    {
+      "schemaId": "b.sim.step.input",
+      "version": 1,
+      "schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["count"],
+        "properties": { "count": { "type": "integer", "minimum": 1, "maximum": 100 } }
+      }
+    },
+    {
+      "schemaId": "b.sim.speed.input",
+      "version": 1,
+      "schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["multiplier"],
+        "properties": { "multiplier": { "type": "number", "minimum": 0.1, "maximum": 100 } }
+      }
+    },
+    {
+      "schemaId": "b.sim.scenario.input",
+      "version": 1,
+      "schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["scenario"],
+        "properties": {
+          "scenario": {
+            "type": "string",
+            "enum": [
+              "normal",
+              "silent",
+              "interrupted",
+              "burst",
+              "suppress-field",
+              "duplicate",
+              "late",
+              "malformed",
+              "null",
+              "out-of-range",
+              "no-source-time"
+            ]
+          }
+        }
+      }
+    },
+    {
+      "schemaId": "b.sim.sample.input",
+      "version": 1,
+      "schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["count"],
+        "properties": { "count": { "type": "integer", "minimum": 1, "maximum": 20 } }
+      }
+    },
+    {
+      "schemaId": "b.sim.state",
+      "version": 1,
+      "schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["paused", "speed", "scenario", "generation"],
+        "properties": {
+          "paused": { "type": "boolean" },
+          "speed": { "type": "number", "minimum": 0.1, "maximum": 100 },
+          "scenario": {
+            "type": "string",
+            "enum": [
+              "normal",
+              "silent",
+              "interrupted",
+              "burst",
+              "suppress-field",
+              "duplicate",
+              "late",
+              "malformed",
+              "null",
+              "out-of-range",
+              "no-source-time"
+            ]
+          },
+          "generation": { "type": "integer", "minimum": 1, "maximum": 9223372036854775807 }
+        }
+      }
+    },
+    {
+      "schemaId": "b.sim.sample.output",
+      "version": 1,
+      "schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["samples"],
+        "properties": { "samples": { "type": "array", "maxItems": 20, "items": { "type": "object" } } }
+      }
+    },
+    {
+      "schemaId": "b.sim.statistics.output",
+      "version": 1,
+      "schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["attempted", "suppressed", "emitted", "duplicate", "delayed", "malformed", "resets"],
+        "properties": {
+          "attempted": { "type": "integer", "minimum": 0, "maximum": 9223372036854775807 },
+          "suppressed": { "type": "integer", "minimum": 0, "maximum": 9223372036854775807 },
+          "emitted": { "type": "integer", "minimum": 0, "maximum": 9223372036854775807 },
+          "duplicate": { "type": "integer", "minimum": 0, "maximum": 9223372036854775807 },
+          "delayed": { "type": "integer", "minimum": 0, "maximum": 9223372036854775807 },
+          "malformed": { "type": "integer", "minimum": 0, "maximum": 9223372036854775807 },
+          "resets": { "type": "integer", "minimum": 0, "maximum": 9223372036854775807 }
+        }
+      }
+    }
+  ],
+  "operations": [
+    {
+      "providerId": "demo.uav-b",
+      "id": "b.sim.pause",
+      "version": 1,
+      "description": "Pauses production.",
+      "category": "simulation",
+      "capabilities": ["simulation.pause"],
+      "inputSchema": { "schemaId": "b.sim.empty", "version": 1 },
+      "outputSchema": { "schemaId": "b.sim.state", "version": 1 },
+      "target": { "requirement": "none", "entityTypes": [] },
+      "timeout": { "minimumMs": 100, "defaultMs": 30000, "maximumMs": 120000 },
+      "supportsProgress": false,
+      "cancellable": false
+    },
+    {
+      "providerId": "demo.uav-b",
+      "id": "b.sim.resume",
+      "version": 1,
+      "description": "Resumes production.",
+      "category": "simulation",
+      "capabilities": ["simulation.resume"],
+      "inputSchema": { "schemaId": "b.sim.empty", "version": 1 },
+      "outputSchema": { "schemaId": "b.sim.state", "version": 1 },
+      "target": { "requirement": "none", "entityTypes": [] },
+      "timeout": { "minimumMs": 100, "defaultMs": 30000, "maximumMs": 120000 },
+      "supportsProgress": false,
+      "cancellable": false
+    },
+    {
+      "providerId": "demo.uav-b",
+      "id": "b.sim.step",
+      "version": 1,
+      "description": "Produces a number of events while paused.",
+      "category": "simulation",
+      "capabilities": ["simulation.step"],
+      "inputSchema": { "schemaId": "b.sim.step.input", "version": 1 },
+      "outputSchema": { "schemaId": "b.sim.state", "version": 1 },
+      "target": { "requirement": "none", "entityTypes": [] },
+      "timeout": { "minimumMs": 100, "defaultMs": 30000, "maximumMs": 120000 },
+      "supportsProgress": false,
+      "cancellable": false
+    },
+    {
+      "providerId": "demo.uav-b",
+      "id": "b.sim.reset",
+      "version": 1,
+      "description": "Opens a new session and restarts generation.",
+      "category": "simulation",
+      "capabilities": ["simulation.reset"],
+      "inputSchema": { "schemaId": "b.sim.empty", "version": 1 },
+      "outputSchema": { "schemaId": "b.sim.state", "version": 1 },
+      "target": { "requirement": "none", "entityTypes": [] },
+      "timeout": { "minimumMs": 100, "defaultMs": 30000, "maximumMs": 120000 },
+      "supportsProgress": false,
+      "cancellable": false
+    },
+    {
+      "providerId": "demo.uav-b",
+      "id": "b.sim.speed",
+      "version": 1,
+      "description": "Sets the logical clock multiplier.",
+      "category": "simulation",
+      "capabilities": ["simulation.speed"],
+      "inputSchema": { "schemaId": "b.sim.speed.input", "version": 1 },
+      "outputSchema": { "schemaId": "b.sim.state", "version": 1 },
+      "target": { "requirement": "none", "entityTypes": [] },
+      "timeout": { "minimumMs": 100, "defaultMs": 30000, "maximumMs": 120000 },
+      "supportsProgress": false,
+      "cancellable": false
+    },
+    {
+      "providerId": "demo.uav-b",
+      "id": "b.sim.scenario",
+      "version": 1,
+      "description": "Selects an anomaly scenario.",
+      "category": "simulation",
+      "capabilities": ["simulation.scenario"],
+      "inputSchema": { "schemaId": "b.sim.scenario.input", "version": 1 },
+      "outputSchema": { "schemaId": "b.sim.state", "version": 1 },
+      "target": { "requirement": "none", "entityTypes": [] },
+      "timeout": { "minimumMs": 100, "defaultMs": 30000, "maximumMs": 120000 },
+      "supportsProgress": false,
+      "cancellable": false
+    },
+    {
+      "providerId": "demo.uav-b",
+      "id": "b.sim.sample",
+      "version": 1,
+      "description": "Previews the first generated events without producing them.",
+      "category": "simulation",
+      "capabilities": ["simulation.sample"],
+      "inputSchema": { "schemaId": "b.sim.sample.input", "version": 1 },
+      "outputSchema": { "schemaId": "b.sim.sample.output", "version": 1 },
+      "target": { "requirement": "none", "entityTypes": [] },
+      "timeout": { "minimumMs": 100, "defaultMs": 30000, "maximumMs": 120000 },
+      "supportsProgress": false,
+      "cancellable": false
+    },
+    {
+      "providerId": "demo.uav-b",
+      "id": "b.sim.statistics",
+      "version": 1,
+      "description": "Returns cumulative production counts.",
+      "category": "simulation",
+      "capabilities": ["simulation.statistics"],
+      "inputSchema": { "schemaId": "b.sim.empty", "version": 1 },
+      "outputSchema": { "schemaId": "b.sim.statistics.output", "version": 1 },
+      "target": { "requirement": "none", "entityTypes": [] },
+      "timeout": { "minimumMs": 100, "defaultMs": 30000, "maximumMs": 120000 },
+      "supportsProgress": false,
+      "cancellable": false
+    }
+  ]
+}

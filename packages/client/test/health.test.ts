@@ -131,6 +131,40 @@ describe('health reads', () => {
 });
 
 describe('health subscriptions', () => {
+  it('delivers only the acknowledged generation, including events before the reply', async () => {
+    const { client, hub, ids, emit } = await connected();
+    const invoke = hub.onInvoke;
+    if (!invoke) throw new Error('Missing fake hub handler');
+    const stale = (subscriptionId: string) =>
+      hub.emit('HealthChanged', { ...ack(subscriptionId), generation: '2', health: healthy('obsolete') });
+    hub.onInvoke = (source, method, args) => {
+      if (method === 'SubscribeHealth') {
+        const { subscriptionId } = args[0] as { subscriptionId: string };
+        stale(subscriptionId);
+        emit(subscriptionId, healthy());
+      }
+      return invoke(source, method, args);
+    };
+    const seen: string[] = [];
+    const handle = await client.subscribeHealth((health) => void seen.push(health.status));
+    await tick();
+    stale(nth(ids(), 0));
+    await tick();
+    expect(seen).toEqual(['healthy']);
+    expect(handle.state).toBe('live');
+  });
+
+  it.each([{ generation: '0' }, { gatewaySessionId: 'other' }])('rejects an invalid health ack %o', async (change) => {
+    const { client, hub } = await connected();
+    const invoke = hub.onInvoke;
+    if (!invoke) throw new Error('Missing fake hub handler');
+    hub.onInvoke = async (source, method, args) => {
+      const result = await invoke(source, method, args);
+      return method === 'SubscribeHealth' ? { ...(result as object), ...change } : result;
+    };
+    await expect(client.subscribeHealth(() => undefined)).rejects.toThrow();
+  });
+
   it('delivers changes only, parses the shared envelope and unsubscribes', async () => {
     const { client, ids, emit, registrations } = await connected();
     const seen: SystemHealth[] = [];

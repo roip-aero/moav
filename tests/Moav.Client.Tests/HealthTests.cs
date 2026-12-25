@@ -3,6 +3,7 @@ using System.Net;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Microsoft.AspNetCore.SignalR;
+using Microsoft.Extensions.Logging;
 using Moav.Contracts.Identity;
 using Moav.Contracts.Serialization;
 using Moav.Contracts.Subscriptions;
@@ -184,6 +185,48 @@ public sealed class HealthTests
         await client.DisposeAsync();
     }
 
+    private sealed class CallbackLog : ILogger<CommunicationClient>
+    {
+        public TaskCompletionSource<Exception> Failure { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+
+        public bool IsEnabled(LogLevel logLevel) => true;
+
+        public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception,
+            Func<TState, Exception?, string> formatter)
+        {
+            if (exception is not null)
+            {
+                Failure.TrySetResult(exception);
+            }
+        }
+    }
+
+    [Fact]
+    public async Task DisposalReportsThrowingCancellationRegistration()
+    {
+        var token = TestContext.Current.CancellationToken;
+        await using var gateway = new KestrelGateway(new HubSeams());
+        await gateway.InitializeAsync();
+        var log = new CallbackLog();
+        await using var client = new CommunicationClient(gateway.Options(), logger: log);
+        await client.ConnectAsync(token);
+        var registered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var error = new InvalidOperationException("Synthetic cancellation failure");
+        await using var handle = await client.SubscribeHealthAsync((_, stopped) =>
+        {
+            stopped.Register(() => throw error);
+            registered.TrySetResult();
+            return Task.CompletedTask;
+        }, token);
+        await registered.Task.WaitAsync(KestrelGateway.HangGuard, token);
+        await handle.DisposeAsync();
+        Assert.Equal(SubscriptionStatus.Closed, handle.Status);
+        var reported = await log.Failure.Task.WaitAsync(TimeSpan.FromSeconds(5), token);
+        Assert.Same(error, reported.GetBaseException());
+    }
+
     [Fact]
     public async Task ACallbackThatNeverReturnsDoesNotBlockDisposal()
     {
@@ -276,6 +319,50 @@ public sealed class HealthTests
         Assert.Equal(ConnectionStatus.Connected, client.Status);
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task InvalidAcknowledgementRejectsEvenEarlyHealth(bool wrongSession)
+    {
+        var token = TestContext.Current.CancellationToken;
+        var faults = new HubSeams
+        {
+            RewriteHealthAck = ack => wrongSession ? ack with { GatewaySessionId = "other" } : ack with { Generation = 0 },
+        };
+        await using var gateway = new KestrelGateway(faults);
+        await gateway.InitializeAsync();
+        await using var client = gateway.CreateSdkClient();
+        await client.ConnectAsync(token);
+        var seen = new ConcurrentQueue<SystemHealth>();
+        await Assert.ThrowsAsync<MoavSubscriptionException>(() => client.SubscribeHealthAsync(Collect(seen), token));
+        Assert.Empty(seen);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task StaleHealthCannotReplaceCurrentState(bool wrongSession)
+    {
+        var token = TestContext.Current.CancellationToken;
+        var faults = new HubSeams();
+        await using var gateway = new KestrelGateway(faults);
+        await gateway.InitializeAsync();
+        await using var client = gateway.CreateSdkClient();
+        await client.ConnectAsync(token);
+        var seen = new ConcurrentQueue<SystemHealth>();
+        await using var handle = await client.SubscribeHealthAsync(Collect(seen), token);
+        await Eventually.TrueAsync(() => !seen.IsEmpty, "initial health");
+        var registration = faults.HealthRegistrations.Single();
+        var ack = registration.Ack;
+        var stale = new HealthChanged(wrongSession ? "other" : ack.GatewaySessionId,
+            wrongSession ? ack.Generation : ack.Generation + 1, ack.SubscriptionId, seen.First() with { Status = "obsolete" });
+        var dropped = client.UnroutedEvents;
+        await registration.Caller.SendAsync(HubNames.HealthChanged, stale, token);
+        await Eventually.TrueAsync(() => client.UnroutedEvents > dropped || seen.Count > 1, "event processed");
+        Assert.Single(seen);
+        Assert.Equal(SubscriptionStatus.Live, handle.Status);
+    }
+
     [Fact]
     public async Task ParsesTheSharedHubEnvelope()
     {
@@ -291,6 +378,8 @@ public sealed class HealthTests
         var registration = faults.HealthRegistrations.Single();
         var envelope = JsonNode.Parse(Fixture("health-changed.json"))!;
         envelope["subscriptionId"] = registration.Ack.SubscriptionId;
+        envelope["gatewaySessionId"] = registration.Ack.GatewaySessionId;
+        envelope["generation"] = registration.Ack.Generation.ToString(System.Globalization.CultureInfo.InvariantCulture);
         await registration.Caller.SendAsync(HubNames.HealthChanged, envelope, token);
         await Eventually.TrueAsync(() => seen.Count == 2, "fixture envelope delivered");
         Assert.Empty(seen.Last().Sources);

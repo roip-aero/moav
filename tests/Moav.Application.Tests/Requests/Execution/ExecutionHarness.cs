@@ -11,8 +11,19 @@ using Moav.Provider.Abstractions;
 namespace Moav.Application.Tests.Requests.Execution;
 
 /// <summary>A provider double whose executions end only when the test says so.</summary>
-internal sealed class GatedExecutor : IOperationExecutor
+internal sealed class GatedExecutor : IOperationExecutor, IProviderHealth
 {
+    public ProviderHealthSnapshot Current { get; private set; } = new([
+        new(ExecutionHarness.Source, SourceConnectivity.Connected, SourceActivity.Active, null, DateTimeOffset.UnixEpoch)]);
+
+    public event EventHandler<ProviderHealthSnapshot>? HealthChanged;
+
+    public void Interrupt()
+    {
+        Current = new([new(ExecutionHarness.Source, SourceConnectivity.Reconnecting, SourceActivity.Unavailable, null, DateTimeOffset.UnixEpoch)]);
+        HealthChanged?.Invoke(this, Current);
+    }
+
     private readonly Lock sync = new();
     private readonly List<Call> calls = [];
 

@@ -169,6 +169,7 @@ public sealed partial class CommunicationClient
                     break;
                 }
 
+                var session = ConnectedSystemInfo?.GatewaySessionId;
                 var ended = EpochEndedToken();
                 if (active != connection)
                 {
@@ -180,9 +181,15 @@ public sealed partial class CommunicationClient
                     continue;
                 }
 
+                if (string.IsNullOrWhiteSpace(session))
+                {
+                    throw new MoavConnectionException("Missing gateway session for health subscription.");
+                }
+
                 using var registration = CancellationTokenSource.CreateLinkedTokenSource(stop, ended);
                 var id = Guid.NewGuid().ToString("N");
                 var release = true;
+                handle.BeginRegistration(id, session);
                 healthRoutes[id] = handle;
                 try
                 {
@@ -195,12 +202,14 @@ public sealed partial class CommunicationClient
                         ack = await connection.InvokeAsync<SubscriptionAck>(HubNames.SubscribeHealth, new SubscribeHealthRequest(id), invocation.Token).ConfigureAwait(false);
                     }
 
-                    if (ack is not { Accepted: true } || ack.SubscriptionId != id)
+                    if (ack is not { Accepted: true, Generation: > 0 } || ack.SubscriptionId != id || ack.GatewaySessionId != session)
                     {
                         release = ack is { Accepted: true };
                         throw new MoavSubscriptionException(id, MoavSubscriptionException.ProtocolErrorCode, "Invalid health acknowledgement.");
                     }
 
+                    registration.Token.ThrowIfCancellationRequested();
+                    handle.Confirm(ack.Generation);
                     handle.Set(SubscriptionStatus.Live);
                     handle.Ready.TrySetResult();
                     if (registered)
@@ -311,7 +320,10 @@ public sealed partial class CommunicationClient
 
         try
         {
-            handle.Changed(HealthWire.Changed(payload));
+            if (!handle.TryChange(HealthWire.Changed(payload)))
+            {
+                Interlocked.Increment(ref unroutedEvents);
+            }
         }
         catch (MoavConnectionException ex)
         {
@@ -339,7 +351,7 @@ public sealed partial class CommunicationClient
         return Task.WhenAll(active.Select(handle => handle.Worker));
     }
 
-    [LoggerMessage(Level = LogLevel.Warning, Message = "A health callback failed; the subscription stays live")]
+    [LoggerMessage(Level = LogLevel.Warning, Message = "A health callback failed")]
     private partial void LogHealthCallbackFailed(Exception exception);
 
     [LoggerMessage(Level = LogLevel.Warning, Message = "Reading health to reconcile a restored subscription failed")]

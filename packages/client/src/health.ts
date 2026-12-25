@@ -83,6 +83,8 @@ export class HealthWatch implements HealthSubscription {
   readonly #detached = new AbortController();
   #id = '';
   #session = '';
+  #generation: string | undefined;
+  readonly #early = new Map<string, SystemHealth>();
   #events = 0;
   #registration: Promise<unknown> | undefined;
   #release: Promise<void> | undefined;
@@ -102,6 +104,8 @@ export class HealthWatch implements HealthSubscription {
   async start(id: string, session: string): Promise<void> {
     this.#id = id;
     this.#session = session;
+    this.#generation = undefined;
+    this.#early.clear();
     const signal = this.#controller.signal;
     const invocation = this.#context.hub.invoke('SubscribeHealth', { subscriptionId: id });
     this.#registration = invocation;
@@ -119,7 +123,14 @@ export class HealthWatch implements HealthSubscription {
     if (ack['accepted'] !== true) this.#id = '';
     if (ack['accepted'] !== true || ack['subscriptionId'] !== id || ack['gatewaySessionId'] !== session)
       reader.fail('$', 'unexpected acknowledgement');
+    reader.int64(ack, 'generation', '$');
+    const generation = reader.string(ack, 'generation', '$');
+    if (BigInt(generation) <= 0n) reader.fail('$.generation', 'expected a positive generation');
+    this.#generation = generation;
     this.state = 'live';
+    const early = this.#early.get(generation);
+    this.#early.clear();
+    if (early) this.#accept(early);
   }
 
   interrupt(): void {
@@ -192,12 +203,21 @@ export class HealthWatch implements HealthSubscription {
     try {
       const change = validateHealthChanged(payload);
       if (change.gatewaySessionId !== this.#session) return;
-      this.#events++;
-      this.#offer(change.health);
+      if (this.#generation === undefined) {
+        // Bound the latest snapshots retained while waiting for the gateway's generation.
+        if (this.#early.size >= 8 && !this.#early.has(change.generation))
+          reader.fail('$.generation', 'too many health generations before acknowledgement');
+        this.#early.set(change.generation, change.health);
+      } else if (this.#generation === change.generation) this.#accept(change.health);
     } catch (error) {
       this.fail(error);
     }
   };
+
+  #accept(health: SystemHealth): void {
+    this.#events++;
+    this.#offer(health);
+  }
 
   /** A hub event that arrives during the read is at least as new, so the read is then dropped. */
   async #reconcile(signal: AbortSignal): Promise<void> {

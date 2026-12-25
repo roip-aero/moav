@@ -251,6 +251,8 @@ internal sealed class HubSeams : IHubFilter
     /// <summary>Runs after the gateway registered a health subscription, before its invocation completes.</summary>
     public Func<Task>? AfterHealthRegistration { get; set; }
 
+    public Func<SubscriptionAck, SubscriptionAck>? RewriteHealthAck { get; set; }
+
     private int unsubscribeInvocations;
 
     /// <summary>Rewrites the subscribe invocation result (after the event was sent from the original); null leaves it.</summary>
@@ -287,7 +289,7 @@ internal sealed class HubSeams : IHubFilter
         if (SilenceHealth && invocationContext.HubMethodName == HubNames.SubscribeHealth
             && invocationContext.HubMethodArguments[0] is SubscribeHealthRequest silent)
         {
-            return new SubscriptionAck("synthetic", 1, silent.SubscriptionId, 1, true, null, []);
+            return HealthRegistrations.Last().Ack with { SubscriptionId = silent.SubscriptionId };
         }
 
         var result = await next(invocationContext);
@@ -298,6 +300,8 @@ internal sealed class HubSeams : IHubFilter
             {
                 await after();
             }
+
+            return RewriteHealthAck?.Invoke(health) ?? health;
         }
 
         if (invocationContext.HubMethodName == HubNames.SubscribeSignals && result is SubscriptionAck { Accepted: true } ack)

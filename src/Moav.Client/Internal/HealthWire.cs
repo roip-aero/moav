@@ -32,11 +32,11 @@ internal static class HealthWire
         return Read<SystemDiagnostics>(body);
     }
 
-    public static SystemHealth Changed(JsonElement envelope)
+    public static HealthChanged Changed(JsonElement envelope)
     {
         Require(envelope, "gatewaySessionId", "generation", "subscriptionId", "health");
         CheckHealth(envelope.GetProperty("health"));
-        return Read<HealthChanged>(envelope).Health;
+        return Read<HealthChanged>(envelope);
     }
 
     private static void CheckHealth(JsonElement body)

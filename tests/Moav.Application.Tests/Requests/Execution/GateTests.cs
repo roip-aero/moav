@@ -6,6 +6,18 @@ namespace Moav.Application.Tests.Requests.Execution;
 public sealed class GateTests
 {
     [Fact]
+    public async Task Accepted_operation_fails_without_invocation_when_origin_disconnects()
+    {
+        await using var h = new ExecutionHarness();
+        var id = await h.SubmitAsync();
+        h.Provider.Interrupt();
+        await h.DispatchAsync();
+        await ExecutionHarness.UntilAsync(() => h.Provider.Calls.Count != 0 || h.Status(id) == RequestStatus.Failed);
+        Assert.Empty(h.Provider.Calls);
+        Assert.Equal(Moav.Contracts.Errors.ErrorCodes.ProviderUnavailable, h.Ledger[id].Detail.Outcome!.Error?.Code);
+    }
+
+    [Fact]
     public async Task Blocked_deadline_crossed_during_scheduling_still_wakes_dispatch()
     {
         await using var h = new ExecutionHarness();

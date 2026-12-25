@@ -1,5 +1,7 @@
 using Moav.Application.Catalog;
 using Moav.Application.Requests.Abstractions;
+using Moav.Application.Requests.Admission;
+using Moav.Contracts.Errors;
 using Moav.Contracts.Requests;
 using Moav.Domain.Requests;
 using Moav.Provider.Abstractions;
@@ -67,6 +69,13 @@ public sealed partial class RequestDispatcher
             if (stopping || execution.Cancellation.IsCancellationRequested || time.GetUtcNow() >= execution.Deadline)
             {
                 outcome = new HandlerOutcome(HandlerEnd.Stopped);
+            }
+            else if (executor is IProviderHealth health && !RequestAdmissionService.AllowsExecution(plan,
+                health.Current.Sources.Any(source => source.ProviderId == request.Detail.ProviderId &&
+                    source.Connectivity is SourceConnectivity.Connected or SourceConnectivity.Degraded)))
+            {
+                outcome = new HandlerOutcome(HandlerEnd.Failed,
+                    Error: new RequestError(ErrorCodes.ProviderUnavailable, "The provider is unavailable."));
             }
             else
             {

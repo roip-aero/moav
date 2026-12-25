@@ -150,3 +150,11 @@ M5 covered the durable request lifecycle: operation contracts, the SQLite reques
   - T-66 (Claude; test ledger isolation).
 - **Milestone gate:** Codex returned NOT READY, with 6 high, 11 medium and 2 low findings (`.agents/reviews/M5-gate-review.md`). Fixed in T-75 to T-77 (Codex). Claude's follow-up check (`M5-fix-check.md`) found 17 fixed and 1 partial; that one, M8, was fixed in T-78 (Claude). H6, the crash and parity exit gate, was resolved by T-59.
 - **Gate on main:** 1,594 .NET tests with 0 warnings, 582 `@moav/client` tests (1 parity driver skipped by design) and 59 `@moav/demo` tests, Playwright 2/2, smoke test matched.
+
+## M6 complete (2026-12-25)
+
+M6 covered the gateway's current report and schema reads, NuGet and npm packaging with `Moav.Provider.Testing`, typed reads, a bounded cache and recovery parity in both SDKs, the shared BFF subscription manager, isolated package examples, the reference BFF, and exit evidence:
+
+- **Implementation:** T-67 to T-74. Claude did T-67 to T-73; T-74 was started by Codex and finished by Claude.
+- **Milestone gate:** Codex returned NOT READY, with 6 high, 7 medium and 2 low findings (`.agents/reviews/M6-gate-review.md`), including the operations-catalog fixture and silent readiness problems. Fixed in T-87 to T-89 (Codex, with Claude as fallback).
+- **Gate on main:** 1,977 .NET tests with 0 warnings; SDK, demo, Playwright and smoke all green.

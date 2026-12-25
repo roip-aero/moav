@@ -26,6 +26,8 @@ internal static class SelfCheck
         Streams();
         RawPages();
         Stop();
+        JobVerdicts();
+        Record();
         await HistoryAsync();
         Console.WriteLine($"Self-check: {passed} passed, {broken} failed.");
         return broken;
@@ -117,6 +119,71 @@ internal static class SelfCheck
         Expect(Failures(counts with { QueueDepthAtStop = null }, sound).Count == 1, "an unsampled queue explains nothing");
         Expect(Failures(counts, sound with { Missing = 3, Uncounted = 3 }).Count == 1,
             "committed reports absent from history are unexplained");
+    }
+
+    // M9 M1: a release run and the smoke ceiling turn disclosed loss and missed targets into failures.
+    private static void JobVerdicts()
+    {
+        static Target Met(string verdict) => new("row", 100, 50, 10, verdict);
+        static Phase Window(string name, long lost, params Target[] targets) => new(name, true, [],
+            new(10, 300, 300, 300, 300, 7500, 0), new(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, lost, 0), [.. targets], [], [], null);
+        static Launch Launched(Phase phase, long missing = 0, long delivery = 0) => new("Mixed", "Sustained", false, [], 0,
+            [phase], [new("backend", 1, 1, 1, [], 1, 1000 - delivery, 0, 0, 1, 1, delivery, 0, 0, 0, 0, delivery, 0, [])],
+            new(new(3000, 3000, 0, 0, 0, 3000, 3000, 3000 - missing, missing, 0), 0, 0,
+                new Holes(missing, missing, 0, 0, 0, 0, 0, 0, true, Zero)), [], [], [], []);
+        static int Released(Launch launch)
+        {
+            var failures = new List<string>();
+            Gates.Release([launch], failures);
+            return failures.Count;
+        }
+
+        Expect(Released(Launched(Window("window-1", 0, Met("pass")))) == 0, "a sound release run passes");
+        Expect(Released(Launched(Window("window-1", 1, Met("pass")))) == 1, "one report lost in a window fails a release run");
+        Expect(Released(Launched(Window("window-1", 0), missing: 1)) == 1, "loss between windows fails a release run");
+        Expect(Released(Launched(Window("window-1", 0), delivery: 1)) == 1, "disclosed delivery loss fails a release run");
+        foreach (var verdict in (string[])["fail", "incomplete", "not measured"])
+        {
+            Expect(Released(Launched(Window("window-1", 0, Met(verdict)))) == 1, $"a '{verdict}' target fails a release run");
+        }
+
+        Expect(Released(Launched(Window("overload", 3000, Met("fail")))) == 0, "deliberate overload is not supported workload");
+
+        var recorded = LossCeilings.Read();
+        int Over(string phase, double fraction, long delivery = 0)
+        {
+            var missing = (long)(3000 * fraction);
+            var failures = new List<string>();
+            Gates.Ceilings([Launched(Window(phase, missing), phase == "peak-burst" ? missing : 0, delivery)], recorded, failures);
+            return failures.Count;
+        }
+
+        Expect(Over("sustained", 0) == 0, "no loss is within the recorded ceiling");
+        Expect(Over("sustained", 0.95) == 1, "95% sustained loss is above the recorded ceiling");
+        Expect(Over("recovery", 0.95) == 1, "95% recovery loss is above the recorded ceiling");
+        Expect(Over("sustained", 0, delivery: 100) == 1, "10% delivery loss is above the recorded ceiling");
+        Expect(Over("unrecorded", 0) == 1, "a phase with no recorded ceiling fails");
+
+        // The burst's 3,000 admitted reports are its rate over ten seconds.
+        Expect(Over("peak-burst", 0.75) == 0, "the recorded burst loss is within its ceilings");
+        Expect(Over("peak-burst", 0.95) == 2, "95% burst loss is above the burst and the launch ceilings");
+    }
+
+    // M9 M3 and L2: what the result says was not run, and on what machine.
+    private static void Record()
+    {
+        const string two = "2-hour retention endurance";
+        const string eight = "8-hour release endurance";
+        Expect(Gates.NotRun("smoke", TimeSpan.Zero) is [two, eight], "smoke ran neither long run");
+        Expect(Gates.NotRun("benchmark", TimeSpan.FromHours(9)) is [two, eight], "only endurance counts as endurance");
+        Expect(Gates.NotRun("endurance", TimeSpan.FromMinutes(115)) is [two, eight], "115 minutes is not two hours");
+        Expect(Gates.NotRun("endurance", TimeSpan.FromHours(2)) is [eight], "a two-hour run is not the eight-hour run");
+        Expect(Gates.NotRun("endurance", TimeSpan.FromHours(8)) is [], "an eight-hour run does not report itself as not run");
+
+        Expect(Machine.Processor(null, ["processor\t: 0", "model name\t: Synthetic CPU 1"]) == "Synthetic CPU 1",
+            "the processor is read from cpuinfo");
+        Expect(Machine.Processor("Synthetic Family 6", []) == "Synthetic Family 6", "Windows names it in the environment");
+        Expect(!OperatingSystem.IsLinux() || Machine.Processor() is not null, "this machine's processor is recorded");
     }
 
     // B2: the history rule, against databases written by the gateway's own store.

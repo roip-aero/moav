@@ -71,6 +71,13 @@ internal static class Scenarios
         var phases = new List<Phase>();
         var trend = new List<object>();
         await run.ConnectAsync(token);
+        // A raw page asks for the last minute of history. A release run fails on a short page, so it first lets that
+        // minute exist. Loss during the warm-up still counts: the launch's final account covers it.
+        if (options.Release)
+        {
+            await Task.Delay(Queries.RawWindow, token);
+        }
+
         var remaining = duration;
         for (var i = 0; i < count; i++)
         {

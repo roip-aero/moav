@@ -50,6 +50,7 @@ internal static class Queries
 {
     public const int CurrentStreams = 200;
     public const int RawItems = 10_000;
+    public static readonly TimeSpan RawWindow = TimeSpan.FromMinutes(1);
     public const int Series = 20;
     public const int BucketsPerSeries = 500;
 
@@ -76,7 +77,7 @@ internal static class Queries
                 try
                 {
                     var page = await client.QuerySignalHistoryAsync(
-                        new HistoryQuery<SignalKey>(raw, Text(now.AddMinutes(-1)), Text(now), TimeBasis.Received, Limit: RawItems), stop);
+                        new HistoryQuery<SignalKey>(raw, Text(now - RawWindow), Text(now), TimeBasis.Received, Limit: RawItems), stop);
                     var elapsed = watch.Elapsed.TotalMilliseconds;
                     var items = page.Items.SelectMany(s => s.Items).ToList();
                     into.AddRawPage(items.Count, elapsed);

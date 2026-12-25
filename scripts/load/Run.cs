@@ -29,7 +29,7 @@ internal sealed record Launch(string Profile, string RateProfile, bool Export, D
 
 internal sealed record PhaseDurations(TimeSpan Sustained, TimeSpan Overload, TimeSpan Recovery, TimeSpan PeakRecovery, TimeSpan SeedSpan);
 
-internal sealed record Options(string WorkDirectory, int Seed, PhaseDurations Durations, bool SeriesQuery);
+internal sealed record Options(string WorkDirectory, int Seed, PhaseDurations Durations, bool SeriesQuery, bool Release = false);
 
 /// <summary>One gateway launch: its consumers, phases, queries and end-to-end accounting.</summary>
 internal sealed class Run : IAsyncDisposable

@@ -30,6 +30,7 @@ var seed = 105;
 var retention = 0;
 string? output = null;
 var seriesQuery = true;
+var release = false;
 var workRoot = Path.GetTempPath();
 for (var i = 0; i < args.Length; i++)
 {
@@ -42,6 +43,10 @@ for (var i = 0; i < args.Length; i++)
         case "--duration":
             mode = "endurance";
             duration = TimeSpan.Parse(Value(), CultureInfo.InvariantCulture);
+            break;
+        // Release evidence: any supported-workload loss or missed target fails the run.
+        case "--release":
+            release = true;
             break;
         // Diagnostic: separates the cost of the one-hour series query from the rest of the workload.
         case "--without-series-query":
@@ -60,7 +65,7 @@ for (var i = 0; i < args.Length; i++)
             workRoot = Value();
             break;
         default:
-            Console.Error.WriteLine($"Unknown option {args[i]}. Use --smoke, --duration hh:mm:ss, --microbench, --self-check or no option for the benchmark.");
+            Console.Error.WriteLine($"Unknown option {args[i]}. Use --smoke, --duration hh:mm:ss [--release], --microbench, --self-check or no option for the benchmark.");
             return 2;
     }
 }
@@ -68,6 +73,12 @@ for (var i = 0; i < args.Length; i++)
 if (mode == "endurance" && duration <= TimeSpan.Zero)
 {
     Console.Error.WriteLine("--duration must be positive.");
+    return 2;
+}
+
+if (release && mode != "endurance")
+{
+    Console.Error.WriteLine("--release needs --duration.");
     return 2;
 }
 
@@ -92,7 +103,7 @@ try
         "endurance" => new PhaseDurations(duration, TimeSpan.Zero, TimeSpan.Zero, TimeSpan.Zero, TimeSpan.FromHours(1)),
         _ => new PhaseDurations(Seconds(90), Seconds(20), Seconds(30), Seconds(20), TimeSpan.FromHours(1)),
     };
-    var options = new Options(work, seed, durations, seriesQuery);
+    var options = new Options(work, seed, durations, seriesQuery, release);
     if (mode == "endurance")
     {
         endurance = await Scenarios.EnduranceAsync(options, retention == 0 ? 60 : retention, launches, cancel.Token);
@@ -117,12 +128,23 @@ if (fatal is not null)
     failures.Add("The run did not complete: " + fatal.Split('\n')[0].Trim());
 }
 
+if (release)
+{
+    Gates.Release(launches, failures);
+}
+
+if (mode == "smoke")
+{
+    Gates.Ceilings(launches, LossCeilings.Read(), failures);
+}
+
 var findings = launches.SelectMany(l => l.Findings.Select(f => $"{l.Profile}/{l.RateProfile}{(l.Export ? "/export" : "")}: {f}")).ToList();
 var gatewayAssembly = GatewayHost.Assembly;
 var drive = new DriveInfo(Path.GetPathRoot(Path.GetFullPath(work))!);
 var report = new
 {
     mode,
+    release,
     status = failures.Count > 0 ? "failed" : findings.Count > 0 ? "passed-with-findings" : "passed",
     failures,
     findings,
@@ -138,7 +160,7 @@ var report = new
     {
         os = RuntimeInformation.OSDescription,
         architecture = RuntimeInformation.OSArchitecture.ToString(),
-        processor = Environment.GetEnvironmentVariable("PROCESSOR_IDENTIFIER"),
+        processor = Machine.Processor(),
         logicalProcessors = Environment.ProcessorCount,
         memoryBytes = GC.GetGCMemoryInfo().TotalAvailableMemoryBytes,
         workDrive = new { drive.DriveFormat, drive.TotalSize, drive.AvailableFreeSpace },
@@ -161,7 +183,7 @@ var report = new
     concurrency = new { gatewayLogicalProcessors = GatewayProcess.Cores, gatewayHeapLimitBytes = GatewayProcess.HeapLimitBytes, historyQueryLoops = 1, seriesQuery },
     storage = new { engine = "SQLite WAL, synchronous=FULL", budgetBytes = 10L * 1024 * 1024 * 1024, note = "Per-launch settings are under launches[].settings." },
     percentileMethod = "Nearest rank over every value in 0.1 ms bins (upper bin edge); samples are every Nth raw value, N = sampleEvery.",
-    notRun = new[] { "8-hour release endurance" },
+    notRun = Gates.NotRun(mode, fatal is null ? duration : TimeSpan.Zero),
     endurance,
     fatal,
     launches,

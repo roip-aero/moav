@@ -25,7 +25,8 @@ service; no collector is part of the stack.
 | Command | Needs Docker | Checks |
 | --- | --- | --- |
 | `node scripts/compose-check.mjs [--self-test]` | no | Loopback ports, networks, users, health checks, volumes, build context |
-| `node scripts/compose-smoke.mjs` | yes | Build, start, live value, restart, history and request survive, cleanup |
+| `node scripts/compose-smoke.mjs` | yes | Build, start, live value, restart, history and request survive, BFF connected to the gateway, cleanup |
+| `node scripts/compose-smoke.mjs --self-test` | no | The smoke's BFF rule, and that CI runs these checks and `--release` endurance |
 | `npx playwright test --config deploy/e2e/playwright.config.ts` | yes | The served demo: states, recovery, accessibility, page width |
 | `npx playwright test --config deploy/e2e/playwright.local.config.ts` | no | The same specs against a local gateway. Says nothing about Compose |
 

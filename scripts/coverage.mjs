@@ -205,6 +205,22 @@ function measureTypeScript() {
   return path.join(directory, 'coverage-summary.json');
 }
 
+/** Keys that occur twice in one object of a JSON text; a parser silently keeps only the last of them. */
+function duplicateKeys(text) {
+  const objects = [];
+  const found = [];
+  for (const [token, string, colon] of text.matchAll(/("(?:[^"\\]|\\.)*")(\s*:)?|[{}]/g)) {
+    if (token === '{') objects.push(new Set());
+    else if (token === '}') objects.pop();
+    else if (colon) {
+      const keys = objects.at(-1);
+      if (keys.has(string)) found.push(JSON.parse(string));
+      keys.add(string);
+    }
+  }
+  return found;
+}
+
 function selfTest() {
   const fixtures = path.join(root, 'scripts', 'coverage-fixtures');
   const work = mkdtempSync(path.join(tmpdir(), 'moav-coverage-'));
@@ -225,6 +241,12 @@ function selfTest() {
     return { status, text: stdout + stderr };
   };
   const cases = {
+    'the tool manifest names each tool once, and only the tool this script runs'() {
+      assert.deepEqual(duplicateKeys('{"a":{"b":1},"c":{"b":"{","b":2}}'), ['b']);
+      const manifest = readFileSync(path.join(root, 'dotnet-tools.json'), 'utf8');
+      assert.deepEqual(duplicateKeys(manifest), []);
+      assert.deepEqual(Object.keys(JSON.parse(manifest).tools), ['coverlet.console']);
+    },
     'groups at their targets pass, without generated code'() {
       const { status, text } = check('pass', 'pass', {});
       assert.equal(status, 0, text);

@@ -10,9 +10,12 @@ namespace Moav.Gateway.Api;
 
 internal static partial class HistoryEndpoints
 {
+    /// <summary>History exports streamed at once.</summary>
+    public const int MaximumExports = 2;
+
     private static void MapExport(RouteGroupBuilder history)
     {
-        var permits = new SemaphoreSlim(2, 2);
+        var permits = new SemaphoreSlim(MaximumExports, MaximumExports);
         history.MapPost("/export", (HttpContext context, ExportRequest request) => ExportAsync(context, request, permits))
             .Produces<Stream>(200, "text/csv", "application/zip")
             .ProducesProblem(400).ProducesProblem(415).ProducesProblem(429).ProducesProblem(503)

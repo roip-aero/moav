@@ -8,6 +8,7 @@ using Moav.Application.History.Contracts;
 using Moav.Application.History.Maintenance;
 using Moav.Application.History.Models;
 using Moav.Application.History.Recording;
+using Moav.Application.Ingestion;
 using Moav.Application.Requests.Abstractions;
 using Moav.Application.Requests.Admission;
 using Moav.Application.Requests.Notifications;
@@ -65,13 +66,24 @@ internal static class GatewayComposition
     }
 
     // The application maintenance loop supplies a one-hour cutoff. Shift only normal cleanup.
-    private sealed class RetentionPolicy(IHistoryMaintenance inner, HistoryOptions options) : IHistoryMaintenance
+    private sealed class RetentionPolicy(IHistoryMaintenance inner, HistoryOptions options, TimeProvider time, GatewayMetrics metrics)
+        : IHistoryMaintenance
     {
-        public Task<RetentionResult> ApplyRetentionAsync(RetentionRequest request, CancellationToken cancellationToken) =>
-            inner.ApplyRetentionAsync(request.UnderPressure ? request : request with
+        public async Task<RetentionResult> ApplyRetentionAsync(RetentionRequest request, CancellationToken cancellationToken)
+        {
+            var started = time.GetTimestamp();
+            try
             {
-                ReceivedBefore = request.ReceivedBefore.AddMinutes(60 - options.RetentionMinutes)
-            }, cancellationToken);
+                return await inner.ApplyRetentionAsync(request.UnderPressure ? request : request with
+                {
+                    ReceivedBefore = request.ReceivedBefore.AddMinutes(60 - options.RetentionMinutes)
+                }, cancellationToken).ConfigureAwait(false);
+            }
+            finally
+            {
+                metrics.RetentionApplied(time.GetElapsedTime(started));
+            }
+        }
     }
 
     public static IServiceCollection AddGatewayCore(this IServiceCollection services)
@@ -95,7 +107,8 @@ internal static class GatewayComposition
                 RetryDelay = TimeSpan.FromMilliseconds(options.RetryDelayMs),
                 MaxRetryDelay = TimeSpan.FromMilliseconds(options.MaxRetryDelayMs),
                 FlushInterval = TimeSpan.FromMilliseconds(options.FlushIntervalMs),
-                ShutdownTimeout = TimeSpan.FromMilliseconds(options.ShutdownTimeoutMs)
+                ShutdownTimeout = TimeSpan.FromMilliseconds(options.ShutdownTimeoutMs),
+                BatchWritten = sp.GetRequiredService<GatewayMetrics>().HistoryBatchWritten
             });
         });
         services.AddSingleton(sp =>
@@ -103,12 +116,17 @@ internal static class GatewayComposition
             var options = sp.GetRequiredService<IOptions<HistoryOptions>>().Value;
             var store = sp.GetRequiredService<IHistoryStore>();
             var time = sp.GetRequiredService<TimeProvider>();
-            return new HistoryMaintenance(new RetentionPolicy(store, options), time,
+            return new HistoryMaintenance(new RetentionPolicy(store, options, time, sp.GetRequiredService<GatewayMetrics>()), time,
                 usage => usage.DatabaseBytes + usage.WalBytes - usage.ReusableBytes > options.BudgetBytes,
                 options.MaintenanceBatchSize);
         });
         services.AddSingleton<HistoryRuntime>();
         services.AddSingleton<GatewayMetrics>();
+        services.AddSingleton<FailureLimiter>();
+        // Every gateway meter is exported (operations.md "Evidence and degradation"). The request meter is added with requests.
+        services.AddOpenTelemetry().WithMetrics(metrics => metrics
+            .AddMeter(IngestionMetrics.MeterName)
+            .AddMeter(GatewayMetrics.MeterName));
         services.AddSingleton<SubscriptionDispatcher>();
         // Startup filters wrap in registration order: a refused origin must not reach the connection ceiling.
         services.AddSingleton<IStartupFilter, OriginFilter>();

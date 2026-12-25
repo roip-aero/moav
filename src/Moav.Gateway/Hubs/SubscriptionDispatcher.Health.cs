@@ -78,7 +78,7 @@ internal sealed partial class SubscriptionDispatcher
         catch (Exception error)
         {
             state.Initialized.TrySetException(error);
-            LogDeliveryFailed(logger, error);
+            DeliveryFailed(error);
             lock (connection.Sync)
             {
                 if (!connection.Health.TryGetValue(id, out var active) || active != state)

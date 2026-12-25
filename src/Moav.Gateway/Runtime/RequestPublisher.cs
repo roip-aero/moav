@@ -9,6 +9,7 @@ namespace Moav.Gateway.Runtime;
 internal sealed partial class RequestPublisher(
     RequestNotificationBroker broker,
     RequestMetrics metrics,
+    FailureLimiter limiter,
     ILogger<RequestPublisher> logger) : IRequestNotifications
 {
     public void Committed(StoredRequest request, RequestEvent committed)
@@ -22,7 +23,10 @@ internal sealed partial class RequestPublisher(
         catch (Exception error) when (error is not OutOfMemoryException)
         {
             // The revision is committed; consumers reconcile through queries.
-            LogFailed(logger, error.GetType().Name);
+            if (limiter.Allow("request.notification:" + error.GetType().Name))
+            {
+                LogFailed(logger, error.GetType().Name);
+            }
         }
     }
 

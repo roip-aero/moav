@@ -6,16 +6,20 @@ using Moav.Contracts.Errors;
 using Moav.Contracts.History;
 using Moav.Contracts.Serialization;
 using Moav.Gateway.Composition;
+using Moav.Gateway.Diagnostics;
 using Moav.Gateway.Runtime;
 
 namespace Moav.Gateway.Api;
 
 internal static partial class HistoryEndpoints
 {
+    /// <summary>Historical queries served at once.</summary>
+    public const int MaximumQueries = 16;
+
     public static void Map(RouteGroupBuilder api)
     {
         var history = api.MapGroup("/history");
-        var permits = new SemaphoreSlim(16, 16);
+        var permits = new SemaphoreSlim(MaximumQueries, MaximumQueries);
         history.AddEndpointFilter((context, next) => StorageAsync(context, next, permits));
         MapRaw(history);
         MapExport(history);
@@ -48,6 +52,8 @@ internal static partial class HistoryEndpoints
                     return ApiProblems.Create(context, 429, HistoryErrors.QueryLimit, "History query limit reached.",
                         "All 16 history readers are busy. Retry after one second or reduce concurrent requests.");
                 }
+                var time = context.RequestServices.GetRequiredService<TimeProvider>();
+                var started = time.GetTimestamp();
                 try
                 {
                     return await next(invocation).ConfigureAwait(false);
@@ -55,12 +61,18 @@ internal static partial class HistoryEndpoints
                 finally
                 {
                     permits.Release();
+                    context.RequestServices.GetRequiredService<GatewayMetrics>()
+                        .HistoryQueried(QueryKind(context), time.GetElapsedTime(started));
                 }
             }
         }
         catch (Exception ex) when (ex is not OutOfMemoryException && !context.RequestAborted.IsCancellationRequested)
         {
-            LogReadFailure(context.RequestServices.GetRequiredService<ILogger<HistoryRuntime>>(), ex);
+            var failure = ex.GetType().Name;
+            if (context.RequestServices.GetRequiredService<FailureLimiter>().Allow("history.read:" + failure))
+            {
+                LogReadFailure(context.RequestServices.GetRequiredService<ILogger<HistoryRuntime>>(), failure);
+            }
             if (context.Response.HasStarted)
             {
                 context.Abort();
@@ -71,8 +83,36 @@ internal static partial class HistoryEndpoints
         return ApiProblems.Create(context, 503, HistoryErrors.Unavailable, "History is unavailable.", "The recorder could not start or storage could not be read.");
     }
 
-    [LoggerMessage(Level = LogLevel.Warning, Message = "History read failed")]
-    private static partial void LogReadFailure(ILogger logger, Exception exception);
+    // A fixed set of kinds: the metric label never carries request values.
+    private static string QueryKind(HttpContext context)
+    {
+        var path = context.Request.Path.Value?.TrimEnd('/') ?? string.Empty;
+        if (path.EndsWith("/signals/query", StringComparison.OrdinalIgnoreCase))
+        {
+            return "signals";
+        }
+
+        if (path.EndsWith("/reports/query", StringComparison.OrdinalIgnoreCase))
+        {
+            return "reports";
+        }
+
+        if (path.EndsWith("/recovery/query", StringComparison.OrdinalIgnoreCase))
+        {
+            return "recovery";
+        }
+
+        if (path.EndsWith("/export", StringComparison.OrdinalIgnoreCase))
+        {
+            return "export";
+        }
+
+        return path.Contains("/history/reports/", StringComparison.OrdinalIgnoreCase) ? "parent" : "availability";
+    }
+
+    // Exception messages may quote stored data, so only the type is logged.
+    [LoggerMessage(Level = LogLevel.Warning, Message = "History read failed ({Failure})")]
+    private static partial void LogReadFailure(ILogger logger, string failure);
 
     private static bool Utc(string? text, out DateTimeOffset result) =>
         UtcTimestamp.TryParse(text, out result) && (text!.EndsWith('Z') || text.EndsWith("+00:00", StringComparison.Ordinal));

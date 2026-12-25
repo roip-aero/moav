@@ -36,6 +36,41 @@ export interface paths {
     readonly patch?: never;
     readonly trace?: never;
   };
+  readonly '/api/v1/system/capabilities': {
+    readonly parameters: {
+      readonly query?: never;
+      readonly header?: never;
+      readonly path?: never;
+      readonly cookie?: never;
+    };
+    readonly get: {
+      readonly parameters: {
+        readonly query?: never;
+        readonly header?: never;
+        readonly path?: never;
+        readonly cookie?: never;
+      };
+      readonly requestBody?: never;
+      readonly responses: {
+        /** @description OK */
+        readonly 200: {
+          headers: {
+            readonly [name: string]: unknown;
+          };
+          content: {
+            readonly 'application/json': components['schemas']['SystemCapabilities'];
+          };
+        };
+      };
+    };
+    readonly put?: never;
+    readonly post?: never;
+    readonly delete?: never;
+    readonly options?: never;
+    readonly head?: never;
+    readonly patch?: never;
+    readonly trace?: never;
+  };
   readonly '/api/v1/system/health': {
     readonly parameters: {
       readonly query?: never;
@@ -1797,6 +1832,63 @@ export interface components {
      * @enum {unknown}
      */
     readonly Availability: 'present' | 'null' | 'absent';
+    /** @description Effective ceilings (operations.md "Resource ceilings"). */
+    readonly CapabilityLimits: {
+      /**
+       * Format: int32
+       * @description Hub connections served by the gateway.
+       */
+      readonly maxConnections: number;
+      /**
+       * Format: int32
+       * @description Catalog entities.
+       */
+      readonly maxEntities: number;
+      /**
+       * Format: int32
+       * @description Active stream identities.
+       */
+      readonly maxStreamIdentities: number;
+      /**
+       * Format: int32
+       * @description Signal streams one connection may select.
+       */
+      readonly maxSignalStreamsPerConnection: number;
+      /**
+       * Format: int32
+       * @description Report streams one connection may select.
+       */
+      readonly maxReportStreamsPerConnection: number;
+      /**
+       * Format: int32
+       * @description Observations in one live batch.
+       */
+      readonly maxBatchItems: number;
+      /**
+       * Format: int32
+       * @description Longest batching delay of an eligible observation.
+       */
+      readonly maxBatchDelayMs: number;
+      /**
+       * Format: int32
+       * @description Size of one incoming report.
+       */
+      readonly maxIncomingReportBytes: number;
+      /**
+       * Format: int32
+       * @description Nesting depth of one incoming report.
+       */
+      readonly maxJsonDepth: number;
+      /**
+       * Format: int32
+       * @description Characters in an identifier.
+       */
+      readonly maxIdentifierLength: number;
+      /** @description History ceilings, absent when history is disabled. */
+      readonly history?: components['schemas']['HistoryCapabilityLimits'];
+      /** @description Operation and request ceilings, absent for a read-only provider. */
+      readonly operations?: components['schemas']['OperationCapabilityLimits'];
+    };
     /** @description Revisioned, immutable catalog snapshot exposed by the gateway. A deployment changes catalog only on restart. */
     readonly CatalogManifest: {
       /** @description Gateway API version, e.g. `1.0`. */
@@ -1940,6 +2032,24 @@ export interface components {
       readonly available?: components['schemas']['ReceiptRange'];
       readonly receiptCoverage: components['schemas']['ReceiptCoverage'];
     };
+    /** @description History ceilings. */
+    readonly HistoryCapabilityLimits: {
+      /**
+       * Format: int32
+       * @description Configured retention by receipt time.
+       */
+      readonly retentionMinutes: number;
+      /**
+       * Format: int32
+       * @description Historical queries served at once.
+       */
+      readonly maxConcurrentQueries: number;
+      /**
+       * Format: int32
+       * @description Exports streamed at once.
+       */
+      readonly maxConcurrentExports: number;
+    };
     readonly HistoryGap: {
       readonly interval: components['schemas']['ReceiptRange'];
       readonly reason: string;
@@ -2053,6 +2163,34 @@ export interface components {
     readonly ObservationFlags: readonly (
       'duplicate' | 'outOfOrder' | 'outsideExpectedRange' | 'sourceTimeUnavailable'
     )[];
+    /** @description Operation and request ceilings. */
+    readonly OperationCapabilityLimits: {
+      /**
+       * Format: int32
+       * @description Size of one operation input.
+       */
+      readonly maxInputBytes: number;
+      /**
+       * Format: int32
+       * @description Size of one operation output.
+       */
+      readonly maxOutputBytes: number;
+      /**
+       * Format: int32
+       * @description Accepted requests not yet finished.
+       */
+      readonly maxPendingRequests: number;
+      /**
+       * Format: int32
+       * @description Request subscriptions of one connection.
+       */
+      readonly maxSubscriptionsPerConnection: number;
+      /**
+       * Format: int32
+       * @description Identifiers one connection may filter on.
+       */
+      readonly maxFilterIdsPerConnection: number;
+    };
     /** @description Concurrency of an operation. */
     readonly OperationConcurrency: {
       /**
@@ -2635,6 +2773,15 @@ export interface components {
       readonly timeoutMs?: number;
       /** @description Immutable snapshot. */
       readonly input: components['schemas']['JsonElement'];
+    };
+    /** @description Response of `GET /api/v1/system/capabilities`: what this deployment supports and the ceilings it enforces. */
+    readonly SystemCapabilities: {
+      /** @description API major.minor. */
+      readonly apiVersion: string;
+      /** @description Effective resource ceilings. */
+      readonly limits: components['schemas']['CapabilityLimits'];
+      /** @description Immutable snapshot. */
+      readonly features: readonly string[];
     };
     /** @description Operational counters without report contents. */
     readonly SystemDiagnostics: {

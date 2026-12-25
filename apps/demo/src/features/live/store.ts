@@ -1,488 +1,774 @@
-import { MoavConnectionError, MoavDeliveryGapError, sameStream, streamKeyToString } from '@moav/client';
+import { MoavApiError, MoavConnectionError, MoavDeliveryGapError, observationValue } from '@moav/client';
 import type {
   CatalogManifest,
   CommunicationClient,
+  CurrentReportState,
   CurrentSignalState,
-  SignalDescriptor,
+  Freshness,
+  ReportKey,
+  ReportObservation,
+  ReportSubscription,
   SignalObservation,
   SignalSubscription,
   StreamKey,
-  SubscriptionState,
+  SubscribeSignalsOptions,
 } from '@moav/client';
 import { defineStore } from 'pinia';
-import { computed, ref, shallowRef } from 'vue';
-import {
-  compareSequence,
-  EMPTY_SELECTION,
-  entityOptions,
-  findSignal,
-  reconcileSelection,
-  requiresEntity,
-  resolveStream,
-  streamInCatalog,
-  signalOptions,
-  sourceOptions,
-} from '../../catalog';
-import type { Selection } from '../../catalog';
-import { describeError, formatValue } from '../../format';
+import { computed, ref, shallowRef, watch } from 'vue';
+import { compareSequence, findSignal, sourceOptions } from '../../catalog';
+import { describeError, exactText } from '../../format';
+import { useInvestigationStore } from '../../stores/investigation';
 import { useSessionStore } from '../../stores/session';
-import type { StartOptions } from '../../stores/session';
+import { segments, silenceLimit, valueRange } from './chart';
+import type { Vertex } from './chart';
+import {
+  MAX_REPORT_STREAMS,
+  MAX_SIGNAL_STREAMS,
+  loadSelections,
+  revalidate,
+  saveSelections,
+  selectReportKey,
+  selectSignalKey,
+  selectionLabel,
+} from './selection';
+import type { PreferenceStorage, Scope, Selected } from './selection';
+import { LiveWindow, WINDOW_LIMITS } from './window';
 
-/** State of the live stream panel: the SDK handle state, plus states owned by the application. */
-export type StreamStatus =
-  'idle' | 'waitingForConnection' | 'waitingForCatalog' | 'resubscribing' | 'failed' | SubscriptionState;
-
-/** How many times a delivery gap triggers a new subscription before the stream is reported as failed. */
+/** Rendering is published at most four times a second. */
+export const PUBLISH_INTERVAL_MS = 250;
+/** Without news, what depends on time (window expiry, freshness) is refreshed this often. */
+const IDLE_PUBLISH_MS = 1000;
+/** How many times in a row a delivery gap triggers a new subscription before the stream is reported as failed. */
 export const GAP_RESUBSCRIBE_LIMIT = 1;
+const CHART_COLUMNS = 600;
+export const HISTORY_WORKSPACE_ID = 'history';
 
-interface ActiveSubscription {
-  readonly epoch: number;
-  readonly key: StreamKey;
-  readonly abort: AbortController;
-  handle?: SignalSubscription;
+export type StreamStatus =
+  | 'waitingForConnection'
+  | 'waitingForCatalog'
+  | 'subscribing'
+  | 'initializing'
+  | 'live'
+  | 'recovering'
+  | 'interrupted'
+  | 'closed'
+  | 'failed';
+
+/** How the shown observation reached the application. */
+export type Origin = 'snapshot' | 'live' | 'recovered';
+
+interface Row {
+  readonly status: StreamStatus;
+  readonly error: string | null;
+  readonly notice: string | null;
+  /** Delivery mode the gateway made effective. */
+  readonly delivery: string | undefined;
+  readonly origin: Origin | undefined;
+  /** How often a newer observation replaced the shown one. */
+  readonly updates: number;
 }
 
-/** Selection and live stream state of the single-signal view, on top of the shared session. */
+export interface SignalRow extends Row {
+  readonly latest: SignalObservation | undefined;
+  readonly freshness: Freshness;
+  readonly truncated: number;
+}
+
+export interface ReportRow extends Row {
+  readonly latest: ReportObservation | undefined;
+}
+
+export interface ChartSeries {
+  readonly id: string;
+  readonly label: string;
+  /** Stable for as long as the stream is selected. */
+  readonly slot: number;
+  readonly lines: readonly (readonly Vertex[])[];
+}
+
+export interface Chart {
+  readonly key: string;
+  readonly unit: string | undefined;
+  readonly title: string;
+  readonly min: number;
+  readonly max: number;
+  readonly series: readonly ChartSeries[];
+}
+
+export interface LiveData {
+  /** The visible interval, in gateway receipt time. */
+  readonly from: number;
+  readonly to: number;
+  readonly signals: ReadonlyMap<string, SignalRow>;
+  readonly reports: ReadonlyMap<string, ReportRow>;
+  readonly charts: readonly Chart[];
+  readonly total: number;
+  readonly truncated: number;
+}
+
+const EMPTY_DATA: LiveData = {
+  from: 0,
+  to: 0,
+  signals: new Map(),
+  reports: new Map(),
+  charts: [],
+  total: 0,
+  truncated: 0,
+};
+
+interface Subscription {
+  readonly abort: AbortController;
+  readonly backfill: boolean;
+  handle?: SignalSubscription | ReportSubscription;
+  /** The handle's snapshot promise already listened to; the SDK makes a new one after a reconnect. */
+  snapshot?: Promise<unknown>;
+  discontinuities: number;
+}
+
+/** Everything known about one selected stream while the workspace is open. */
+interface Runtime {
+  sub?: Subscription | undefined;
+  error: string | null;
+  notice: string | null;
+  gapRetries: number;
+  signal?: SignalObservation | undefined;
+  report?: ReportObservation | undefined;
+  origin?: Origin | undefined;
+  updates: number;
+  freshAt?: number | undefined;
+  snapshotFreshness?: Freshness | undefined;
+  /** Delivery was interrupted and it is not yet known whether observations are missing. */
+  interrupted: boolean;
+  interruptedAfter?: number | undefined;
+  publishedStatus?: StreamStatus;
+}
+
+function freshRuntime(): Runtime {
+  return { error: null, notice: null, gapRetries: 0, updates: 0, interrupted: false };
+}
+
+function browserStorage(): PreferenceStorage | undefined {
+  try {
+    return globalThis.localStorage;
+  } catch {
+    return undefined;
+  }
+}
+
+/** A newer observation of the same gateway session, or one of another session. */
+function supersedes(next: SignalObservation | ReportObservation, shown: typeof next | undefined): boolean {
+  return (
+    !shown ||
+    shown.gatewaySessionId !== next.gatewaySessionId ||
+    compareSequence(next.ingestionSequence, shown.ingestionSequence) > 0
+  );
+}
+
+function plotValue(observation: SignalObservation): number | null {
+  const value = observationValue(observation);
+  if (value.kind !== 'present' || observation.validity === 'invalid') {
+    return null;
+  }
+  const number = Number(exactText(value.value));
+  return Number.isFinite(number) ? number : null;
+}
+
+/** The selected streams, their subscriptions and the application-owned live window. */
 export const useMoavStore = defineStore('live', () => {
   const session = useSessionStore();
-  // Not reactive: handles are owned here and never exposed to templates.
-  let active: ActiveSubscription | undefined;
-  let desired: StreamKey | undefined;
-  let epoch = 0;
-  let gapResubscribes = 0;
-  /** True once the view released the stream; a resumed client then subscribes nothing. */
-  let released = false;
+  const investigation = useInvestigationStore();
+  const storage = browserStorage();
+  // Not reactive: handles and observations are owned here; templates see the published `data` only.
+  const runtimes = new Map<string, Runtime>();
+  const slots = new Map<string, number>();
+  const liveWindow = new LiveWindow();
+  let scope: Scope | undefined;
+  let active = false;
+  let timer: ReturnType<typeof setInterval> | undefined;
+  let dirty = false;
+  let publishedAt = 0;
+  /** Gateway clock minus the local clock, estimated from live deliveries. */
+  let clockOffset: number | undefined;
+  /** The gateway refused a backfill policy; reconnects then recover from a snapshot. */
+  let historyUnavailable = false;
 
-  const selection = ref<Selection>(EMPTY_SELECTION);
-  const stream = shallowRef<StreamKey | null>(null);
-  const streamStatus = ref<StreamStatus>('idle');
-  const streamError = ref<string | null>(null);
+  const selections = shallowRef<readonly Selected[]>([]);
+  const data = shallowRef<LiveData>(EMPTY_DATA);
+  /** Why the last selection was refused. */
+  const refusal = ref<string | null>(null);
+  /** Selections that were dropped because the catalog no longer declares them. */
   const notice = ref<string | null>(null);
-  const accepted = shallowRef<{ observation: SignalObservation; descriptor: SignalDescriptor } | null>(null);
-  const latest = computed(() => accepted.value?.observation ?? null);
-  const displayedValue = computed(() => {
-    const reading = accepted.value;
-    return reading ? formatValue(reading.observation, reading.descriptor.unit) : null;
-  });
-  const snapshotState = shallowRef<CurrentSignalState | null>(null);
-  const updates = ref(0);
-  /** True while the shown observation belongs to a subscription that has ended (interrupted, gap or failure). */
-  const stale = ref(false);
 
-  const baseUrl = computed(() => session.baseUrl);
-  const connectionState = computed(() => session.connectionState);
-  const connectionError = computed(() => session.connectionError);
   const catalog = computed(() => session.catalog);
-  const catalogError = computed(() => session.catalogError);
-  const linkStatus = computed(() => session.linkStatus);
-
-  const sources = computed(() => (catalog.value ? sourceOptions(catalog.value) : []));
-  const entities = computed(() => (catalog.value ? entityOptions(catalog.value, selection.value.providerId) : []));
-  const signals = computed(() => (catalog.value ? signalOptions(catalog.value, selection.value.providerId) : []));
-  const selectedSignal = computed(() =>
-    catalog.value ? findSignal(catalog.value, selection.value.providerId, selection.value.signalId) : undefined,
-  );
-  /** Current catalog descriptor, which may differ from the one accepted with the last reading. */
-  const streamSignal = computed(() =>
-    catalog.value && stream.value
-      ? findSignal(catalog.value, stream.value.providerId, stream.value.signalId)
-      : undefined,
-  );
-  const entityRequired = computed(() =>
-    catalog.value && selectedSignal.value ? requiresEntity(catalog.value, selectedSignal.value) : true,
-  );
-  const selectedStream = computed<StreamKey | null>(() =>
-    catalog.value ? (resolveStream(catalog.value, selection.value) ?? null) : null,
-  );
-
-  // ---- Catalog and lifecycle ----------------------------------------------------------------------------------------
-
-  /**
-   * Applies a catalog. Auto-selection happens only on the first load. A wanted stream that the catalog no longer has is
-   * released here, synchronously, before the view's selection watcher runs, so nothing can replace it with another
-   * stream; the user has to pick again.
-   */
-  function applyCatalog(manifest: CatalogManifest, previous: CatalogManifest | null): void {
-    const before = selection.value;
-    // The exact stream the user chose: the wanted stream, or the key the selection resolved to under the old catalog.
-    const chosen = desired ?? (previous ? resolveStream(previous, before) : undefined);
-    const retained = accepted.value?.descriptor;
-    if (
-      stale.value &&
-      retained &&
-      (retained.unit !== streamSignal.value?.unit || retained.valueType !== streamSignal.value?.valueType)
-    ) {
-      clearData();
-    }
-    let next = reconcileSelection(manifest, before, { autoSelect: previous === null });
-    // Rule: if that exact key (provider, entity, signal) is not a numeric stream of the new catalog, for whatever reason
-    // (signal, entity or source removed, type changed, report scope changed), the signal selection is cleared. A new
-    // key is never derived from what remains of the selection; the user picks again.
-    const lost = chosen && !streamInCatalog(manifest, chosen) ? chosen : undefined;
-    if (lost) {
-      next = { ...next, signalId: null };
-    }
-    selection.value = next;
-    if (lost) {
-      // Release synchronously, before the view's selection watcher runs.
-      watchStream(null);
-      notice.value = `${streamKeyToString(lost)} is no longer a numeric stream in the catalog; pick another stream`;
-    } else if (before.signalId !== null && next.signalId === null) {
-      notice.value = 'The selected stream is no longer in the catalog; pick another stream';
-    }
-  }
-
-  /** Releases the subscription before the client is disposed, and clears the panel afterwards. */
-  async function onStopping(): Promise<() => void> {
-    const mine = ++epoch;
-    desired = undefined;
-    await release();
-    return () => {
-      if (mine === epoch) {
-        // Only when no stream was requested during the teardown (that request now waits for the next client).
-        stream.value = null;
-        streamStatus.value = 'idle';
-        clearData();
-      }
-    };
-  }
-
-  session.extend({
-    onCatalog: applyCatalog,
-    onReady: resumeStream,
-    onStopping,
-    onResume: () => {
-      const key = selectedStream.value;
-      if (key && !released) {
-        watchStream(key);
-      }
-    },
-  });
-  if (session.catalog) {
-    applyCatalog(session.catalog, null);
-  }
-
-  function start(options: StartOptions): Promise<void> {
-    return session.start(options);
-  }
-
-  function resume(options?: StartOptions): Promise<void> {
-    return session.resume(options);
-  }
-
-  function stop(): Promise<void> {
-    return session.stop();
-  }
-
-  function loadCatalog(): Promise<boolean> {
-    return session.loadCatalog();
-  }
-
-  function retryCatalog(): Promise<void> {
-    return session.retryCatalog();
-  }
-
-  function connect(): Promise<void> {
-    return session.connect();
-  }
-
-  function reconnect(): Promise<void> {
-    return session.reconnect();
-  }
-
-  /**
-   * Subscribes the wanted stream again if it has no subscription, the connection is up and the catalog is current.
-   * Decides from the state at call time, never from the outcome of an earlier request.
-   */
-  function resumeStream(): void {
-    const client = session.client();
-    if (!client || client.connectionState !== 'connected' || !desired || active) {
-      return;
-    }
-    if (!session.catalogCurrent || !catalog.value) {
-      streamStatus.value = 'waitingForCatalog';
-      return;
-    }
-    if (!streamInCatalog(catalog.value, desired)) {
-      // applyCatalog releases such a stream; kept as a guard.
-      const lost = desired;
-      watchStream(null);
-      notice.value = `${streamKeyToString(lost)} is no longer a numeric stream in the catalog; pick another stream`;
-      return;
-    }
-    void resubscribe();
-  }
+  const signalCount = computed(() => selections.value.filter((s) => s.kind === 'signal').length);
+  const selectedIds = computed(() => new Set(selections.value.map((s) => s.id)));
 
   // ---- Selection ----------------------------------------------------------------------------------------------------
 
-  function select(change: Partial<Selection>): void {
-    const next = { ...selection.value, ...change };
-    selection.value = catalog.value ? reconcileSelection(catalog.value, next) : next;
+  function persist(): void {
+    if (scope) {
+      saveSelections(storage, scope, selections.value);
+    }
   }
 
-  function selectSource(providerId: string | null): void {
-    select({ providerId, entityId: null, signalId: null });
+  function assignSlot(id: string): void {
+    const used = new Set(slots.values());
+    let slot = 0;
+    while (used.has(slot)) slot++;
+    slots.set(id, slot);
   }
 
-  function selectEntity(entityId: string | null): void {
-    select({ entityId });
+  function add(selected: Selected | undefined): void {
+    refusal.value = null;
+    if (!selected || selectedIds.value.has(selected.id)) {
+      return;
+    }
+    const limit = selected.kind === 'signal' ? MAX_SIGNAL_STREAMS : MAX_REPORT_STREAMS;
+    if (selections.value.filter((s) => s.kind === selected.kind).length >= limit) {
+      const what = selected.kind === 'signal' ? 'numeric streams' : 'reports';
+      refusal.value = `At most ${limit} ${what} can be selected. Remove one before adding ${selectionLabel(selected)}.`;
+      return;
+    }
+    selections.value = [...selections.value, selected];
+    assignSlot(selected.id);
+    persist();
+    sync();
   }
 
-  function selectSignal(signalId: string | null): void {
-    select({ signalId });
+  function addSignal(key: StreamKey): void {
+    add(catalog.value ? selectSignalKey(catalog.value, key) : undefined);
   }
 
-  /** Resubscribe button: subscribes the current stream again after a failure. */
-  function retryStream(): void {
-    gapResubscribes = 0;
-    streamError.value = null;
-    void resubscribe();
+  function addReport(key: ReportKey): void {
+    add(catalog.value ? selectReportKey(catalog.value, key) : undefined);
   }
 
-  // ---- Live stream --------------------------------------------------------------------------------------------------
+  /** Releases and forgets one selection, without persisting. */
+  function drop(id: string): void {
+    const runtime = runtimes.get(id);
+    if (runtime) {
+      void release(runtime);
+      runtimes.delete(id);
+    }
+    liveWindow.remove(id);
+    slots.delete(id);
+    selections.value = selections.value.filter((s) => s.id !== id);
+    dirty = true;
+  }
+
+  function remove(id: string): void {
+    refusal.value = null;
+    drop(id);
+    persist();
+  }
+
+  function removeAll(): void {
+    refusal.value = null;
+    for (const { id } of selections.value) drop(id);
+    persist();
+  }
 
   /**
-   * Shows `key` live: releases the previous subscription and subscribes with a snapshot. `null` releases the current
-   * subscription (selection cleared or the view unmounted).
+   * Keeps only what the catalog still declares with the same type, and loads the stored selections when the adapter
+   * (or deployment) is another one than before.
    */
-  function watchStream(key: StreamKey | null): void {
-    released = key === null;
-    if (key ? desired && sameStream(key, desired) : !desired) {
-      return;
+  function applyCatalog(manifest: CatalogManifest): void {
+    historyUnavailable = false;
+    const next: Scope = { deployment: session.baseUrl ?? '', adapter: manifest.adapterInstanceId };
+    const rescoped = scope?.deployment !== next.deployment || scope.adapter !== next.adapter;
+    let candidates = selections.value;
+    if (rescoped) {
+      if (candidates.length) {
+        for (const { id } of candidates) drop(id);
+      }
+      scope = next;
+      candidates = loadSelections(storage, next);
     }
-    desired = key ?? undefined;
-    gapResubscribes = 0;
-    notice.value = null;
-    streamError.value = null;
-    clearData();
-    void resubscribe();
+    const kept: Selected[] = [];
+    const lost: string[] = [];
+    const count = { signal: 0, report: 0 };
+    for (const candidate of candidates) {
+      const current = revalidate(manifest, candidate);
+      const limit = candidate.kind === 'signal' ? MAX_SIGNAL_STREAMS : MAX_REPORT_STREAMS;
+      if (current && count[current.kind] < limit) {
+        count[current.kind]++;
+        kept.push(current);
+      } else {
+        lost.push(selectionLabel(candidate));
+        if (!rescoped) drop(candidate.id);
+      }
+    }
+    if (rescoped) {
+      for (const { id } of kept) assignSlot(id);
+      selections.value = kept;
+    }
+    if (lost.length) {
+      notice.value = `Removed from the selection, no longer in the catalog or changed type: ${lost.join(', ')}.`;
+    }
+    persist();
+    dirty = true;
   }
 
-  /** Forgets the shown observation; a new subscription delivers current state through its snapshot. */
-  function clearData(): void {
-    accepted.value = null;
-    snapshotState.value = null;
-    updates.value = 0;
-    stale.value = false;
-  }
+  // ---- Subscriptions ------------------------------------------------------------------------------------------------
 
-  async function resubscribe(): Promise<void> {
-    const mine = ++epoch;
-    await release();
-    if (mine !== epoch) {
-      return;
-    }
-    const key = desired;
-    stream.value = key ?? null;
-    // Nothing from a previous subscription (or gateway session) may be shown as live under the new one.
-    clearData();
-    if (!key) {
-      streamStatus.value = 'idle';
-      return;
-    }
+  /** Subscribes every selection that has no subscription and no error, once connection and catalog allow it. */
+  function sync(): void {
     const client = session.client();
-    if (!client || client.connectionState !== 'connected' || !session.catalogCurrent) {
-      // The session's onReady subscribes once the connection is up and the catalog revalidated.
-      streamStatus.value = client?.connectionState === 'connected' ? 'waitingForCatalog' : 'waitingForConnection';
+    if (!active || !client || client.connectionState !== 'connected' || !session.catalogCurrent) {
+      dirty = true;
       return;
     }
-    await subscribe(client, mine, key);
+    for (const selected of selections.value) {
+      let runtime = runtimes.get(selected.id);
+      if (!runtime) {
+        runtime = freshRuntime();
+        runtimes.set(selected.id, runtime);
+      }
+      if (!runtime.sub && !runtime.error) {
+        void subscribe(client, selected, runtime);
+      }
+    }
+    dirty = true;
   }
 
-  async function subscribe(owner: CommunicationClient, mine: number, key: StreamKey): Promise<void> {
-    const subscription: ActiveSubscription = { epoch: mine, key, abort: new AbortController() };
-    active = subscription;
-    if (streamStatus.value !== 'resubscribing') {
-      streamStatus.value = 'pending';
-    }
-    let handle: SignalSubscription;
+  async function subscribe(client: CommunicationClient, selected: Selected, runtime: Runtime): Promise<void> {
+    const sub: Subscription = { abort: new AbortController(), backfill: !historyUnavailable, discontinuities: 0 };
+    runtime.sub = sub;
+    const recovery: SubscribeSignalsOptions['recovery'] = sub.backfill
+      ? { mode: 'historicalBackfill', durationMs: WINDOW_LIMITS.durationMs }
+      : 'snapshot';
+    const options = {
+      delivery: 'everyObservation' as const,
+      includeSnapshot: true,
+      recovery,
+      signal: sub.abort.signal,
+    };
+    let handle: SignalSubscription | ReportSubscription;
     try {
-      handle = await owner.subscribeSignals({
-        streams: [key],
-        delivery: 'everyObservation',
-        includeSnapshot: true,
-        signal: subscription.abort.signal,
-      });
+      handle =
+        selected.kind === 'signal'
+          ? await client.subscribeSignals({ ...options, streams: [selected.key] })
+          : await client.subscribeReports({ ...options, streams: [selected.key] });
     } catch (error) {
-      if (subscription.abort.signal.aborted) {
+      if (runtime.sub !== sub) {
         return;
       }
-      if (active === subscription) {
-        active = undefined;
+      runtime.sub = undefined;
+      if (sub.backfill && error instanceof MoavApiError) {
+        // No history to backfill from: recover from a snapshot instead.
+        historyUnavailable = true;
+        await subscribe(client, selected, runtime);
+        return;
       }
-      if (mine === epoch) {
-        if (error instanceof MoavDeliveryGapError) {
-          // The gateway lost observations while the subscription was initializing and closed it.
-          recoverFromGap(error);
-        } else if (error instanceof MoavConnectionError) {
-          streamStatus.value = 'waitingForConnection';
-          session.refreshConnectionState();
-        } else {
-          streamStatus.value = 'failed';
-          streamError.value = describeError(error);
-        }
-      }
+      failed(selected, runtime, error);
       return;
     }
-    if (active !== subscription) {
-      await handle.unsubscribe();
+    if (runtime.sub !== sub) {
+      await handle.unsubscribe().catch(() => undefined);
       return;
     }
-    subscription.handle = handle;
-    attach(subscription, handle);
+    sub.handle = handle;
+    attach(selected, runtime, sub, handle);
   }
 
-  function attach(subscription: ActiveSubscription, handle: SignalSubscription): void {
-    const current = (): boolean => active === subscription;
-    handle.onBatch((batch) => {
-      if (!current()) {
-        return;
-      }
-      for (const observation of batch.observations) {
-        if (sameStream(observation, subscription.key)) {
-          accept(observation);
-          gapResubscribes = 0;
+  function attach(
+    selected: Selected,
+    runtime: Runtime,
+    sub: Subscription,
+    handle: SignalSubscription | ReportSubscription,
+  ): void {
+    if (selected.kind === 'signal') {
+      (handle as SignalSubscription).onBatch((batch) => {
+        if (runtime.sub !== sub) return;
+        for (const observation of batch.observations) {
+          if (!batch.recovered) {
+            const offset = Date.parse(observation.receivedTimestamp) - Date.now();
+            clockOffset = Math.max(clockOffset ?? offset, offset);
+          }
+          acceptSignal(selected.id, runtime, observation, batch.recovered ? 'recovered' : 'live');
         }
+        runtime.gapRetries = 0;
+      });
+    } else {
+      (handle as ReportSubscription).onBatch((batch) => {
+        if (runtime.sub !== sub) return;
+        for (const observation of batch.observations) {
+          acceptReport(runtime, observation, batch.recovered ? 'recovered' : 'live');
+        }
+        runtime.gapRetries = 0;
+      });
+    }
+    void handle.closed.then((info) => {
+      if (runtime.sub !== sub) return;
+      runtime.sub = undefined;
+      interrupt(selected.id, runtime);
+      if (info.error) {
+        failed(selected, runtime, info.error);
       }
-      streamStatus.value = handle.state;
+      dirty = true;
     });
-    handle.onError((error) => {
-      if (current()) {
-        onStreamError(handle, error);
-      }
-    });
-    handle.snapshot.then(
+    listenForSnapshot(selected, runtime, sub);
+    dirty = true;
+  }
+
+  function listenForSnapshot(selected: Selected, runtime: Runtime, sub: Subscription): void {
+    const handle = sub.handle;
+    if (!handle || sub.snapshot === handle.snapshot) {
+      return;
+    }
+    sub.snapshot = handle.snapshot;
+    void (handle.snapshot as Promise<readonly (CurrentSignalState | CurrentReportState)[]>).then(
       (states) => {
-        if (!current()) {
-          return;
+        if (runtime.sub !== sub) return;
+        // One stream per subscription.
+        const state = states[0];
+        const latest = state?.latest;
+        const shown = runtime.signal ?? runtime.report;
+        if (!latest) {
+          // Nothing from an earlier gateway session is current in this one.
+          if (shown && shown.gatewaySessionId !== handle.ack.gatewaySessionId) {
+            runtime.signal = runtime.report = runtime.origin = undefined;
+          }
+        } else if (selected.kind === 'signal') {
+          runtime.snapshotFreshness = (state as CurrentSignalState).freshness;
+          acceptSignal(selected.id, runtime, latest as SignalObservation, 'snapshot');
+        } else {
+          acceptReport(runtime, latest as ReportObservation, 'snapshot');
         }
-        const state = states.find((s) => sameStream(s, subscription.key)) ?? null;
-        snapshotState.value = state;
-        if (state?.latest) {
-          accept(state.latest);
-        }
-        streamStatus.value = handle.state;
+        dirty = true;
       },
       () => undefined,
     );
-    void handle.closed.then((info) => {
-      if (current()) {
-        active = undefined;
-        streamStatus.value = info.state;
-        stale.value = latest.value !== null;
+  }
+
+  function acceptSignal(id: string, runtime: Runtime, observation: SignalObservation, origin: Origin): void {
+    // Duplicate and late occurrences never replace current state and are not drawn.
+    if (observation.flags.includes('duplicate') || observation.flags.includes('outOfOrder')) {
+      return;
+    }
+    const at = Date.parse(observation.receivedTimestamp);
+    liveWindow.add(id, { at, ref: observation.observationRef, y: plotValue(observation) });
+    if (supersedes(observation, runtime.signal)) {
+      runtime.signal = observation;
+      runtime.origin = origin;
+      runtime.updates++;
+      if (observation.availability !== 'absent') {
+        runtime.freshAt = at;
       }
-    });
-    streamStatus.value = handle.state;
-    if (notice.value?.endsWith('resubscribing')) {
-      notice.value = notice.value.replace(/resubscribing$/, 'resubscribed');
+    }
+    dirty = true;
+  }
+
+  function acceptReport(runtime: Runtime, observation: ReportObservation, origin: Origin): void {
+    if (observation.flags.includes('duplicate') || observation.flags.includes('outOfOrder')) {
+      return;
+    }
+    if (supersedes(observation, runtime.report)) {
+      runtime.report = observation;
+      runtime.origin = origin;
+      runtime.updates++;
+      dirty = true;
     }
   }
 
-  function accept(observation: SignalObservation): void {
-    const previous = latest.value;
-    if (
-      previous &&
-      previous.gatewaySessionId === observation.gatewaySessionId &&
-      compareSequence(observation.ingestionSequence, previous.ingestionSequence) <= 0
-    ) {
-      return;
-    }
-    const descriptor = streamSignal.value;
-    if (!descriptor) {
-      return;
-    }
-    accepted.value = { observation, descriptor };
-    stale.value = false;
-    updates.value++;
-  }
-
-  function onStreamError(handle: SignalSubscription, error: Error): void {
-    if (active?.handle === handle) {
-      active = undefined;
-    }
-    stale.value = latest.value !== null;
+  function failed(selected: Selected, runtime: Runtime, error: unknown): void {
+    dirty = true;
     if (error instanceof MoavDeliveryGapError) {
-      recoverFromGap(error);
+      interrupt(selected.id, runtime);
+      if (runtime.gapRetries < GAP_RESUBSCRIBE_LIMIT) {
+        runtime.gapRetries++;
+        runtime.notice = `Delivery gap (${error.gap.lost} observations lost), resubscribed`;
+        sync();
+      } else {
+        runtime.notice = null;
+        runtime.error = `The subscription lost observations again after resubscribing: ${describeError(error)}`;
+      }
       return;
     }
-    if (error instanceof MoavConnectionError) {
-      // The connection dropped; M1 handles do not recover. Subscribe again when the connection is back.
-      streamStatus.value = 'interrupted';
+    if (error instanceof MoavConnectionError && session.client()?.connectionState !== 'connected') {
+      // The session subscribes again once the connection is back.
       session.refreshConnectionState();
       return;
     }
-    streamStatus.value = 'failed';
-    streamError.value = describeError(error);
+    runtime.error = describeError(error);
   }
 
-  /**
-   * Delivery-gap recovery, for a gap reported on a live handle and for a subscribe call rejected with a gap: subscribe
-   * once more with a snapshot; a repeated gap (before any observation arrives) is shown as an error with Resubscribe.
-   */
-  function recoverFromGap(error: MoavDeliveryGapError): void {
-    if (gapResubscribes < GAP_RESUBSCRIBE_LIMIT) {
-      gapResubscribes++;
-      notice.value = `Delivery gap (${error.gap.lost} observations lost), resubscribing`;
-      streamStatus.value = 'resubscribing';
-      void resubscribe();
-    } else {
-      notice.value = `Delivery gap (${error.gap.lost} observations lost)`;
-      streamStatus.value = 'failed';
-      streamError.value = `The subscription lost observations again after resubscribing: ${describeError(error)}`;
+  function retry(id: string): void {
+    const runtime = runtimes.get(id);
+    if (runtime) {
+      runtime.error = null;
+      runtime.gapRetries = 0;
+      sync();
     }
   }
 
-  async function release(): Promise<void> {
-    const current = active;
-    active = undefined;
-    if (!current) {
+  async function release(runtime: Runtime): Promise<void> {
+    const sub = runtime.sub;
+    runtime.sub = undefined;
+    if (!sub) {
       return;
     }
-    current.abort.abort();
-    if (current.handle) {
-      try {
-        await current.handle.unsubscribe();
-      } catch {
-        // The handle is already gone (connection lost or client disposed).
-      }
+    sub.abort.abort();
+    // A rejection means the handle is already gone (connection lost or client disposed).
+    await sub.handle?.unsubscribe().catch(() => undefined);
+  }
+
+  // ---- Gaps and publishing ------------------------------------------------------------------------------------------
+
+  function interrupt(id: string, runtime: Runtime): void {
+    if (!runtime.interrupted) {
+      runtime.interrupted = true;
+      runtime.interruptedAfter = liveWindow.lastTime(id);
     }
   }
 
+  /** Once delivery is live again: keeps the break unless the SDK backfilled the whole outage. */
+  function settleInterruption(id: string, runtime: Runtime): void {
+    const handle = runtime.sub?.handle;
+    if (!runtime.interrupted || handle?.state !== 'live' || session.connectionState !== 'connected') {
+      return;
+    }
+    const backfilled = runtime.sub?.backfill === true && handle.recoveries > 0 && !handle.recoveryError;
+    if (!backfilled && runtime.interruptedAfter !== undefined) {
+      liveWindow.markGap(id, runtime.interruptedAfter);
+    }
+    runtime.interrupted = false;
+    runtime.interruptedAfter = undefined;
+    dirty = true;
+  }
+
+  function statusOf(runtime: Runtime): StreamStatus {
+    if (runtime.error) {
+      return 'failed';
+    }
+    const state = runtime.sub?.handle?.state;
+    if (session.connectionState !== 'connected') {
+      return state || runtime.signal || runtime.report ? 'interrupted' : 'waitingForConnection';
+    }
+    if (!runtime.sub) {
+      return session.catalogCurrent ? 'subscribing' : 'waitingForCatalog';
+    }
+    if (state === 'interrupted') {
+      return 'interrupted';
+    }
+    if (state === 'faulted') {
+      return 'failed';
+    }
+    if (runtime.interrupted && state !== 'live') {
+      return 'recovering';
+    }
+    return !state || state === 'pending' ? 'subscribing' : state;
+  }
+
+  function serverNow(): number {
+    return Date.now() + (clockOffset ?? 0);
+  }
+
+  function tick(): void {
+    for (const selected of selections.value) {
+      const runtime = runtimes.get(selected.id);
+      if (!runtime?.sub?.handle) continue;
+      const handle = runtime.sub.handle;
+      listenForSnapshot(selected, runtime, runtime.sub);
+      if (handle.discontinuities > runtime.sub.discontinuities) {
+        runtime.sub.discontinuities = handle.discontinuities;
+        const at = liveWindow.lastTime(selected.id);
+        if (at !== undefined) liveWindow.markGap(selected.id, at);
+        dirty = true;
+      }
+      settleInterruption(selected.id, runtime);
+    }
+    const changed = selections.value.some((s) => {
+      const runtime = runtimes.get(s.id);
+      return runtime !== undefined && statusOf(runtime) !== runtime.publishedStatus;
+    });
+    if (dirty || changed || Date.now() - publishedAt >= IDLE_PUBLISH_MS) {
+      publish();
+    }
+  }
+
+  function describe(selected: Selected): { source: string; entity: string; name: string; unit: string | undefined } {
+    const manifest = catalog.value;
+    const { providerId, entityId } = selected.key;
+    const source = manifest && sourceOptions(manifest).find((s) => s.value === providerId)?.title;
+    const entity = manifest?.entities.find((e) => e.providerId === providerId && e.id === entityId)?.displayName;
+    const descriptor =
+      selected.kind === 'signal'
+        ? manifest && findSignal(manifest, providerId, selected.key.signalId)
+        : manifest?.reports.find((r) => r.providerId === providerId && r.id === selected.key.reportId);
+    return {
+      source: source ?? providerId,
+      entity: entity ?? entityId ?? '',
+      name: descriptor?.displayName ?? (selected.kind === 'signal' ? selected.key.signalId : selected.key.reportId),
+      unit: descriptor && 'unit' in descriptor ? descriptor.unit : undefined,
+    };
+  }
+
+  function publish(): void {
+    dirty = false;
+    publishedAt = Date.now();
+    const now = serverNow();
+    liveWindow.prune(now);
+    const signals = new Map<string, SignalRow>();
+    const reports = new Map<string, ReportRow>();
+    const charted: { selected: Selected & { kind: 'signal' }; runtime: Runtime | undefined }[] = [];
+    let truncated = 0;
+    let latestAt = now;
+    for (const selected of selections.value) {
+      const runtime = runtimes.get(selected.id) ?? freshRuntime();
+      const status = statusOf(runtime);
+      runtime.publishedStatus = status;
+      const row: Row = {
+        status,
+        error: runtime.error ?? null,
+        notice: runtime.sub?.handle?.recoveryError
+          ? `Recovery incomplete: ${runtime.sub.handle.recoveryError.message}`
+          : runtime.notice,
+        delivery: runtime.sub?.handle?.ack.effective?.delivery,
+        origin: runtime.origin,
+        updates: runtime.updates,
+      };
+      if (selected.kind === 'report') {
+        reports.set(selected.id, { ...row, latest: runtime.report });
+        continue;
+      }
+      const manifest = catalog.value;
+      const staleAfter = manifest && findSignal(manifest, selected.key.providerId, selected.key.signalId)?.staleAfterMs;
+      let freshness: Freshness = 'neverReceived';
+      if (runtime.signal) {
+        freshness =
+          staleAfter === undefined || staleAfter === null || runtime.freshAt === undefined
+            ? (runtime.snapshotFreshness ?? 'unknown')
+            : now - runtime.freshAt > staleAfter
+              ? 'stale'
+              : 'fresh';
+      }
+      const dropped = liveWindow.truncated(selected.id);
+      truncated += dropped;
+      latestAt = Math.max(latestAt, liveWindow.lastTime(selected.id) ?? now);
+      signals.set(selected.id, { ...row, latest: runtime.signal, freshness, truncated: dropped });
+      charted.push({ selected, runtime });
+    }
+    const to = latestAt;
+    const from = liveWindow.earliest() ?? to;
+    data.value = { from, to, signals, reports, charts: charts(charted, from, to), total: liveWindow.total, truncated };
+  }
+
+  /** One chart per unit; streams without a unit share a chart only with the same signal. */
+  function charts(
+    streams: readonly { selected: Selected & { kind: 'signal' }; runtime: Runtime | undefined }[],
+    from: number,
+    to: number,
+  ): Chart[] {
+    const groups = new Map<string, { unit: string | undefined; title: string; series: ChartSeries[] }>();
+    for (const { selected, runtime } of streams) {
+      const { source, entity, name, unit } = describe(selected);
+      const key = JSON.stringify(unit ? [unit] : [null, selected.key.providerId, selected.key.signalId]);
+      let group = groups.get(key);
+      if (!group) {
+        group = { unit, title: unit ?? `${name} (no unit)`, series: [] };
+        groups.set(key, group);
+      }
+      const manifest = catalog.value;
+      const descriptor = manifest && findSignal(manifest, selected.key.providerId, selected.key.signalId);
+      const pending = runtime?.interruptedAfter;
+      const lines = segments(liveWindow.points(selected.id), {
+        gaps: pending === undefined ? liveWindow.gaps(selected.id) : [...liveWindow.gaps(selected.id), pending],
+        maxSilenceMs: descriptor ? silenceLimit(descriptor) : undefined,
+        from,
+        to,
+        columns: CHART_COLUMNS,
+      });
+      group.series.push({
+        id: selected.id,
+        label: [source, entity, name].filter(Boolean).join(' · '),
+        slot: slots.get(selected.id) ?? 0,
+        lines,
+      });
+    }
+    return [...groups].map(([key, group]) => ({ key, ...group, ...valueRange(group.series.map((s) => s.lines)) }));
+  }
+
+  // ---- Lifecycle ----------------------------------------------------------------------------------------------------
+
+  function releaseAll(): Promise<void> {
+    const releases = [...runtimes.values()].map(release);
+    runtimes.clear();
+    liveWindow.clear();
+    data.value = EMPTY_DATA;
+    return Promise.all(releases).then(() => undefined);
+  }
+
+  /** The workspace is on screen: subscribe the selection and start rendering. */
+  function activate(): void {
+    if (active) return;
+    active = true;
+    if (session.catalog && !scope) {
+      applyCatalog(session.catalog);
+    }
+    timer = setInterval(tick, PUBLISH_INTERVAL_MS);
+    sync();
+  }
+
+  /** The workspace was left: release every subscription. The selection is kept. */
+  async function deactivate(): Promise<void> {
+    active = false;
+    clearInterval(timer);
+    timer = undefined;
+    refusal.value = null;
+    await releaseAll();
+  }
+
+  /** Hands the selected numeric streams and the visible interval to the history workspace. */
+  function investigate(): boolean {
+    const streams = selections.value.flatMap((s) => (s.kind === 'signal' ? [s.key] : []));
+    const { from, to } = data.value;
+    if (!streams.length || !to) {
+      return false;
+    }
+    investigation.open(HISTORY_WORKSPACE_ID, {
+      streams,
+      // Half-open [from, to): the newest point is included.
+      interval: { from: new Date(from).toISOString(), to: new Date(to + 1).toISOString() },
+    });
+    return true;
+  }
+
+  watch(
+    () => session.connectionState,
+    (state, previous) => {
+      if (previous === 'connected' && state !== 'connected') {
+        for (const [id, runtime] of runtimes) interrupt(id, runtime);
+      }
+      dirty = true;
+    },
+    { flush: 'sync' },
+  );
+
+  session.extend({
+    onCatalog: applyCatalog,
+    onReady: sync,
+    onStopping: async () => {
+      await releaseAll();
+      return undefined;
+    },
+  });
+
   return {
-    baseUrl,
-    connectionState,
-    connectionError,
-    catalog,
-    catalogError,
-    selection,
-    stream,
-    streamStatus,
-    streamError,
+    selections,
+    selectedIds,
+    signalCount,
+    data,
+    refusal,
     notice,
-    latest,
-    displayedValue,
-    snapshotState,
-    updates,
-    stale,
-    linkStatus,
-    sources,
-    entities,
-    signals,
-    selectedSignal,
-    streamSignal,
-    entityRequired,
-    selectedStream,
-    start,
-    resume,
-    stop,
-    loadCatalog,
-    retryCatalog,
-    connect,
-    reconnect,
-    selectSource,
-    selectEntity,
-    selectSignal,
-    watchStream,
-    retryStream,
+    describe,
+    addSignal,
+    addReport,
+    remove,
+    removeAll,
+    retry,
+    investigate,
+    activate,
+    deactivate,
   };
 });

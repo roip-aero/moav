@@ -1,0 +1,1981 @@
+diff --git a/apps/demo/src/features/history/BucketChart.vue b/apps/demo/src/features/history/BucketChart.vue
+new file mode 100644
+index 0000000..e25fd4b
+--- /dev/null
++++ b/apps/demo/src/features/history/BucketChart.vue
+@@ -0,0 +1,325 @@
++<script setup lang="ts">
++// One panel per stream (small multiples); panels of one unit share the value scale.
++import { streamKeyToString } from '@moav/client';
++import type { NumericBucket } from '@moav/client';
++import { computed, ref, watch } from 'vue';
++import ScrollArea from '../../components/ScrollArea.vue';
++import SectionCard from '../../components/SectionCard.vue';
++import TimeStamp from '../../components/TimeStamp.vue';
++import { formatAxis, formatClock, formatCount, formatTimestamp } from '../../format';
++import { bucketDomain, plotBuckets, segments, valueText } from './model';
++import type { Plot } from './model';
++import { useHistoryStore } from './store';
++
++const WIDTH = 600;
++const HEIGHT = 72;
++const PAD = 6;
++
++const store = useHistoryStore();
++const range = ref<{ readonly start: number; readonly end: number } | null>(null);
++/** One bucket per chart is in the tab order; the arrow keys move between buckets. */
++const cursor = ref(0);
++watch(
++  () => store.result,
++  () => {
++    range.value = null;
++    cursor.value = 0;
++  },
++);
++
++const panels = computed(() => {
++  const series = store.result?.page.items ?? [];
++  const info = new Map(store.options.map((o) => [o.value, o]));
++  const unitOf = (key: string): string => info.get(key)?.signal.unit ?? '';
++  return series.map((s) => {
++    const key = streamKeyToString(s.stream);
++    const unit = unitOf(key);
++    const buckets = s.buckets ?? [];
++    const domain = bucketDomain(
++      series
++        .filter((other) => unitOf(streamKeyToString(other.stream)) === unit)
++        .flatMap((other) => other.buckets ?? []),
++    );
++    const plots = plotBuckets(buckets, domain, WIDTH, HEIGHT);
++    return { key, title: info.get(key)?.title ?? key, domain, buckets, plots, runs: segments(plots) };
++  });
++});
++
++function middle(plot: Plot): number {
++  return plot.x + plot.width / 2;
++}
++
++function band(run: readonly Plot[]): string {
++  const top = run.map((p) => `${middle(p)},${p.y?.max ?? 0}`);
++  const bottom = run.map((p) => `${middle(p)},${p.y?.min ?? 0}`).reverse();
++  return [...top, ...bottom].join(' ');
++}
++
++function line(run: readonly Plot[]): string {
++  return run.map((p) => `${middle(p)},${p.y?.average ?? 0}`).join(' ');
++}
++
++/** An average has more digits than the measurements behind it; the tooltip of its table cell has them all. */
++function averageText(bucket: NumericBucket): string {
++  return bucket.average === undefined || bucket.average === null ? '' : formatAxis(Number(bucket.average));
++}
++
++function describe(bucket: NumericBucket): string {
++  const time = `${formatTimestamp(bucket.from)} to ${formatTimestamp(bucket.to, true)}`;
++  if (!bucket.validCount || !bucket.minimum || !bucket.maximum) {
++    return `${time}: empty`;
++  }
++  return `${time}: min ${valueText(bucket.minimum.observation)}, average ${averageText(bucket)}, max ${valueText(bucket.maximum.observation)}, ${formatCount(bucket.validCount)} values`;
++}
++
++function select(index: number, extend: boolean): void {
++  const current = range.value;
++  cursor.value = index;
++  range.value =
++    extend && current
++      ? { start: Math.min(current.start, index), end: Math.max(current.end, index) }
++      : { start: index, end: index };
++}
++
++interface PlotElement {
++  querySelectorAll(selector: string): ArrayLike<{ focus(): void }>;
++}
++
++function move(event: { key: string; shiftKey: boolean; preventDefault(): void }, plot: unknown, count: number): void {
++  const steps: Record<string, number> = { ArrowLeft: cursor.value - 1, ArrowRight: cursor.value + 1, Home: 0 };
++  const target = event.key === 'End' ? count - 1 : steps[event.key];
++  if (target === undefined) return;
++  event.preventDefault();
++  const index = Math.min(Math.max(target, 0), count - 1);
++  cursor.value = index;
++  if (event.shiftKey) select(index, true);
++  (plot as PlotElement).querySelectorAll('[role="button"]')[index]?.focus();
++}
++
++const selected = computed(() => {
++  const buckets = panels.value[0]?.buckets ?? [];
++  const current = range.value;
++  const first = current ? buckets[current.start] : undefined;
++  const last = current ? buckets[current.end] : undefined;
++  return first && last ? { from: first.from, to: last.to } : null;
++});
++
++function isSelected(index: number): boolean {
++  return range.value !== null && index >= range.value.start && index <= range.value.end;
++}
++</script>
++
++<template>
++  <SectionCard title="Numeric buckets">
++    <template #actions>
++      <v-btn
++        size="small"
++        color="primary"
++        variant="flat"
++        :disabled="!selected"
++        data-testid="history-zoom"
++        @click="selected && store.zoom(selected.from, selected.to)"
++      >
++        Zoom to raw observations
++      </v-btn>
++    </template>
++    <p class="help moav-muted moav-caption">
++      The line is the average, the band runs from minimum to maximum, and hatching marks empty buckets. Select a bucket
++      to zoom in; hold Shift to extend the range.
++    </p>
++    <p class="help selection moav-caption" role="status" data-testid="history-selected-range">
++      <template v-if="selected">
++        Selected {{ formatTimestamp(selected.from) }} to {{ formatTimestamp(selected.to, true) }}
++      </template>
++    </p>
++    <figure v-for="panel in panels" :key="panel.key" data-testid="history-chart">
++      <figcaption>{{ panel.title }}</figcaption>
++      <div class="scale moav-muted" aria-hidden="true">
++        <span>{{ formatAxis(panel.domain.max) }}</span>
++        <span>{{ formatAxis(panel.domain.min) }}</span>
++      </div>
++      <svg
++        :viewBox="`0 ${-PAD} ${WIDTH} ${HEIGHT + 2 * PAD}`"
++        class="history-chart"
++        role="group"
++        :aria-label="`Buckets of ${panel.title}`"
++        @keydown="move($event, $event.currentTarget, panel.plots.length)"
++      >
++        <defs>
++          <pattern id="history-empty-bucket" width="6" height="6" patternUnits="userSpaceOnUse">
++            <path d="M0 6 6 0" class="hatch" />
++          </pattern>
++        </defs>
++        <line x1="0" :x2="WIDTH" y1="0" y2="0" class="axis" />
++        <line x1="0" :x2="WIDTH" :y1="HEIGHT" :y2="HEIGHT" class="axis" />
++        <g v-for="(run, i) in panel.runs" :key="i">
++          <polygon :points="band(run)" class="band" />
++          <polyline :points="line(run)" class="average" />
++          <!-- A bucket without neighbours has no line. -->
++          <circle v-if="run.length === 1 && run[0]" :cx="middle(run[0])" :cy="run[0].y?.average" r="2" class="point" />
++        </g>
++        <template v-for="plot in panel.plots" :key="plot.index">
++          <line v-if="plot.y" :x1="middle(plot)" :x2="middle(plot)" :y1="plot.y.max" :y2="plot.y.min" class="spread" />
++          <rect
++            :x="plot.x"
++            :y="-PAD"
++            :width="plot.width"
++            :height="HEIGHT + 2 * PAD"
++            class="hit"
++            :class="{ empty: !plot.y, selected: isSelected(plot.index) }"
++            role="button"
++            :tabindex="plot.index === cursor ? 0 : -1"
++            :aria-pressed="isSelected(plot.index)"
++            :aria-label="describe(panel.buckets[plot.index]!)"
++            data-testid="history-bucket"
++            :data-empty="!plot.y"
++            @click="select(plot.index, $event.shiftKey)"
++            @keydown.enter.prevent="select(plot.index, $event.shiftKey)"
++            @keydown.space.prevent="select(plot.index, $event.shiftKey)"
++          >
++            <title>{{ describe(panel.buckets[plot.index]!) }}</title>
++          </rect>
++        </template>
++      </svg>
++      <div v-if="panel.buckets.length" class="times moav-muted">
++        <span>{{ formatClock(Date.parse(panel.buckets[0]!.from)) }}</span>
++        <span>{{ formatClock(Date.parse(panel.buckets.at(-1)!.to)) }}</span>
++      </div>
++      <details>
++        <summary class="moav-muted">Bucket table</summary>
++        <ScrollArea :label="`Buckets of ${panel.title} as a table`" max-height="16rem">
++          <table class="moav-table">
++            <thead>
++              <tr>
++                <th scope="col">From</th>
++                <th scope="col" class="number">Minimum</th>
++                <th scope="col" class="number">Average</th>
++                <th scope="col" class="number">Maximum</th>
++                <th scope="col" class="number">Valid / total</th>
++              </tr>
++            </thead>
++            <tbody>
++              <tr v-for="bucket in panel.buckets" :key="bucket.from">
++                <td><TimeStamp :value="bucket.from" /></td>
++                <template v-if="bucket.minimum && bucket.maximum">
++                  <td class="number">{{ valueText(bucket.minimum.observation) }}</td>
++                  <td class="number" :title="String(bucket.average)">{{ averageText(bucket) }}</td>
++                  <td class="number">{{ valueText(bucket.maximum.observation) }}</td>
++                </template>
++                <td v-else colspan="3" class="moav-muted">empty</td>
++                <td class="number">{{ formatCount(bucket.validCount) }} / {{ formatCount(bucket.totalCount) }}</td>
++              </tr>
++            </tbody>
++          </table>
++        </ScrollArea>
++      </details>
++    </figure>
++  </SectionCard>
++</template>
++
++<style scoped>
++.help {
++  margin: 0;
++}
++
++/* Keeps its line, so selecting a bucket does not move the charts. */
++.selection {
++  min-height: 2em;
++}
++
++figure {
++  display: grid;
++  grid-template-areas:
++    'caption caption'
++    'scale plot'
++    '. times'
++    '. table';
++  grid-template-columns: 2.75rem minmax(0, 1fr);
++  column-gap: var(--moav-space-sm);
++  margin: 0;
++  font-size: var(--moav-text-caption);
++}
++
++figure + figure {
++  margin-top: var(--moav-space-md);
++}
++
++figcaption {
++  grid-area: caption;
++  font-weight: 600;
++}
++
++.scale {
++  display: flex;
++  grid-area: scale;
++  flex-direction: column;
++  justify-content: space-between;
++  text-align: right;
++  font-variant-numeric: tabular-nums;
++}
++
++.times {
++  display: flex;
++  grid-area: times;
++  justify-content: space-between;
++  font-variant-numeric: tabular-nums;
++}
++
++details {
++  grid-area: table;
++  min-width: 0;
++}
++
++.history-chart {
++  display: block;
++  grid-area: plot;
++  width: 100%;
++  height: auto;
++}
++
++.axis,
++.hatch {
++  stroke: rgba(var(--v-theme-on-surface), 0.2);
++  stroke-width: 1;
++}
++
++.band {
++  fill: rgba(var(--v-theme-primary), 0.18);
++}
++
++.average {
++  fill: none;
++  stroke: rgb(var(--v-theme-primary));
++  stroke-width: 1.5;
++  stroke-linejoin: round;
++}
++
++.spread {
++  stroke: rgba(var(--v-theme-primary), 0.35);
++  stroke-width: 2;
++}
++
++.point {
++  fill: rgb(var(--v-theme-primary));
++}
++
++.hit {
++  fill: transparent;
++  cursor: pointer;
++}
++
++.hit.empty {
++  fill: url(#history-empty-bucket);
++}
++
++.hit:hover,
++.hit.selected {
++  fill: rgba(var(--v-theme-primary), 0.2);
++}
++
++.hit:focus-visible {
++  outline: none;
++  stroke: rgb(var(--v-theme-on-surface));
++  stroke-width: 2;
++}
++</style>
+diff --git a/apps/demo/src/features/history/CoverageSummary.vue b/apps/demo/src/features/history/CoverageSummary.vue
+new file mode 100644
+index 0000000..6588c7b
+--- /dev/null
++++ b/apps/demo/src/features/history/CoverageSummary.vue
+@@ -0,0 +1,65 @@
++<script setup lang="ts">
++import type { HistoryAvailability } from '@moav/client';
++import { computed } from 'vue';
++import TimeStamp from '../../components/TimeStamp.vue';
++import ToneChip from '../../components/ToneChip.vue';
++import { formatDuration } from '../../format';
++import { coverageWarnings } from './model';
++
++const props = defineProps<{ metadata: HistoryAvailability; missingSourceCount: number }>();
++const warnings = computed(() => coverageWarnings(props.metadata, props.missingSourceCount));
++const status = computed(() => props.metadata.receiptCoverage.status);
++</script>
++
++<template>
++  <section aria-label="Coverage and availability">
++    <dl class="coverage" data-testid="history-coverage">
++      <div>
++        <dt>Coverage by receipt time</dt>
++        <dd>
++          <ToneChip :tone="status === 'complete' ? 'success' : 'warning'">{{ status }}</ToneChip>
++        </dd>
++      </div>
++      <div>
++        <dt>Retained</dt>
++        <dd>
++          <template v-if="metadata.available">
++            <TimeStamp :value="metadata.available.from" /> to <TimeStamp :value="metadata.available.to" />
++          </template>
++          <template v-else>nothing yet</template>
++        </dd>
++      </div>
++      <div>
++        <dt>Recorder lag</dt>
++        <dd>{{ formatDuration(Number(metadata.recordingLagMs)) }}</dd>
++      </div>
++    </dl>
++    <v-alert
++      v-for="warning in warnings"
++      :key="warning.id"
++      type="warning"
++      :title="warning.title"
++      :text="warning.text"
++      class="mt-3"
++      :data-testid="`history-warning-${warning.id}`"
++    />
++  </section>
++</template>
++
++<style scoped>
++.coverage {
++  display: flex;
++  flex-wrap: wrap;
++  gap: var(--moav-space-sm) var(--moav-space-xl);
++  margin: 0;
++  font-size: var(--moav-text-caption);
++}
++
++dt {
++  color: rgba(var(--v-theme-on-background), var(--v-medium-emphasis-opacity));
++}
++
++dd {
++  margin: 0;
++}
++</style>
+diff --git a/apps/demo/src/features/history/ExportPanel.vue b/apps/demo/src/features/history/ExportPanel.vue
+new file mode 100644
+index 0000000..05fd1e1
+--- /dev/null
++++ b/apps/demo/src/features/history/ExportPanel.vue
+@@ -0,0 +1,77 @@
++<script setup lang="ts">
++import type { ExportRequest } from '@moav/client';
++import { computed, ref } from 'vue';
++import SectionCard from '../../components/SectionCard.vue';
++import { formatBytes } from '../../format';
++import { EXPORT_FORMATS } from './export';
++import FailureState from './FailureState.vue';
++import { useHistoryStore } from './store';
++
++const store = useHistoryStore();
++const format = ref<ExportRequest['format']>('zip');
++
++const formats = computed(() =>
++  (Object.keys(EXPORT_FORMATS) as ExportRequest['format'][]).map((value) => ({
++    value,
++    title: EXPORT_FORMATS[value].label,
++    props: { disabled: value === 'csv' && !store.csvAvailable },
++  })),
++);
++const unavailable = computed(() => format.value === 'csv' && !store.csvAvailable);
++const running = computed(() => store.exporting.status === 'running');
++</script>
++
++<template>
++  <SectionCard title="Export">
++    <p class="mb-3 moav-muted moav-caption">
++      Saves the raw observations of the query's streams, interval and filters, once the whole transfer is verified.
++    </p>
++    <v-select v-model="format" label="Format" :items="formats" data-testid="history-export-format" />
++    <p v-if="unavailable" class="mt-2 moav-caption" data-testid="history-export-csv-unavailable">
++      CSV cannot hold array or object values. Choose ZIP.
++    </p>
++    <p v-else-if="store.inputProblem" class="mt-2 moav-muted moav-caption">{{ store.inputProblem }}</p>
++    <div class="d-flex flex-wrap ga-2 mt-3">
++      <v-btn
++        :disabled="store.inputProblem !== null || unavailable || running"
++        data-testid="history-export"
++        @click="store.startExport(format)"
++      >
++        Export
++      </v-btn>
++      <v-btn v-if="running" variant="text" data-testid="history-export-cancel" @click="store.cancelExport()">
++        Cancel
++      </v-btn>
++    </div>
++    <!-- Outside the live region: it changes with every received block. -->
++    <div v-if="running" class="mt-3 moav-caption">
++      <v-progress-linear indeterminate color="primary" aria-label="Export in progress" />
++      Received {{ formatBytes(store.exporting.bytes) }}
++    </div>
++    <div class="result moav-caption" role="status" data-testid="history-export-status">
++      <template v-if="running">Exporting…</template>
++      <template v-else-if="store.exporting.status === 'done'">
++        Saved {{ store.exporting.fileName }} ({{ formatBytes(store.exporting.bytes) }})
++      </template>
++      <template v-else-if="store.exporting.status === 'cancelled'">Export cancelled. No file was saved.</template>
++      <template v-else-if="store.exporting.status === 'failed'">Export failed. No file was saved.</template>
++    </div>
++    <FailureState
++      v-if="store.exporting.failure"
++      :failure="store.exporting.failure"
++      class="mt-2"
++      @retry="store.startExport(format)"
++    />
++  </SectionCard>
++</template>
++
++<style scoped>
++.result {
++  margin-top: var(--moav-space-sm);
++  overflow-wrap: anywhere;
++}
++
++.result:empty {
++  margin: 0;
++}
++</style>
+diff --git a/apps/demo/src/features/history/FailureState.vue b/apps/demo/src/features/history/FailureState.vue
+new file mode 100644
+index 0000000..279b31c
+--- /dev/null
++++ b/apps/demo/src/features/history/FailureState.vue
+@@ -0,0 +1,17 @@
++<script setup lang="ts">
++import type { Failure } from './model';
++
++defineProps<{ failure: Failure }>();
++const emit = defineEmits<{ retry: [] }>();
++</script>
++
++<template>
++  <v-alert
++    :type="failure.kind === 'disabled' || failure.kind === 'limit' ? 'warning' : 'error'"
++    :title="failure.title"
++    :data-testid="`history-failure-${failure.kind}`"
++  >
++    <p class="mb-2">{{ failure.message }}</p>
++    <v-btn size="small" @click="emit('retry')">{{ failure.action }}</v-btn>
++  </v-alert>
++</template>
+diff --git a/apps/demo/src/features/history/FlagList.vue b/apps/demo/src/features/history/FlagList.vue
+new file mode 100644
+index 0000000..475fcc8
+--- /dev/null
++++ b/apps/demo/src/features/history/FlagList.vue
+@@ -0,0 +1,16 @@
++<script setup lang="ts">
++import type { SignalObservation } from '@moav/client';
++import { FLAG_LABELS } from './model';
++
++defineProps<{ flags: SignalObservation['flags']; validity?: SignalObservation['validity'] }>();
++</script>
++
++<template>
++  <span class="d-inline-flex flex-wrap ga-1">
++    <v-chip v-for="flag in flags" :key="flag" size="x-small" color="warning" variant="tonal">
++      {{ FLAG_LABELS[flag] }}
++    </v-chip>
++    <v-chip v-if="validity === 'invalid'" size="x-small" color="error" variant="tonal">Invalid</v-chip>
++    <span v-if="!flags.length && validity !== 'invalid'" class="moav-muted">none</span>
++  </span>
++</template>
+diff --git a/apps/demo/src/features/history/HistoryView.vue b/apps/demo/src/features/history/HistoryView.vue
+new file mode 100644
+index 0000000..14db49b
+--- /dev/null
++++ b/apps/demo/src/features/history/HistoryView.vue
+@@ -0,0 +1,131 @@
++<script setup lang="ts">
++import { computed, onMounted, watch } from 'vue';
++import EmptyState from '../../components/EmptyState.vue';
++import ErrorState from '../../components/ErrorState.vue';
++import LiveAnnouncer from '../../components/LiveAnnouncer.vue';
++import LoadingState from '../../components/LoadingState.vue';
++import PageHeader from '../../components/PageHeader.vue';
++import { formatTimestamp } from '../../format';
++import { useInvestigationStore } from '../../stores/investigation';
++import { useSessionStore } from '../../stores/session';
++import BucketChart from './BucketChart.vue';
++import CoverageSummary from './CoverageSummary.vue';
++import ExportPanel from './ExportPanel.vue';
++import FailureState from './FailureState.vue';
++import ParentReport from './ParentReport.vue';
++import QueryForm from './QueryForm.vue';
++import RawTable from './RawTable.vue';
++import TransitionList from './TransitionList.vue';
++import { useHistoryStore } from './store';
++
++const session = useSessionStore();
++const investigation = useInvestigationStore();
++const store = useHistoryStore();
++
++onMounted(() => {
++  store.applyContext();
++  void store.check();
++});
++watch(
++  () => investigation.openRequests,
++  () => store.applyContext(),
++);
++watch(
++  () => session.epoch,
++  () => void store.check(),
++);
++
++/** The loading and failure states announce themselves. */
++const announcement = computed(() => {
++  if (store.loading || !store.result) return '';
++  return store.result.empty ? 'The query found no observations.' : 'The query result is shown.';
++});
++</script>
++
++<template>
++  <PageHeader
++    title="History"
++    description="Compare recorded streams over an interval, zoom in to single observations and open the report each came from."
++  />
++  <LiveAnnouncer :message="announcement" />
++  <FailureState v-if="store.blocked" :failure="store.blocked" class="mb-4" @retry="store.check()" />
++  <ErrorState
++    v-if="!session.catalog && session.catalogError"
++    :message="`Streams cannot be listed, the catalog is unavailable: ${session.catalogError}`"
++    class="mb-4"
++    data-testid="catalog-error"
++    @retry="session.retryCatalog()"
++  />
++  <LoadingState v-else-if="!session.catalog" message="Loading the recorded streams…" data-testid="catalog-loading" />
++
++  <div class="layout">
++    <div class="column">
++      <QueryForm />
++      <ExportPanel class="export" />
++    </div>
++    <div class="column">
++      <v-btn v-if="store.zoomedFrom" class="back" data-testid="history-zoom-back" @click="store.zoomBack()">
++        Back to {{ formatTimestamp(store.zoomedFrom.from) }} to {{ formatTimestamp(store.zoomedFrom.to, true) }}
++      </v-btn>
++      <LoadingState v-if="store.loading" message="Reading recorded observations…" data-testid="history-loading" />
++      <FailureState v-else-if="store.failure" :failure="store.failure" @retry="store.run()" />
++      <template v-else-if="store.result">
++        <CoverageSummary
++          :metadata="store.result.page.metadata"
++          :missing-source-count="store.result.page.missingSourceCount"
++        />
++        <EmptyState
++          v-if="store.result.empty"
++          title="No observations"
++          message="Nothing matches. Widen the interval, relax the quality and flag filters, or pick other streams."
++          data-testid="history-empty"
++        />
++        <RawTable v-else-if="store.result.mode === 'raw'" />
++        <BucketChart v-else-if="store.result.mode === 'numericBuckets'" />
++        <TransitionList v-else />
++      </template>
++      <EmptyState
++        v-else
++        title="No query yet"
++        message="Pick streams and an interval, then run the query. Live can hand over its selection and visible interval."
++        data-testid="history-idle"
++      />
++      <ParentReport v-if="store.parent" />
++    </div>
++  </div>
++</template>
++
++<style scoped>
++.layout {
++  display: grid;
++  gap: var(--moav-space-md);
++  align-items: start;
++}
++
++.column {
++  display: grid;
++  gap: var(--moav-space-md);
++  min-width: 0;
++}
++
++.back {
++  justify-self: start;
++}
++
++@media (min-width: 1200px) {
++  .layout {
++    grid-template-columns: 22rem minmax(0, 1fr);
++  }
++}
++
++/* On one column, the form leads to its result and the export comes last. */
++@media (max-width: 1199px) {
++  .column:first-child {
++    display: contents;
++  }
++
++  .export {
++    order: 1;
++  }
++}
++</style>
+diff --git a/apps/demo/src/features/history/ParentReport.vue b/apps/demo/src/features/history/ParentReport.vue
+new file mode 100644
+index 0000000..bde56df
+--- /dev/null
++++ b/apps/demo/src/features/history/ParentReport.vue
+@@ -0,0 +1,127 @@
++<script setup lang="ts">
++import { computed, ref, watch } from 'vue';
++import DataView from '../../components/DataView.vue';
++import LoadingState from '../../components/LoadingState.vue';
++import ScrollArea from '../../components/ScrollArea.vue';
++import SectionCard from '../../components/SectionCard.vue';
++import TimeStamp from '../../components/TimeStamp.vue';
++import { useSessionStore } from '../../stores/session';
++import FailureState from './FailureState.vue';
++import FlagList from './FlagList.vue';
++import { exactJson, valueText } from './model';
++import { useHistoryStore } from './store';
++
++const session = useSessionStore();
++const store = useHistoryStore();
++
++const report = computed(() => store.parent?.data?.item.report);
++const older = computed(
++  () => session.catalogRevision !== null && report.value?.catalogRevision !== session.catalogRevision,
++);
++
++// The report opens below the table it was opened from: bring it into view and move the keyboard there.
++interface CardElement {
++  scrollIntoView(options: { block: 'nearest' | 'start' }): void;
++  querySelector(selector: string): { focus(options: { preventScroll: boolean }): void } | null;
++}
++const card = ref<{ $el: CardElement } | null>(null);
++watch(
++  () => store.parent?.data,
++  (data) => {
++    if (!data || !card.value) return;
++    card.value.$el.querySelector('h2')?.focus({ preventScroll: true });
++    card.value.$el.scrollIntoView({ block: 'nearest' });
++  },
++  { flush: 'post' },
++);
++</script>
++
++<template>
++  <SectionCard v-if="store.parent" ref="card" title="Original report" class="parent" data-testid="history-parent">
++    <template #actions>
++      <v-btn size="x-small" aria-label="Close the original report" @click="store.closeParent()">Close</v-btn>
++    </template>
++    <LoadingState v-if="store.parent.loading" message="Reading the report…" />
++    <FailureState
++      v-else-if="store.parent.failure"
++      :failure="store.parent.failure"
++      @retry="store.openParent(store.parent.ref)"
++    />
++    <template v-else-if="store.parent.data && report">
++      <p v-if="older" class="mb-2" data-testid="history-parent-older">
++        Recorded under an earlier catalog revision; shown with the definition and schema of that time.
++      </p>
++      <div class="columns">
++        <dl class="moav-facts">
++          <dt>Report</dt>
++          <dd>{{ store.parent.data.definition.displayName }} ({{ report.reportId }})</dd>
++          <dt>Provider</dt>
++          <dd data-testid="history-parent-provider">{{ report.providerId }}</dd>
++          <dt>Entity</dt>
++          <dd>{{ report.entityId ?? 'none' }}</dd>
++          <dt>Source time</dt>
++          <dd><TimeStamp :value="report.sourceTimestamp" missing="not provided" /></dd>
++          <dt>Receipt time</dt>
++          <dd data-testid="history-parent-received"><TimeStamp :value="report.receivedTimestamp" /></dd>
++          <dt>Flags</dt>
++          <dd><FlagList :flags="report.flags" :validity="report.validity" /></dd>
++          <dt>Schema</dt>
++          <dd data-testid="history-parent-schema">
++            {{ store.parent.data.schema.schemaId }} version {{ store.parent.data.schema.version }}
++          </dd>
++          <dt>Catalog revision</dt>
++          <dd data-testid="history-parent-catalog" :title="report.catalogRevision">
++            <code>{{ report.catalogRevision.slice(0, 12) }}</code>
++          </dd>
++        </dl>
++        <div>
++          <h3 class="moav-subheading">Payload</h3>
++          <DataView :value="report.data" label="Report payload" testid="history-parent-payload" />
++        </div>
++      </div>
++      <h3 class="moav-subheading mt-4">Signals taken from it</h3>
++      <ScrollArea label="Signals of the report">
++        <table class="moav-table">
++          <thead>
++            <tr>
++              <th scope="col">Signal</th>
++              <th scope="col">Value</th>
++              <th scope="col">Flags</th>
++            </tr>
++          </thead>
++          <tbody>
++            <tr v-for="signal in store.parent.data.item.signals" :key="signal.signalId">
++              <th scope="row">{{ signal.signalId }}</th>
++              <td>{{ valueText(signal) }}</td>
++              <td><FlagList :flags="signal.flags" :validity="signal.validity" /></td>
++            </tr>
++          </tbody>
++        </table>
++      </ScrollArea>
++      <details class="mt-3">
++        <summary class="moav-muted moav-caption">Show the schema</summary>
++        <pre class="schema" tabindex="0" aria-label="Report schema">{{
++          exactJson(store.parent.data.schema.schema)
++        }}</pre>
++      </details>
++    </template>
++  </SectionCard>
++</template>
++
++<style scoped>
++.parent {
++  scroll-margin: 4.5rem 0 var(--moav-space-md);
++}
++
++.columns {
++  display: grid;
++  grid-template-columns: repeat(auto-fit, minmax(min(100%, 18rem), 1fr));
++  gap: var(--moav-space-md) var(--moav-space-lg);
++  align-items: start;
++}
++
++.schema {
++  max-height: 20rem;
++  overflow: auto;
++}
++</style>
+diff --git a/apps/demo/src/features/history/QueryForm.vue b/apps/demo/src/features/history/QueryForm.vue
+new file mode 100644
+index 0000000..e65202f
+--- /dev/null
++++ b/apps/demo/src/features/history/QueryForm.vue
+@@ -0,0 +1,124 @@
++<script setup lang="ts">
++import SectionCard from '../../components/SectionCard.vue';
++import { BUCKET_COUNTS, FILTER_FLAGS, FLAG_LABELS } from './model';
++import type { FilterFlag, FlagFilter } from './model';
++import { useHistoryStore } from './store';
++
++const store = useHistoryStore();
++
++const MODES = [
++  { title: 'Raw observations', value: 'raw' },
++  { title: 'Numeric buckets', value: 'numericBuckets' },
++  { title: 'State transitions', value: 'stateTransitions' },
++];
++const BASES = [
++  { title: 'Receipt time', value: 'received' },
++  { title: 'Source time', value: 'source' },
++];
++const POLICIES = [
++  { title: 'All observations', value: 'allObservations' },
++  { title: 'Exclude duplicates', value: 'excludeDuplicates' },
++  { title: 'Valid measurements only', value: 'validMeasurements' },
++];
++const FILTERS = [
++  { title: 'Show', value: 'any' },
++  { title: 'Only', value: 'only' },
++  { title: 'Hide', value: 'hide' },
++];
++const RECENT = [1, 5, 15, 60];
++
++function setFlag(flag: FilterFlag, value: FlagFilter): void {
++  store.form.flags = { ...store.form.flags, [flag]: value };
++}
++</script>
++
++<template>
++  <SectionCard title="Query">
++    <form class="form" novalidate @submit.prevent="store.run()">
++      <v-select
++        v-model="store.form.selected"
++        class="wide"
++        label="Streams"
++        :items="store.options"
++        multiple
++        chips
++        closable-chips
++        no-data-text="No signals in the catalog"
++        data-testid="history-streams"
++      />
++      <v-text-field v-model="store.form.from" label="From (UTC, included)" data-testid="history-from" />
++      <v-text-field v-model="store.form.to" label="To (UTC, excluded)" data-testid="history-to" />
++      <div class="recent wide" role="group" aria-label="Recent intervals">
++        <v-btn
++          v-for="minutes in RECENT"
++          :key="minutes"
++          size="small"
++          :aria-label="`Last ${minutes} min`"
++          :data-testid="`history-last-${minutes}`"
++          @click="store.lastMinutes(minutes)"
++        >
++          {{ minutes }} min
++        </v-btn>
++      </div>
++      <v-select v-model="store.form.mode" label="Mode" :items="MODES" data-testid="history-mode" />
++      <v-select
++        v-if="store.form.mode === 'numericBuckets'"
++        v-model="store.form.bucketCount"
++        label="Buckets"
++        :items="[...BUCKET_COUNTS]"
++        data-testid="history-buckets-count"
++      />
++      <v-select v-model="store.form.timeBasis" label="Time basis" :items="BASES" data-testid="history-basis" />
++      <v-select
++        v-model="store.form.qualityPolicy"
++        label="Quality policy"
++        :items="POLICIES"
++        data-testid="history-quality"
++      />
++      <v-select
++        v-for="flag in FILTER_FLAGS"
++        :key="flag"
++        :model-value="store.form.flags[flag]"
++        :label="`${FLAG_LABELS[flag]} observations`"
++        :items="FILTERS"
++        :data-testid="`history-flag-${flag}`"
++        @update:model-value="setFlag(flag, $event as FlagFilter)"
++      />
++      <p v-if="store.queryProblem" class="wide moav-muted moav-caption" role="status" data-testid="history-problem">
++        {{ store.queryProblem }}
++      </p>
++      <v-btn
++        class="wide"
++        type="submit"
++        variant="flat"
++        color="primary"
++        :disabled="store.queryProblem !== null"
++        :loading="store.loading"
++        data-testid="history-run"
++      >
++        Run query
++      </v-btn>
++    </form>
++  </SectionCard>
++</template>
++
++<style scoped>
++.form {
++  display: grid;
++  grid-template-columns: repeat(auto-fit, minmax(min(100%, 17rem), 1fr));
++  gap: 0.75rem;
++  align-items: start;
++  padding-top: var(--moav-space-xs);
++}
++
++.wide {
++  grid-column: 1 / -1;
++  margin: 0;
++}
++
++.recent {
++  display: grid;
++  grid-template-columns: repeat(4, minmax(0, 1fr));
++  gap: var(--moav-space-sm);
++}
++</style>
+diff --git a/apps/demo/src/features/history/RawTable.vue b/apps/demo/src/features/history/RawTable.vue
+new file mode 100644
+index 0000000..8b209a4
+--- /dev/null
++++ b/apps/demo/src/features/history/RawTable.vue
+@@ -0,0 +1,84 @@
++<script setup lang="ts">
++import { computed } from 'vue';
++import ScrollArea from '../../components/ScrollArea.vue';
++import SectionCard from '../../components/SectionCard.vue';
++import TimeStamp from '../../components/TimeStamp.vue';
++import { formatCount } from '../../format';
++import FailureState from './FailureState.vue';
++import FlagList from './FlagList.vue';
++import { valueText } from './model';
++import { useHistoryStore } from './store';
++
++const store = useHistoryStore();
++const streams = computed(() => new Map(store.options.map((o) => [o.value, o])));
++</script>
++
++<template>
++  <SectionCard title="Raw observations">
++    <template #status>
++      <span class="moav-muted moav-caption" data-testid="history-row-count">
++        {{ formatCount(store.result?.rows.length ?? 0) }} observations shown
++      </span>
++    </template>
++    <ScrollArea label="Raw observations" max-height="26rem">
++      <table class="moav-table">
++        <thead>
++          <tr>
++            <th scope="col">Stream</th>
++            <th scope="col" class="number">Value</th>
++            <th scope="col">Source time</th>
++            <th scope="col">Receipt time</th>
++            <th scope="col">Flags</th>
++            <th scope="col">Report</th>
++          </tr>
++        </thead>
++        <tbody>
++          <tr v-for="row in store.result?.rows ?? []" :key="row.key" data-testid="history-row">
++            <td class="stream" data-testid="history-row-stream">{{ streams.get(row.stream)?.title ?? row.stream }}</td>
++            <td class="number">{{ valueText(row.observation, streams.get(row.stream)?.signal.unit) }}</td>
++            <td data-testid="history-row-source-time">
++              <TimeStamp :value="row.observation.sourceTimestamp" missing="not provided" />
++            </td>
++            <td data-testid="history-row-received-time"><TimeStamp :value="row.observation.receivedTimestamp" /></td>
++            <td><FlagList :flags="row.observation.flags" :validity="row.observation.validity" /></td>
++            <td>
++              <v-btn
++                size="x-small"
++                aria-label="Open the original report"
++                data-testid="history-open-parent"
++                @click="store.openParent(row.observation.observationRef)"
++              >
++                Open
++              </v-btn>
++            </td>
++          </tr>
++        </tbody>
++      </table>
++    </ScrollArea>
++    <FailureState
++      v-if="store.moreFailure"
++      :failure="store.moreFailure"
++      class="mt-2"
++      @retry="store.moreFailure.kind === 'cursor' ? store.run() : store.loadMore()"
++    />
++    <p v-if="store.result?.nextCursor && store.full" class="mt-3 moav-caption" data-testid="history-row-limit">
++      The view holds no more rows. Narrow the interval, or export the selection to get everything.
++    </p>
++    <v-btn
++      v-else-if="store.result?.nextCursor"
++      class="mt-3"
++      size="small"
++      :loading="store.loadingMore"
++      data-testid="history-load-more"
++      @click="store.loadMore()"
++    >
++      Load more
++    </v-btn>
++  </SectionCard>
++</template>
++
++<style scoped>
++.stream {
++  min-width: 12rem;
++}
++</style>
+diff --git a/apps/demo/src/features/history/TransitionList.vue b/apps/demo/src/features/history/TransitionList.vue
+new file mode 100644
+index 0000000..e849ead
+--- /dev/null
++++ b/apps/demo/src/features/history/TransitionList.vue
+@@ -0,0 +1,54 @@
++<script setup lang="ts">
++import { computed } from 'vue';
++import ScrollArea from '../../components/ScrollArea.vue';
++import SectionCard from '../../components/SectionCard.vue';
++import TimeStamp from '../../components/TimeStamp.vue';
++import FlagList from './FlagList.vue';
++import { valueText } from './model';
++import { useHistoryStore } from './store';
++
++const store = useHistoryStore();
++const titles = computed(() => new Map(store.options.map((o) => [o.value, o.title])));
++</script>
++
++<template>
++  <SectionCard title="State transitions">
++    <ScrollArea label="State transitions" max-height="26rem">
++      <table class="moav-table">
++        <thead>
++          <tr>
++            <th scope="col">Time</th>
++            <th scope="col">Stream</th>
++            <th scope="col">Previous</th>
++            <th scope="col">New value</th>
++            <th scope="col">Flags</th>
++            <th scope="col">Report</th>
++          </tr>
++        </thead>
++        <tbody>
++          <tr v-for="row in store.result?.transitions ?? []" :key="row.key" data-testid="history-transition">
++            <td>
++              <TimeStamp :value="row.timestamp" />
++              <span v-if="row.usedReceiptFallback" class="moav-muted d-block">receipt time</span>
++            </td>
++            <td>{{ titles.get(row.stream) ?? row.stream }}</td>
++            <td data-testid="history-transition-previous">
++              {{ row.previous ? valueText(row.previous) : 'no earlier state known' }}
++            </td>
++            <td class="font-weight-bold" data-testid="history-transition-value">{{ valueText(row.observation) }}</td>
++            <td><FlagList :flags="row.observation.flags" :validity="row.observation.validity" /></td>
++            <td>
++              <v-btn
++                size="x-small"
++                aria-label="Open the original report"
++                @click="store.openParent(row.observation.observationRef)"
++              >
++                Open
++              </v-btn>
++            </td>
++          </tr>
++        </tbody>
++      </table>
++    </ScrollArea>
++  </SectionCard>
++</template>
+diff --git a/apps/demo/src/features/history/export.ts b/apps/demo/src/features/history/export.ts
+new file mode 100644
+index 0000000..a347f56
+--- /dev/null
++++ b/apps/demo/src/features/history/export.ts
+@@ -0,0 +1,56 @@
++// Export transfer: chunks are held back until the SDK iterator completes, which is when it has verified the file.
++import type { ExportRequest } from '@moav/client';
++
++export const EXPORT_FORMATS: Readonly<Record<ExportRequest['format'], { label: string; type: string }>> = {
++  zip: { label: 'ZIP (parent reports, schemas and coverage)', type: 'application/zip' },
++  csv: { label: 'CSV (scalar values only, no coverage)', type: 'text/csv' },
++};
++
++/** Chunks are folded into blobs of this size, which the browser can keep outside the script heap. */
++const PART_BYTES = 4 * 1024 * 1024;
++
++export interface CollectOptions {
++  readonly type: string;
++  readonly signal: AbortSignal;
++  readonly onProgress: (bytes: number) => void;
++}
++
++/** The whole export as one blob. Throws, leaving nothing to save, when the transfer fails or is cancelled. */
++export async function collectExport(chunks: AsyncIterable<Uint8Array>, options: CollectOptions): Promise<Blob> {
++  const parts: Blob[] = [];
++  let pending: BlobPart[] = [];
++  let pendingBytes = 0;
++  let bytes = 0;
++  for await (const chunk of chunks) {
++    options.signal.throwIfAborted();
++    pending.push(new Uint8Array(chunk));
++    pendingBytes += chunk.length;
++    bytes += chunk.length;
++    if (pendingBytes >= PART_BYTES) {
++      parts.push(new Blob(pending));
++      pending = [];
++      pendingBytes = 0;
++    }
++    options.onProgress(bytes);
++  }
++  options.signal.throwIfAborted();
++  return new Blob([...parts, ...pending], { type: options.type });
++}
++
++export type SaveFile = (file: Blob, name: string) => void;
++
++export function exportFileName(request: ExportRequest): string {
++  const stamp = (text: string): string => text.replace(/[^0-9TZ]/g, '');
++  return `history-${stamp(request.from)}-${stamp(request.to)}.${request.format}`;
++}
++
++/** Hands a finished file to the browser's download. */
++export const downloadFile: SaveFile = (file, name) => {
++  const url = URL.createObjectURL(file);
++  const link = document.createElement('a');
++  link.href = url;
++  link.download = name;
++  link.click();
++  // The download reads the URL after the click returns.
++  setTimeout(() => URL.revokeObjectURL(url), 60_000);
++};
+diff --git a/apps/demo/src/features/history/index.ts b/apps/demo/src/features/history/index.ts
+new file mode 100644
+index 0000000..0aebf18
+--- /dev/null
++++ b/apps/demo/src/features/history/index.ts
+@@ -0,0 +1,13 @@
++import type { Workspace } from '../../shell/registry';
++import HistoryView from './HistoryView.vue';
++
++const workspace: Workspace = {
++  id: 'history',
++  title: 'History',
++  order: 20,
++  // A clock turning back.
++  icon: 'M13 3a9 9 0 0 0-9 9H1l4 4 4-4H6a7 7 0 1 1 2 4.9l-1.4 1.4A9 9 0 1 0 13 3m-1 5v5l4.3 2.5.7-1.2-3.5-2.1V8H12Z',
++  component: HistoryView,
++};
++
++export default workspace;
+diff --git a/apps/demo/src/features/history/model.ts b/apps/demo/src/features/history/model.ts
+new file mode 100644
+index 0000000..6929892
+--- /dev/null
++++ b/apps/demo/src/features/history/model.ts
+@@ -0,0 +1,406 @@
++// Pure rules of the historical investigation: form → query, pages → rows, coverage → warnings, errors → states.
++import { MoavApiError, MoavConnectionError, streamKeyToString } from '@moav/client';
++import type {
++  CatalogManifest,
++  ExportRequest,
++  HistoryAvailability,
++  NumericBucket,
++  SignalDescriptor,
++  SignalHistoryPage,
++  SignalHistoryQuery,
++  SignalObservation,
++  StreamKey,
++} from '@moav/client';
++import { isNumericSignal, requiresEntity, signalLabel } from '../../catalog';
++import { describeError, exactJson, formatCount, formatTimestamp, inWords } from '../../format';
++
++export { exactJson };
++
++/** Rows asked for per page of raw observations. */
++export const PAGE_SIZE = 200;
++/** Rows the view holds at most; beyond that the user narrows the interval or exports. */
++export const MAX_ROWS = 2000;
++export const BUCKET_COUNTS: readonly number[] = [30, 60, 120];
++
++export type QueryMode = 'raw' | 'numericBuckets' | 'stateTransitions';
++export type TimeChoice = 'source' | 'received';
++export type QualityChoice = 'allObservations' | 'excludeDuplicates' | 'validMeasurements';
++export type Flag = SignalObservation['flags'][number];
++export type FilterFlag = 'duplicate' | 'outOfOrder' | 'sourceTimeUnavailable';
++export type FlagFilter = 'any' | 'only' | 'hide';
++export type FlagFilters = Readonly<Record<FilterFlag, FlagFilter>>;
++
++export const FLAG_LABELS: Readonly<Record<Flag, string>> = {
++  duplicate: 'Duplicate',
++  outOfOrder: 'Late (out of order)',
++  sourceTimeUnavailable: 'No source time',
++  outsideExpectedRange: 'Outside expected range',
++};
++export const FILTER_FLAGS: readonly FilterFlag[] = ['duplicate', 'outOfOrder', 'sourceTimeUnavailable'];
++export const NO_FLAG_FILTERS: FlagFilters = { duplicate: 'any', outOfOrder: 'any', sourceTimeUnavailable: 'any' };
++
++export interface Criteria {
++  readonly streams: readonly StreamKey[];
++  readonly from: string;
++  readonly to: string;
++  readonly timeBasis: TimeChoice;
++  readonly qualityPolicy: QualityChoice;
++  readonly flags: FlagFilters;
++}
++
++export interface QueryCriteria extends Criteria {
++  readonly mode: QueryMode;
++  readonly bucketCount: number;
++}
++
++const UTC = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d{1,7})?)?(Z|\+00:00)$/;
++
++/** Why `[from, to)` cannot be queried, or `null`. */
++export function intervalProblem(from: string, to: string): string | null {
++  const valid = (text: string): boolean => UTC.test(text) && !Number.isNaN(Date.parse(text));
++  if (!valid(from) || !valid(to)) {
++    return 'Enter From and To as UTC times, for example 2026-01-31T09:30:00Z.';
++  }
++  return Date.parse(from) < Date.parse(to) ? null : 'From must be before To.';
++}
++
++export interface StreamOption {
++  readonly title: string;
++  readonly value: string;
++  readonly key: StreamKey;
++  readonly signal: SignalDescriptor;
++}
++
++/** Every signal stream of the catalog: one per entity for entity-scoped signals. */
++export function streamOptions(catalog: CatalogManifest): StreamOption[] {
++  return catalog.signals.flatMap((signal) => {
++    const source = catalog.sources.find((s) => s.providerId === signal.providerId)?.displayName || signal.providerId;
++    const option = (key: StreamKey, entity?: string): StreamOption => ({
++      title: [source, entity, signalLabel(signal)].filter(Boolean).join(' · '),
++      value: streamKeyToString(key),
++      key,
++      signal,
++    });
++    const base = { providerId: signal.providerId, signalId: signal.id };
++    if (!requiresEntity(catalog, signal)) {
++      return [option(base)];
++    }
++    return catalog.entities
++      .filter((e) => e.providerId === signal.providerId)
++      .map((e) => option({ ...base, entityId: e.id }, e.displayName || e.id));
++  });
++}
++
++/** Why the selected streams cannot be queried in `mode`, or `null`. */
++export function modeProblem(selected: readonly StreamOption[], mode: QueryMode): string | null {
++  if (mode === 'numericBuckets' && !selected.every((o) => isNumericSignal(o.signal))) {
++    return 'Buckets need numeric streams only. Remove the other streams or choose another mode.';
++  }
++  if (mode === 'stateTransitions' && !selected.every((o) => ['boolean', 'enum'].includes(o.signal.valueType))) {
++    return 'State transitions need boolean or enum streams only. Remove the other streams or choose another mode.';
++  }
++  return null;
++}
++
++/** CSV holds scalar values only. */
++export function csvAllowed(selected: readonly StreamOption[]): boolean {
++  return selected.every((o) => o.signal.valueType !== 'array' && o.signal.valueType !== 'object');
++}
++
++function flagQuery(flags: FlagFilters): Pick<SignalHistoryQuery, 'requiredFlags' | 'excludedFlags'> {
++  const required = FILTER_FLAGS.filter((f) => flags[f] === 'only');
++  const excluded = FILTER_FLAGS.filter((f) => flags[f] === 'hide');
++  return {
++    ...(required.length ? { requiredFlags: required } : {}),
++    ...(excluded.length ? { excludedFlags: excluded } : {}),
++  };
++}
++
++function selection(criteria: Criteria) {
++  return {
++    streams: criteria.streams,
++    from: criteria.from,
++    to: criteria.to,
++    timeBasis: criteria.timeBasis,
++    qualityPolicy: criteria.qualityPolicy,
++    ...flagQuery(criteria.flags),
++  };
++}
++
++export function buildQuery(criteria: QueryCriteria): SignalHistoryQuery {
++  const base = { ...selection(criteria), mode: criteria.mode };
++  switch (criteria.mode) {
++    case 'raw':
++      return { ...base, limit: PAGE_SIZE };
++    case 'stateTransitions':
++      return { ...base, includePrevious: true, limit: MAX_ROWS };
++    case 'numericBuckets': {
++      const duration = Date.parse(criteria.to) - Date.parse(criteria.from);
++      return { ...base, bucketWidthMs: Math.max(1, Math.ceil(duration / criteria.bucketCount)), limit: 10_000 };
++    }
++  }
++}
++
++export function buildExportRequest(criteria: Criteria, format: ExportRequest['format']): ExportRequest {
++  return { format, ...selection(criteria) };
++}
++
++export interface Row {
++  readonly key: string;
++  readonly stream: string;
++  readonly observation: SignalObservation;
++  /** The time on the selected basis. */
++  readonly timestamp: string;
++  readonly usedReceiptFallback: boolean;
++}
++
++export interface TransitionRow extends Row {
++  /** `undefined` for the first known state. */
++  readonly previous: SignalObservation | undefined;
++}
++
++type Item = SignalHistoryPage['items'][number]['items'][number];
++
++function row(stream: string, item: Item): Row {
++  return {
++    key: `${stream}/${item.position.token}/${item.observation.observationRef}`,
++    stream,
++    observation: item.observation,
++    timestamp: item.timestamp,
++    usedReceiptFallback: item.usedReceiptFallback,
++  };
++}
++
++/** Oldest first; equal milliseconds are ordered by the exact text. */
++export function byTime(a: Row, b: Row): number {
++  return Date.parse(a.timestamp) - Date.parse(b.timestamp) || a.timestamp.localeCompare(b.timestamp);
++}
++
++export function rawRows(page: SignalHistoryPage): Row[] {
++  return page.items
++    .flatMap((series) => series.items.map((item) => row(streamKeyToString(series.stream), item)))
++    .sort(byTime);
++}
++
++export function transitionRows(page: SignalHistoryPage): TransitionRow[] {
++  return page.items
++    .flatMap((series) =>
++      series.items.map((item, i) => ({
++        ...row(streamKeyToString(series.stream), item),
++        previous: i > 0 ? series.items[i - 1]?.observation : series.previous?.observation,
++      })),
++    )
++    .sort(byTime);
++}
++
++export function pageIsEmpty(page: SignalHistoryPage): boolean {
++  return page.items.every((s) => s.items.length === 0 && (s.buckets ?? []).every((b) => b.totalCount === 0));
++}
++
++/** An observation's value as text, keeping explicit `null` apart from a missing value. */
++export function valueText(observation: SignalObservation, unit?: string): string {
++  if (observation.availability === 'absent') {
++    return '(absent)';
++  }
++  if (observation.availability === 'null') {
++    return 'null';
++  }
++  const value = observation.value;
++  const text = typeof value === 'string' ? value : exactJson(value);
++  return unit ? `${text} ${unit}` : text;
++}
++
++export interface Warning {
++  readonly id: 'partial' | 'unknown' | 'gap' | 'expired' | 'degraded' | 'missingSource';
++  readonly title: string;
++  readonly text: string;
++}
++
++const RETENTION_REASONS: readonly string[] = ['retention', 'diskPressure'];
++
++type Gap = HistoryAvailability['receiptCoverage']['gaps'][number];
++
++function gapText(gap: Gap): string {
++  const lost = gap.lostCount === undefined ? '' : `, ${formatCount(gap.lostCount)} lost`;
++  const source = gap.providerId === undefined ? '' : `, source ${gap.providerId}`;
++  const interval = `${formatTimestamp(gap.interval.from)} to ${formatTimestamp(gap.interval.to)}`;
++  return `${interval} (${inWords(gap.reason)}${source}${lost}${gap.uncertain ? ', uncertain' : ''})`;
++}
++
++function gapList(gaps: readonly Gap[]): string {
++  const shown = gaps.slice(0, 5).map(gapText).join('; ');
++  return gaps.length > 5 ? `${shown}; and ${gaps.length - 5} more` : shown;
++}
++
++/** What limits the completeness of a result (history.md "Coverage"). Coverage is measured on receipt time. */
++export function coverageWarnings(metadata: HistoryAvailability, missingSourceCount: number): Warning[] {
++  const { status, gaps } = metadata.receiptCoverage;
++  const expired = gaps.filter((g) => RETENTION_REASONS.includes(g.reason));
++  const lost = gaps.filter((g) => !RETENTION_REASONS.includes(g.reason));
++  const warnings: Warning[] = [];
++  if (status === 'partial') {
++    warnings.push({ id: 'partial', title: 'Partial coverage', text: 'Parts of this interval are not recorded.' });
++  } else if (status === 'unknown') {
++    warnings.push({
++      id: 'unknown',
++      title: 'Coverage unknown',
++      text: 'The recorder cannot confirm that this interval is complete, for example because it has not reached the end of it or was not running.',
++    });
++  }
++  if (lost.length) {
++    warnings.push({ id: 'gap', title: 'Recording gap', text: gapList(lost) });
++  }
++  if (expired.length) {
++    warnings.push({
++      id: 'expired',
++      title: 'Removed by retention',
++      text: `Older observations were deleted and cannot be queried: ${gapList(expired)}`,
++    });
++  }
++  if (metadata.degraded) {
++    warnings.push({ id: 'degraded', title: 'Recorder degraded', text: 'Recent observations may be missing.' });
++  }
++  if (missingSourceCount > 0) {
++    warnings.push({
++      id: 'missingSource',
++      title: 'Observations without source time',
++      text: `${missingSourceCount} observations have no source time and are not placed on the source time basis. Choose the receipt time basis to see them.`,
++    });
++  }
++  return warnings;
++}
++
++export type FailureKind = 'disabled' | 'unavailable' | 'limit' | 'cursor' | 'parent' | 'invalid' | 'error';
++
++export interface Failure {
++  readonly kind: FailureKind;
++  readonly title: string;
++  /** What happened and what the user can do next. */
++  readonly message: string;
++  readonly action: string;
++}
++
++function failureOf(kind: FailureKind, title: string, message: string, action = 'Retry'): Failure {
++  return { kind, title, message, action };
++}
++
++export function classifyFailure(error: unknown): Failure {
++  const detail = describeError(error);
++  if (error instanceof MoavConnectionError) {
++    return failureOf('unavailable', 'Gateway unreachable', `${detail}. Check the connection, then retry.`);
++  }
++  if (!(error instanceof MoavApiError)) {
++    return failureOf('error', 'Request failed', detail);
++  }
++  switch (error.code) {
++    case 'HISTORY_DISABLED':
++      return failureOf(
++        'disabled',
++        'History is disabled',
++        'This gateway does not record. Enable History:Enabled on the gateway, restart it, then check again.',
++        'Check again',
++      );
++    case 'HISTORY_UNAVAILABLE':
++      return failureOf(
++        'unavailable',
++        'History is unavailable',
++        `The recorder cannot be read now. Retry shortly; if it persists, check the gateway log. ${detail}`,
++      );
++    case 'HISTORY_QUERY_LIMIT':
++    case 'HISTORY_EXPORT_LIMIT':
++      return failureOf('limit', 'Gateway is busy', `Wait a moment, then retry. ${detail}`);
++    case 'CURSOR_INVALID':
++    case 'CURSOR_EXPIRED':
++    case 'CURSOR_FOREIGN':
++    case 'CURSOR_RETENTION':
++      return failureOf(
++        'cursor',
++        'This result can no longer be continued',
++        `Run the query again. ${detail}`,
++        'Run again',
++      );
++    case 'PARENT_PENDING':
++      return failureOf('parent', 'Parent report not recorded yet', 'Retry in a moment.');
++    case 'PARENT_EXPIRED':
++      return failureOf('parent', 'Parent report expired', 'Retention removed it. Choose a newer observation.');
++    case 'PARENT_UNKNOWN':
++      return failureOf('parent', 'Parent report unknown', 'The gateway has no record of it. Run the query again.');
++    default:
++      break;
++  }
++  const fields = error.errors;
++  if (error.status === 429 || (typeof fields === 'object' && fields !== null && 'limit' in fields)) {
++    return failureOf(
++      'limit',
++      'Query limit reached',
++      `Narrow the interval, or choose fewer streams or buckets, then retry. ${detail}`,
++    );
++  }
++  return error.status === 400
++    ? failureOf('invalid', 'The gateway rejected the query', `Change the selection, then retry. ${detail}`)
++    : failureOf('error', 'Request failed', detail);
++}
++
++export interface Plot {
++  readonly index: number;
++  readonly x: number;
++  readonly width: number;
++  /** `null` for an empty bucket. */
++  readonly y: { readonly min: number; readonly max: number; readonly average: number } | null;
++}
++
++export interface Domain {
++  readonly min: number;
++  readonly max: number;
++}
++
++export function bucketNumber(item: NumericBucket['minimum']): number {
++  return Number(item ? valueText(item.observation) : Number.NaN);
++}
++
++/** Common value range, so series of one unit share a scale. */
++export function bucketDomain(buckets: readonly NumericBucket[]): Domain {
++  let min = Number.POSITIVE_INFINITY;
++  let max = Number.NEGATIVE_INFINITY;
++  for (const b of buckets) {
++    if (b.validCount) {
++      min = Math.min(min, bucketNumber(b.minimum));
++      max = Math.max(max, bucketNumber(b.maximum));
++    }
++  }
++  if (!Number.isFinite(min) || !Number.isFinite(max)) {
++    return { min: 0, max: 1 };
++  }
++  return min === max ? { min: min - 1, max: max + 1 } : { min, max };
++}
++
++/** Positions in a `width` × `height` box, y growing downwards. */
++export function plotBuckets(buckets: readonly NumericBucket[], domain: Domain, width: number, height: number): Plot[] {
++  const step = width / Math.max(1, buckets.length);
++  const y = (v: number): number => height - ((v - domain.min) / (domain.max - domain.min)) * height;
++  return buckets.map((b, index) => ({
++    index,
++    x: index * step,
++    width: step,
++    y: b.validCount
++      ? { min: y(bucketNumber(b.minimum)), max: y(bucketNumber(b.maximum)), average: y(Number(b.average)) }
++      : null,
++  }));
++}
++
++/** Runs of consecutive non-empty buckets; lines are never drawn across an empty one. */
++export function segments(plots: readonly Plot[]): Plot[][] {
++  const runs: Plot[][] = [];
++  let run: Plot[] | undefined;
++  for (const plot of plots) {
++    if (!plot.y) {
++      run = undefined;
++      continue;
++    }
++    if (!run) {
++      runs.push((run = []));
++    }
++    run.push(plot);
++  }
++  return runs;
++}
+diff --git a/apps/demo/src/features/history/store.ts b/apps/demo/src/features/history/store.ts
+new file mode 100644
+index 0000000..3320e58
+--- /dev/null
++++ b/apps/demo/src/features/history/store.ts
+@@ -0,0 +1,402 @@
++import { streamKeyToString } from '@moav/client';
++import type {
++  ExportRequest,
++  HistoryClient,
++  HistoryParent,
++  SignalHistoryPage,
++  SignalHistoryQuery,
++  StreamKey,
++} from '@moav/client';
++import { defineStore } from 'pinia';
++import { computed, reactive, ref, shallowRef } from 'vue';
++import { useInvestigationStore } from '../../stores/investigation';
++import type { TimeInterval } from '../../stores/investigation';
++import { useSessionStore } from '../../stores/session';
++import { EXPORT_FORMATS, collectExport, downloadFile, exportFileName } from './export';
++import type { SaveFile } from './export';
++import {
++  MAX_ROWS,
++  NO_FLAG_FILTERS,
++  buildExportRequest,
++  buildQuery,
++  byTime,
++  classifyFailure,
++  csvAllowed,
++  intervalProblem,
++  modeProblem,
++  pageIsEmpty,
++  rawRows,
++  streamOptions,
++  transitionRows,
++} from './model';
++import type {
++  Failure,
++  FlagFilters,
++  QualityChoice,
++  QueryCriteria,
++  QueryMode,
++  Row,
++  StreamOption,
++  TimeChoice,
++  TransitionRow,
++} from './model';
++
++export interface Result {
++  readonly mode: QueryMode;
++  readonly query: SignalHistoryQuery;
++  readonly page: SignalHistoryPage;
++  readonly empty: boolean;
++  readonly rows: readonly Row[];
++  readonly transitions: readonly TransitionRow[];
++  readonly nextCursor: string | undefined;
++}
++
++export interface ExportState {
++  readonly status: 'idle' | 'running' | 'done' | 'cancelled' | 'failed';
++  readonly bytes: number;
++  readonly fileName?: string;
++  readonly failure?: Failure;
++}
++
++export interface ParentState {
++  readonly ref: string;
++  readonly loading: boolean;
++  readonly data?: HistoryParent;
++  readonly failure?: Failure;
++}
++
++const NOT_CONNECTED: Failure = {
++  kind: 'unavailable',
++  title: 'Gateway unreachable',
++  message: 'The application is not connected. Reconnect, then retry.',
++  action: 'Retry',
++};
++
++export const useHistoryStore = defineStore('history', () => {
++  const session = useSessionStore();
++  const investigation = useInvestigationStore();
++
++  const form = reactive({
++    selected: [] as string[],
++    from: '',
++    to: '',
++    timeBasis: 'received' as TimeChoice,
++    mode: 'raw' as QueryMode,
++    qualityPolicy: 'allObservations' as QualityChoice,
++    flags: { ...NO_FLAG_FILTERS } as FlagFilters,
++    bucketCount: 60,
++  });
++
++  const options = computed<readonly StreamOption[]>(() => (session.catalog ? streamOptions(session.catalog) : []));
++  const selectedOptions = computed(() => options.value.filter((o) => form.selected.includes(o.value)));
++  const inputProblem = computed(() =>
++    selectedOptions.value.length === 0
++      ? 'Pick at least one stream.'
++      : intervalProblem(form.from.trim(), form.to.trim()),
++  );
++  const queryProblem = computed(() => inputProblem.value ?? modeProblem(selectedOptions.value, form.mode));
++  const csvAvailable = computed(() => csvAllowed(selectedOptions.value));
++
++  /** Why history cannot be used at all, as found by the last check. */
++  const blocked = shallowRef<Failure | null>(null);
++  const loading = ref(false);
++  const loadingMore = ref(false);
++  const result = shallowRef<Result | null>(null);
++  const failure = shallowRef<Failure | null>(null);
++  const moreFailure = shallowRef<Failure | null>(null);
++  const parent = shallowRef<ParentState | null>(null);
++  const exporting = shallowRef<ExportState>({ status: 'idle', bytes: 0 });
++  /** The interval and mode to return to after zooming. */
++  const zoomedFrom = shallowRef<(TimeInterval & { readonly mode: QueryMode }) | null>(null);
++
++  const full = computed(() => (result.value?.rows.length ?? 0) >= MAX_ROWS);
++
++  let queryAbort: AbortController | undefined;
++  let parentAbort: AbortController | undefined;
++  let exportAbort: AbortController | undefined;
++  let appliedStreams: readonly StreamKey[] | undefined;
++  let appliedInterval: TimeInterval | null | undefined;
++  let appliedRef: string | null = null;
++
++  function history(): HistoryClient | undefined {
++    return session.client()?.history;
++  }
++
++  function lastMinutes(minutes: number, now = Date.now()): void {
++    form.from = new Date(now - minutes * 60_000).toISOString();
++    // Never later than now: the recorder cannot vouch for coverage of the future.
++    form.to = new Date(now).toISOString();
++  }
++
++  /** Takes over what another workspace put into the shared investigation context since the last call. */
++  function applyContext(): void {
++    if (investigation.streams !== appliedStreams) {
++      appliedStreams = investigation.streams;
++      if (appliedStreams.length) {
++        form.selected = appliedStreams.map(streamKeyToString);
++      }
++    }
++    if (investigation.interval !== appliedInterval) {
++      appliedInterval = investigation.interval;
++      if (appliedInterval) {
++        form.from = appliedInterval.from;
++        form.to = appliedInterval.to;
++        zoomedFrom.value = null;
++      }
++    }
++    if (!form.from && !form.to) {
++      lastMinutes(5);
++    }
++    if (investigation.observationRef !== appliedRef) {
++      appliedRef = investigation.observationRef;
++      if (appliedRef) {
++        void openParent(appliedRef);
++      }
++    }
++  }
++
++  async function check(): Promise<void> {
++    const client = history();
++    if (!client) {
++      return;
++    }
++    try {
++      await client.availability();
++      blocked.value = null;
++    } catch (error) {
++      const found = classifyFailure(error);
++      blocked.value = found.kind === 'disabled' || found.kind === 'unavailable' ? found : null;
++    }
++  }
++
++  function criteria(): QueryCriteria {
++    return {
++      streams: selectedOptions.value.map((o) => o.key),
++      from: form.from.trim(),
++      to: form.to.trim(),
++      timeBasis: form.timeBasis,
++      mode: form.mode,
++      qualityPolicy: form.qualityPolicy,
++      flags: { ...form.flags },
++      bucketCount: form.bucketCount,
++    };
++  }
++
++  function toResult(query: SignalHistoryQuery, mode: QueryMode, page: SignalHistoryPage): Result {
++    return {
++      mode,
++      query,
++      page,
++      empty: pageIsEmpty(page) && !page.hasMore,
++      rows: mode === 'raw' ? rawRows(page) : [],
++      transitions: mode === 'stateTransitions' ? transitionRows(page) : [],
++      nextCursor: page.nextCursor,
++    };
++  }
++
++  async function run(): Promise<void> {
++    if (queryProblem.value) {
++      return;
++    }
++    queryAbort?.abort();
++    const abort = (queryAbort = new AbortController());
++    result.value = null;
++    failure.value = null;
++    moreFailure.value = null;
++    loadingMore.value = false;
++    const client = history();
++    if (!client) {
++      failure.value = NOT_CONNECTED;
++      return;
++    }
++    const wanted = criteria();
++    const query = buildQuery(wanted);
++    // Share the selection with the other workspaces, without reading it back as a new request.
++    investigation.set({ streams: wanted.streams, interval: { from: wanted.from, to: wanted.to } });
++    appliedStreams = investigation.streams;
++    appliedInterval = investigation.interval;
++    loading.value = true;
++    try {
++      const page = await client.signals(query, { signal: abort.signal });
++      if (queryAbort === abort) {
++        result.value = toResult(query, wanted.mode, page);
++        blocked.value = null;
++      }
++    } catch (error) {
++      if (queryAbort === abort) {
++        failure.value = classifyFailure(error);
++      }
++    } finally {
++      if (queryAbort === abort) {
++        loading.value = false;
++      }
++    }
++  }
++
++  async function loadMore(): Promise<void> {
++    const current = result.value;
++    const client = history();
++    const abort = queryAbort;
++    if (!current?.nextCursor || !client || !abort || loadingMore.value || full.value) {
++      return;
++    }
++    loadingMore.value = true;
++    moreFailure.value = null;
++    try {
++      const page = await client.signals({ ...current.query, cursor: current.nextCursor }, { signal: abort.signal });
++      if (queryAbort === abort) {
++        result.value = {
++          ...current,
++          rows: [...current.rows, ...rawRows(page)].sort(byTime),
++          nextCursor: page.nextCursor,
++        };
++      }
++    } catch (error) {
++      if (queryAbort === abort) {
++        moreFailure.value = classifyFailure(error);
++      }
++    } finally {
++      if (queryAbort === abort) {
++        loadingMore.value = false;
++      }
++    }
++  }
++
++  /** Re-queries raw observations of a bucket range (workflow 2). */
++  async function zoom(from: string, to: string): Promise<void> {
++    const before = { from: form.from, to: form.to, mode: form.mode };
++    form.from = from;
++    form.to = to;
++    form.mode = 'raw';
++    zoomedFrom.value = before;
++    await run();
++  }
++
++  async function zoomBack(): Promise<void> {
++    const before = zoomedFrom.value;
++    if (!before) {
++      return;
++    }
++    form.from = before.from;
++    form.to = before.to;
++    form.mode = before.mode;
++    zoomedFrom.value = null;
++    await run();
++  }
++
++  async function openParent(observationRef: string): Promise<void> {
++    parentAbort?.abort();
++    const abort = (parentAbort = new AbortController());
++    investigation.set({ observationRef });
++    appliedRef = observationRef;
++    const client = history();
++    if (!client) {
++      parent.value = { ref: observationRef, loading: false, failure: NOT_CONNECTED };
++      return;
++    }
++    parent.value = { ref: observationRef, loading: true };
++    try {
++      const data = await client.parent(observationRef, { signal: abort.signal });
++      if (parentAbort === abort) {
++        parent.value = { ref: observationRef, loading: false, data };
++      }
++    } catch (error) {
++      if (parentAbort === abort) {
++        parent.value = { ref: observationRef, loading: false, failure: classifyFailure(error) };
++      }
++    }
++  }
++
++  function closeParent(): void {
++    parentAbort?.abort();
++    parentAbort = undefined;
++    parent.value = null;
++    investigation.set({ observationRef: null });
++    appliedRef = null;
++  }
++
++  /** Transfers the current selection and saves it only when the transfer completed. */
++  async function startExport(format: ExportRequest['format'], save: SaveFile = downloadFile): Promise<void> {
++    if (inputProblem.value || exporting.value.status === 'running' || (format === 'csv' && !csvAvailable.value)) {
++      return;
++    }
++    const client = history();
++    if (!client) {
++      exporting.value = { status: 'failed', bytes: 0, failure: NOT_CONNECTED };
++      return;
++    }
++    const abort = (exportAbort = new AbortController());
++    const request = buildExportRequest(criteria(), format);
++    const fileName = exportFileName(request);
++    exporting.value = { status: 'running', bytes: 0, fileName };
++    let bytes = 0;
++    try {
++      const file = await collectExport(client.export(request, { signal: abort.signal }), {
++        type: EXPORT_FORMATS[format].type,
++        signal: abort.signal,
++        onProgress: (received) => {
++          bytes = received;
++          if (exportAbort === abort && !abort.signal.aborted) {
++            exporting.value = { status: 'running', bytes, fileName };
++          }
++        },
++      });
++      save(file, fileName);
++      exporting.value = { status: 'done', bytes, fileName };
++    } catch (error) {
++      exporting.value = abort.signal.aborted
++        ? { status: 'cancelled', bytes, fileName }
++        : { status: 'failed', bytes, fileName, failure: classifyFailure(error) };
++    }
++  }
++
++  function cancelExport(): void {
++    exportAbort?.abort();
++  }
++
++  session.extend({
++    onCatalog: () => {
++      const known = new Set(options.value.map((o) => o.value));
++      form.selected = form.selected.filter((value) => known.has(value));
++    },
++    onStopping: async () => {
++      queryAbort?.abort();
++      queryAbort = undefined;
++      parentAbort?.abort();
++      exportAbort?.abort();
++      loading.value = false;
++      loadingMore.value = false;
++      return undefined;
++    },
++  });
++
++  return {
++    form,
++    options,
++    selectedOptions,
++    inputProblem,
++    queryProblem,
++    csvAvailable,
++    blocked,
++    loading,
++    loadingMore,
++    result,
++    failure,
++    moreFailure,
++    parent,
++    exporting,
++    zoomedFrom,
++    full,
++    lastMinutes,
++    applyContext,
++    check,
++    run,
++    loadMore,
++    zoom,
++    zoomBack,
++    openParent,
++    closeParent,
++    startExport,
++    cancelExport,
++  };
++});

@@ -1,0 +1,1589 @@
+diff --git a/apps/demo/src/features/operations/OperationList.vue b/apps/demo/src/features/operations/OperationList.vue
+new file mode 100644
+index 0000000..96ad9c9
+--- /dev/null
++++ b/apps/demo/src/features/operations/OperationList.vue
+@@ -0,0 +1,59 @@
++<script setup lang="ts">
++import { keyOf } from './model';
++import { useOperationsStore } from './store';
++
++const store = useOperationsStore();
++</script>
++
++<template>
++  <div class="operations">
++    <section v-for="group in store.groups" :key="group.providerId" data-testid="operation-source">
++      <h3 class="moav-subheading">{{ group.title }}</h3>
++      <ul class="moav-choices" :aria-label="`Operations of ${group.title}`">
++        <li v-for="operation in group.operations" :key="keyOf(operation)">
++          <button
++            type="button"
++            :aria-current="keyOf(operation) === store.selectedKey ? 'true' : undefined"
++            data-testid="operation"
++            :data-provider="operation.providerId"
++            :data-operation="operation.id"
++            @click="store.select(keyOf(operation))"
++          >
++            <span class="name">{{ operation.id }}</span>
++            <span class="moav-muted moav-caption">{{ operation.description }}</span>
++          </button>
++        </li>
++      </ul>
++    </section>
++  </div>
++</template>
++
++<style scoped>
++.moav-subheading {
++  position: sticky;
++  top: 0;
++  z-index: 1;
++  margin: 0;
++  padding: var(--moav-space-sm) 0;
++  background: rgb(var(--v-theme-surface));
++}
++
++@media (min-width: 1200px) {
++  .operations {
++    max-height: calc(100vh - 13rem);
++    overflow: auto;
++    /* Room for the focus ring of the rows. */
++    margin: 0 calc(-1 * var(--moav-space-sm));
++    padding: 0 var(--moav-space-sm);
++  }
++}
++
++@media (max-width: 1199px) {
++  .operations {
++    max-height: 20rem;
++    overflow: auto;
++    margin: 0 calc(-1 * var(--moav-space-sm));
++    padding: 0 var(--moav-space-sm);
++  }
++}
++</style>
+diff --git a/apps/demo/src/features/operations/OperationsView.vue b/apps/demo/src/features/operations/OperationsView.vue
+new file mode 100644
+index 0000000..b8b31f7
+--- /dev/null
++++ b/apps/demo/src/features/operations/OperationsView.vue
+@@ -0,0 +1,125 @@
++<script setup lang="ts">
++import { computed } from 'vue';
++import EmptyState from '../../components/EmptyState.vue';
++import ErrorState from '../../components/ErrorState.vue';
++import LiveAnnouncer from '../../components/LiveAnnouncer.vue';
++import LoadingState from '../../components/LoadingState.vue';
++import PageHeader from '../../components/PageHeader.vue';
++import SectionCard from '../../components/SectionCard.vue';
++import { useSessionStore } from '../../stores/session';
++import { STATUS_LOOKS, shownStatus } from './model';
++import OperationList from './OperationList.vue';
++import RequestList from './RequestList.vue';
++import RequestView from './RequestView.vue';
++import SubmitForm from './SubmitForm.vue';
++import { useOperationsStore } from './store';
++
++// Tracking belongs to the store, not to this view: it goes on while other workspaces are open.
++const store = useOperationsStore();
++const session = useSessionStore();
++
++/** Follows the status of the selected request, not its progress. */
++const announcement = computed(() => {
++  const request = store.selectedRequest;
++  if (!request) return '';
++  const status = shownStatus(request.status, request.detail?.outcome?.error?.code);
++  return `Request ${request.operationId}: ${STATUS_LOOKS[status].label}.`;
++});
++</script>
++
++<template>
++  <PageHeader
++    title="Operations"
++    description="Send a request to a source, follow it from durable acceptance to its result, and cancel it on the way."
++  />
++  <LiveAnnouncer :message="announcement" />
++  <ErrorState
++    v-if="!session.catalog && session.catalogError"
++    :message="`Catalog unavailable: ${session.catalogError}`"
++    class="mb-4"
++    data-testid="catalog-error"
++    @retry="session.retryCatalog()"
++  />
++  <ErrorState
++    v-else-if="store.operationsError"
++    :message="`Operations unavailable: ${store.operationsError}`"
++    class="mb-4"
++    data-testid="operations-error"
++    @retry="store.loadOperations()"
++  />
++  <v-alert v-if="store.trackingError" type="warning" class="mb-4" data-testid="tracking-error">
++    Live updates were interrupted and are being restored: {{ store.trackingError }}
++  </v-alert>
++
++  <div class="layout">
++    <SectionCard title="Available operations">
++      <LoadingState
++        v-if="!store.operationsLoaded && !store.operationsError && !session.catalogError"
++        message="Loading operations…"
++        data-testid="operations-loading"
++      />
++      <EmptyState
++        v-else-if="store.operationsLoaded && !store.operations.length"
++        title="No operations"
++        message="No source declares an operation. Configure a provider that does, then read the list again."
++        data-testid="operations-empty"
++      >
++        <v-btn size="small" @click="store.loadOperations()">Read again</v-btn>
++      </EmptyState>
++      <OperationList v-else-if="store.operationsLoaded" />
++      <p v-else class="moav-muted mb-0">Nothing could be listed.</p>
++    </SectionCard>
++
++    <div class="column">
++      <SubmitForm v-if="store.selected" :key="store.selectedKey ?? ''" />
++      <SectionCard v-else title="New request">
++        <EmptyState
++          title="No operation picked"
++          message="Pick an operation of a source to prepare its input and submit it."
++          data-testid="no-operation"
++        />
++      </SectionCard>
++      <SectionCard title="Requests">
++        <EmptyState
++          v-if="!store.requests.length"
++          title="No requests yet"
++          message="Requests submitted from this tab appear here, with their status, result and event log."
++          data-testid="no-requests"
++        />
++        <div v-else class="requests">
++          <RequestList />
++          <RequestView v-if="store.selectedRequest" />
++          <EmptyState v-else message="Pick a request to see its result and event log." />
++        </div>
++      </SectionCard>
++    </div>
++  </div>
++</template>
++
++<style scoped>
++.layout,
++.column {
++  display: grid;
++  gap: var(--moav-space-md);
++  align-items: start;
++  min-width: 0;
++}
++
++.requests {
++  display: grid;
++  gap: var(--moav-space-md) var(--moav-space-lg);
++  align-items: start;
++}
++
++@media (min-width: 1200px) {
++  .layout {
++    grid-template-columns: 22rem minmax(0, 1fr);
++  }
++}
++
++@media (min-width: 768px) {
++  .requests {
++    grid-template-columns: 15rem minmax(0, 1fr);
++  }
++}
++</style>
+diff --git a/apps/demo/src/features/operations/RequestList.vue b/apps/demo/src/features/operations/RequestList.vue
+new file mode 100644
+index 0000000..c9b7ac7
+--- /dev/null
++++ b/apps/demo/src/features/operations/RequestList.vue
+@@ -0,0 +1,51 @@
++<script setup lang="ts">
++import TimeStamp from '../../components/TimeStamp.vue';
++import { shownStatus } from './model';
++import StatusChip from './StatusChip.vue';
++import { MAX_TRACKED_REQUESTS, useOperationsStore } from './store';
++
++const store = useOperationsStore();
++</script>
++
++<template>
++  <div class="list">
++    <v-alert v-if="store.dropped" type="info" class="mb-3" data-testid="requests-truncated">
++      Only {{ MAX_TRACKED_REQUESTS }} requests are kept here; {{ store.dropped }} older ones were left out.
++    </v-alert>
++    <ul class="moav-choices" aria-label="Requests">
++      <li v-for="request in store.requests" :key="request.requestId">
++        <button
++          type="button"
++          :aria-current="request.requestId === store.selectedRequestId ? 'true' : undefined"
++          data-testid="request-row"
++          :data-request="request.requestId"
++          @click="store.selectRequest(request.requestId)"
++        >
++          <span class="name">{{ request.operationId }}</span>
++          <span class="state">
++            <StatusChip :status="shownStatus(request.status, request.detail?.outcome?.error?.code)" />
++            <TimeStamp class="moav-muted moav-caption" :value="request.acceptedAt" time-only />
++          </span>
++          <span v-if="request.missing" class="moav-caption">no longer known to the gateway</span>
++        </button>
++      </li>
++    </ul>
++  </div>
++</template>
++
++<style scoped>
++.list {
++  max-height: 32rem;
++  overflow: auto;
++  /* Room for the focus ring of the rows. */
++  margin: 0 calc(-1 * var(--moav-space-sm));
++  padding: var(--moav-space-xs) var(--moav-space-sm);
++}
++
++.state {
++  display: flex;
++  flex-wrap: wrap;
++  align-items: center;
++  gap: var(--moav-space-xs) var(--moav-space-sm);
++}
++</style>
+diff --git a/apps/demo/src/features/operations/RequestView.vue b/apps/demo/src/features/operations/RequestView.vue
+new file mode 100644
+index 0000000..22365d0
+--- /dev/null
++++ b/apps/demo/src/features/operations/RequestView.vue
+@@ -0,0 +1,145 @@
++<script setup lang="ts">
++import { computed } from 'vue';
++import DataView from '../../components/DataView.vue';
++import ScrollArea from '../../components/ScrollArea.vue';
++import TimeStamp from '../../components/TimeStamp.vue';
++import { useSessionStore } from '../../stores/session';
++import { STATUS_LOOKS, isTerminal, shownStatus } from './model';
++import StatusChip from './StatusChip.vue';
++import { MAX_EVENTS, useOperationsStore } from './store';
++
++const session = useSessionStore();
++const store = useOperationsStore();
++
++const request = computed(() => store.selectedRequest);
++const detail = computed(() => request.value?.detail);
++const outcome = computed(() => detail.value?.outcome);
++const source = computed(
++  () =>
++    session.catalog?.sources.find((s) => s.providerId === request.value?.providerId)?.displayName ||
++    request.value?.providerId,
++);
++</script>
++
++<template>
++  <section v-if="request" data-testid="request-detail" :data-request="request.requestId" aria-label="Request detail">
++    <div class="d-flex flex-wrap align-center ga-2 mb-3">
++      <h3 class="moav-subheading mb-0">{{ request.operationId }}</h3>
++      <StatusChip :status="shownStatus(request.status, outcome?.error?.code)" />
++      <v-btn
++        v-if="store.canCancel(request)"
++        class="ml-auto"
++        size="small"
++        :disabled="request.status === 'cancellationRequested'"
++        data-testid="cancel"
++        @click="store.cancel(request.requestId)"
++      >
++        Cancel request
++      </v-btn>
++    </div>
++    <v-alert v-if="store.cancelErrors[request.requestId]" type="error" class="mb-3">
++      Cancellation failed: {{ store.cancelErrors[request.requestId] }}
++    </v-alert>
++
++    <div v-if="detail?.progress && !isTerminal(request.status)" class="mb-3" data-testid="progress">
++      <v-progress-linear
++        v-if="detail.progress.percent !== undefined"
++        :model-value="detail.progress.percent"
++        color="primary"
++        aria-label="Request progress"
++        height="8"
++      />
++      <span class="moav-caption">
++        {{ detail.progress.percent === undefined ? '' : `${detail.progress.percent}%` }}
++        {{ detail.progress.stage }} {{ detail.progress.message }}
++      </span>
++    </div>
++
++    <template v-if="outcome">
++      <v-alert v-if="outcome.error" type="error" class="mb-3" data-testid="request-error">
++        <code>{{ outcome.error.code }}</code>: {{ outcome.error.message }}
++      </v-alert>
++      <p v-if="outcome.effectUncertain" class="mb-3" data-testid="effect-uncertain">
++        The underlying effect is uncertain: the work may or may not have happened.
++      </p>
++    </template>
++
++    <div class="columns">
++      <div v-if="request.status === 'succeeded' && outcome">
++        <h4 class="moav-subheading">Result</h4>
++        <DataView :value="outcome.result" label="Result" testid="result" />
++      </div>
++      <div v-if="detail">
++        <h4 class="moav-subheading">Input</h4>
++        <DataView :value="detail.input" label="Input" />
++      </div>
++      <div>
++        <h4 class="moav-subheading">Request</h4>
++        <dl class="moav-facts">
++          <dt>Source</dt>
++          <dd>{{ source }}</dd>
++          <template v-if="detail?.entityId">
++            <dt>Target</dt>
++            <dd>{{ detail.entityId }}</dd>
++          </template>
++          <template v-if="detail">
++            <dt>Accepted</dt>
++            <dd><TimeStamp :value="detail.acceptedAt" /></dd>
++            <dt>Deadline</dt>
++            <dd><TimeStamp :value="detail.deadline" /></dd>
++          </template>
++          <dt>Revision</dt>
++          <dd>{{ request.revision }}</dd>
++          <dt>Id</dt>
++          <dd>
++            <code data-testid="detail-id">{{ request.requestId }}</code>
++          </dd>
++        </dl>
++      </div>
++    </div>
++
++    <h4 class="moav-subheading mt-4">Event log</h4>
++    <p v-if="store.eventsError" role="alert">Events unavailable: {{ store.eventsError }}</p>
++    <p v-if="store.eventsTruncated" class="moav-caption">Only the latest {{ MAX_EVENTS }} events are shown.</p>
++    <ScrollArea label="Event log" max-height="14rem">
++      <ol class="events moav-caption" data-testid="events">
++        <li v-for="event in store.events" :key="event.revision" data-testid="event" :data-status="event.status">
++          <span class="moav-muted">{{ event.revision }}</span>
++          <TimeStamp :value="event.timestamp" time-only />
++          <span>
++            {{ STATUS_LOOKS[shownStatus(event.status, event.error?.code)].label }}
++            <template v-if="event.progress?.percent !== undefined">{{ event.progress.percent }}%</template>
++            <code v-if="event.error">{{ event.error.code }}</code>
++          </span>
++        </li>
++      </ol>
++    </ScrollArea>
++  </section>
++</template>
++
++<style scoped>
++section {
++  min-width: 0;
++}
++
++.columns {
++  display: grid;
++  grid-template-columns: repeat(auto-fit, minmax(min(100%, 16rem), 1fr));
++  gap: var(--moav-space-md) var(--moav-space-lg);
++  align-items: start;
++}
++
++.events {
++  margin: 0;
++  padding: 0;
++  list-style: none;
++}
++
++.events li {
++  display: grid;
++  grid-template-columns: 1.5rem max-content minmax(0, 1fr);
++  gap: var(--moav-space-sm);
++  padding: 2px 0;
++  overflow-wrap: anywhere;
++}
++</style>
+diff --git a/apps/demo/src/features/operations/StatusChip.vue b/apps/demo/src/features/operations/StatusChip.vue
+new file mode 100644
+index 0000000..2f687af
+--- /dev/null
++++ b/apps/demo/src/features/operations/StatusChip.vue
+@@ -0,0 +1,15 @@
++<script setup lang="ts">
++import { computed } from 'vue';
++import { STATUS_LOOKS } from './model';
++import type { ShownStatus } from './model';
++
++const props = defineProps<{ status: ShownStatus }>();
++const look = computed(() => STATUS_LOOKS[props.status]);
++</script>
++
++<template>
++  <v-chip :color="look.tone" :variant="look.variant" size="small" data-testid="status" :data-status="status">
++    <span aria-hidden="true" class="mr-1">{{ look.glyph }}</span>
++    {{ look.label }}
++  </v-chip>
++</template>
+diff --git a/apps/demo/src/features/operations/SubmitForm.vue b/apps/demo/src/features/operations/SubmitForm.vue
+new file mode 100644
+index 0000000..40fd96a
+--- /dev/null
++++ b/apps/demo/src/features/operations/SubmitForm.vue
+@@ -0,0 +1,182 @@
++<script setup lang="ts">
++import { computed } from 'vue';
++import ErrorState from '../../components/ErrorState.vue';
++import LoadingState from '../../components/LoadingState.vue';
++import SectionCard from '../../components/SectionCard.vue';
++import { formatCount, formatDuration } from '../../format';
++import { useSessionStore } from '../../stores/session';
++import { eligibleEntities, keyOf } from './model';
++import StatusChip from './StatusChip.vue';
++import { useOperationsStore } from './store';
++
++const session = useSessionStore();
++const store = useOperationsStore();
++
++const operation = computed(() => store.selected);
++const key = computed(() => (operation.value ? keyOf(operation.value) : ''));
++const draft = computed(() => store.drafts[key.value]);
++const schema = computed(() => store.schemas[key.value]);
++const submission = computed(() => store.submissions[key.value]);
++const problems = computed(() => (operation.value ? store.inspect(operation.value) : undefined));
++const retry = computed(() => !!operation.value && store.isRetry(operation.value));
++const entities = computed(() =>
++  operation.value
++    ? eligibleEntities(operation.value, session.catalog).map((e) => ({ title: e.displayName, value: e.id }))
++    : [],
++);
++
++function submit(): void {
++  if (operation.value) void store.submit(operation.value);
++}
++</script>
++
++<template>
++  <SectionCard v-if="operation && draft" title="New request" data-testid="submit-form">
++    <template #status>
++      <span class="moav-muted">{{ operation.id }}, version {{ operation.version }}</span>
++    </template>
++    <form class="form" novalidate @submit.prevent="submit">
++      <dl class="moav-facts">
++        <dt>Capabilities</dt>
++        <dd data-testid="capabilities">{{ operation.capabilities.join(', ') || 'none' }}</dd>
++        <dt>Target</dt>
++        <dd data-testid="target-policy">
++          {{ operation.target.requirement
++          }}{{ operation.target.entityTypes.length ? ` (${operation.target.entityTypes.join(', ')})` : '' }}
++        </dd>
++        <dt>Timeout</dt>
++        <dd data-testid="timeout-bounds">
++          {{ formatDuration(operation.timeout.minimumMs) }} to {{ formatDuration(operation.timeout.maximumMs) }},
++          default
++          {{ formatDuration(operation.timeout.defaultMs) }}
++        </dd>
++        <dt>Cancellable</dt>
++        <dd data-testid="cancellable">{{ operation.cancellable ? 'yes' : 'no' }}</dd>
++        <dt>Progress</dt>
++        <dd data-testid="progress-support">{{ operation.supportsProgress ? 'yes' : 'no' }}</dd>
++      </dl>
++
++      <div class="fields">
++        <LoadingState v-if="!schema || schema.status === 'loading'" message="Loading the input schema…" />
++        <ErrorState
++          v-else-if="schema.status === 'failed'"
++          :message="`Input schema unavailable: ${schema.error}`"
++          @retry="store.loadSchema(operation)"
++        />
++        <template v-else>
++          <v-alert v-if="!schema.validate" type="warning">
++            This schema cannot be checked in the browser. The gateway validates the input.
++          </v-alert>
++          <v-select
++            v-if="operation.target.requirement !== 'none'"
++            v-model="draft.entityId"
++            :items="entities"
++            :label="`Target entity (${operation.target.requirement})`"
++            :error-messages="problems?.target ?? []"
++            :clearable="operation.target.requirement === 'optional'"
++            data-testid="target-entity"
++            @update:model-value="draft.entityId = $event ?? ''"
++          />
++          <v-textarea
++            :model-value="draft.text"
++            label="Input (JSON)"
++            class="json"
++            rows="5"
++            auto-grow
++            max-rows="16"
++            spellcheck="false"
++            :error="!!problems?.syntax || !!problems?.violations.length"
++            data-testid="input-editor"
++            @update:model-value="store.edit(key, $event)"
++          />
++          <v-alert v-if="problems?.syntax || problems?.violations.length" type="error" data-testid="violations">
++            <p v-if="problems.syntax" class="mb-0">Not valid JSON: {{ problems.syntax }}</p>
++            <ul v-else class="violations" aria-label="Schema violations">
++              <li v-for="violation in problems.violations" :key="`${violation.path} ${violation.keyword}`">
++                <code>{{ violation.path || '(root)' }}</code> violates <code>{{ violation.keyword }}</code>
++              </li>
++            </ul>
++          </v-alert>
++          <v-text-field
++            v-model="draft.timeout"
++            :label="`Timeout in ms (${formatCount(operation.timeout.minimumMs)} to ${formatCount(operation.timeout.maximumMs)})`"
++            :placeholder="`${operation.timeout.defaultMs} by default`"
++            :error-messages="problems?.timeout ?? []"
++            inputmode="numeric"
++            persistent-placeholder
++            data-testid="timeout"
++          />
++          <div class="d-flex flex-wrap ga-2">
++            <v-btn
++              type="submit"
++              color="primary"
++              variant="flat"
++              :disabled="!problems?.prepared || !!store.submitting[key]"
++              :loading="!!store.submitting[key]"
++              data-testid="submit"
++            >
++              {{ retry ? 'Retry submission' : 'Submit request' }}
++            </v-btn>
++            <v-btn variant="text" data-testid="reseed" @click="store.reseed(key)">Reset input</v-btn>
++          </div>
++        </template>
++
++        <div v-if="submission" role="status" data-testid="submission">
++          <p v-if="submission.kind === 'accepted'" class="mb-0 moav-caption">
++            {{ submission.replayed ? 'Already accepted' : 'Accepted' }} as request
++            <code data-testid="accepted-id">{{ submission.requestId }}</code>. It is stored by the gateway; its result
++            follows under Requests.
++          </p>
++          <template v-else-if="submission.kind === 'rejected'">
++            <StatusChip status="rejected" />
++            <p class="mt-2 mb-0">The gateway did not accept the request. {{ submission.message }}</p>
++          </template>
++          <v-alert v-else type="warning" data-testid="unconfirmed">
++            Unconfirmed: the request may or may not have been accepted. {{ submission.message }}
++            {{
++              retry
++                ? 'Retrying uses the same idempotency key, so it cannot run twice.'
++                : 'The input changed, so submitting now creates a new request.'
++            }}
++          </v-alert>
++        </div>
++      </div>
++    </form>
++  </SectionCard>
++</template>
++
++<style scoped>
++.form {
++  display: grid;
++  gap: var(--moav-space-md) var(--moav-space-lg);
++  align-items: start;
++}
++
++.fields {
++  display: grid;
++  gap: 0.75rem;
++  min-width: 0;
++  padding-top: var(--moav-space-xs);
++}
++
++.fields code {
++  overflow-wrap: anywhere;
++}
++
++.violations {
++  margin: 0;
++  padding: 0;
++  list-style: none;
++}
++
++.json :deep(textarea) {
++  font-family: var(--moav-font-code);
++  font-size: var(--moav-text-caption);
++}
++
++@media (min-width: 768px) {
++  .form {
++    grid-template-columns: 17rem minmax(0, 1fr);
++  }
++}
++</style>
+diff --git a/apps/demo/src/features/operations/index.ts b/apps/demo/src/features/operations/index.ts
+new file mode 100644
+index 0000000..c517f1d
+--- /dev/null
++++ b/apps/demo/src/features/operations/index.ts
+@@ -0,0 +1,13 @@
++import type { Workspace } from '../../shell/registry';
++import OperationsView from './OperationsView.vue';
++
++const workspace: Workspace = {
++  id: 'operations',
++  title: 'Operations',
++  order: 30,
++  // A play triangle in a circle.
++  icon: 'M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20m0 18a8 8 0 1 1 0-16 8 8 0 0 1 0 16M10 7.5v9l7-4.5-7-4.5Z',
++  component: OperationsView,
++};
++
++export default workspace;
+diff --git a/apps/demo/src/features/operations/model.ts b/apps/demo/src/features/operations/model.ts
+new file mode 100644
+index 0000000..8ff7d18
+--- /dev/null
++++ b/apps/demo/src/features/operations/model.ts
+@@ -0,0 +1,127 @@
++import { MoavApiError } from '@moav/client';
++import type { CatalogManifest, OperationDescriptor, RequestStatus } from '@moav/client';
++import type { StatusTone } from '../../tokens';
++
++/** The gateway's code for a result that violates the operation's output schema. */
++export const INVALID_OUTPUT_CODE = 'PROVIDER_OUTPUT_INVALID';
++
++/** A lifecycle status, or one of the two cases the wire status alone does not tell. */
++export type ShownStatus = RequestStatus | 'invalidOutput' | 'rejected';
++
++export interface StatusLook {
++  readonly label: string;
++  readonly glyph: string;
++  readonly tone: StatusTone;
++  readonly variant: 'tonal' | 'outlined' | 'flat';
++}
++
++export const STATUS_LOOKS: Readonly<Record<ShownStatus, StatusLook>> = {
++  accepted: { label: 'Accepted', glyph: '…', tone: 'info', variant: 'outlined' },
++  running: { label: 'Running', glyph: '▶', tone: 'info', variant: 'tonal' },
++  cancellationRequested: { label: 'Cancellation requested', glyph: '◌', tone: 'warning', variant: 'outlined' },
++  succeeded: { label: 'Succeeded', glyph: '✓', tone: 'success', variant: 'tonal' },
++  failed: { label: 'Failed', glyph: '✕', tone: 'error', variant: 'tonal' },
++  invalidOutput: { label: 'Invalid output', glyph: '△', tone: 'error', variant: 'outlined' },
++  rejected: { label: 'Rejected', glyph: '⊗', tone: 'error', variant: 'flat' },
++  cancelled: { label: 'Cancelled', glyph: '⊘', tone: 'neutral', variant: 'tonal' },
++  timedOut: { label: 'Timed out', glyph: '◷', tone: 'warning', variant: 'tonal' },
++  indeterminate: { label: 'Indeterminate', glyph: '?', tone: 'warning', variant: 'flat' },
++};
++
++export function shownStatus(status: RequestStatus, errorCode?: string): ShownStatus {
++  return status === 'failed' && errorCode === INVALID_OUTPUT_CODE ? 'invalidOutput' : status;
++}
++
++export function isTerminal(status: RequestStatus): boolean {
++  return status !== 'accepted' && status !== 'running' && status !== 'cancellationRequested';
++}
++
++/** Identity of one operation version of one source. */
++export function operationKey(providerId: string, id: string, version: number): string {
++  return JSON.stringify([providerId, id, version]);
++}
++
++export function keyOf(operation: OperationDescriptor): string {
++  return operationKey(operation.providerId, operation.id, operation.version);
++}
++
++export interface OperationGroup {
++  readonly providerId: string;
++  readonly title: string;
++  readonly operations: readonly OperationDescriptor[];
++}
++
++export function groupBySource(
++  operations: readonly OperationDescriptor[],
++  catalog: CatalogManifest | null,
++): OperationGroup[] {
++  const groups = new Map<string, OperationDescriptor[]>();
++  for (const operation of operations) {
++    const group = groups.get(operation.providerId);
++    if (group) group.push(operation);
++    else groups.set(operation.providerId, [operation]);
++  }
++  return [...groups].map(([providerId, list]) => ({
++    providerId,
++    title: catalog?.sources.find((s) => s.providerId === providerId)?.displayName || providerId,
++    operations: list,
++  }));
++}
++
++/** Entities the target policy allows. An empty type list allows every entity of the source. */
++export function eligibleEntities(operation: OperationDescriptor, catalog: CatalogManifest | null) {
++  if (!catalog || operation.target.requirement === 'none') {
++    return [];
++  }
++  const types = operation.target.entityTypes;
++  return catalog.entities.filter(
++    (e) =>
++      e.providerId === operation.providerId &&
++      (!types.length || (e.entityType !== undefined && types.includes(e.entityType))),
++  );
++}
++
++/** What is wrong with the chosen target, or `undefined`. */
++export function targetProblem(
++  operation: OperationDescriptor,
++  catalog: CatalogManifest | null,
++  entityId: string,
++): string | undefined {
++  if (!entityId) {
++    return operation.target.requirement === 'required' ? 'This operation needs a target entity.' : undefined;
++  }
++  return eligibleEntities(operation, catalog).some((e) => e.id === entityId)
++    ? undefined
++    : 'This entity is not a target of the operation.';
++}
++
++export type ParsedTimeout = { readonly value: number | undefined; readonly error?: never } | { readonly error: string };
++
++/** Blank keeps the operation's default. */
++export function parseTimeout(operation: OperationDescriptor, text: string): ParsedTimeout {
++  const trimmed = text.trim();
++  if (!trimmed) {
++    return { value: undefined };
++  }
++  const { minimumMs, maximumMs } = operation.timeout;
++  const value = Number(trimmed);
++  return /^\d+$/.test(trimmed) && value >= minimumMs && value <= maximumMs
++    ? { value }
++    : { error: `Enter whole milliseconds from ${minimumMs} to ${maximumMs}, or leave it empty.` };
++}
++
++/**
++ * True when the gateway said it did not accept the submission. Anything else (network failure, unreadable answer,
++ * server error) leaves open whether the request exists.
++ */
++export function isDefiniteRejection(error: unknown): error is MoavApiError {
++  if (!(error instanceof MoavApiError)) {
++    return false;
++  }
++  return error.status === 503 || (error.status >= 400 && error.status < 500 && error.status !== 408);
++}
++
++/** A random identifier; unlike `randomUUID` it also works on a plain-HTTP origin. */
++export function randomId(): string {
++  return [...crypto.getRandomValues(new Uint8Array(16))].map((b) => b.toString(16).padStart(2, '0')).join('');
++}
+diff --git a/apps/demo/src/features/operations/schema.ts b/apps/demo/src/features/operations/schema.ts
+new file mode 100644
+index 0000000..b939d79
+--- /dev/null
++++ b/apps/demo/src/features/operations/schema.ts
+@@ -0,0 +1,240 @@
++import { compileSchema, isLosslessNumber, parseJson } from '@moav/client';
++import type { SchemaCheck, SchemaViolation } from '@moav/client';
++
++/** Violations listed at most; a longer list helps nobody fix an input. */
++export const MAX_VIOLATIONS = 50;
++const MAX_DEPTH = 32;
++
++/** Keywords that constrain a value on their own, so each can be asked separately. */
++const ASSERTIONS = [
++  'type',
++  'enum',
++  'const',
++  'format',
++  'minimum',
++  'maximum',
++  'exclusiveMinimum',
++  'exclusiveMaximum',
++  'multipleOf',
++  'minLength',
++  'maxLength',
++  'pattern',
++  'minItems',
++  'maxItems',
++  'uniqueItems',
++  'minProperties',
++  'maxProperties',
++];
++
++type Json = Record<string, unknown>;
++
++function isObject(value: unknown): value is Json {
++  return typeof value === 'object' && value !== null && !Array.isArray(value) && !isLosslessNumber(value);
++}
++
++function escapePointer(name: string): string {
++  return name.replace(/~/g, '~0').replace(/\//g, '~1');
++}
++
++/** Follows a reference within the document (`#/…`); anything else is left to the full check. */
++function resolveLocal(root: unknown, ref: unknown): unknown {
++  if (typeof ref !== 'string' || !ref.startsWith('#/')) {
++    return undefined;
++  }
++  let node = root;
++  for (const token of ref.slice(2).split('/')) {
++    const key = token.replace(/~1/g, '/').replace(/~0/g, '~');
++    if (typeof node !== 'object' || node === null || !Object.hasOwn(node, key)) {
++      return undefined;
++    }
++    node = (node as Json)[key];
++  }
++  return node;
++}
++
++/**
++ * Walks the applicators that are all required to hold (`properties`, `required`, `items`, `allOf`, local `$ref`) and
++ * asks every assertion on its own, because the SDK's check stops at the first violation.
++ */
++function collect(
++  root: unknown,
++  node: unknown,
++  value: unknown,
++  path: string,
++  depth: number,
++  found: SchemaViolation[],
++): void {
++  if (depth > MAX_DEPTH || found.length >= MAX_VIOLATIONS) {
++    return;
++  }
++  if (node === false) {
++    found.push({ path, keyword: 'false' });
++    return;
++  }
++  if (!isObject(node)) {
++    return;
++  }
++  const visit = (child: unknown, instance: unknown, at: string): void =>
++    collect(root, child, instance, at, depth + 1, found);
++  if (node['$ref'] !== undefined) {
++    visit(resolveLocal(root, node['$ref']), value, path);
++  }
++  if (Array.isArray(node['allOf'])) {
++    for (const branch of node['allOf'] as unknown[]) visit(branch, value, path);
++  }
++  for (const keyword of ASSERTIONS) {
++    if (node[keyword] === undefined) continue;
++    try {
++      if (compileSchema({ [keyword]: node[keyword] })(value)) {
++        found.push({ path, keyword });
++      }
++    } catch {
++      // Not judged alone; the full check still is.
++    }
++  }
++  if (isObject(value)) {
++    for (const name of Array.isArray(node['required']) ? (node['required'] as string[]) : []) {
++      if (!Object.hasOwn(value, name)) {
++        found.push({ path: `${path}/${escapePointer(name)}`, keyword: 'required' });
++      }
++    }
++    const properties = isObject(node['properties']) ? node['properties'] : {};
++    const patterns = isObject(node['patternProperties']) ? Object.keys(node['patternProperties']) : [];
++    for (const [name, member] of Object.entries(value)) {
++      const at = `${path}/${escapePointer(name)}`;
++      if (Object.hasOwn(properties, name)) {
++        visit(properties[name], member, at);
++      } else if (!patterns.length && node['additionalProperties'] !== undefined) {
++        if (node['additionalProperties'] === false) {
++          found.push({ path: at, keyword: 'additionalProperties' });
++        } else {
++          visit(node['additionalProperties'], member, at);
++        }
++      }
++    }
++  }
++  if (Array.isArray(value)) {
++    const prefix = Array.isArray(node['prefixItems']) ? (node['prefixItems'] as unknown[]) : [];
++    value.forEach((item, i) => visit(i < prefix.length ? prefix[i] : node['items'], item, `${path}/${i}`));
++  }
++}
++
++export interface InputValidator {
++  /** Every violation that can be located; empty for a valid instance. */
++  (instance: unknown): readonly SchemaViolation[];
++}
++
++/** Throws `TypeError` for a schema the SDK cannot apply. */
++export function inputValidator(schema: unknown): InputValidator {
++  const check: SchemaCheck = compileSchema(schema);
++  return (instance) => {
++    const first = check(instance);
++    if (!first) {
++      return [];
++    }
++    const found: SchemaViolation[] = [];
++    collect(schema, schema, instance, '', 0, found);
++    if (!found.some((v) => v.path === first.path && v.keyword === first.keyword)) {
++      // A failure only the full evaluation sees (`anyOf`, `not`, …).
++      if (first.keyword !== 'required' || !found.length) found.push(first);
++    }
++    const unique = new Map(found.map((v) => [JSON.stringify([v.path, v.keyword]), v]));
++    return [...unique.values()].slice(0, MAX_VIOLATIONS);
++  };
++}
++
++/** A starting value for the editor: what the schema suggests, else the smallest plain value of the declared type. */
++export function seedValue(schema: unknown, root: unknown = schema, depth = 0): unknown {
++  if (!isObject(schema) || depth > 8) {
++    return null;
++  }
++  for (const keyword of ['default', 'const']) {
++    if (Object.hasOwn(schema, keyword)) return schema[keyword];
++  }
++  for (const keyword of ['examples', 'enum']) {
++    const list = schema[keyword];
++    if (Array.isArray(list) && list.length) return list[0] as unknown;
++  }
++  if (schema['$ref'] !== undefined) {
++    return seedValue(resolveLocal(root, schema['$ref']), root, depth + 1);
++  }
++  const branch = [schema['oneOf'], schema['anyOf'], schema['allOf']].find((b) => Array.isArray(b) && b.length);
++  const declared = schema['type'];
++  const type = Array.isArray(declared) ? (declared[0] as unknown) : declared;
++  if (type === undefined && !schema['properties'] && branch) {
++    return seedValue((branch as unknown[])[0], root, depth + 1);
++  }
++  if (type === 'object' || (type === undefined && schema['properties'])) {
++    const properties = isObject(schema['properties']) ? schema['properties'] : {};
++    const required = Array.isArray(schema['required']) ? (schema['required'] as string[]) : [];
++    const names = new Set([
++      ...required,
++      ...Object.keys(properties).filter((name) => {
++        const property = properties[name];
++        return isObject(property) && Object.hasOwn(property, 'default');
++      }),
++    ]);
++    return Object.fromEntries([...names].map((name) => [name, seedValue(properties[name], root, depth + 1)]));
++  }
++  switch (type) {
++    case 'array': {
++      const count = typeof schema['minItems'] === 'number' ? Math.min(schema['minItems'], 20) : 0;
++      return Array.from({ length: count }, () => seedValue(schema['items'], root, depth + 1));
++    }
++    case 'string':
++      return '';
++    case 'boolean':
++      return false;
++    case 'integer':
++    case 'number':
++      return seedNumber(schema);
++    default:
++      return null;
++  }
++}
++
++function seedNumber(schema: Json): unknown {
++  if (schema['minimum'] !== undefined) return schema['minimum'];
++  const above = schema['exclusiveMinimum'];
++  if (typeof above === 'number') return above + 1;
++  const maximum = schema['maximum'];
++  return typeof maximum === 'number' && maximum < 0 ? maximum : 0;
++}
++
++/** JSON text with exact numbers: a `LosslessNumber` is written as its digits, not as a string. */
++export function jsonText(value: unknown, indent = 2): string {
++  return write(value, indent, '');
++}
++
++function write(value: unknown, indent: number, margin: string, sorted = false): string {
++  if (isLosslessNumber(value)) return value.value;
++  if (typeof value !== 'object' || value === null) return JSON.stringify(value) ?? 'null';
++  const inner = margin + ' '.repeat(indent);
++  const open = indent ? `\n${inner}` : '';
++  const close = indent ? `\n${margin}` : '';
++  if (Array.isArray(value)) {
++    const items = value.map((item) => write(item, indent, inner, sorted));
++    return items.length ? `[${open}${items.join(`,${open}`)}${close}]` : '[]';
++  }
++  const names = Object.keys(value);
++  if (sorted) names.sort();
++  const members = names.map(
++    (name) => `${JSON.stringify(name)}:${indent ? ' ' : ''}${write((value as Json)[name], indent, inner, sorted)}`,
++  );
++  return members.length ? `{${open}${members.join(`,${open}`)}${close}}` : '{}';
++}
++
++/** One text per JSON value, whatever its formatting or member order. */
++export function canonicalText(value: unknown): string {
++  return write(value, 0, '', true);
++}
++
++export type ParsedInput = { readonly value: unknown; readonly error?: never } | { readonly error: string };
++
++export function parseInput(text: string): ParsedInput {
++  try {
++    return { value: parseJson(text) };
++  } catch (error) {
++    return { error: error instanceof Error ? error.message : String(error) };
++  }
++}
+diff --git a/apps/demo/src/features/operations/store.ts b/apps/demo/src/features/operations/store.ts
+new file mode 100644
+index 0000000..76948ba
+--- /dev/null
++++ b/apps/demo/src/features/operations/store.ts
+@@ -0,0 +1,572 @@
++import { MoavApiError } from '@moav/client';
++import type {
++  CatalogManifest,
++  CommunicationClient,
++  OperationDescriptor,
++  RequestDetail,
++  RequestEvent,
++  RequestStatus,
++  RequestWatch,
++  SchemaViolation,
++  SubmitRequest,
++} from '@moav/client';
++import { defineStore } from 'pinia';
++import { computed, ref, shallowRef } from 'vue';
++import { APPLICATION_ID } from '../../config';
++import { describeError } from '../../format';
++import { useSessionStore } from '../../stores/session';
++import {
++  groupBySource,
++  isDefiniteRejection,
++  isTerminal,
++  keyOf,
++  operationKey,
++  parseTimeout,
++  randomId,
++  targetProblem,
++} from './model';
++import { canonicalText, inputValidator, jsonText, parseInput, seedValue } from './schema';
++import type { InputValidator } from './schema';
++
++/** Requests kept in the list. */
++export const MAX_TRACKED_REQUESTS = 100;
++/** Events kept for the selected request. */
++export const MAX_EVENTS = 500;
++/** How often a lost watch is replaced and, without one, active requests are read. */
++export const TRACK_INTERVAL_MS = 2000;
++const MAX_OPERATION_PAGES = 20;
++const MAX_EVENT_PAGES = 20;
++
++export interface TrackedRequest {
++  readonly requestId: string;
++  readonly providerId: string;
++  readonly operationId: string;
++  readonly operationVersion: number;
++  readonly status: RequestStatus;
++  readonly revision: string;
++  readonly acceptedAt: string;
++  /** Absent between acceptance and the first authoritative read. */
++  readonly detail?: RequestDetail;
++  /** The gateway no longer knows the request. */
++  readonly missing?: boolean;
++}
++
++export interface Draft {
++  text: string;
++  entityId: string;
++  timeout: string;
++  /** The user changed the text, so a later schema load must not overwrite it. */
++  edited: boolean;
++}
++
++export type SchemaState =
++  | { readonly status: 'loading' }
++  | {
++      readonly status: 'ready';
++      readonly schema: unknown;
++      /** Absent when the browser cannot apply the schema; the gateway still validates. */
++      readonly validate?: InputValidator;
++    }
++  | { readonly status: 'failed'; readonly error: string };
++
++export type Submission =
++  | { readonly kind: 'accepted'; readonly requestId: string; readonly replayed: boolean }
++  | { readonly kind: 'rejected'; readonly message: string }
++  /** It may or may not have been accepted; submitting the same content again cannot run it twice. */
++  | { readonly kind: 'unconfirmed'; readonly message: string };
++
++export interface Problems {
++  readonly syntax?: string;
++  readonly violations: readonly SchemaViolation[];
++  readonly target?: string;
++  readonly timeout?: string;
++}
++
++interface Prepared {
++  readonly body: Omit<SubmitRequest, 'idempotencyKey'>;
++  readonly fingerprint: string;
++}
++
++/** Correlation of this tab's submissions; it survives a reload so their tracking does too. */
++function loadCorrelationId(): string {
++  const storageKey = 'moav-demo:operations:correlation';
++  try {
++    const stored = globalThis.sessionStorage.getItem(storageKey);
++    if (stored) return stored;
++    const created = `${APPLICATION_ID}:${randomId()}`;
++    globalThis.sessionStorage.setItem(storageKey, created);
++    return created;
++  } catch {
++    return `${APPLICATION_ID}:${randomId()}`;
++  }
++}
++
++/**
++ * Operations, their input drafts, submissions and the tracked requests. The store outlives the view, so requests are
++ * followed while other workspaces are on screen; it releases its watch when the session stops.
++ */
++export const useOperationsStore = defineStore('operations', () => {
++  const session = useSessionStore();
++  const correlationId = loadCorrelationId();
++
++  const operations = shallowRef<readonly OperationDescriptor[]>([]);
++  const operationsLoaded = ref(false);
++  const operationsError = ref<string | null>(null);
++  const selectedKey = ref<string | null>(null);
++  const drafts = ref<Record<string, Draft>>({});
++  const schemas = shallowRef<Readonly<Record<string, SchemaState>>>({});
++  const submissions = shallowRef<Readonly<Record<string, Submission>>>({});
++  const submitting = ref<Record<string, boolean>>({});
++  /** Idempotency key of the last submission of an operation that was not answered definitely. */
++  const pending = shallowRef<Readonly<Record<string, { fingerprint: string; key: string }>>>({});
++
++  const requests = shallowRef<readonly TrackedRequest[]>([]);
++  const dropped = ref(0);
++  const droppedIds = new Set<string>();
++  const selectedRequestId = ref<string | null>(null);
++  const events = shallowRef<readonly RequestEvent[]>([]);
++  const eventsTruncated = ref(false);
++  const eventsError = ref<string | null>(null);
++  const cancelErrors = shallowRef<Readonly<Record<string, string>>>({});
++  const trackingError = ref<string | null>(null);
++
++  let watch: RequestWatch | undefined;
++  let watching: AbortController | undefined;
++  let timer: ReturnType<typeof setInterval> | undefined;
++  let reconciling: Promise<void> | undefined;
++  let catalogRevision: string | undefined;
++  let operationLoads = 0;
++  let eventLoads = 0;
++  let eventsShown = 0;
++
++  const catalog = computed(() => session.catalog);
++  const groups = computed(() => groupBySource(operations.value, catalog.value));
++  const selected = computed(() => operations.value.find((o) => keyOf(o) === selectedKey.value));
++  const selectedRequest = computed(() => requests.value.find((r) => r.requestId === selectedRequestId.value));
++
++  // ---- Operations and drafts ----------------------------------------------------------------------------------------
++
++  async function loadOperations(): Promise<void> {
++    const client = session.client();
++    if (!client) return;
++    const load = ++operationLoads;
++    try {
++      const all: OperationDescriptor[] = [];
++      let cursor: string | undefined;
++      for (let page = 0; page < MAX_OPERATION_PAGES; page++) {
++        const result = await client.getOperations(cursor ? { cursor } : {});
++        all.push(...result.items);
++        cursor = result.hasMore ? result.nextCursor : undefined;
++        if (!cursor) break;
++      }
++      if (load !== operationLoads) return;
++      operations.value = all;
++      operationsLoaded.value = true;
++      operationsError.value = null;
++      if (selected.value) void loadSchema(selected.value);
++      else selectedKey.value = null;
++    } catch (error) {
++      if (load === operationLoads) operationsError.value = describeError(error);
++    }
++  }
++
++  function draftOf(key: string): Draft {
++    return (drafts.value[key] ??= { text: '', entityId: '', timeout: '', edited: false });
++  }
++
++  function select(key: string): void {
++    selectedKey.value = key;
++    draftOf(key);
++    if (selected.value) void loadSchema(selected.value);
++  }
++
++  function setSchema(key: string, state: SchemaState): void {
++    schemas.value = { ...schemas.value, [key]: state };
++  }
++
++  async function loadSchema(operation: OperationDescriptor): Promise<void> {
++    const client = session.client();
++    const key = keyOf(operation);
++    const current = schemas.value[key];
++    if (!client || current?.status === 'loading' || current?.status === 'ready') return;
++    setSchema(key, { status: 'loading' });
++    const revision = catalogRevision;
++    try {
++      const { schema } = await client.getSchema(
++        operation.inputSchema.schemaId,
++        operation.inputSchema.version,
++        revision ? { catalogRevision: revision } : {},
++      );
++      if (revision !== catalogRevision) return;
++      let validate: InputValidator | undefined;
++      try {
++        validate = inputValidator(schema);
++      } catch {
++        validate = undefined;
++      }
++      setSchema(key, { status: 'ready', schema, ...(validate ? { validate } : {}) });
++      const draft = draftOf(key);
++      if (!draft.edited) draft.text = jsonText(seedValue(schema));
++    } catch (error) {
++      if (revision === catalogRevision) setSchema(key, { status: 'failed', error: describeError(error) });
++    }
++  }
++
++  function edit(key: string, text: string): void {
++    const draft = draftOf(key);
++    draft.text = text;
++    draft.edited = true;
++  }
++
++  function reseed(key: string): void {
++    const state = schemas.value[key];
++    if (state?.status !== 'ready') return;
++    const draft = draftOf(key);
++    draft.text = jsonText(seedValue(state.schema));
++    draft.edited = false;
++  }
++
++  /** The submission the draft describes, or what is wrong with it. */
++  function inspect(operation: OperationDescriptor): Problems & { readonly prepared?: Prepared } {
++    const key = keyOf(operation);
++    const draft = drafts.value[key];
++    const state = schemas.value[key];
++    if (!draft || state?.status !== 'ready') return { violations: [] };
++    const parsed = parseInput(draft.text);
++    const timeout = parseTimeout(operation, draft.timeout);
++    const entityId = operation.target.requirement === 'none' ? '' : draft.entityId;
++    const target = targetProblem(operation, catalog.value, entityId);
++    const violations = parsed.error === undefined ? (state.validate?.((parsed as { value: unknown }).value) ?? []) : [];
++    const problems: Problems = {
++      violations,
++      ...(parsed.error !== undefined ? { syntax: parsed.error } : {}),
++      ...(target ? { target } : {}),
++      ...(timeout.error !== undefined ? { timeout: timeout.error } : {}),
++    };
++    if (parsed.error !== undefined || timeout.error !== undefined || target || violations.length) return problems;
++    const input = (parsed as { value: unknown }).value as SubmitRequest['input'];
++    const timeoutMs = (timeout as { value: number | undefined }).value;
++    const body = {
++      providerId: operation.providerId,
++      operationId: operation.id,
++      operationVersion: operation.version,
++      correlationId,
++      ...(entityId ? { entityId } : {}),
++      ...(timeoutMs === undefined ? {} : { timeoutMs }),
++      input,
++    };
++    return { ...problems, prepared: { body, fingerprint: canonicalText(body) } };
++  }
++
++  /** True when submitting the draft again would repeat an unconfirmed submission under its key. */
++  function isRetry(operation: OperationDescriptor): boolean {
++    const earlier = pending.value[keyOf(operation)];
++    return !!earlier && inspect(operation).prepared?.fingerprint === earlier.fingerprint;
++  }
++
++  // ---- Submission ---------------------------------------------------------------------------------------------------
++
++  function setSubmission(key: string, submission: Submission): void {
++    submissions.value = { ...submissions.value, [key]: submission };
++  }
++
++  function forgetKey(key: string): void {
++    pending.value = Object.fromEntries(Object.entries(pending.value).filter(([k]) => k !== key));
++  }
++
++  async function submit(operation: OperationDescriptor): Promise<void> {
++    const key = keyOf(operation);
++    if (submitting.value[key]) return;
++    const { prepared } = inspect(operation);
++    if (!prepared) return;
++    const client = session.client();
++    if (!client) {
++      setSubmission(key, { kind: 'rejected', message: 'The application is not connected to a gateway.' });
++      return;
++    }
++    const earlier = pending.value[key];
++    const idempotencyKey = earlier?.fingerprint === prepared.fingerprint ? earlier.key : randomId();
++    pending.value = { ...pending.value, [key]: { fingerprint: prepared.fingerprint, key: idempotencyKey } };
++    submitting.value[key] = true;
++    submissions.value = Object.fromEntries(Object.entries(submissions.value).filter(([k]) => k !== key));
++    startTracking();
++    try {
++      const handle = await client.submit({ ...prepared.body, idempotencyKey });
++      const { requestId, status, revision, replayed } = handle.accepted;
++      handle.dispose();
++      forgetKey(key);
++      setSubmission(key, { kind: 'accepted', requestId, replayed });
++      upsert({
++        requestId,
++        providerId: operation.providerId,
++        operationId: operation.id,
++        operationVersion: operation.version,
++        status,
++        revision,
++        acceptedAt: new Date().toISOString(),
++      });
++      selectRequest(requestId);
++      void read(requestId);
++    } catch (error) {
++      if (isDefiniteRejection(error)) {
++        forgetKey(key);
++        setSubmission(key, { kind: 'rejected', message: describeError(error) });
++      } else {
++        setSubmission(key, { kind: 'unconfirmed', message: describeError(error) });
++      }
++    } finally {
++      submitting.value[key] = false;
++    }
++  }
++
++  // ---- Tracked requests ---------------------------------------------------------------------------------------------
++
++  /** Adds or advances one request; an older or repeated revision changes nothing. */
++  function upsert(next: TrackedRequest): void {
++    const current = requests.value.find((r) => r.requestId === next.requestId);
++    if (current) {
++      const older = BigInt(next.revision) < BigInt(current.revision);
++      const repeated = next.revision === current.revision && (!next.detail || !!current.detail);
++      if (older || repeated) return;
++    }
++    const merged = current && !next.detail ? { ...current, ...next } : next;
++    const list = current
++      ? requests.value.map((r) => (r.requestId === next.requestId ? merged : r))
++      : [merged, ...requests.value];
++    requests.value = bound(list.sort((a, b) => Date.parse(b.acceptedAt) - Date.parse(a.acceptedAt)));
++    if (next.requestId === selectedRequestId.value) void loadEvents(next.requestId);
++  }
++
++  /** Keeps the list bounded: the oldest finished requests leave first. */
++  function bound(list: TrackedRequest[]): TrackedRequest[] {
++    while (list.length > MAX_TRACKED_REQUESTS) {
++      let index = list.length - 1;
++      for (let i = index; i >= 0; i--) {
++        const candidate = list[i];
++        if (candidate && isTerminal(candidate.status) && candidate.requestId !== selectedRequestId.value) {
++          index = i;
++          break;
++        }
++      }
++      const [removed] = list.splice(index, 1);
++      if (removed) droppedIds.add(removed.requestId);
++      dropped.value = droppedIds.size;
++    }
++    return list;
++  }
++
++  function apply(detail: RequestDetail): void {
++    upsert({
++      requestId: detail.requestId,
++      providerId: detail.providerId,
++      operationId: detail.operationId,
++      operationVersion: detail.operationVersion,
++      status: detail.status,
++      revision: detail.revision,
++      acceptedAt: detail.acceptedAt,
++      detail,
++    });
++  }
++
++  async function read(requestId: string): Promise<void> {
++    const client = session.client();
++    if (!client) return;
++    try {
++      apply(await client.getRequest(requestId));
++    } catch (error) {
++      if (error instanceof MoavApiError && error.status === 404) {
++        requests.value = requests.value.map((r) => (r.requestId === requestId ? { ...r, missing: true } : r));
++      }
++      // Otherwise the watch or the next reconciliation reads it.
++    }
++  }
++
++  /** Reads every unfinished request, so nothing missed while disconnected stays stale. */
++  function reconcile(): Promise<void> {
++    reconciling ??= (async () => {
++      for (const request of requests.value.filter((r) => !r.missing && !isTerminal(r.status))) {
++        await read(request.requestId);
++      }
++    })().finally(() => {
++      reconciling = undefined;
++    });
++    return reconciling;
++  }
++
++  async function openWatch(client: CommunicationClient): Promise<void> {
++    const attempt = new AbortController();
++    watching = attempt;
++    try {
++      const opened = await client.watchRequests({ correlationIds: [correlationId] }, apply, {
++        signal: attempt.signal,
++      });
++      if (watching !== attempt) {
++        await opened.dispose();
++        return;
++      }
++      watch = opened;
++      trackingError.value = null;
++    } catch (error) {
++      if (watching === attempt) trackingError.value = describeError(error);
++    } finally {
++      if (watching === attempt) watching = undefined;
++    }
++  }
++
++  /** Replaces a missing or ended watch while connected. */
++  function ensureWatch(): void {
++    const client = session.client();
++    if (watch && (watch.state === 'faulted' || watch.state === 'closed')) {
++      if (watch.error) trackingError.value = describeError(watch.error);
++      void watch.dispose().catch(() => undefined);
++      watch = undefined;
++    }
++    if (!watch && !watching && client?.connectionState === 'connected') {
++      void openWatch(client);
++    }
++  }
++
++  function track(): void {
++    ensureWatch();
++    if (watch?.state !== 'live') void reconcile();
++  }
++
++  function startTracking(): void {
++    timer ??= setInterval(track, TRACK_INTERVAL_MS);
++    ensureWatch();
++  }
++
++  async function stopTracking(): Promise<void> {
++    clearInterval(timer);
++    timer = undefined;
++    watching?.abort();
++    watching = undefined;
++    const released = watch;
++    watch = undefined;
++    await released?.dispose();
++  }
++
++  function selectRequest(requestId: string): void {
++    if (selectedRequestId.value === requestId) return;
++    selectedRequestId.value = requestId;
++    events.value = [];
++    eventsTruncated.value = false;
++    eventsError.value = null;
++    void loadEvents(requestId);
++  }
++
++  async function loadEvents(requestId: string): Promise<void> {
++    const client = session.client();
++    if (!client) return;
++    const load = ++eventLoads;
++    try {
++      let all: RequestEvent[] = [];
++      let cursor: string | undefined;
++      let truncated = false;
++      for (let page = 0; page < MAX_EVENT_PAGES; page++) {
++        const result = await client.getRequestEvents(requestId, cursor ? { cursor } : {});
++        all.push(...result.items);
++        if (all.length > MAX_EVENTS) {
++          all = all.slice(-MAX_EVENTS);
++          truncated = true;
++        }
++        cursor = result.hasMore ? result.nextCursor : undefined;
++        if (!cursor) break;
++      }
++      // Only an answer older than the one shown, or for another selection, is ignored: with a steady stream of progress
++      // updates, waiting for the latest load would never show anything.
++      if (load < eventsShown || selectedRequestId.value !== requestId) return;
++      eventsShown = load;
++      events.value = all;
++      eventsTruncated.value = truncated || cursor !== undefined;
++      eventsError.value = null;
++    } catch (error) {
++      if (load === eventLoads) eventsError.value = describeError(error);
++    }
++  }
++
++  function descriptorOf(request: TrackedRequest): OperationDescriptor | undefined {
++    const key = operationKey(request.providerId, request.operationId, request.operationVersion);
++    return operations.value.find((o) => keyOf(o) === key);
++  }
++
++  function canCancel(request: TrackedRequest): boolean {
++    return !request.missing && !isTerminal(request.status) && descriptorOf(request)?.cancellable === true;
++  }
++
++  async function cancel(requestId: string): Promise<void> {
++    const client = session.client();
++    const request = requests.value.find((r) => r.requestId === requestId);
++    if (!client || !request || !canCancel(request)) return;
++    cancelErrors.value = Object.fromEntries(Object.entries(cancelErrors.value).filter(([k]) => k !== requestId));
++    try {
++      apply(await client.cancelRequest(requestId));
++    } catch (error) {
++      cancelErrors.value = { ...cancelErrors.value, [requestId]: describeError(error) };
++      void read(requestId);
++    }
++  }
++
++  // ---- Session ------------------------------------------------------------------------------------------------------
++
++  function applyCatalog(manifest: CatalogManifest): void {
++    if (manifest.revision === catalogRevision) return;
++    catalogRevision = manifest.revision;
++    schemas.value = {};
++    void loadOperations();
++  }
++
++  function ready(): void {
++    if (!operationsLoaded.value || operationsError.value) void loadOperations();
++    startTracking();
++    void reconcile();
++    if (selectedRequestId.value) void loadEvents(selectedRequestId.value);
++  }
++
++  session.extend({
++    onCatalog: applyCatalog,
++    onReady: ready,
++    onStopping: async () => {
++      await stopTracking();
++      return undefined;
++    },
++  });
++  // The session may already be up when the workspace is first opened.
++  if (session.catalog) applyCatalog(session.catalog);
++  if (session.client()) startTracking();
++
++  return {
++    correlationId,
++    operations,
++    operationsLoaded,
++    operationsError,
++    groups,
++    selectedKey,
++    selected,
++    drafts,
++    schemas,
++    submissions,
++    submitting,
++    requests,
++    dropped,
++    selectedRequestId,
++    selectedRequest,
++    events,
++    eventsTruncated,
++    eventsError,
++    cancelErrors,
++    trackingError,
++    loadOperations,
++    select,
++    edit,
++    reseed,
++    loadSchema,
++    inspect,
++    isRetry,
++    submit,
++    selectRequest,
++    descriptorOf,
++    canCancel,
++    cancel,
++  };
++});

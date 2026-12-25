@@ -1,0 +1,3111 @@
+diff --git a/apps/demo/package.json b/apps/demo/package.json
+index c48fd04..a1eceef 100644
+--- a/apps/demo/package.json
++++ b/apps/demo/package.json
+@@ -19,6 +19,7 @@
+     "vuetify": "~3.13.8"
+   },
+   "devDependencies": {
++    "@axe-core/playwright": "^4.14.1",
+     "@playwright/test": "~1.66.1",
+     "@types/node": "~20.19.43",
+     "@vitejs/plugin-vue": "~6.1.2",
+diff --git a/apps/demo/src/App.vue b/apps/demo/src/App.vue
+index 9d9354a..18a8142 100644
+--- a/apps/demo/src/App.vue
++++ b/apps/demo/src/App.vue
+@@ -1,22 +1,246 @@
+ <script setup lang="ts">
+-import ConnectionStatus from './components/ConnectionStatus.vue';
+-import LiveSignal from './components/LiveSignal.vue';
+-import StreamPicker from './components/StreamPicker.vue';
++import { computed, ref, watch } from 'vue';
++import { useDisplay } from 'vuetify';
++import DegradedBanner from './components/DegradedBanner.vue';
++import EmptyState from './components/EmptyState.vue';
++import ConnectionStatus from './shell/ConnectionStatus.vue';
++import { degradation, healthSummary } from './shell/health';
++import { useThemePreference } from './shell/useThemePreference';
++import { useWorkspace } from './shell/useWorkspace';
++import { workspaces } from './shell/workspaces';
++import { useSessionStore } from './stores/session';
++import { healthTone } from './tokens';
++
++const session = useSessionStore();
++const { theme, toggle } = useThemePreference();
++const current = useWorkspace(workspaces);
++
++// The navigation is permanent from 960 px (Vuetify's `md`) and a drawer below.
++const { mdAndUp } = useDisplay();
++const drawerOpen = ref(false);
++watch([mdAndUp, () => current.value?.id], () => {
++  drawerOpen.value = false;
++});
++watch(
++  () => current.value?.title,
++  (title) => {
++    globalThis.document.title = title ? `${title} | Moav` : 'Moav';
++  },
++  { immediate: true },
++);
++
++const nextTheme = computed(() => (theme.value === 'dark' ? 'light' : 'dark'));
++const banner = computed(() => {
++  if (session.started && (session.linkStatus === 'interrupted' || session.linkStatus === 'disconnected')) {
++    return `Connection ${session.linkStatus}: what is shown may be out of date.`;
++  }
++  return degradation(session.health);
++});
++
++const content = ref<{ $el: { focus(): void } } | null>(null);
++/** A link to `#content` would be taken for a workspace address. */
++function skipToContent(): void {
++  content.value?.$el.focus();
++}
++
++// Sun and moon, for the theme the button switches to.
++const THEME_ICONS = {
++  light:
++    'M12 7a5 5 0 1 1 0 10 5 5 0 0 1 0-10m-1-6h2v4h-2V1m0 18h2v4h-2v-4M1 11h4v2H1v-2m18 0h4v2h-4v-2M3.5 4.9l1.4-1.4 2.8 2.8-1.4 1.4-2.8-2.8m12.8 12.8 1.4-1.4 2.8 2.8-1.4 1.4-2.8-2.8M19.1 3.5l1.4 1.4-2.8 2.8-1.4-1.4 2.8-2.8M6.3 16.3l1.4 1.4-2.8 2.8-1.4-1.4 2.8-2.8Z',
++  dark: 'M12 3a9 9 0 1 0 9 9c0-.5 0-.9-.1-1.4A5.4 5.4 0 0 1 13.4 3.1C12.9 3 12.5 3 12 3Z',
++};
++/** A combined catalog has a hash for its revision, of which the start is enough; a name is shown whole. */
++function shortRevision(revision: string): string {
++  return revision.length > 24 ? revision.slice(0, 12) : revision;
++}
+ </script>
+ 
+ <template>
+   <v-app>
+-    <v-app-bar color="primary" density="comfortable">
+-      <v-app-bar-title>Moav live signals</v-app-bar-title>
++    <button type="button" class="skip" @click="skipToContent">Skip to content</button>
++    <v-navigation-drawer
++      id="workspace-navigation"
++      color="rail"
++      :model-value="mdAndUp || drawerOpen"
++      :permanent="mdAndUp"
++      :temporary="!mdAndUp"
++      width="208"
++      aria-label="Workspaces"
++      @update:model-value="drawerOpen = !mdAndUp && $event"
++      @keydown.esc="drawerOpen = false"
++    >
++      <div class="brand moav-display">
++        <!-- A strip chart: three traces, one of them with a gap. -->
++        <svg viewBox="0 0 28 20" width="28" height="20" aria-hidden="true">
++          <path d="M1 5h6l3-3 4 5 4-3h9" />
++          <path d="M1 11h9m6 0h11" />
++          <path d="M1 17h5l4-3 5 4 4-2h8" />
++        </svg>
++        Moav
++      </div>
++      <ul class="nav">
++        <li v-for="workspace in workspaces" :key="workspace.id">
++          <a
++            :href="`#/${workspace.id}`"
++            :aria-current="workspace.id === current?.id ? 'page' : undefined"
++            @click="drawerOpen = false"
++          >
++            <v-icon :icon="workspace.icon" size="20" aria-hidden="true" />
++            {{ workspace.title }}
++          </a>
++        </li>
++      </ul>
++    </v-navigation-drawer>
++    <v-app-bar height="52" border="b" flat>
++      <v-app-bar-nav-icon
++        v-if="!mdAndUp"
++        aria-label="Workspaces menu"
++        aria-controls="workspace-navigation"
++        :aria-expanded="drawerOpen"
++        data-testid="nav-toggle"
++        @click="drawerOpen = !drawerOpen"
++      />
++      <span v-if="!mdAndUp" class="bar-brand moav-display">Moav</span>
++      <p class="facts moav-caption moav-muted">
++        <span v-if="session.catalog" :title="session.catalog.revision" data-testid="catalog-revision">
++          Catalog <code>{{ shortRevision(session.catalog.revision) }}</code>
++        </span>
++        <span class="d-none d-lg-inline">All times are UTC</span>
++      </p>
+       <template #append>
++        <v-chip
++          class="mr-2 d-none d-sm-inline-flex"
++          :color="healthTone(session.health?.status)"
++          variant="tonal"
++          size="small"
++          data-testid="health-summary"
++        >
++          {{ healthSummary(session.health) }}
++        </v-chip>
+         <ConnectionStatus />
++        <v-btn
++          :icon="THEME_ICONS[nextTheme]"
++          variant="text"
++          size="small"
++          :aria-label="`Switch to ${nextTheme} theme`"
++          :title="`Switch to ${nextTheme} theme`"
++          data-testid="theme-toggle"
++          @click="toggle()"
++        />
+       </template>
+     </v-app-bar>
+-    <v-main>
+-      <v-container max-width="1000">
+-        <StreamPicker class="mb-4" />
+-        <LiveSignal />
+-      </v-container>
++    <v-main ref="content" tabindex="-1" class="content">
++      <div class="page">
++        <DegradedBanner v-if="banner" :message="banner" class="mb-4" data-testid="degraded-banner" />
++        <component :is="current.component" v-if="current" :key="current.id" />
++        <EmptyState v-else title="No workspaces" message="This build of the application contains no workspaces." />
++      </div>
+     </v-main>
+   </v-app>
+ </template>
++
++<style scoped>
++.skip {
++  position: fixed;
++  top: var(--moav-space-sm);
++  left: var(--moav-space-sm);
++  z-index: 3000;
++  padding: var(--moav-space-sm) var(--moav-space-md);
++  border-radius: var(--moav-radius-control);
++  background: rgb(var(--v-theme-primary));
++  color: rgb(var(--v-theme-on-primary));
++  transform: translateY(-200%);
++}
++
++.skip:focus-visible {
++  transform: none;
++}
++
++.brand {
++  display: flex;
++  align-items: center;
++  gap: var(--moav-space-sm);
++  height: 52px;
++  padding: 0 var(--moav-space-md);
++  font-size: var(--moav-text-title);
++  font-weight: 700;
++}
++
++.brand path {
++  fill: none;
++  stroke: currentcolor;
++  stroke-width: 1.75;
++  stroke-linejoin: round;
++}
++
++.nav {
++  margin: var(--moav-space-sm) 0 0;
++  padding: 0;
++  list-style: none;
++}
++
++/* The tab of the open workspace joins the page it belongs to. */
++.nav a {
++  display: flex;
++  align-items: center;
++  gap: var(--moav-space-md);
++  min-height: 44px;
++  margin-left: var(--moav-space-sm);
++  padding: 0 var(--moav-space-md);
++  border-radius: var(--moav-radius-card) 0 0 var(--moav-radius-card);
++  color: inherit;
++  font-weight: 500;
++  text-decoration: none;
++}
++
++.nav a:hover {
++  background: rgba(var(--v-theme-on-rail), 0.12);
++}
++
++.nav a[aria-current] {
++  background: rgb(var(--v-theme-background));
++  color: rgb(var(--v-theme-on-background));
++  font-weight: 600;
++}
++
++.v-application .nav a[aria-current]:focus-visible {
++  outline-color: rgb(var(--v-theme-primary));
++}
++
++.bar-brand {
++  font-size: var(--moav-text-title);
++  font-weight: 700;
++}
++
++.facts {
++  display: flex;
++  gap: var(--moav-space-lg);
++  min-width: 0;
++  margin: 0;
++  padding-left: var(--moav-space-lg);
++  white-space: nowrap;
++  overflow: hidden;
++}
++
++@media (max-width: 599px) {
++  .facts {
++    display: none;
++  }
++}
++
++.content:focus {
++  outline: none;
++}
++
++.page {
++  max-width: 1520px;
++  margin: 0 auto;
++  padding: var(--moav-space-lg);
++}
++
++@media (max-width: 599px) {
++  .page {
++    padding: var(--moav-space-md);
++  }
++}
++</style>
+diff --git a/apps/demo/src/components/ConnectionStatus.vue b/apps/demo/src/components/ConnectionStatus.vue
+deleted file mode 100644
+index e65c03a..0000000
+--- a/apps/demo/src/components/ConnectionStatus.vue
++++ /dev/null
+@@ -1,39 +0,0 @@
+-<script setup lang="ts">
+-import { computed } from 'vue';
+-import { useMoavStore } from '../stores/moav';
+-import type { LinkStatus } from '../stores/moav';
+-
+-const store = useMoavStore();
+-
+-const COLORS: Record<LinkStatus, string> = {
+-  connecting: 'info',
+-  connected: 'success',
+-  interrupted: 'warning',
+-  disconnected: 'error',
+-};
+-
+-const color = computed(() => COLORS[store.linkStatus]);
+-</script>
+-
+-<template>
+-  <div class="d-flex align-center ga-2 mr-2">
+-    <v-chip
+-      :color="color"
+-      variant="flat"
+-      data-testid="connection-state"
+-      :data-sdk-state="store.connectionState"
+-      :title="`SDK connection state: ${store.connectionState}`"
+-    >
+-      {{ store.linkStatus }}
+-    </v-chip>
+-    <v-btn
+-      v-if="store.baseUrl !== null && store.linkStatus === 'disconnected'"
+-      variant="outlined"
+-      size="small"
+-      data-testid="reconnect"
+-      @click="store.reconnect()"
+-    >
+-      Reconnect
+-    </v-btn>
+-  </div>
+-</template>
+diff --git a/apps/demo/src/components/DataView.vue b/apps/demo/src/components/DataView.vue
+new file mode 100644
+index 0000000..5be5095
+--- /dev/null
++++ b/apps/demo/src/components/DataView.vue
+@@ -0,0 +1,53 @@
++<script setup lang="ts">
++import { computed } from 'vue';
++import { MAX_DATA_ROWS, dataRows } from '../data';
++import { exactJson } from '../format';
++
++/** A JSON value as fields, with its exact JSON text one click away. */
++const props = defineProps<{ value: unknown; label: string; testid?: string }>();
++const rows = computed(() => dataRows(props.value));
++</script>
++
++<template>
++  <div class="data-view">
++    <dl class="moav-facts" :aria-label="label">
++      <template v-for="row in rows" :key="row.key">
++        <dt :style="{ '--depth': row.depth }" :class="{ group: row.text === null }">{{ row.label }}</dt>
++        <dd>{{ row.text ?? '' }}</dd>
++      </template>
++    </dl>
++    <p v-if="rows.length >= MAX_DATA_ROWS" class="moav-muted moav-caption">
++      Only the first {{ MAX_DATA_ROWS }} fields are listed. The JSON is complete.
++    </p>
++    <details>
++      <summary class="moav-caption moav-muted">Show JSON</summary>
++      <pre tabindex="0" :aria-label="`${label} as JSON`" :data-testid="testid">{{ exactJson(value) }}</pre>
++    </details>
++  </div>
++</template>
++
++<style scoped>
++.moav-facts dt {
++  padding-left: calc(var(--depth) * var(--moav-space-md));
++}
++
++.moav-facts dd {
++  font-variant-numeric: tabular-nums;
++}
++
++.group {
++  font-weight: 600;
++}
++
++details {
++  margin-top: var(--moav-space-xs);
++}
++
++pre {
++  max-height: 16rem;
++  overflow: auto;
++  padding: var(--moav-space-sm);
++  border-radius: var(--moav-radius-control);
++  background: rgba(var(--v-theme-on-surface), 0.05);
++}
++</style>
+diff --git a/apps/demo/src/components/DegradedBanner.vue b/apps/demo/src/components/DegradedBanner.vue
+new file mode 100644
+index 0000000..8dc4bac
+--- /dev/null
++++ b/apps/demo/src/components/DegradedBanner.vue
+@@ -0,0 +1,8 @@
++<script setup lang="ts">
++/** Something works only partly; what is shown stays usable. */
++defineProps<{ message: string }>();
++</script>
++
++<template>
++  <v-alert type="warning" role="status">{{ message }}</v-alert>
++</template>
+diff --git a/apps/demo/src/components/EmptyState.vue b/apps/demo/src/components/EmptyState.vue
+new file mode 100644
+index 0000000..2dca00c
+--- /dev/null
++++ b/apps/demo/src/components/EmptyState.vue
+@@ -0,0 +1,33 @@
++<script setup lang="ts">
++/** Nothing to show yet; the message says what the user can do. Actions go in the default slot. */
++defineProps<{ message: string; title?: string }>();
++</script>
++
++<template>
++  <div class="empty-state">
++    <p v-if="title" class="moav-subheading title">{{ title }}</p>
++    <p class="moav-muted">{{ message }}</p>
++    <div v-if="$slots.default" class="actions"><slot /></div>
++  </div>
++</template>
++
++<style scoped>
++.empty-state {
++  padding: var(--moav-space-md);
++  border: 1px dashed rgba(var(--v-border-color), 0.32);
++  border-radius: var(--moav-radius-control);
++}
++
++p {
++  margin: 0;
++  max-width: 64ch;
++}
++
++.title {
++  margin-bottom: var(--moav-space-xs);
++}
++
++.actions {
++  margin-top: var(--moav-space-sm);
++}
++</style>
+diff --git a/apps/demo/src/components/ErrorState.vue b/apps/demo/src/components/ErrorState.vue
+new file mode 100644
+index 0000000..639d768
+--- /dev/null
++++ b/apps/demo/src/components/ErrorState.vue
+@@ -0,0 +1,13 @@
++<script setup lang="ts">
++withDefaults(defineProps<{ message: string; retryLabel?: string }>(), { retryLabel: 'Retry' });
++const emit = defineEmits<{ retry: [] }>();
++</script>
++
++<template>
++  <v-alert type="error">
++    {{ message }}
++    <template #append>
++      <v-btn variant="outlined" size="small" @click="emit('retry')">{{ retryLabel }}</v-btn>
++    </template>
++  </v-alert>
++</template>
+diff --git a/apps/demo/src/components/LiveAnnouncer.vue b/apps/demo/src/components/LiveAnnouncer.vue
+new file mode 100644
+index 0000000..a54ebb4
+--- /dev/null
++++ b/apps/demo/src/components/LiveAnnouncer.vue
+@@ -0,0 +1,11 @@
++<script setup lang="ts">
++/**
++ * Tells screen readers about a change of state. The region is always present, so a new message is announced; pass text
++ * that changes with states only, never with samples or progress.
++ */
++defineProps<{ message: string }>();
++</script>
++
++<template>
++  <p class="d-sr-only" role="status" aria-live="polite" data-testid="announcer">{{ message }}</p>
++</template>
+diff --git a/apps/demo/src/components/LiveSignal.vue b/apps/demo/src/components/LiveSignal.vue
+deleted file mode 100644
+index 1a67293..0000000
+--- a/apps/demo/src/components/LiveSignal.vue
++++ /dev/null
+@@ -1,117 +0,0 @@
+-<script setup lang="ts">
+-import { streamKeyToString } from '@moav/client';
+-import { computed } from 'vue';
+-import { followSelectedStream } from '../composables/followSelectedStream';
+-import { formatLocalTime } from '../format';
+-import { useMoavStore } from '../stores/moav';
+-
+-const store = useMoavStore();
+-
+-// This view owns the subscription: it follows the selection and releases it when unmounted.
+-followSelectedStream(store);
+-
+-interface Row {
+-  readonly label: string;
+-  readonly testId: string;
+-  readonly value: string;
+-  readonly detail?: string;
+-}
+-
+-const rows = computed<Row[]>(() => {
+-  const o = store.latest;
+-  const value = store.displayedValue;
+-  if (!o || value === null) {
+-    return [];
+-  }
+-  const state = store.snapshotState;
+-  return [
+-    { label: 'Provider', testId: 'provider-id', value: o.providerId },
+-    { label: 'Entity', testId: 'entity-id', value: o.entityId ?? '(none)' },
+-    { label: 'Signal', testId: 'signal-id', value: o.signalId },
+-    { label: 'Value', testId: 'value', value },
+-    {
+-      label: 'Source timestamp',
+-      testId: 'source-timestamp',
+-      value: o.sourceTimestamp ?? '(not provided)',
+-      detail: formatLocalTime(o.sourceTimestamp),
+-    },
+-    {
+-      label: 'Received timestamp',
+-      testId: 'received-timestamp',
+-      value: o.receivedTimestamp,
+-      detail: formatLocalTime(o.receivedTimestamp),
+-    },
+-    { label: 'Ingestion sequence', testId: 'ingestion-sequence', value: o.ingestionSequence },
+-    { label: 'Availability', testId: 'availability', value: o.availability },
+-    { label: 'Validity', testId: 'validity', value: o.validity },
+-    {
+-      label: 'Freshness',
+-      testId: 'freshness',
+-      value: state?.freshness ?? 'unknown',
+-      ...(state ? { detail: `at snapshot, evaluated ${state.evaluatedAt}` } : {}),
+-    },
+-    { label: 'Flags', testId: 'flags', value: o.flags.length ? o.flags.join(', ') : 'none' },
+-  ];
+-});
+-</script>
+-
+-<template>
+-  <v-card>
+-    <v-card-title class="d-flex align-center ga-2">
+-      Live value
+-      <v-chip size="small" data-testid="stream-status">{{ store.streamStatus }}</v-chip>
+-      <v-chip v-if="store.stale" size="small" color="warning" data-testid="stale">
+-        stale: last value before the subscription ended
+-      </v-chip>
+-      <span v-if="store.stream" class="text-body-2 text-medium-emphasis ml-auto" data-testid="stream-key">
+-        {{ streamKeyToString(store.stream) }}
+-      </span>
+-    </v-card-title>
+-    <v-card-text>
+-      <v-alert v-if="store.notice" type="info" variant="tonal" class="mb-3" data-testid="stream-notice">
+-        {{ store.notice }}
+-      </v-alert>
+-      <v-alert
+-        v-if="store.streamStatus === 'waitingForCatalog'"
+-        type="warning"
+-        variant="tonal"
+-        class="mb-3"
+-        data-testid="catalog-pending"
+-      >
+-        Waiting for the catalog to be revalidated before subscribing again{{
+-          store.catalogError ? `: ${store.catalogError}` : '.'
+-        }}
+-        <template #append>
+-          <v-btn variant="text" @click="store.retryCatalog()">Retry</v-btn>
+-        </template>
+-      </v-alert>
+-      <v-alert v-if="store.streamError" type="error" variant="tonal" class="mb-3" data-testid="stream-error">
+-        {{ store.streamError }}
+-        <template #append>
+-          <v-btn variant="text" @click="store.retryStream()">Resubscribe</v-btn>
+-        </template>
+-      </v-alert>
+-      <p v-if="!store.stream" class="text-medium-emphasis" data-testid="no-stream">
+-        Pick a source, an entity and a numeric signal to see live values.
+-      </p>
+-      <p v-else-if="rows.length === 0" class="text-medium-emphasis" data-testid="waiting">Waiting for data…</p>
+-      <v-table v-else density="compact">
+-        <tbody>
+-          <tr v-for="row in rows" :key="row.testId">
+-            <th scope="row" class="text-left">{{ row.label }}</th>
+-            <td>
+-              <code :data-testid="row.testId">{{ row.value }}</code>
+-              <span v-if="row.detail" class="ml-2 text-medium-emphasis">{{ row.detail }}</span>
+-            </td>
+-          </tr>
+-          <tr>
+-            <th scope="row" class="text-left">Updates received</th>
+-            <td>
+-              <code data-testid="update-count">{{ store.updates }}</code>
+-            </td>
+-          </tr>
+-        </tbody>
+-      </v-table>
+-    </v-card-text>
+-  </v-card>
+-</template>
+diff --git a/apps/demo/src/components/LoadingState.vue b/apps/demo/src/components/LoadingState.vue
+new file mode 100644
+index 0000000..51c24c8
+--- /dev/null
++++ b/apps/demo/src/components/LoadingState.vue
+@@ -0,0 +1,16 @@
++<script setup lang="ts">
++withDefaults(defineProps<{ message?: string }>(), { message: 'Loading…' });
++</script>
++
++<template>
++  <div class="moav-state moav-muted d-flex align-center ga-3" role="status">
++    <v-progress-circular indeterminate size="20" width="2" aria-hidden="true" />
++    <span>{{ message }}</span>
++  </div>
++</template>
++
++<style scoped>
++.moav-state {
++  padding: var(--moav-space-sm) 0;
++}
++</style>
+diff --git a/apps/demo/src/components/PageHeader.vue b/apps/demo/src/components/PageHeader.vue
+new file mode 100644
+index 0000000..68dd3ae
+--- /dev/null
++++ b/apps/demo/src/components/PageHeader.vue
+@@ -0,0 +1,48 @@
++<script setup lang="ts">
++/** The one heading of a workspace, what it is for, and its page-wide actions. */
++defineProps<{ title: string; description: string }>();
++</script>
++
++<template>
++  <header class="page-header">
++    <div class="about">
++      <h1 class="moav-display">{{ title }}</h1>
++      <p class="moav-muted">{{ description }}</p>
++    </div>
++    <div v-if="$slots.actions" class="actions"><slot name="actions" /></div>
++  </header>
++</template>
++
++<style scoped>
++.page-header {
++  display: flex;
++  flex-wrap: wrap;
++  align-items: flex-end;
++  justify-content: space-between;
++  gap: var(--moav-space-sm) var(--moav-space-lg);
++  margin-bottom: var(--moav-space-md);
++}
++
++.about {
++  min-width: 0;
++}
++
++h1 {
++  margin: 0;
++  font-size: var(--moav-text-heading);
++  font-weight: 600;
++  line-height: 1.25;
++}
++
++p {
++  margin: 0;
++  max-width: 110ch;
++}
++
++.actions {
++  display: flex;
++  flex-wrap: wrap;
++  align-items: center;
++  gap: var(--moav-space-sm);
++}
++</style>
+diff --git a/apps/demo/src/components/ScrollArea.vue b/apps/demo/src/components/ScrollArea.vue
+new file mode 100644
+index 0000000..425f210
+--- /dev/null
++++ b/apps/demo/src/components/ScrollArea.vue
+@@ -0,0 +1,18 @@
++<script setup lang="ts">
++/** Scrolls wide or long content inside itself; focusable, so the keyboard can scroll it too. */
++defineProps<{ label: string; maxHeight?: string }>();
++</script>
++
++<template>
++  <div class="scroll-area" role="region" tabindex="0" :aria-label="label" :style="{ maxHeight }">
++    <slot />
++  </div>
++</template>
++
++<style scoped>
++.scroll-area {
++  position: relative;
++  max-width: 100%;
++  overflow: auto;
++}
++</style>
+diff --git a/apps/demo/src/components/SectionCard.vue b/apps/demo/src/components/SectionCard.vue
+new file mode 100644
+index 0000000..528b3e8
+--- /dev/null
++++ b/apps/demo/src/components/SectionCard.vue
+@@ -0,0 +1,53 @@
++<script setup lang="ts">
++import { useId } from 'vue';
++
++/** The card every section of a workspace is laid out in: title, optional note and actions, content. */
++defineProps<{ title: string; note?: string }>();
++const id = useId();
++</script>
++
++<template>
++  <v-card tag="section" class="section-card" :aria-labelledby="id">
++    <div class="head">
++      <h2 :id="id" class="title moav-display" tabindex="-1">{{ title }}</h2>
++      <slot name="status" />
++      <span v-if="note" class="moav-muted moav-caption">{{ note }}</span>
++      <div v-if="$slots.actions" class="actions"><slot name="actions" /></div>
++    </div>
++    <div class="body"><slot /></div>
++  </v-card>
++</template>
++
++<style scoped>
++/* Lets a grid column be narrower than the tables in it. */
++.section-card {
++  min-width: 0;
++}
++
++.head {
++  display: flex;
++  flex-wrap: wrap;
++  align-items: center;
++  gap: var(--moav-space-xs) var(--moav-space-sm);
++  min-height: 3rem;
++  padding: var(--moav-space-sm) var(--moav-space-md) 0;
++}
++
++.title {
++  margin: 0;
++  font-size: var(--moav-text-title);
++  font-weight: 600;
++  line-height: 1.3;
++}
++
++.actions {
++  display: flex;
++  flex-wrap: wrap;
++  gap: var(--moav-space-sm);
++  margin-left: auto;
++}
++
++.body {
++  padding: var(--moav-space-sm) var(--moav-space-md) var(--moav-space-md);
++}
++</style>
+diff --git a/apps/demo/src/components/StreamPicker.vue b/apps/demo/src/components/StreamPicker.vue
+deleted file mode 100644
+index 1a15960..0000000
+--- a/apps/demo/src/components/StreamPicker.vue
++++ /dev/null
+@@ -1,68 +0,0 @@
+-<script setup lang="ts">
+-import { useMoavStore } from '../stores/moav';
+-
+-const store = useMoavStore();
+-
+-function asId(value: unknown): string | null {
+-  return typeof value === 'string' ? value : null;
+-}
+-</script>
+-
+-<template>
+-  <v-card>
+-    <v-card-title class="d-flex align-center">
+-      Stream
+-      <v-chip v-if="store.catalog" class="ml-auto" size="small" data-testid="catalog-revision">
+-        catalog {{ store.catalog.revision }}
+-      </v-chip>
+-    </v-card-title>
+-    <v-card-text>
+-      <v-alert v-if="store.catalogError" type="error" variant="tonal" class="mb-3" data-testid="catalog-error">
+-        Catalog unavailable: {{ store.catalogError }}
+-        <template #append>
+-          <v-btn variant="text" @click="store.retryCatalog()">Retry</v-btn>
+-        </template>
+-      </v-alert>
+-      <v-alert v-if="store.connectionError" type="warning" variant="tonal" class="mb-3" data-testid="connection-error">
+-        {{ store.connectionError }}
+-      </v-alert>
+-      <v-row>
+-        <v-col cols="12" md="4">
+-          <v-select
+-            label="Source"
+-            :items="store.sources"
+-            :model-value="store.selection.providerId"
+-            :disabled="!store.catalog"
+-            no-data-text="No sources in the catalog"
+-            data-testid="source-select"
+-            @update:model-value="store.selectSource(asId($event))"
+-          />
+-        </v-col>
+-        <v-col cols="12" md="4">
+-          <v-select
+-            label="Entity"
+-            :items="store.entities"
+-            :model-value="store.selection.entityId"
+-            :disabled="!store.catalog || !store.entityRequired"
+-            :hint="store.entityRequired ? '' : 'This signal is not entity-scoped'"
+-            persistent-hint
+-            no-data-text="No entities for this source"
+-            data-testid="entity-select"
+-            @update:model-value="store.selectEntity(asId($event))"
+-          />
+-        </v-col>
+-        <v-col cols="12" md="4">
+-          <v-select
+-            label="Numeric signal"
+-            :items="store.signals"
+-            :model-value="store.selection.signalId"
+-            :disabled="!store.catalog"
+-            no-data-text="No numeric signals for this source"
+-            data-testid="signal-select"
+-            @update:model-value="store.selectSignal(asId($event))"
+-          />
+-        </v-col>
+-      </v-row>
+-    </v-card-text>
+-  </v-card>
+-</template>
+diff --git a/apps/demo/src/components/TimeStamp.vue b/apps/demo/src/components/TimeStamp.vue
+new file mode 100644
+index 0000000..2e74a96
+--- /dev/null
++++ b/apps/demo/src/components/TimeStamp.vue
+@@ -0,0 +1,22 @@
++<script setup lang="ts">
++import { computed } from 'vue';
++import { formatLocalTime, formatTimestamp } from '../format';
++
++/** A time in UTC, to the millisecond. The exact text and the local time are in the tooltip. */
++const props = defineProps<{ value: string | null | undefined; timeOnly?: boolean; missing?: string }>();
++
++const shown = computed(() => (props.value ? formatTimestamp(props.value, props.timeOnly) : ''));
++const title = computed(() => (props.value ? `${props.value} (local time ${formatLocalTime(props.value)})` : undefined));
++</script>
++
++<template>
++  <time v-if="value" class="time-stamp" :datetime="value" :title="title">{{ shown }}</time>
++  <span v-else class="moav-muted">{{ missing ?? 'none' }}</span>
++</template>
++
++<style scoped>
++.time-stamp {
++  font-variant-numeric: tabular-nums;
++  white-space: nowrap;
++}
++</style>
+diff --git a/apps/demo/src/components/ToneChip.vue b/apps/demo/src/components/ToneChip.vue
+new file mode 100644
+index 0000000..a57087a
+--- /dev/null
++++ b/apps/demo/src/components/ToneChip.vue
+@@ -0,0 +1,10 @@
++<script setup lang="ts">
++import type { StatusTone } from '../tokens';
++
++/** A state in words; the colour only repeats it. */
++defineProps<{ tone: StatusTone }>();
++</script>
++
++<template>
++  <v-chip :color="tone" size="small" variant="tonal"><slot /></v-chip>
++</template>
+diff --git a/apps/demo/src/composables/followSelectedStream.ts b/apps/demo/src/composables/followSelectedStream.ts
+deleted file mode 100644
+index 390378b..0000000
+--- a/apps/demo/src/composables/followSelectedStream.ts
++++ /dev/null
+@@ -1,21 +0,0 @@
+-import type { StreamKey } from '@moav/client';
+-import { onScopeDispose, watch } from 'vue';
+-
+-/** What the follower needs from the store. */
+-export interface StreamFollowerStore {
+-  readonly selectedStream: StreamKey | null;
+-  watchStream(key: StreamKey | null): void;
+-}
+-
+-/**
+- * Makes the calling component (or effect scope) own the live subscription: it follows the selected stream and releases
+- * it when the scope ends (component unmount).
+- */
+-export function followSelectedStream(store: StreamFollowerStore): void {
+-  watch(
+-    () => store.selectedStream,
+-    (key) => store.watchStream(key),
+-    { immediate: true },
+-  );
+-  onScopeDispose(() => store.watchStream(null));
+-}
+diff --git a/apps/demo/src/data.ts b/apps/demo/src/data.ts
+new file mode 100644
+index 0000000..2ed8173
+--- /dev/null
++++ b/apps/demo/src/data.ts
+@@ -0,0 +1,69 @@
++// Turns a JSON value into labelled rows, so payloads and results are read as fields rather than as source text.
++import { isLosslessNumber } from '@moav/client';
++
++export interface DataRow {
++  /** Position in the value; unique. */
++  readonly key: string;
++  readonly depth: number;
++  readonly label: string;
++  /** `null` for the heading of a nested object or list. */
++  readonly text: string | null;
++}
++
++/** Rows shown at most; the JSON text next to them is complete. */
++export const MAX_DATA_ROWS = 100;
++
++type Plain = Readonly<Record<string, unknown>>;
++
++function isObject(value: unknown): value is Plain {
++  return typeof value === 'object' && value !== null && !Array.isArray(value) && !isLosslessNumber(value);
++}
++
++const isScalar = (value: unknown): boolean => !isObject(value) && !Array.isArray(value);
++
++/** A scalar as it was received; numbers the parser kept exact show all their digits. */
++function scalarText(value: unknown): string {
++  if (isLosslessNumber(value)) return value.value;
++  if (value === '') return '(empty text)';
++  return typeof value === 'string' ? value : String(value);
++}
++
++/** A value short enough for one line, or `undefined`. */
++function inline(value: unknown): string | undefined {
++  if (isScalar(value)) return scalarText(value);
++  if (Array.isArray(value)) {
++    if (!value.length) return '(empty list)';
++    return value.every(isScalar) ? value.map(scalarText).join(', ') : undefined;
++  }
++  return Object.keys(value as Plain).length ? undefined : '(no fields)';
++}
++
++/** `name views, value 3` for an object of scalars inside a list. */
++function listItem(value: unknown): string | undefined {
++  const text = inline(value);
++  if (text !== undefined || !isObject(value)) return text;
++  const entries = Object.entries(value);
++  return entries.every(([, v]) => isScalar(v))
++    ? entries.map(([k, v]) => `${k} ${scalarText(v)}`).join(', ')
++    : undefined;
++}
++
++export function dataRows(value: unknown): DataRow[] {
++  const whole = inline(value);
++  if (whole !== undefined) {
++    return [{ key: '', depth: 0, label: 'Value', text: whole }];
++  }
++  const rows: DataRow[] = [];
++  const visit = (container: unknown, parent: string, depth: number): void => {
++    const list = Array.isArray(container);
++    for (const [name, child] of Object.entries(container as Plain)) {
++      if (rows.length >= MAX_DATA_ROWS) return;
++      const key = `${parent}/${name}`;
++      const text = (list ? listItem(child) : inline(child)) ?? null;
++      rows.push({ key, depth, label: list ? String(Number(name) + 1) : name, text });
++      if (text === null) visit(child, key, depth + 1);
++    }
++  };
++  visit(value, '', 0);
++  return rows;
++}
+diff --git a/apps/demo/src/format.ts b/apps/demo/src/format.ts
+index 24c07ae..7d130d5 100644
+--- a/apps/demo/src/format.ts
++++ b/apps/demo/src/format.ts
+@@ -1,4 +1,4 @@
+-import { MoavApiError, MoavSubscriptionError, observationValue } from '@moav/client';
++import { MoavApiError, MoavSubscriptionError, isLosslessNumber as isSdkNumber, observationValue } from '@moav/client';
+ import type { SignalObservation } from '@moav/client';
+ 
+ /**
+@@ -18,10 +18,11 @@ export function exactText(value: unknown): string {
+ 
+ function isLosslessNumber(value: unknown): value is { readonly isLosslessNumber: true; readonly value: string } {
+   return (
+-    typeof value === 'object' &&
+-    value !== null &&
+-    (value as { isLosslessNumber?: unknown }).isLosslessNumber === true &&
+-    typeof (value as { value?: unknown }).value === 'string'
++    isSdkNumber(value) ||
++    (typeof value === 'object' &&
++      value !== null &&
++      (value as { isLosslessNumber?: unknown }).isLosslessNumber === true &&
++      typeof (value as { value?: unknown }).value === 'string')
+   );
+ }
+ 
+@@ -54,6 +55,70 @@ export function formatLocalTime(timestamp: string | undefined): string {
+   return Number.isNaN(parsed.getTime()) ? '' : parsed.toLocaleString();
+ }
+ 
++const UTC_TIME = /^(\d{4}-\d{2}-\d{2})T(\d{2}:\d{2}:\d{2})(?:\.(\d+))?(?:Z|\+00:00)$/;
++
++/**
++ * The one way times are shown: `2026-01-31 09:30:00.125`, in UTC and cut (never rounded) to milliseconds. Text that is
++ * not a UTC timestamp is returned unchanged.
++ */
++export function formatTimestamp(timestamp: string, timeOnly = false): string {
++  const match = UTC_TIME.exec(timestamp);
++  if (!match) {
++    return timestamp;
++  }
++  const time = `${match[2] ?? ''}.${(match[3] ?? '').padEnd(3, '0').slice(0, 3)}`;
++  return timeOnly ? time : `${match[1] ?? ''} ${time}`;
++}
++
++/** A clock time of a chart axis, in UTC to the second. */
++export function formatClock(milliseconds: number): string {
++  return new Date(milliseconds).toISOString().slice(11, 19);
++}
++
++/** A whole number with thousands separators, from a number or an exact decimal string. */
++export function formatCount(count: number | string): string {
++  return String(count).replace(/\B(?=(\d{3})+$)/g, ',');
++}
++
++/** An axis label: at most three decimals. Exact values are shown elsewhere. */
++export function formatAxis(value: number): string {
++  return value.toLocaleString('en', { maximumFractionDigits: 3 });
++}
++
++export function formatDuration(milliseconds: number): string {
++  if (milliseconds < 1000) return `${formatAxis(Math.round(milliseconds))} ms`;
++  if (milliseconds < 60_000) return `${formatAxis(milliseconds / 1000)} s`;
++  return `${formatAxis(milliseconds / 60_000)} min`;
++}
++
++export function formatBytes(bytes: number): string {
++  if (bytes < 1000) return `${bytes} bytes`;
++  const [value, unit] = bytes < 1_000_000 ? [bytes / 1000, 'kB'] : [bytes / 1_000_000, 'MB'];
++  return `${value.toLocaleString('en', { maximumFractionDigits: 1 })} ${unit}`;
++}
++
++/** An identifier of the wire in words: `everyObservation` becomes `every observation`. */
++export function inWords(identifier: string): string {
++  return identifier.replace(/(?<=[a-z0-9])[A-Z]/g, (letter) => ` ${letter.toLowerCase()}`);
++}
++
++/** JSON text that keeps numbers the SDK could not hold in a `number` exactly as received. */
++export function exactJson(value: unknown, indent = ''): string {
++  if (isLosslessNumber(value)) {
++    return value.value;
++  }
++  if (value === null || typeof value !== 'object') {
++    return JSON.stringify(value) ?? 'null';
++  }
++  const inner = `${indent}  `;
++  const list = Array.isArray(value);
++  const parts = list
++    ? value.map((v) => exactJson(v, inner))
++    : Object.entries(value).map(([k, v]) => `${JSON.stringify(k)}: ${exactJson(v, inner)}`);
++  const [open, close] = list ? ['[', ']'] : ['{', '}'];
++  return parts.length ? `${open}\n${inner}${parts.join(`,\n${inner}`)}\n${indent}${close}` : `${open}${close}`;
++}
++
+ /** Human-readable description of an SDK or unexpected error. */
+ export function describeError(error: unknown): string {
+   if (error instanceof MoavApiError) {
+diff --git a/apps/demo/src/lifecycle.ts b/apps/demo/src/lifecycle.ts
+index dc965ba..b5d460e 100644
+--- a/apps/demo/src/lifecycle.ts
++++ b/apps/demo/src/lifecycle.ts
+@@ -1,4 +1,4 @@
+-import type { StartOptions } from './stores/moav';
++import type { StartOptions } from './stores/session';
+ 
+ /** What the page lifecycle needs from the store. */
+ export interface LifecycleStore {
+diff --git a/apps/demo/src/main.ts b/apps/demo/src/main.ts
+index bdd31b5..97cdf92 100644
+--- a/apps/demo/src/main.ts
++++ b/apps/demo/src/main.ts
+@@ -4,14 +4,21 @@ import App from './App.vue';
+ import { resolveBaseUrl } from './config';
+ import { installPageLifecycle } from './lifecycle';
+ import { vuetify } from './plugins/vuetify';
+-import { useMoavStore } from './stores/moav';
++import { useSessionStore } from './stores/session';
++import { tokenCssVariables } from './tokens';
++import './styles.css';
++
++// On the root, so menus and dialogs that Vuetify renders outside the application element have them too.
++for (const [name, value] of Object.entries(tokenCssVariables())) {
++  document.documentElement.style.setProperty(name, value);
++}
+ 
+ const app = createApp(App);
+ app.use(createPinia());
+ app.use(vuetify);
+ app.mount('#app');
+ 
+-const store = useMoavStore();
++const session = useSessionStore();
+ const options = { baseUrl: resolveBaseUrl(import.meta.env.VITE_MOAV_BASE_URL, window.location.origin) };
+-void store.start(options);
+-installPageLifecycle(window, store, options);
++void session.start(options);
++installPageLifecycle(window, session, options);
+diff --git a/apps/demo/src/plugins/vuetify.ts b/apps/demo/src/plugins/vuetify.ts
+index 723fe37..c18670f 100644
+--- a/apps/demo/src/plugins/vuetify.ts
++++ b/apps/demo/src/plugins/vuetify.ts
+@@ -2,15 +2,37 @@ import 'vuetify/styles';
+ import { createVuetify } from 'vuetify';
+ import { VAlert } from 'vuetify/components/VAlert';
+ import { VApp } from 'vuetify/components/VApp';
+-import { VAppBar, VAppBarTitle } from 'vuetify/components/VAppBar';
++import { VAppBar, VAppBarNavIcon, VAppBarTitle } from 'vuetify/components/VAppBar';
+ import { VBtn } from 'vuetify/components/VBtn';
+-import { VCard, VCardText, VCardTitle } from 'vuetify/components/VCard';
++import { VCard, VCardActions, VCardText, VCardTitle } from 'vuetify/components/VCard';
++import { VCheckbox } from 'vuetify/components/VCheckbox';
+ import { VChip } from 'vuetify/components/VChip';
+-import { VCol, VContainer, VRow } from 'vuetify/components/VGrid';
++import { VDataTable } from 'vuetify/components/VDataTable';
++import { VDialog } from 'vuetify/components/VDialog';
++import { VDivider } from 'vuetify/components/VDivider';
++import {
++  VExpansionPanel,
++  VExpansionPanels,
++  VExpansionPanelText,
++  VExpansionPanelTitle,
++} from 'vuetify/components/VExpansionPanel';
++import { VCol, VContainer, VRow, VSpacer } from 'vuetify/components/VGrid';
++import { VIcon } from 'vuetify/components/VIcon';
++import { VList, VListItem, VListItemSubtitle, VListItemTitle, VListSubheader } from 'vuetify/components/VList';
+ import { VMain } from 'vuetify/components/VMain';
++import { VNavigationDrawer } from 'vuetify/components/VNavigationDrawer';
++import { VProgressCircular } from 'vuetify/components/VProgressCircular';
++import { VProgressLinear } from 'vuetify/components/VProgressLinear';
+ import { VSelect } from 'vuetify/components/VSelect';
++import { VSnackbar } from 'vuetify/components/VSnackbar';
++import { VSwitch } from 'vuetify/components/VSwitch';
+ import { VTable } from 'vuetify/components/VTable';
++import { VTab, VTabs, VTabsWindow, VTabsWindowItem } from 'vuetify/components/VTabs';
++import { VTextarea } from 'vuetify/components/VTextarea';
++import { VTextField } from 'vuetify/components/VTextField';
++import { VTooltip } from 'vuetify/components/VTooltip';
+ import { aliases, mdi } from 'vuetify/iconsets/mdi-svg';
++import { themes } from '../tokens';
+ 
+ /** Vuetify with only the components this application uses, and the built-in SVG icon aliases (no icon font). */
+ export const vuetify = createVuetify({
+@@ -18,18 +40,62 @@ export const vuetify = createVuetify({
+     VAlert,
+     VApp,
+     VAppBar,
++    VAppBarNavIcon,
+     VAppBarTitle,
+     VBtn,
+     VCard,
++    VCardActions,
+     VCardText,
+     VCardTitle,
++    VCheckbox,
+     VChip,
+     VCol,
+     VContainer,
++    VDataTable,
++    VDialog,
++    VDivider,
++    VExpansionPanel,
++    VExpansionPanels,
++    VExpansionPanelText,
++    VExpansionPanelTitle,
++    VIcon,
++    VList,
++    VListItem,
++    VListItemSubtitle,
++    VListItemTitle,
++    VListSubheader,
+     VMain,
++    VNavigationDrawer,
++    VProgressCircular,
++    VProgressLinear,
+     VRow,
+     VSelect,
++    VSnackbar,
++    VSpacer,
++    VSwitch,
++    VTab,
+     VTable,
++    VTabs,
++    VTabsWindow,
++    VTabsWindowItem,
++    VTextarea,
++    VTextField,
++    VTooltip,
++  },
++  // One look for every workspace; components state only what differs.
++  defaults: {
++    VAlert: { variant: 'tonal', border: 'start', density: 'compact' },
++    VBtn: { variant: 'outlined' },
++    VCard: { variant: 'flat', border: true },
++    VSelect: { variant: 'outlined', density: 'compact', hideDetails: 'auto', color: 'primary' },
++    VTextField: { variant: 'outlined', density: 'compact', hideDetails: 'auto', color: 'primary' },
++    VTextarea: { variant: 'outlined', density: 'compact', hideDetails: 'auto', color: 'primary' },
+   },
+   icons: { defaultSet: 'mdi', aliases, sets: { mdi } },
++  // The first paint follows the system; the shell then applies the stored preference.
++  theme: {
++    defaultTheme: globalThis.matchMedia?.('(prefers-color-scheme: dark)').matches ? 'dark' : 'light',
++    themes,
++  },
++  display: { mobileBreakpoint: 'md' },
+ });
+diff --git a/apps/demo/src/shell/ConnectionStatus.vue b/apps/demo/src/shell/ConnectionStatus.vue
+new file mode 100644
+index 0000000..b0f1779
+--- /dev/null
++++ b/apps/demo/src/shell/ConnectionStatus.vue
+@@ -0,0 +1,41 @@
++<script setup lang="ts">
++import { computed } from 'vue';
++import { useSessionStore } from '../stores/session';
++import type { LinkStatus } from '../stores/session';
++import type { StatusTone } from '../tokens';
++
++const session = useSessionStore();
++
++const TONES: Record<LinkStatus, StatusTone> = {
++  connecting: 'info',
++  connected: 'success',
++  interrupted: 'warning',
++  disconnected: 'error',
++};
++
++const color = computed(() => TONES[session.linkStatus]);
++</script>
++
++<template>
++  <div class="d-flex align-center ga-2 mr-2">
++    <v-chip
++      :color="color"
++      variant="flat"
++      size="small"
++      role="status"
++      data-testid="connection-state"
++      :data-sdk-state="session.connectionState"
++      :title="`SDK connection state: ${session.connectionState}`"
++    >
++      {{ session.linkStatus }}
++    </v-chip>
++    <v-btn
++      v-if="session.baseUrl !== null && session.linkStatus === 'disconnected'"
++      size="small"
++      data-testid="reconnect"
++      @click="session.reconnect()"
++    >
++      Reconnect
++    </v-btn>
++  </div>
++</template>
+diff --git a/apps/demo/src/shell/health.ts b/apps/demo/src/shell/health.ts
+new file mode 100644
+index 0000000..1351449
+--- /dev/null
++++ b/apps/demo/src/shell/health.ts
+@@ -0,0 +1,32 @@
++import type { SystemHealth } from '@moav/client';
++
++/** Activities of a connected source that mean it is not working as it should (an intentional pause is not one). */
++const TROUBLED_ACTIVITY: readonly string[] = ['silent', 'degraded', 'unavailable'];
++
++/** One line for the app bar. */
++export function healthSummary(health: SystemHealth | null): string {
++  if (!health) {
++    return 'health unknown';
++  }
++  const working = health.sources.filter(
++    (s) => s.connectivity === 'connected' && !TROUBLED_ACTIVITY.includes(s.activity),
++  );
++  return health.sources.length
++    ? `${health.status} · ${working.length}/${health.sources.length} sources`
++    : health.status;
++}
++
++/** What is wrong, naming only the affected sources and components; `null` when healthy or unknown. */
++export function degradation(health: SystemHealth | null): string | null {
++  if (!health || health.status === 'healthy') {
++    return null;
++  }
++  const sources = health.sources
++    .filter((s) => s.connectivity !== 'connected' || TROUBLED_ACTIVITY.includes(s.activity))
++    .map((s) => `${s.providerId} (${s.connectivity !== 'connected' ? s.connectivity : s.activity})`);
++  const components = (['history', 'requests'] as const)
++    .filter((name) => health.components[name] !== 'healthy')
++    .map((name) => `${name} (${health.components[name]})`);
++  const affected = [...sources, ...components];
++  return affected.length ? `System ${health.status}: ${affected.join(', ')}` : `System ${health.status}`;
++}
+diff --git a/apps/demo/src/shell/registry.ts b/apps/demo/src/shell/registry.ts
+new file mode 100644
+index 0000000..47dc60e
+--- /dev/null
++++ b/apps/demo/src/shell/registry.ts
+@@ -0,0 +1,35 @@
++import type { Component } from 'vue';
++
++/**
++ * A workspace of the application: the default export of `src/features/<id>/index.ts`. Adding such a folder is all it
++ * takes to add a workspace to the navigation.
++ */
++export interface Workspace {
++  /** Unique; also the address (`#/<id>`). */
++  readonly id: string;
++  readonly title: string;
++  /** Position in the navigation, ascending. */
++  readonly order: number;
++  /** SVG path data on a 24 × 24 grid. */
++  readonly icon: string;
++  readonly component: Component;
++}
++
++export interface WorkspaceModule {
++  readonly default: Workspace;
++}
++
++/** The workspaces of the given modules in navigation order. Throws on a duplicate id. */
++export function buildRegistry(modules: Readonly<Record<string, WorkspaceModule>>): readonly Workspace[] {
++  const paths = new Map<string, string>();
++  const workspaces = Object.entries(modules).map(([path, module]) => {
++    const workspace = module.default;
++    const other = paths.get(workspace.id);
++    if (other !== undefined) {
++      throw new Error(`Duplicate workspace id '${workspace.id}' in ${other} and ${path}.`);
++    }
++    paths.set(workspace.id, path);
++    return workspace;
++  });
++  return workspaces.sort((a, b) => a.order - b.order || a.id.localeCompare(b.id));
++}
+diff --git a/apps/demo/src/shell/useThemePreference.ts b/apps/demo/src/shell/useThemePreference.ts
+new file mode 100644
+index 0000000..d8028db
+--- /dev/null
++++ b/apps/demo/src/shell/useThemePreference.ts
+@@ -0,0 +1,53 @@
++import { onScopeDispose, ref, watch } from 'vue';
++import { useTheme } from 'vuetify';
++import { useSessionStore } from '../stores/session';
++import { createThemePreference } from '../theme';
++import type { PreferenceStorage, ThemeName } from '../theme';
++
++function localStorageOrNone(): PreferenceStorage | undefined {
++  try {
++    return window.localStorage;
++  } catch {
++    return undefined;
++  }
++}
++
++/** Applies the theme preference to Vuetify and returns the current theme with its toggle. */
++export function useThemePreference() {
++  const session = useSessionStore();
++  const vuetifyTheme = useTheme();
++  const media = window.matchMedia('(prefers-color-scheme: dark)');
++  const preference = createThemePreference(localStorageOrNone(), media.matches);
++  const theme = ref<ThemeName>(preference.current());
++
++  function apply(): void {
++    theme.value = preference.current();
++    vuetifyTheme.change(theme.value);
++    document.documentElement.style.colorScheme = theme.value;
++  }
++
++  const onSystemChange = (): void => {
++    preference.setSystem(media.matches);
++    apply();
++  };
++  media.addEventListener('change', onSystemChange);
++  onScopeDispose(() => media.removeEventListener('change', onSystemChange));
++
++  watch(
++    [() => session.baseUrl, () => session.catalog?.adapterInstanceId ?? null],
++    ([deployment, adapter]) => {
++      if (deployment !== null) {
++        preference.setScope({ deployment, adapter });
++      }
++      apply();
++    },
++    { immediate: true },
++  );
++
++  function toggle(): void {
++    preference.toggle();
++    apply();
++  }
++
++  return { theme, toggle };
++}
+diff --git a/apps/demo/src/shell/useWorkspace.ts b/apps/demo/src/shell/useWorkspace.ts
+new file mode 100644
+index 0000000..0dc0eba
+--- /dev/null
++++ b/apps/demo/src/shell/useWorkspace.ts
+@@ -0,0 +1,26 @@
++import { computed, onScopeDispose, ref, watch } from 'vue';
++import { useInvestigationStore } from '../stores/investigation';
++import type { Workspace } from './registry';
++
++/**
++ * The workspace on screen, addressed by the URL fragment `#/<id>` so it survives a reload. Follows the investigation
++ * context when another workspace asks to open one. An unknown address shows the first workspace.
++ */
++export function useWorkspace(workspaces: readonly Workspace[]) {
++  const investigation = useInvestigationStore();
++  const address = ref(window.location.hash);
++  const onHashChange = (): void => {
++    address.value = window.location.hash;
++  };
++  window.addEventListener('hashchange', onHashChange);
++  onScopeDispose(() => window.removeEventListener('hashchange', onHashChange));
++  watch(
++    () => investigation.openRequests,
++    () => {
++      if (workspaces.some((w) => w.id === investigation.targetWorkspaceId)) {
++        window.location.hash = `#/${investigation.targetWorkspaceId}`;
++      }
++    },
++  );
++  return computed(() => workspaces.find((w) => `#/${w.id}` === address.value) ?? workspaces[0]);
++}
+diff --git a/apps/demo/src/shell/workspaces.ts b/apps/demo/src/shell/workspaces.ts
+new file mode 100644
+index 0000000..815c168
+--- /dev/null
++++ b/apps/demo/src/shell/workspaces.ts
+@@ -0,0 +1,5 @@
++import { buildRegistry } from './registry';
++import type { WorkspaceModule } from './registry';
++
++/** Every workspace found under `src/features/`. */
++export const workspaces = buildRegistry(import.meta.glob<WorkspaceModule>('../features/*/index.ts', { eager: true }));
+diff --git a/apps/demo/src/stores/investigation.ts b/apps/demo/src/stores/investigation.ts
+new file mode 100644
+index 0000000..d57d8af
+--- /dev/null
++++ b/apps/demo/src/stores/investigation.ts
+@@ -0,0 +1,89 @@
++import { streamKeyToString } from '@moav/client';
++import type { CatalogManifest, StreamKey } from '@moav/client';
++import { defineStore } from 'pinia';
++import { ref, shallowRef } from 'vue';
++import { requiresEntity } from '../catalog';
++import { useSessionStore } from './session';
++
++/** Half-open time interval `[from, to)` as ISO 8601 UTC timestamps. */
++export interface TimeInterval {
++  readonly from: string;
++  readonly to: string;
++}
++
++/** What one workspace hands to another. Members left out are not changed. */
++export interface InvestigationContext {
++  readonly streams?: readonly StreamKey[];
++  readonly interval?: TimeInterval | null;
++  readonly observationRef?: string | null;
++}
++
++/** Whether the catalog still declares exactly this signal stream (signal, entity scope and entity). */
++function declares(catalog: CatalogManifest, key: StreamKey): boolean {
++  const signal = catalog.signals.find((s) => s.providerId === key.providerId && s.id === key.signalId);
++  if (!signal) {
++    return false;
++  }
++  const entityId = key.entityId ?? null;
++  if (!requiresEntity(catalog, signal)) {
++    return entityId === null;
++  }
++  return catalog.entities.some((e) => e.providerId === key.providerId && e.id === entityId);
++}
++
++/**
++ * The context shared between workspaces: selected streams, time interval, parent observation and the workspace that
++ * should show them. Streams that a new catalog revision no longer declares are dropped (simulation.md, "Composition
++ * rules" 6).
++ */
++export const useInvestigationStore = defineStore('investigation', () => {
++  const session = useSessionStore();
++  const streams = shallowRef<readonly StreamKey[]>([]);
++  const interval = shallowRef<TimeInterval | null>(null);
++  const observationRef = ref<string | null>(null);
++  const targetWorkspaceId = ref<string | null>(null);
++  /** Changes on every `open`, so asking for the same workspace twice still navigates. */
++  const openRequests = ref(0);
++
++  /** Throws `RangeError`, without changing anything, unless `from` is before `to`. */
++  function set(context: InvestigationContext): void {
++    const next = context.interval;
++    if (next && !(Date.parse(next.from) < Date.parse(next.to))) {
++      throw new RangeError('The interval [from, to) needs two timestamps with from before to.');
++    }
++    if (context.streams !== undefined) {
++      streams.value = [...new Map(context.streams.map((key) => [streamKeyToString(key), key])).values()];
++    }
++    if (next !== undefined) {
++      interval.value = next;
++    }
++    if (context.observationRef !== undefined) {
++      observationRef.value = context.observationRef;
++    }
++  }
++
++  /** Sets the context, if given, and asks the shell to show the workspace. */
++  function open(workspaceId: string, context: InvestigationContext = {}): void {
++    set(context);
++    targetWorkspaceId.value = workspaceId;
++    openRequests.value++;
++  }
++
++  function clear(): void {
++    streams.value = [];
++    interval.value = null;
++    observationRef.value = null;
++    targetWorkspaceId.value = null;
++  }
++
++  function prune(catalog: CatalogManifest): void {
++    const kept = streams.value.filter((key) => declares(catalog, key));
++    if (kept.length !== streams.value.length) {
++      streams.value = kept;
++    }
++  }
++
++  session.extend({ onCatalog: prune });
++
++  return { streams, interval, observationRef, targetWorkspaceId, openRequests, set, open, clear, prune };
++});
+diff --git a/apps/demo/src/stores/moav.ts b/apps/demo/src/stores/moav.ts
+deleted file mode 100644
+index bd9d46a..0000000
+--- a/apps/demo/src/stores/moav.ts
++++ /dev/null
+@@ -1,706 +0,0 @@
+-import {
+-  CommunicationClient,
+-  MoavConnectionError,
+-  MoavDeliveryGapError,
+-  sameStream,
+-  streamKeyToString,
+-} from '@moav/client';
+-import type {
+-  CatalogManifest,
+-  ConnectionState,
+-  CurrentSignalState,
+-  SignalDescriptor,
+-  SignalObservation,
+-  SignalSubscription,
+-  StreamKey,
+-  SubscriptionState,
+-} from '@moav/client';
+-import { defineStore } from 'pinia';
+-import { computed, ref, shallowRef } from 'vue';
+-import {
+-  compareSequence,
+-  EMPTY_SELECTION,
+-  entityOptions,
+-  findSignal,
+-  reconcileSelection,
+-  requiresEntity,
+-  resolveStream,
+-  streamInCatalog,
+-  signalOptions,
+-  sourceOptions,
+-} from '../catalog';
+-import type { Selection } from '../catalog';
+-import { APPLICATION_ID } from '../config';
+-import { describeError, formatValue } from '../format';
+-
+-/** Connection state shown to the user. */
+-export type LinkStatus = 'connecting' | 'connected' | 'interrupted' | 'disconnected';
+-
+-/** State of the live stream panel: the SDK handle state, plus states owned by the application. */
+-export type StreamStatus =
+-  'idle' | 'waitingForConnection' | 'waitingForCatalog' | 'resubscribing' | 'failed' | SubscriptionState;
+-
+-/** How many times a delivery gap triggers a new subscription before the stream is reported as failed. */
+-export const GAP_RESUBSCRIBE_LIMIT = 1;
+-
+-export interface StartOptions {
+-  readonly baseUrl: string;
+-  readonly applicationId?: string;
+-}
+-
+-export function linkStatusOf(state: ConnectionState): LinkStatus {
+-  switch (state) {
+-    case 'connecting':
+-      return 'connecting';
+-    case 'connected':
+-      return 'connected';
+-    case 'reconnecting':
+-      return 'interrupted';
+-    case 'disconnected':
+-    case 'disposed':
+-      return 'disconnected';
+-  }
+-}
+-
+-interface ActiveSubscription {
+-  readonly epoch: number;
+-  readonly key: StreamKey;
+-  readonly abort: AbortController;
+-  handle?: SignalSubscription;
+-}
+-
+-/** One shared SDK client for the whole application, plus catalog, selection and live stream state. */
+-export const useMoavStore = defineStore('moav', () => {
+-  // Not reactive: the client and handles are owned here and never exposed to templates.
+-  let client: CommunicationClient | undefined;
+-  let offConnection: (() => void) | undefined;
+-  let active: ActiveSubscription | undefined;
+-  let desired: StreamKey | undefined;
+-  let epoch = 0;
+-  let gapResubscribes = 0;
+-  /**
+-   * True only when `catalog` was loaded while connected, on the current connection epoch. A catalog loaded while
+-   * connecting, reconnecting or disconnected is shown but never current, so onConnected always revalidates it.
+-   */
+-  let catalogCurrent = false;
+-  /** Incremented whenever the connection drops or a new attempt starts; older requests are then ignored. */
+-  let catalogEpoch = 0;
+-  /** Connection attempts made by the current client. */
+-  let connectAttempts = 0;
+-  /** Order of catalog requests; a response never replaces the response to a later request. */
+-  let catalogRequests = 0;
+-  let catalogApplied = 0;
+-  let catalogLoading:
+-    | {
+-        readonly epoch: number;
+-        readonly owner: CommunicationClient;
+-        readonly connected: boolean;
+-        readonly promise: Promise<boolean>;
+-      }
+-    | undefined;
+-  let stopping: Promise<void> | undefined;
+-  let lastOptions: StartOptions | undefined;
+-
+-  const baseUrl = ref<string | null>(null);
+-  const started = ref(false);
+-  const connectionState = ref<ConnectionState>('disconnected');
+-  const connectionError = ref<string | null>(null);
+-  const catalog = shallowRef<CatalogManifest | null>(null);
+-  const catalogError = ref<string | null>(null);
+-  const selection = ref<Selection>(EMPTY_SELECTION);
+-  const stream = shallowRef<StreamKey | null>(null);
+-  const streamStatus = ref<StreamStatus>('idle');
+-  const streamError = ref<string | null>(null);
+-  const notice = ref<string | null>(null);
+-  const accepted = shallowRef<{ observation: SignalObservation; descriptor: SignalDescriptor } | null>(null);
+-  const latest = computed(() => accepted.value?.observation ?? null);
+-  const displayedValue = computed(() => {
+-    const reading = accepted.value;
+-    return reading ? formatValue(reading.observation, reading.descriptor.unit) : null;
+-  });
+-  const snapshotState = shallowRef<CurrentSignalState | null>(null);
+-  const updates = ref(0);
+-  /** True while the shown observation belongs to a subscription that has ended (interrupted, gap or failure). */
+-  const stale = ref(false);
+-
+-  const linkStatus = computed<LinkStatus>(() => linkStatusOf(connectionState.value));
+-  const sources = computed(() => (catalog.value ? sourceOptions(catalog.value) : []));
+-  const entities = computed(() => (catalog.value ? entityOptions(catalog.value, selection.value.providerId) : []));
+-  const signals = computed(() => (catalog.value ? signalOptions(catalog.value, selection.value.providerId) : []));
+-  const selectedSignal = computed(() =>
+-    catalog.value ? findSignal(catalog.value, selection.value.providerId, selection.value.signalId) : undefined,
+-  );
+-  /** Current catalog descriptor, which may differ from the one accepted with the last reading. */
+-  const streamSignal = computed(() =>
+-    catalog.value && stream.value
+-      ? findSignal(catalog.value, stream.value.providerId, stream.value.signalId)
+-      : undefined,
+-  );
+-  const entityRequired = computed(() =>
+-    catalog.value && selectedSignal.value ? requiresEntity(catalog.value, selectedSignal.value) : true,
+-  );
+-  const selectedStream = computed<StreamKey | null>(() =>
+-    catalog.value ? (resolveStream(catalog.value, selection.value) ?? null) : null,
+-  );
+-
+-  // ---- Lifecycle ----------------------------------------------------------------------------------------------------
+-
+-  /**
+-   * Creates the shared client, loads the catalog and opens the real-time connection. Idempotent. Waits for a pending
+-   * `stop()` first, so a restart never reuses a client that is being disposed.
+-   */
+-  async function start(options: StartOptions): Promise<void> {
+-    lastOptions = options;
+-    if (stopping) {
+-      await stopping;
+-    }
+-    if (client) {
+-      return;
+-    }
+-    baseUrl.value = options.baseUrl;
+-    connectAttempts = 0;
+-    client = new CommunicationClient({
+-      baseUrl: options.baseUrl,
+-      applicationId: options.applicationId ?? APPLICATION_ID,
+-    });
+-    started.value = true;
+-    offConnection = client.onConnectionStateChange(applyConnectionState);
+-    const owner = client;
+-    await Promise.all([loadCatalog(), connect()]);
+-    if (client === owner && owner.connectionState !== 'connected' && catalog.value === null && !catalogError.value) {
+-      // The failed connect invalidated the start-up catalog load; load it again so the catalog can still be browsed.
+-      await loadCatalog();
+-    }
+-  }
+-
+-  /**
+-   * Starts again after `stop()` (for example when the page is restored from the back/forward cache): waits for the
+-   * pending teardown, recreates the client and subscribes the selected stream again.
+-   */
+-  async function resume(options?: StartOptions): Promise<void> {
+-    const startOptions = options ?? lastOptions;
+-    if (!startOptions) {
+-      return;
+-    }
+-    if (stopping) {
+-      await stopping;
+-    }
+-    const key = selectedStream.value;
+-    const starting = start(startOptions);
+-    if (key) {
+-      watchStream(key);
+-    }
+-    await starting;
+-  }
+-
+-  /** Releases the subscription and disposes the client. Concurrent calls share one teardown. */
+-  function stop(): Promise<void> {
+-    if (!stopping) {
+-      const teardown = teardownClient().finally(() => {
+-        if (stopping === teardown) {
+-          stopping = undefined;
+-        }
+-      });
+-      stopping = teardown;
+-    }
+-    return stopping;
+-  }
+-
+-  async function teardownClient(): Promise<void> {
+-    const mine = ++epoch;
+-    desired = undefined;
+-    const current = client;
+-    client = undefined;
+-    started.value = false;
+-    invalidateCatalog();
+-    offConnection?.();
+-    offConnection = undefined;
+-    await release();
+-    if (current) {
+-      await current.dispose();
+-    }
+-    connectionState.value = 'disconnected';
+-    if (mine === epoch) {
+-      // Only when no stream was requested during the teardown (that request now waits for the next client).
+-      stream.value = null;
+-      streamStatus.value = 'idle';
+-      clearData();
+-    }
+-  }
+-
+-  /**
+-   * Loads (or revalidates, with the SDK's ETag cache) the catalog and reconciles the selection. Concurrent calls share
+-   * one request. Resolves to whether the catalog is now current.
+-   */
+-  function loadCatalog(): Promise<boolean> {
+-    const owner = client;
+-    if (!owner) {
+-      return Promise.resolve(false);
+-    }
+-    const connected = owner.connectionState === 'connected';
+-    // Share an in-flight request of the same client and epoch, unless only a request made while connected will do.
+-    if (
+-      catalogLoading?.epoch === catalogEpoch &&
+-      catalogLoading.owner === owner &&
+-      (catalogLoading.connected || !connected)
+-    ) {
+-      return catalogLoading.promise;
+-    }
+-    const epochAtStart = catalogEpoch;
+-    const sequence = ++catalogRequests;
+-    // A response (or error) belongs to the client and connection epoch that requested it, and never replaces the answer
+-    // to a later request; a stale one changes nothing.
+-    const stillCurrent = (): boolean => client === owner && catalogEpoch === epochAtStart && sequence > catalogApplied;
+-    const promise = (async (): Promise<boolean> => {
+-      let manifest: CatalogManifest;
+-      try {
+-        manifest = await owner.getCatalog();
+-      } catch (error) {
+-        if (stillCurrent()) {
+-          catalogError.value = describeError(error);
+-        }
+-        return false;
+-      }
+-      if (!stillCurrent()) {
+-        return false;
+-      }
+-      catalogApplied = sequence;
+-      // Current only if requested and answered while connected on this epoch (the epoch changes on every drop).
+-      const current = connected && owner.connectionState === 'connected';
+-      applyCatalog(manifest, current);
+-      return current;
+-    })().finally(() => {
+-      if (catalogLoading?.promise === promise) {
+-        catalogLoading = undefined;
+-      }
+-    });
+-    catalogLoading = { epoch: epochAtStart, owner, connected, promise };
+-    return promise;
+-  }
+-
+-  /**
+-   * Applies a current catalog. Auto-selection happens only on the first load. A wanted stream that the catalog no longer
+-   * has is released here, synchronously, before the view's selection watcher runs, so nothing can replace it with
+-   * another stream; the user has to pick again.
+-   */
+-  function applyCatalog(manifest: CatalogManifest, current: boolean): void {
+-    const previous = catalog.value;
+-    const before = selection.value;
+-    // The exact stream the user chose: the wanted stream, or the key the selection resolved to under the old catalog.
+-    const chosen = desired ?? (previous ? resolveStream(previous, before) : undefined);
+-    catalog.value = manifest;
+-    const retained = accepted.value?.descriptor;
+-    if (
+-      stale.value &&
+-      retained &&
+-      (retained.unit !== streamSignal.value?.unit || retained.valueType !== streamSignal.value?.valueType)
+-    ) {
+-      clearData();
+-    }
+-    catalogError.value = null;
+-    catalogCurrent = current;
+-    let next = reconcileSelection(manifest, before, { autoSelect: previous === null });
+-    // Rule: if that exact key (provider, entity, signal) is not a numeric stream of the new catalog, for whatever reason
+-    // (signal, entity or source removed, type changed, report scope changed), the signal selection is cleared. A new
+-    // key is never derived from what remains of the selection; the user picks again.
+-    const lost = chosen && !streamInCatalog(manifest, chosen) ? chosen : undefined;
+-    if (lost) {
+-      next = { ...next, signalId: null };
+-    }
+-    selection.value = next;
+-    if (lost) {
+-      // Release synchronously, before the view's selection watcher runs.
+-      watchStream(null);
+-      notice.value = `${streamKeyToString(lost)} is no longer a numeric stream in the catalog; pick another stream`;
+-    } else if (before.signalId !== null && next.signalId === null) {
+-      notice.value = 'The selected stream is no longer in the catalog; pick another stream';
+-    }
+-  }
+-
+-  function invalidateCatalog(): void {
+-    catalogCurrent = false;
+-    catalogEpoch++;
+-  }
+-
+-  /** Retry button for the catalog: loads it and resumes the selected stream once it is current. */
+-  async function retryCatalog(): Promise<void> {
+-    const owner = client;
+-    await loadCatalog();
+-    if (client === owner) {
+-      resumeStream();
+-    }
+-  }
+-
+-  /** Opens the real-time connection (again). Subscribes the selected stream once connected. */
+-  async function connect(): Promise<void> {
+-    if (!client) {
+-      return;
+-    }
+-    const owner = client;
+-    if (connectAttempts++ > 0) {
+-      // A new attempt may reach a restarted gateway: the catalog must be revalidated once it connects.
+-      invalidateCatalog();
+-    }
+-    const attempt = owner.connect();
+-    refreshConnectionState();
+-    let failure: string | null = null;
+-    try {
+-      await attempt;
+-    } catch (error) {
+-      failure = describeError(error);
+-    }
+-    if (client !== owner) {
+-      // Stopped (or restarted) meanwhile: this attempt's outcome is stale.
+-      return;
+-    }
+-    connectionError.value = failure;
+-    if (failure !== null) {
+-      invalidateCatalog();
+-    }
+-    refreshConnectionState();
+-  }
+-
+-  /**
+-   * Reconnect button: reloads a missing catalog and reopens the connection. After `stop()` (page hidden, then
+-   * restored) it starts the client again with the last options.
+-   */
+-  async function reconnect(): Promise<void> {
+-    if (!client) {
+-      await resume();
+-      return;
+-    }
+-    // A successful connect revalidates the catalog (onConnected). If it fails, still try to load a missing catalog.
+-    await connect();
+-    if (client && client.connectionState !== 'connected' && catalog.value === null) {
+-      await loadCatalog();
+-    }
+-  }
+-
+-  function refreshConnectionState(): void {
+-    if (!client) {
+-      return;
+-    }
+-    applyConnectionState(client.connectionState);
+-  }
+-
+-  function applyConnectionState(state: ConnectionState): void {
+-    const previous = connectionState.value;
+-    connectionState.value = state;
+-    if (state !== previous && (state === 'reconnecting' || state === 'disconnected' || state === 'disposed')) {
+-      // Connection lost or attempt failed: the gateway may come back as a new session with another catalog revision.
+-      invalidateCatalog();
+-    }
+-    if (state === 'connected' && previous !== 'connected') {
+-      void onConnected();
+-    }
+-  }
+-
+-  /**
+-   * After a (re)connect: revalidate the catalog first, then resume the selected stream with current metadata. Never
+-   * subscribes with a catalog that may belong to a previous gateway session.
+-   */
+-  async function onConnected(): Promise<void> {
+-    const owner = client;
+-    if (!catalogCurrent) {
+-      await loadCatalog();
+-    }
+-    if (client === owner) {
+-      resumeStream();
+-    }
+-  }
+-
+-  /**
+-   * Subscribes the wanted stream again if it has no subscription, the connection is up and the catalog is current.
+-   * Decides from the state at call time, never from the outcome of an earlier request.
+-   */
+-  function resumeStream(): void {
+-    if (!client || client.connectionState !== 'connected' || !desired || active) {
+-      return;
+-    }
+-    if (!catalogCurrent || !catalog.value) {
+-      streamStatus.value = 'waitingForCatalog';
+-      return;
+-    }
+-    if (!streamInCatalog(catalog.value, desired)) {
+-      // applyCatalog releases such a stream; kept as a guard.
+-      const lost = desired;
+-      watchStream(null);
+-      notice.value = `${streamKeyToString(lost)} is no longer a numeric stream in the catalog; pick another stream`;
+-      return;
+-    }
+-    void resubscribe();
+-  }
+-
+-  // ---- Selection ----------------------------------------------------------------------------------------------------
+-
+-  function select(change: Partial<Selection>): void {
+-    const next = { ...selection.value, ...change };
+-    selection.value = catalog.value ? reconcileSelection(catalog.value, next) : next;
+-  }
+-
+-  function selectSource(providerId: string | null): void {
+-    select({ providerId, entityId: null, signalId: null });
+-  }
+-
+-  function selectEntity(entityId: string | null): void {
+-    select({ entityId });
+-  }
+-
+-  function selectSignal(signalId: string | null): void {
+-    select({ signalId });
+-  }
+-
+-  /** Resubscribe button: subscribes the current stream again after a failure. */
+-  function retryStream(): void {
+-    gapResubscribes = 0;
+-    streamError.value = null;
+-    void resubscribe();
+-  }
+-
+-  // ---- Live stream --------------------------------------------------------------------------------------------------
+-
+-  /**
+-   * Shows `key` live: releases the previous subscription and subscribes with a snapshot. `null` releases the current
+-   * subscription (selection cleared or the view unmounted).
+-   */
+-  function watchStream(key: StreamKey | null): void {
+-    if (key ? desired && sameStream(key, desired) : !desired) {
+-      return;
+-    }
+-    desired = key ?? undefined;
+-    gapResubscribes = 0;
+-    notice.value = null;
+-    streamError.value = null;
+-    clearData();
+-    void resubscribe();
+-  }
+-
+-  /** Forgets the shown observation; a new subscription delivers current state through its snapshot. */
+-  function clearData(): void {
+-    accepted.value = null;
+-    snapshotState.value = null;
+-    updates.value = 0;
+-    stale.value = false;
+-  }
+-
+-  async function resubscribe(): Promise<void> {
+-    const mine = ++epoch;
+-    await release();
+-    if (mine !== epoch) {
+-      return;
+-    }
+-    const key = desired;
+-    stream.value = key ?? null;
+-    // Nothing from a previous subscription (or gateway session) may be shown as live under the new one.
+-    clearData();
+-    if (!key) {
+-      streamStatus.value = 'idle';
+-      return;
+-    }
+-    if (!client || client.connectionState !== 'connected' || !catalogCurrent) {
+-      // onConnected / retryCatalog subscribe once the connection is up and the catalog revalidated.
+-      streamStatus.value = client?.connectionState === 'connected' ? 'waitingForCatalog' : 'waitingForConnection';
+-      return;
+-    }
+-    await subscribe(client, mine, key);
+-  }
+-
+-  async function subscribe(owner: CommunicationClient, mine: number, key: StreamKey): Promise<void> {
+-    const subscription: ActiveSubscription = { epoch: mine, key, abort: new AbortController() };
+-    active = subscription;
+-    if (streamStatus.value !== 'resubscribing') {
+-      streamStatus.value = 'pending';
+-    }
+-    let handle: SignalSubscription;
+-    try {
+-      handle = await owner.subscribeSignals({
+-        streams: [key],
+-        delivery: 'everyObservation',
+-        includeSnapshot: true,
+-        signal: subscription.abort.signal,
+-      });
+-    } catch (error) {
+-      if (subscription.abort.signal.aborted) {
+-        return;
+-      }
+-      if (active === subscription) {
+-        active = undefined;
+-      }
+-      if (mine === epoch) {
+-        if (error instanceof MoavDeliveryGapError) {
+-          // The gateway lost observations while the subscription was initializing and closed it.
+-          recoverFromGap(error);
+-        } else if (error instanceof MoavConnectionError) {
+-          streamStatus.value = 'waitingForConnection';
+-          refreshConnectionState();
+-        } else {
+-          streamStatus.value = 'failed';
+-          streamError.value = describeError(error);
+-        }
+-      }
+-      return;
+-    }
+-    if (active !== subscription) {
+-      await handle.unsubscribe();
+-      return;
+-    }
+-    subscription.handle = handle;
+-    attach(subscription, handle);
+-  }
+-
+-  function attach(subscription: ActiveSubscription, handle: SignalSubscription): void {
+-    const current = (): boolean => active === subscription;
+-    handle.onBatch((batch) => {
+-      if (!current()) {
+-        return;
+-      }
+-      for (const observation of batch.observations) {
+-        if (sameStream(observation, subscription.key)) {
+-          accept(observation);
+-          gapResubscribes = 0;
+-        }
+-      }
+-      streamStatus.value = handle.state;
+-    });
+-    handle.onError((error) => {
+-      if (current()) {
+-        onStreamError(handle, error);
+-      }
+-    });
+-    handle.snapshot.then(
+-      (states) => {
+-        if (!current()) {
+-          return;
+-        }
+-        const state = states.find((s) => sameStream(s, subscription.key)) ?? null;
+-        snapshotState.value = state;
+-        if (state?.latest) {
+-          accept(state.latest);
+-        }
+-        streamStatus.value = handle.state;
+-      },
+-      () => undefined,
+-    );
+-    void handle.closed.then((info) => {
+-      if (current()) {
+-        active = undefined;
+-        streamStatus.value = info.state;
+-        stale.value = latest.value !== null;
+-      }
+-    });
+-    streamStatus.value = handle.state;
+-    if (notice.value?.endsWith('resubscribing')) {
+-      notice.value = notice.value.replace(/resubscribing$/, 'resubscribed');
+-    }
+-  }
+-
+-  function accept(observation: SignalObservation): void {
+-    const previous = latest.value;
+-    if (
+-      previous &&
+-      previous.gatewaySessionId === observation.gatewaySessionId &&
+-      compareSequence(observation.ingestionSequence, previous.ingestionSequence) <= 0
+-    ) {
+-      return;
+-    }
+-    const descriptor = streamSignal.value;
+-    if (!descriptor) {
+-      return;
+-    }
+-    accepted.value = { observation, descriptor };
+-    stale.value = false;
+-    updates.value++;
+-  }
+-
+-  function onStreamError(handle: SignalSubscription, error: Error): void {
+-    if (active?.handle === handle) {
+-      active = undefined;
+-    }
+-    stale.value = latest.value !== null;
+-    if (error instanceof MoavDeliveryGapError) {
+-      recoverFromGap(error);
+-      return;
+-    }
+-    if (error instanceof MoavConnectionError) {
+-      // The connection dropped; M1 handles do not recover. Subscribe again when the connection is back.
+-      streamStatus.value = 'interrupted';
+-      refreshConnectionState();
+-      return;
+-    }
+-    streamStatus.value = 'failed';
+-    streamError.value = describeError(error);
+-  }
+-
+-  /**
+-   * Delivery-gap recovery, for a gap reported on a live handle and for a subscribe call rejected with a gap: subscribe
+-   * once more with a snapshot; a repeated gap (before any observation arrives) is shown as an error with Resubscribe.
+-   */
+-  function recoverFromGap(error: MoavDeliveryGapError): void {
+-    if (gapResubscribes < GAP_RESUBSCRIBE_LIMIT) {
+-      gapResubscribes++;
+-      notice.value = `Delivery gap (${error.gap.lost} observations lost), resubscribing`;
+-      streamStatus.value = 'resubscribing';
+-      void resubscribe();
+-    } else {
+-      notice.value = `Delivery gap (${error.gap.lost} observations lost)`;
+-      streamStatus.value = 'failed';
+-      streamError.value = `The subscription lost observations again after resubscribing: ${describeError(error)}`;
+-    }
+-  }
+-
+-  async function release(): Promise<void> {
+-    const current = active;
+-    active = undefined;
+-    if (!current) {
+-      return;
+-    }
+-    current.abort.abort();
+-    if (current.handle) {
+-      try {
+-        await current.handle.unsubscribe();
+-      } catch {
+-        // The handle is already gone (connection lost or client disposed).
+-      }
+-    }
+-  }
+-
+-  return {
+-    baseUrl,
+-    started,
+-    connectionState,
+-    connectionError,
+-    catalog,
+-    catalogError,
+-    selection,
+-    stream,
+-    streamStatus,
+-    streamError,
+-    notice,
+-    latest,
+-    displayedValue,
+-    snapshotState,
+-    updates,
+-    stale,
+-    linkStatus,
+-    sources,
+-    entities,
+-    signals,
+-    selectedSignal,
+-    streamSignal,
+-    entityRequired,
+-    selectedStream,
+-    start,
+-    resume,
+-    stop,
+-    loadCatalog,
+-    retryCatalog,
+-    connect,
+-    reconnect,
+-    refreshConnectionState,
+-    selectSource,
+-    selectEntity,
+-    selectSignal,
+-    watchStream,
+-    retryStream,
+-  };
+-});
+diff --git a/apps/demo/src/stores/session.ts b/apps/demo/src/stores/session.ts
+new file mode 100644
+index 0000000..f558be3
+--- /dev/null
++++ b/apps/demo/src/stores/session.ts
+@@ -0,0 +1,415 @@
++import { CommunicationClient, MoavApiError } from '@moav/client';
++import type { CatalogManifest, ConnectionState, HealthSubscription, SystemHealth } from '@moav/client';
++import { defineStore } from 'pinia';
++import { computed, ref, shallowRef } from 'vue';
++import { APPLICATION_ID } from '../config';
++import { describeError } from '../format';
++
++/** Connection state shown to the user. */
++export type LinkStatus = 'connecting' | 'connected' | 'interrupted' | 'disconnected';
++
++export interface StartOptions {
++  readonly baseUrl: string;
++  readonly applicationId?: string;
++}
++
++export function linkStatusOf(state: ConnectionState): LinkStatus {
++  switch (state) {
++    case 'connecting':
++      return 'connecting';
++    case 'connected':
++      return 'connected';
++    case 'reconnecting':
++      return 'interrupted';
++    case 'disconnected':
++    case 'disposed':
++      return 'disconnected';
++  }
++}
++
++/** How long to wait before asking again while the gateway's provider starts. */
++export const PROVIDER_START_RETRY_MS = 1000;
++
++/** A gateway that has just started accepts connections before its provider has published a catalog. */
++export function isProviderStarting(error: unknown): boolean {
++  return error instanceof MoavApiError && error.code === 'PROVIDER_UNAVAILABLE';
++}
++
++/**
++ * What a feature store does around the shared client's lifecycle. Register with `extend`; every callback is optional.
++ */
++export interface SessionHooks {
++  /** A catalog was applied. Runs synchronously, before any view watcher sees the new catalog. */
++  onCatalog?(catalog: CatalogManifest, previous: CatalogManifest | null): void;
++  /** Connected (again) and the catalog revalidation was attempted, or a catalog retry finished. */
++  onReady?(): void;
++  /**
++   * The client is about to be disposed: release owned handles here. The returned function, if any, runs after the
++   * disposal.
++   */
++  onStopping?(): Promise<(() => void) | undefined>;
++  /** The client is being created again by `resume()`. */
++  onResume?(): void;
++}
++
++/**
++ * The one SDK client of the application, with its connection state, catalog and system health. Features reach the
++ * gateway only through `client()` and release what they subscribe themselves.
++ */
++export const useSessionStore = defineStore('session', () => {
++  // Not reactive: the client and its handles are owned here and never exposed to templates.
++  let owned: CommunicationClient | undefined;
++  let offConnection: (() => void) | undefined;
++  const hooks: SessionHooks[] = [];
++  /** Incremented whenever the connection drops or a new attempt starts; older requests are then ignored. */
++  let catalogEpoch = 0;
++  /** Connection attempts made by the current client. */
++  let connectAttempts = 0;
++  /** Order of catalog requests; a response never replaces the response to a later request. */
++  let catalogRequests = 0;
++  let catalogApplied = 0;
++  let catalogLoading:
++    | {
++        readonly epoch: number;
++        readonly owner: CommunicationClient;
++        readonly connected: boolean;
++        readonly promise: Promise<boolean>;
++      }
++    | undefined;
++  let stopping: Promise<void> | undefined;
++  let lastOptions: StartOptions | undefined;
++  let healthWatch: HealthSubscription | undefined;
++  let healthOwner: CommunicationClient | undefined;
++  let healthPending = false;
++
++  const baseUrl = ref<string | null>(null);
++  const started = ref(false);
++  const connectionState = ref<ConnectionState>('disconnected');
++  const connectionError = ref<string | null>(null);
++  const catalog = shallowRef<CatalogManifest | null>(null);
++  const catalogError = ref<string | null>(null);
++  /**
++   * True only when `catalog` was loaded while connected, on the current connection epoch. A catalog loaded while
++   * connecting, reconnecting or disconnected is shown but never current, so a (re)connect always revalidates it.
++   */
++  const catalogCurrent = ref(false);
++  /** Changes every time a connection is established, including every reconnect. */
++  const epoch = ref(0);
++  const reportedHealth = shallowRef<SystemHealth | null>(null);
++
++  const linkStatus = computed<LinkStatus>(() => linkStatusOf(connectionState.value));
++  const catalogRevision = computed(() => catalog.value?.revision ?? null);
++  /** System health, or `null` while it is unknown (not connected, or not reported yet). */
++  const health = computed(() => (connectionState.value === 'connected' ? reportedHealth.value : null));
++
++  /** The shared client, or `undefined` while stopped. Watch `epoch` to learn when to subscribe again. */
++  function client(): CommunicationClient | undefined {
++    return owned;
++  }
++
++  function extend(extension: SessionHooks): void {
++    hooks.push(extension);
++  }
++
++  /**
++   * Creates the shared client, loads the catalog and opens the real-time connection. Idempotent. Waits for a pending
++   * `stop()` first, so a restart never reuses a client that is being disposed.
++   */
++  async function start(options: StartOptions): Promise<void> {
++    lastOptions = options;
++    if (stopping) {
++      await stopping;
++    }
++    if (owned) {
++      return;
++    }
++    baseUrl.value = options.baseUrl;
++    connectAttempts = 0;
++    owned = new CommunicationClient({
++      baseUrl: options.baseUrl,
++      applicationId: options.applicationId ?? APPLICATION_ID,
++    });
++    started.value = true;
++    offConnection = owned.onConnectionStateChange(applyConnectionState);
++    const owner = owned;
++    await Promise.all([loadCatalog(), connect()]);
++    if (owned === owner && owner.connectionState !== 'connected' && catalog.value === null && !catalogError.value) {
++      // The failed connect invalidated the start-up catalog load; load it again so the catalog can still be browsed.
++      await loadCatalog();
++    }
++  }
++
++  /**
++   * Starts again after `stop()` (for example when the page is restored from the back/forward cache): waits for the
++   * pending teardown and recreates the client; features subscribe again through `onResume`.
++   */
++  async function resume(options?: StartOptions): Promise<void> {
++    const startOptions = options ?? lastOptions;
++    if (!startOptions) {
++      return;
++    }
++    if (stopping) {
++      await stopping;
++    }
++    const starting = start(startOptions);
++    for (const hook of hooks) {
++      hook.onResume?.();
++    }
++    await starting;
++  }
++
++  /** Lets features release their handles, then disposes the client. Concurrent calls share one teardown. */
++  function stop(): Promise<void> {
++    if (!stopping) {
++      const teardown = teardownClient().finally(() => {
++        if (stopping === teardown) {
++          stopping = undefined;
++        }
++      });
++      stopping = teardown;
++    }
++    return stopping;
++  }
++
++  async function teardownClient(): Promise<void> {
++    const current = owned;
++    owned = undefined;
++    started.value = false;
++    invalidateCatalog();
++    offConnection?.();
++    offConnection = undefined;
++    healthWatch = undefined;
++    healthOwner = undefined;
++    healthPending = false;
++    reportedHealth.value = null;
++    // A feature that fails to release must not keep the client alive: the disposal releases everything anyway.
++    const released = await Promise.allSettled(hooks.map((hook) => hook.onStopping?.()));
++    if (current) {
++      await current.dispose();
++    }
++    connectionState.value = 'disconnected';
++    for (const result of released) {
++      if (result.status === 'fulfilled') {
++        result.value?.();
++      }
++    }
++  }
++
++  /**
++   * Loads (or revalidates, with the SDK's ETag cache) the catalog. Concurrent calls share one request. Resolves to
++   * whether the catalog is now current.
++   */
++  function loadCatalog(): Promise<boolean> {
++    const owner = owned;
++    if (!owner) {
++      return Promise.resolve(false);
++    }
++    const connected = owner.connectionState === 'connected';
++    // Share an in-flight request of the same client and epoch, unless only a request made while connected will do.
++    if (
++      catalogLoading?.epoch === catalogEpoch &&
++      catalogLoading.owner === owner &&
++      (catalogLoading.connected || !connected)
++    ) {
++      return catalogLoading.promise;
++    }
++    const epochAtStart = catalogEpoch;
++    const sequence = ++catalogRequests;
++    // A response (or error) belongs to the client and connection epoch that requested it, and never replaces the answer
++    // to a later request; a stale one changes nothing.
++    const stillCurrent = (): boolean => owned === owner && catalogEpoch === epochAtStart && sequence > catalogApplied;
++    const promise = (async (): Promise<boolean> => {
++      let manifest: CatalogManifest;
++      try {
++        manifest = await owner.getCatalog();
++      } catch (error) {
++        if (stillCurrent()) {
++          catalogError.value = describeError(error);
++          if (connected && isProviderStarting(error)) {
++            setTimeout(() => {
++              if (owned === owner && catalogEpoch === epochAtStart && !catalogCurrent.value) void retryCatalog();
++            }, PROVIDER_START_RETRY_MS);
++          }
++        }
++        return false;
++      }
++      if (!stillCurrent()) {
++        return false;
++      }
++      catalogApplied = sequence;
++      // Current only if requested and answered while connected on this epoch (the epoch changes on every drop).
++      const current = connected && owner.connectionState === 'connected';
++      const previous = catalog.value;
++      catalog.value = manifest;
++      catalogError.value = null;
++      catalogCurrent.value = current;
++      for (const hook of hooks) {
++        hook.onCatalog?.(manifest, previous);
++      }
++      return current;
++    })().finally(() => {
++      if (catalogLoading?.promise === promise) {
++        catalogLoading = undefined;
++      }
++    });
++    catalogLoading = { epoch: epochAtStart, owner, connected, promise };
++    return promise;
++  }
++
++  function invalidateCatalog(): void {
++    catalogCurrent.value = false;
++    catalogEpoch++;
++  }
++
++  function ready(): void {
++    for (const hook of hooks) {
++      hook.onReady?.();
++    }
++  }
++
++  /** Retry button for the catalog: loads it and lets features resume once it is current. */
++  async function retryCatalog(): Promise<void> {
++    const owner = owned;
++    await loadCatalog();
++    if (owned === owner) {
++      ready();
++    }
++  }
++
++  /** Opens the real-time connection (again). */
++  async function connect(): Promise<void> {
++    if (!owned) {
++      return;
++    }
++    const owner = owned;
++    if (connectAttempts++ > 0) {
++      // A new attempt may reach a restarted gateway: the catalog must be revalidated once it connects.
++      invalidateCatalog();
++    }
++    const attempt = owner.connect();
++    refreshConnectionState();
++    let failure: string | null = null;
++    try {
++      await attempt;
++    } catch (error) {
++      failure = describeError(error);
++    }
++    if (owned !== owner) {
++      // Stopped (or restarted) meanwhile: this attempt's outcome is stale.
++      return;
++    }
++    connectionError.value = failure;
++    if (failure !== null) {
++      invalidateCatalog();
++    }
++    refreshConnectionState();
++  }
++
++  /**
++   * Reconnect button: reloads a missing catalog and reopens the connection. After `stop()` (page hidden, then
++   * restored) it starts the client again with the last options.
++   */
++  async function reconnect(): Promise<void> {
++    if (!owned) {
++      await resume();
++      return;
++    }
++    // A successful connect revalidates the catalog (onConnected). If it fails, still try to load a missing catalog.
++    await connect();
++    if (owned && owned.connectionState !== 'connected' && catalog.value === null) {
++      await loadCatalog();
++    }
++  }
++
++  function refreshConnectionState(): void {
++    if (!owned) {
++      return;
++    }
++    applyConnectionState(owned.connectionState);
++  }
++
++  function applyConnectionState(state: ConnectionState): void {
++    const previous = connectionState.value;
++    connectionState.value = state;
++    if (state !== previous && (state === 'reconnecting' || state === 'disconnected' || state === 'disposed')) {
++      // Connection lost or attempt failed: the gateway may come back as a new session with another catalog revision.
++      invalidateCatalog();
++    }
++    if (state === 'connected' && previous !== 'connected') {
++      epoch.value++;
++      void onConnected();
++    }
++  }
++
++  /**
++   * After a (re)connect: revalidate the catalog first, then let features resume with current metadata. Never lets them
++   * subscribe with a catalog that may belong to a previous gateway session.
++   */
++  async function onConnected(): Promise<void> {
++    const owner = owned;
++    if (owner) {
++      void watchHealth(owner);
++    }
++    if (!catalogCurrent.value) {
++      await loadCatalog();
++    }
++    if (owned === owner) {
++      ready();
++    }
++  }
++
++  /**
++   * One health subscription per client. The SDK restores it after an automatic reconnect; after a lost connection it
++   * has ended and is opened again here.
++   */
++  async function watchHealth(owner: CommunicationClient): Promise<void> {
++    const alive = healthWatch && healthWatch.state !== 'closed' && healthWatch.state !== 'faulted';
++    if (healthOwner === owner && (healthPending || alive)) {
++      return;
++    }
++    healthOwner = owner;
++    healthPending = true;
++    healthWatch = undefined;
++    reportedHealth.value = null;
++    try {
++      const watch = await owner.subscribeHealth((report) => {
++        if (owned === owner) {
++          reportedHealth.value = report;
++        }
++      });
++      if (healthOwner === owner) {
++        healthWatch = watch;
++      }
++    } catch {
++      // Health stays unknown; the next connection tries again.
++    } finally {
++      if (healthOwner === owner) {
++        healthPending = false;
++      }
++    }
++  }
++
++  return {
++    baseUrl,
++    started,
++    connectionState,
++    connectionError,
++    catalog,
++    catalogError,
++    catalogCurrent,
++    catalogRevision,
++    epoch,
++    health,
++    linkStatus,
++    client,
++    extend,
++    start,
++    resume,
++    stop,
++    loadCatalog,
++    retryCatalog,
++    connect,
++    reconnect,
++    refreshConnectionState,
++  };
++});
+diff --git a/apps/demo/src/styles.css b/apps/demo/src/styles.css
+new file mode 100644
+index 0000000..af9ae3a
+--- /dev/null
++++ b/apps/demo/src/styles.css
+@@ -0,0 +1,224 @@
++/* Application-wide rules on top of Vuetify. Values come from tokens.ts. */
++
++.v-application,
++.v-overlay-container {
++  font-family: var(--moav-font-text);
++  font-size: var(--moav-text-body);
++  line-height: 1.5;
++}
++
++/* Vuetify sets its own family on these. */
++.v-application :is(.v-btn, .v-card-title, [class*='text-']),
++.v-overlay-container :is(.v-btn, .v-list-item-title, .v-tooltip) {
++  font-family: inherit;
++  letter-spacing: normal;
++}
++
++.v-application .v-btn {
++  text-transform: none;
++  letter-spacing: normal;
++  font-weight: 600;
++}
++
++.v-application .v-card {
++  border-radius: var(--moav-radius-card);
++}
++
++.v-application :is(.v-btn:not(.v-btn--icon), .v-chip, .v-alert, .v-field) {
++  border-radius: var(--moav-radius-control);
++}
++
++code,
++pre,
++.moav-code {
++  font-family: var(--moav-font-code);
++  font-size: var(--moav-text-caption);
++}
++
++pre {
++  margin: 0;
++  white-space: pre;
++}
++
++.moav-muted {
++  color: rgba(var(--v-theme-on-surface), var(--v-medium-emphasis-opacity));
++}
++
++.moav-caption {
++  font-size: var(--moav-text-caption);
++}
++
++.moav-display {
++  font-family: var(--moav-font-display);
++  font-variant-numeric: tabular-nums;
++}
++
++.moav-subheading {
++  margin: 0 0 var(--moav-space-sm);
++  font-family: var(--moav-font-display);
++  font-size: var(--moav-text-body);
++  font-weight: 600;
++}
++
++/* Name and value pairs. */
++.moav-facts {
++  display: grid;
++  grid-template-columns: max-content minmax(0, 1fr);
++  gap: var(--moav-space-xs) var(--moav-space-md);
++  margin: 0;
++  font-size: var(--moav-text-caption);
++}
++
++.moav-facts dt {
++  color: rgba(var(--v-theme-on-surface), var(--v-medium-emphasis-opacity));
++}
++
++.moav-facts dd {
++  margin: 0;
++  overflow-wrap: anywhere;
++}
++
++/* A list to pick one thing from; the picked one carries the bar. */
++.moav-choices {
++  margin: 0;
++  padding: 0;
++  list-style: none;
++}
++
++.moav-choices button {
++  display: flex;
++  flex-direction: column;
++  align-items: flex-start;
++  gap: 2px;
++  width: 100%;
++  padding: var(--moav-space-sm);
++  border-left: 3px solid transparent;
++  text-align: left;
++  overflow-wrap: anywhere;
++}
++
++.moav-choices button:hover {
++  background: rgba(var(--v-theme-on-surface), 0.05);
++}
++
++.moav-choices button[aria-current] {
++  border-left-color: rgb(var(--v-theme-primary));
++  background: rgba(var(--v-theme-primary), 0.1);
++}
++
++.moav-choices .name {
++  font-weight: 600;
++}
++
++.moav-choices :is(button) .moav-muted {
++  color: rgba(var(--v-theme-on-surface), 0.76);
++}
++
++/* Wide tables scroll inside this container, never the page. */
++.moav-table {
++  width: 100%;
++  border-collapse: collapse;
++  font-size: var(--moav-text-caption);
++}
++
++.moav-table th {
++  text-align: left;
++  font-weight: 400;
++}
++
++.moav-table thead th {
++  position: sticky;
++  top: 0;
++  z-index: 1;
++  background: rgb(var(--v-theme-surface));
++  box-shadow: inset 0 -1px rgba(var(--v-border-color), 0.32);
++  color: rgba(var(--v-theme-on-surface), 0.76);
++  font-weight: 600;
++  white-space: nowrap;
++}
++
++.moav-table :is(th, td) {
++  padding: var(--moav-space-sm) var(--moav-space-sm);
++  vertical-align: top;
++}
++
++.moav-table :is(th, td):first-child {
++  padding-left: 0;
++}
++
++.moav-table tbody tr + tr {
++  border-top: 1px solid rgba(var(--v-border-color), var(--v-border-opacity));
++}
++
++.moav-table .number {
++  text-align: right;
++  font-variant-numeric: tabular-nums;
++  white-space: nowrap;
++}
++
++.moav-table .time {
++  font-variant-numeric: tabular-nums;
++  white-space: nowrap;
++}
++
++summary {
++  cursor: pointer;
++}
++
++.v-application :is(a, button, input, select, textarea, summary, [tabindex]):focus-visible {
++  outline: 3px solid rgb(var(--v-theme-primary));
++  outline-offset: 2px;
++}
++
++/* A picked item shows its whole name, on two lines if it must. */
++.v-application .v-field .v-chip {
++  height: auto;
++  min-height: 24px;
++  max-width: 100%;
++  padding-block: 2px;
++  white-space: normal;
++}
++
++.v-application .v-field input::placeholder {
++  color: rgb(var(--v-theme-on-surface));
++  opacity: 0.76;
++}
++
++/* The field frame carries the ring of the controls inside it. */
++.v-application .v-field :is(input, textarea):focus-visible {
++  outline: none;
++}
++
++.v-application .v-field:has(:focus-visible) {
++  outline: 3px solid rgb(var(--v-theme-primary));
++  outline-offset: 1px;
++}
++
++.v-application .v-navigation-drawer :focus-visible {
++  outline-color: rgb(var(--v-theme-on-rail));
++  outline-offset: -3px;
++}
++
++/* Alerts read as text with a coloured edge, not as coloured text. */
++.v-application .v-alert__content {
++  color: rgb(var(--v-theme-on-surface));
++  overflow-wrap: anywhere;
++}
++
++.v-application .v-alert-title {
++  font-family: var(--moav-font-display);
++  font-size: var(--moav-text-body);
++  font-weight: 600;
++  line-height: 1.5;
++}
++
++@media (prefers-reduced-motion: reduce) {
++  *,
++  ::before,
++  ::after {
++    animation-duration: 0.01ms !important;
++    animation-iteration-count: 1 !important;
++    transition-duration: 0.01ms !important;
++    scroll-behavior: auto !important;
++  }
++}
+diff --git a/apps/demo/src/theme.ts b/apps/demo/src/theme.ts
+new file mode 100644
+index 0000000..8fc467f
+--- /dev/null
++++ b/apps/demo/src/theme.ts
+@@ -0,0 +1,88 @@
++/** Theme preference: the system setting until the user overrides it, remembered per deployment and adapter. */
++
++export type ThemeName = 'light' | 'dark';
++
++export interface PreferenceStorage {
++  getItem(key: string): string | null;
++  setItem(key: string, value: string): void;
++}
++
++/** Where an override belongs. The adapter is unknown until a catalog has been seen. */
++export interface ThemeScope {
++  readonly deployment: string;
++  readonly adapter: string | null;
++}
++
++export function themeKey(deployment: string, adapter: string): string {
++  return `moav-demo:theme:${JSON.stringify([deployment, adapter])}`;
++}
++
++function adapterKey(deployment: string): string {
++  return `moav-demo:adapter:${JSON.stringify(deployment)}`;
++}
++
++/**
++ * Resolves the theme. `storage` may be missing or throw (private windows, blocked storage); the preference then lasts
++ * only as long as the page.
++ */
++export function createThemePreference(storage: PreferenceStorage | undefined, systemDark: boolean) {
++  let system: ThemeName = systemDark ? 'dark' : 'light';
++  let override: ThemeName | null = null;
++  /** Chosen before the adapter was known; written as soon as it is. */
++  let unsaved = false;
++  let deployment: string | null = null;
++  let adapter: string | null = null;
++
++  function read(key: string): string | null {
++    try {
++      return storage?.getItem(key) ?? null;
++    } catch {
++      return null;
++    }
++  }
++
++  function write(key: string, value: string): void {
++    try {
++      storage?.setItem(key, value);
++    } catch {
++      // Not persisted.
++    }
++  }
++
++  function save(): void {
++    if (override && deployment !== null && adapter !== null) {
++      write(themeKey(deployment, adapter), override);
++      unsaved = false;
++    }
++  }
++
++  return {
++    current: (): ThemeName => override ?? system,
++    setSystem(dark: boolean): void {
++      system = dark ? 'dark' : 'light';
++    },
++    /** Loads the override of the scope. Without a known adapter, the one last seen on the deployment is assumed. */
++    setScope(scope: ThemeScope): void {
++      const next = scope.adapter ?? read(adapterKey(scope.deployment));
++      if (scope.adapter !== null) {
++        write(adapterKey(scope.deployment), scope.adapter);
++      }
++      if (scope.deployment === deployment && next === adapter) {
++        return;
++      }
++      deployment = scope.deployment;
++      adapter = next;
++      if (unsaved) {
++        save();
++        return;
++      }
++      const stored = adapter === null ? null : read(themeKey(deployment, adapter));
++      override = stored === 'light' || stored === 'dark' ? stored : null;
++    },
++    toggle(): void {
++      override = (override ?? system) === 'dark' ? 'light' : 'dark';
++      unsaved = true;
++      save();
++    },
++  };
++}
+diff --git a/apps/demo/src/tokens.ts b/apps/demo/src/tokens.ts
+new file mode 100644
+index 0000000..67e9ec9
+--- /dev/null
++++ b/apps/demo/src/tokens.ts
+@@ -0,0 +1,112 @@
++// Design tokens of the application: type, spacing, shape and the colours of both themes. Components use the Vuetify
++// colour names or the CSS variables from `tokenCssVariables()`, never literal values.
++
++export const typeScale = {
++  readout: '1.75rem',
++  heading: '1.625rem',
++  title: '1.125rem',
++  body: '0.9375rem',
++  caption: '0.8125rem',
++} as const;
++
++/**
++ * Installed fonts only, so nothing is loaded at run time. Titles and readouts use the engineering lettering of
++ * instrument panels (DIN 1451); text uses the system's reading face.
++ */
++export const fonts = {
++  display: "Bahnschrift, 'DIN Alternate', 'DIN Next', 'Roboto Condensed', 'Arial Narrow', system-ui, sans-serif",
++  text: "'Segoe UI Variable Text', 'Segoe UI', system-ui, -apple-system, 'Helvetica Neue', Arial, sans-serif",
++  code: "'Cascadia Mono', 'SF Mono', Consolas, Menlo, 'Liberation Mono', monospace",
++} as const;
++
++export const spacing = {
++  xs: '0.25rem',
++  sm: '0.5rem',
++  md: '1rem',
++  lg: '1.5rem',
++  xl: '2rem',
++} as const;
++
++export const radii = { control: '4px', card: '6px' } as const;
++
++/** What a status colour means. */
++export type StatusTone = 'success' | 'warning' | 'error' | 'info' | 'neutral';
++
++export const statusColors: Readonly<Record<'light' | 'dark', Readonly<Record<StatusTone, string>>>> = {
++  light: { success: '#1B5E20', warning: '#7A4200', error: '#A8231B', info: '#0B4FB8', neutral: '#46575C' },
++  dark: { success: '#8AD0A0', warning: '#F5CF6B', error: '#F5B9B4', info: '#A9CBFA', neutral: '#B7C6C9' },
++};
++
++/** Identity of a charted stream, in fixed order. Never used for a status. */
++export const seriesColors: Readonly<Record<'light' | 'dark', readonly string[]>> = {
++  light: ['#257DE0', '#F47230', '#00B894', '#F2A600', '#EE7FAC', '#008A17', '#6A4CE2', '#EC4647'],
++  dark: ['#338CED', '#E76624', '#00A888', '#D28E05', '#E24D8B', '#0AAC23', '#9887EF', '#EB6263'],
++};
++
++function seriesTheme(name: 'light' | 'dark'): Record<string, string> {
++  return Object.fromEntries(seriesColors[name].map((color, i) => [`series-${i + 1}`, color]));
++}
++
++/** Drafting paper and petrol ink; the navigation is an instrument panel of the same ink in both themes. */
++export const themes = {
++  light: {
++    dark: false,
++    colors: {
++      background: '#E9EFEE',
++      surface: '#FBFCFC',
++      'surface-variant': '#3B5157',
++      'on-background': '#10292F',
++      'on-surface': '#10292F',
++      primary: '#0B5563',
++      'on-primary': '#FFFFFF',
++      rail: '#12363F',
++      'on-rail': '#DDEBEC',
++      ...statusColors.light,
++      ...seriesTheme('light'),
++    },
++    variables: { 'border-color': '#10292F', 'border-opacity': 0.16, 'medium-emphasis-opacity': 0.76 },
++  },
++  dark: {
++    dark: true,
++    colors: {
++      background: '#0E1C21',
++      surface: '#16282E',
++      'surface-variant': '#B9CDD1',
++      'on-background': '#DCE8E9',
++      'on-surface': '#DCE8E9',
++      primary: '#7CCBD8',
++      'on-primary': '#06262D',
++      rail: '#0A2730',
++      'on-rail': '#D3E5E7',
++      ...statusColors.dark,
++      ...seriesTheme('dark'),
++    },
++    variables: { 'border-color': '#DCE8E9', 'border-opacity': 0.16, 'medium-emphasis-opacity': 0.76 },
++  },
++};
++
++/** Tone of a health status of the gateway (`healthy`, `degraded`, `unhealthy`; anything else is unknown). */
++export function healthTone(status: string | undefined): StatusTone {
++  switch (status) {
++    case 'healthy':
++      return 'success';
++    case 'degraded':
++      return 'warning';
++    case 'unhealthy':
++      return 'error';
++    default:
++      return 'neutral';
++  }
++}
++
++/** Type, spacing and shape as CSS custom properties (`--moav-text-body`, `--moav-space-md`, …). */
++export function tokenCssVariables(): Record<string, string> {
++  const named = (prefix: string, values: Readonly<Record<string, string>>): [string, string][] =>
++    Object.entries(values).map(([name, value]) => [`--moav-${prefix}-${name}`, value]);
++  return Object.fromEntries([
++    ...named('text', typeScale),
++    ...named('font', fonts),
++    ...named('space', spacing),
++    ...named('radius', radii),
++  ]);
++}

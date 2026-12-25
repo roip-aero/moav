@@ -1,0 +1,2314 @@
+diff --git a/apps/demo/src/features/live/DiscoveryNode.vue b/apps/demo/src/features/live/DiscoveryNode.vue
+new file mode 100644
+index 0000000..df5b7c4
+--- /dev/null
++++ b/apps/demo/src/features/live/DiscoveryNode.vue
+@@ -0,0 +1,143 @@
++<script setup lang="ts">
++import { computed } from 'vue';
++import { reportSelectionId, signalSelectionId } from './selection';
++import { useMoavStore } from './store';
++import type { TreeNode } from './tree';
++
++const props = defineProps<{ node: TreeNode }>();
++const store = useMoavStore();
++
++const signalId = computed(() => (props.node.stream ? signalSelectionId(props.node.stream) : null));
++const reportId = computed(() => (props.node.report ? reportSelectionId(props.node.report) : null));
++const signalSelected = computed(() => signalId.value !== null && store.selectedIds.has(signalId.value));
++const reportSelected = computed(() => reportId.value !== null && store.selectedIds.has(reportId.value));
++
++function toggleSignal(box: { checked: boolean }): void {
++  if (!props.node.stream || !signalId.value) return;
++  if (signalSelected.value) {
++    store.remove(signalId.value);
++  } else {
++    store.addSignal(props.node.stream);
++  }
++  // A refused selection must not leave the box ticked.
++  box.checked = signalSelected.value;
++}
++
++function toggleReport(): void {
++  if (!props.node.report || !reportId.value) return;
++  if (reportSelected.value) {
++    store.remove(reportId.value);
++  } else {
++    store.addReport(props.node.report);
++  }
++}
++</script>
++
++<template>
++  <li :data-node-type="node.type" :data-testid="`tree-${node.type}`">
++    <template v-if="node.type === 'signal'">
++      <label v-if="node.stream" class="leaf">
++        <input
++          type="checkbox"
++          :checked="signalSelected"
++          :data-provider="node.stream.providerId"
++          :data-entity="node.stream.entityId ?? ''"
++          :data-signal="node.stream.signalId"
++          @change="toggleSignal($event.target as unknown as { checked: boolean })"
++        />
++        <span>{{ node.label }}</span>
++        <span class="moav-muted kind">{{ node.detail }}</span>
++      </label>
++      <span v-else class="leaf plain">
++        <span>{{ node.label }}</span>
++        <span class="moav-muted kind">{{ node.detail }}, not plottable</span>
++      </span>
++    </template>
++    <template v-else>
++      <details open>
++        <summary :class="node.type">
++          <span class="name">{{ node.label }}</span>
++          <span class="moav-muted kind">{{ node.type }}</span>
++          <span v-if="node.detail" class="moav-muted kind">{{ node.detail }}</span>
++        </summary>
++        <v-btn
++          v-if="node.report"
++          size="x-small"
++          class="toggle"
++          :aria-label="`${reportSelected ? 'Remove report' : 'Subscribe report'} ${node.label}`"
++          :data-provider="node.report.providerId"
++          :data-entity="node.report.entityId ?? ''"
++          :data-report="node.report.reportId"
++          data-testid="report-toggle"
++          @click="toggleReport"
++        >
++          {{ reportSelected ? 'Remove report' : 'Subscribe report' }}
++        </v-btn>
++        <ul v-if="node.children.length">
++          <DiscoveryNode v-for="child in node.children" :key="child.id" :node="child" />
++        </ul>
++        <p v-else class="moav-muted ml-4">Nothing declared.</p>
++      </details>
++    </template>
++  </li>
++</template>
++
++<style scoped>
++li {
++  list-style: none;
++}
++
++ul {
++  margin-left: 5px;
++  padding-left: 0.75rem;
++  border-left: 1px solid rgba(var(--v-border-color), var(--v-border-opacity));
++}
++
++summary {
++  padding: 2px 0;
++}
++
++.name {
++  font-weight: 600;
++}
++
++.category .name {
++  font-weight: 400;
++}
++
++.source .name {
++  font-family: var(--moav-font-display);
++  font-size: var(--moav-text-body);
++}
++
++.kind {
++  margin-left: var(--moav-space-sm);
++}
++
++.toggle {
++  margin: 2px 0 var(--moav-space-xs) 1.125rem;
++}
++
++.leaf {
++  display: flex;
++  flex-wrap: wrap;
++  align-items: center;
++  min-height: 1.75rem;
++}
++
++.leaf input {
++  width: 1rem;
++  height: 1rem;
++  margin: 0 var(--moav-space-sm) 0 0;
++  accent-color: rgb(var(--v-theme-primary));
++}
++
++label.leaf {
++  cursor: pointer;
++}
++
++/* Lines up with the names that have a checkbox. */
++.plain {
++  padding-left: 1.5rem;
++}
++</style>
+diff --git a/apps/demo/src/features/live/DiscoveryTree.vue b/apps/demo/src/features/live/DiscoveryTree.vue
+new file mode 100644
+index 0000000..6b9c144
+--- /dev/null
++++ b/apps/demo/src/features/live/DiscoveryTree.vue
+@@ -0,0 +1,44 @@
++<script setup lang="ts">
++import type { CatalogManifest } from '@moav/client';
++import { computed, ref } from 'vue';
++import EmptyState from '../../components/EmptyState.vue';
++import DiscoveryNode from './DiscoveryNode.vue';
++import { buildTree, filterTree } from './tree';
++
++const props = defineProps<{ catalog: CatalogManifest }>();
++
++const query = ref<string | null>('');
++const tree = computed(() => buildTree(props.catalog));
++const visible = computed(() => filterTree(tree.value, query.value ?? ''));
++</script>
++
++<template>
++  <v-text-field v-model="query" label="Search the catalog" clearable class="mb-3" data-testid="tree-search" />
++  <EmptyState
++    v-if="!visible.length"
++    title="No match"
++    message="Search by the name, identifier or tag of a source, entity, report or signal."
++    data-testid="tree-no-match"
++  >
++    <v-btn size="small" @click="query = ''">Clear search</v-btn>
++  </EmptyState>
++  <ul v-else class="tree" data-testid="discovery-tree">
++    <DiscoveryNode v-for="node in visible" :key="node.id" :node="node" />
++  </ul>
++</template>
++
++<style scoped>
++.tree {
++  max-height: 22rem;
++  margin: 0 calc(-1 * var(--moav-space-sm)) 0 0;
++  padding: 0 var(--moav-space-sm) 0 var(--moav-space-xs);
++  overflow: auto;
++  font-size: var(--moav-text-caption);
++}
++
++@media (min-width: 1200px) {
++  .tree {
++    max-height: max(22rem, calc(100vh - 19rem));
++  }
++}
++</style>
+diff --git a/apps/demo/src/features/live/LiveView.vue b/apps/demo/src/features/live/LiveView.vue
+new file mode 100644
+index 0000000..912779f
+--- /dev/null
++++ b/apps/demo/src/features/live/LiveView.vue
+@@ -0,0 +1,164 @@
++<script setup lang="ts">
++import { computed, onScopeDispose, ref } from 'vue';
++import EmptyState from '../../components/EmptyState.vue';
++import ErrorState from '../../components/ErrorState.vue';
++import LiveAnnouncer from '../../components/LiveAnnouncer.vue';
++import LoadingState from '../../components/LoadingState.vue';
++import PageHeader from '../../components/PageHeader.vue';
++import SectionCard from '../../components/SectionCard.vue';
++import { formatCount } from '../../format';
++import { useSessionStore } from '../../stores/session';
++import DiscoveryTree from './DiscoveryTree.vue';
++import ReportPanel from './ReportPanel.vue';
++import { MAX_SIGNAL_STREAMS } from './selection';
++import { interruptionText, statusSummary } from './status';
++import { useMoavStore } from './store';
++import StreamTable from './StreamTable.vue';
++import UnitChart from './UnitChart.vue';
++import { WINDOW_LIMITS } from './window';
++
++const session = useSessionStore();
++const store = useMoavStore();
++
++// This view owns the subscriptions: they live exactly as long as the workspace is on screen.
++store.activate();
++onScopeDispose(() => void store.deactivate());
++
++const sent = ref(false);
++function investigate(): void {
++  sent.value = store.investigate();
++}
++
++const minutes = WINDOW_LIMITS.durationMs / 60_000;
++const statuses = computed(() =>
++  store.selections.map((s) => ({
++    name: store.describe(s).name,
++    status: (store.data.signals.get(s.id) ?? store.data.reports.get(s.id))?.status ?? 'subscribing',
++  })),
++);
++const degraded = computed(() => interruptionText(statuses.value.map((s) => s.status)));
++const announcement = computed(() => statusSummary(statuses.value));
++</script>
++
++<template>
++  <PageHeader
++    title="Live"
++    description="Subscribe to any signal or report the sources declare, and compare them as they arrive."
++  >
++    <template #actions>
++      <v-btn
++        color="primary"
++        variant="flat"
++        :disabled="!store.signalCount"
++        data-testid="investigate"
++        @click="investigate"
++      >
++        Investigate in history
++      </v-btn>
++      <v-btn :disabled="!store.selections.length" data-testid="remove-all" @click="store.removeAll()">Remove all</v-btn>
++    </template>
++  </PageHeader>
++  <LiveAnnouncer :message="announcement" />
++
++  <v-alert v-if="session.connectionError" type="warning" class="mb-4" data-testid="connection-error">
++    {{ session.connectionError }}
++  </v-alert>
++  <v-alert v-if="store.notice" type="info" class="mb-4" data-testid="selection-notice">{{ store.notice }}</v-alert>
++  <v-alert v-if="store.refusal" type="warning" role="alert" class="mb-4" data-testid="selection-refusal">
++    {{ store.refusal }}
++  </v-alert>
++
++  <div class="layout">
++    <SectionCard title="Discover" class="discover">
++      <ErrorState
++        v-if="session.catalogError"
++        :message="`Catalog unavailable: ${session.catalogError}`"
++        class="mb-3"
++        data-testid="catalog-error"
++        @retry="session.retryCatalog()"
++      />
++      <LoadingState
++        v-if="!session.catalog && !session.catalogError"
++        message="Loading the catalog…"
++        data-testid="catalog-loading"
++      />
++      <template v-else-if="session.catalog">
++        <EmptyState
++          v-if="!session.catalog.sources.length && !session.catalog.signals.length"
++          title="No sources"
++          message="The catalog declares no sources. Configure a provider on the gateway, then reload the catalog."
++          data-testid="catalog-empty"
++        >
++          <v-btn size="small" @click="session.retryCatalog()">Reload catalog</v-btn>
++        </EmptyState>
++        <DiscoveryTree v-else :catalog="session.catalog" />
++      </template>
++    </SectionCard>
++
++    <div class="streams">
++      <v-alert v-if="degraded" type="warning" data-testid="live-degraded">{{ degraded }}</v-alert>
++      <v-alert v-if="store.data.truncated" type="warning" data-testid="truncation">
++        {{ formatCount(store.data.truncated) }} older observations were discarded to stay within the limits, so some
++        lines start later than the window.
++      </v-alert>
++      <SectionCard title="Signals">
++        <template #status>
++          <span class="moav-muted moav-caption" data-testid="selection-count">
++            {{ store.signalCount }} of {{ MAX_SIGNAL_STREAMS }} numeric streams
++          </span>
++        </template>
++        <EmptyState
++          v-if="!store.selections.length"
++          title="Nothing selected"
++          message="Pick a source's signal or report under Discover to see live values."
++          data-testid="no-stream"
++        />
++        <EmptyState
++          v-else-if="!store.signalCount"
++          title="No signals selected"
++          message="Only a report is selected. Pick a numeric signal to chart it."
++        />
++        <template v-else>
++          <p v-if="sent" role="status">The selection and visible interval were handed to history.</p>
++          <UnitChart
++            v-for="chart in store.data.charts"
++            :key="chart.key"
++            :chart="chart"
++            :from="store.data.from"
++            :to="store.data.to"
++          />
++          <StreamTable />
++          <p class="limits moav-muted moav-caption">
++            Shows the last {{ minutes }} minutes, up to {{ formatCount(WINDOW_LIMITS.perStream) }} observations per
++            stream. A break in a line is a gap. Nothing is interpolated.
++          </p>
++        </template>
++      </SectionCard>
++      <ReportPanel />
++    </div>
++  </div>
++</template>
++
++<style scoped>
++.layout {
++  display: grid;
++  gap: var(--moav-space-md);
++  align-items: start;
++}
++
++.streams {
++  display: grid;
++  gap: var(--moav-space-md);
++  min-width: 0;
++}
++
++.limits {
++  margin: var(--moav-space-sm) 0 0;
++}
++
++@media (min-width: 1200px) {
++  .layout {
++    grid-template-columns: 19rem minmax(0, 1fr);
++  }
++}
++</style>
+diff --git a/apps/demo/src/features/live/ReportPanel.vue b/apps/demo/src/features/live/ReportPanel.vue
+new file mode 100644
+index 0000000..0f6e17e
+--- /dev/null
++++ b/apps/demo/src/features/live/ReportPanel.vue
+@@ -0,0 +1,85 @@
++<script setup lang="ts">
++import { computed } from 'vue';
++import DataView from '../../components/DataView.vue';
++import LoadingState from '../../components/LoadingState.vue';
++import SectionCard from '../../components/SectionCard.vue';
++import TimeStamp from '../../components/TimeStamp.vue';
++import ToneChip from '../../components/ToneChip.vue';
++import { inWords } from '../../format';
++import type { Selected } from './selection';
++import { STATUS_LOOKS } from './status';
++import { useMoavStore } from './store';
++
++const store = useMoavStore();
++
++const reports = computed(() =>
++  store.selections
++    .filter((s): s is Selected & { kind: 'report' } => s.kind === 'report')
++    .map((selected) => {
++      const row = store.data.reports.get(selected.id);
++      return {
++        ...store.describe(selected),
++        id: selected.id,
++        key: selected.key,
++        row,
++        look: STATUS_LOOKS[row?.status ?? 'subscribing'],
++      };
++    }),
++);
++</script>
++
++<template>
++  <SectionCard
++    v-for="report in reports"
++    :key="report.id"
++    :title="`${report.name} report`"
++    :note="[report.source, report.entity].filter(Boolean).join(', ')"
++    data-testid="report-card"
++    :data-provider="report.key.providerId"
++    :data-report="report.key.reportId"
++  >
++    <template #status>
++      <ToneChip :tone="report.look.tone" data-testid="report-status">{{ report.look.label }}</ToneChip>
++    </template>
++    <template #actions>
++      <v-btn
++        size="x-small"
++        :aria-label="`Remove report ${report.source} ${report.name}`"
++        data-testid="remove-report"
++        @click="store.remove(report.id)"
++      >
++        Remove
++      </v-btn>
++    </template>
++    <v-alert v-if="report.row?.notice" type="warning" class="mb-2">{{ report.row.notice }}</v-alert>
++    <v-alert v-if="report.row?.error" type="error" class="mb-2">
++      {{ report.row.error }}
++      <template #append>
++        <v-btn size="small" @click="store.retry(report.id)">Resubscribe</v-btn>
++      </template>
++    </v-alert>
++    <div v-if="report.row?.latest" class="columns">
++      <DataView :value="report.row.latest.data" :label="`${report.name} payload`" testid="report-payload" />
++      <dl class="moav-facts">
++        <dt>Receipt time</dt>
++        <dd data-testid="report-received"><TimeStamp :value="report.row.latest.receivedTimestamp" /></dd>
++        <dt>Source time</dt>
++        <dd><TimeStamp :value="report.row.latest.sourceTimestamp" missing="not provided" /></dd>
++        <dt>Validity</dt>
++        <dd>{{ report.row.latest.validity }}</dd>
++        <dt>Delivery</dt>
++        <dd>{{ inWords(report.row.delivery ?? 'unknown') }}, {{ report.row.origin }}</dd>
++      </dl>
++    </div>
++    <LoadingState v-else message="Waiting for a report…" />
++  </SectionCard>
++</template>
++
++<style scoped>
++.columns {
++  display: grid;
++  grid-template-columns: repeat(auto-fit, minmax(min(100%, 17rem), 1fr));
++  gap: var(--moav-space-md);
++  align-items: start;
++}
++</style>
+diff --git a/apps/demo/src/features/live/StreamTable.vue b/apps/demo/src/features/live/StreamTable.vue
+new file mode 100644
+index 0000000..d3117ba
+--- /dev/null
++++ b/apps/demo/src/features/live/StreamTable.vue
+@@ -0,0 +1,129 @@
++<script setup lang="ts">
++import { computed } from 'vue';
++import ScrollArea from '../../components/ScrollArea.vue';
++import TimeStamp from '../../components/TimeStamp.vue';
++import ToneChip from '../../components/ToneChip.vue';
++import { formatValue, inWords } from '../../format';
++import type { Selected } from './selection';
++import { STATUS_LOOKS } from './status';
++import { useMoavStore } from './store';
++import type { SignalRow } from './store';
++
++const store = useMoavStore();
++
++const rows = computed(() =>
++  store.selections
++    .filter((s): s is Selected & { kind: 'signal' } => s.kind === 'signal')
++    .map((selected) => {
++      const about = store.describe(selected);
++      const row: SignalRow | undefined = store.data.signals.get(selected.id);
++      const latest = row?.latest;
++      return {
++        ...about,
++        id: selected.id,
++        key: selected.key,
++        row,
++        latest,
++        look: STATUS_LOOKS[row?.status ?? 'subscribing'],
++        // The unit has its own element; the value is shown exactly as received.
++        value: latest ? formatValue(latest, undefined) : '',
++      };
++    }),
++);
++</script>
++
++<template>
++  <ScrollArea label="Current values">
++    <table class="moav-table">
++      <thead>
++        <tr>
++          <th scope="col">Signal</th>
++          <th scope="col" class="number">Value</th>
++          <th scope="col">Status</th>
++          <th scope="col">Quality</th>
++          <th scope="col">Source time</th>
++          <th scope="col">Receipt time</th>
++          <th scope="col">Delivery</th>
++          <th scope="col"><span class="d-sr-only">Actions</span></th>
++        </tr>
++      </thead>
++      <tbody>
++        <tr
++          v-for="stream in rows"
++          :key="stream.id"
++          data-testid="stream-row"
++          :data-provider="stream.key.providerId"
++          :data-entity="stream.key.entityId ?? ''"
++          :data-signal="stream.key.signalId"
++        >
++          <th scope="row" class="signal">
++            <span class="name">{{ stream.name }}</span>
++            <span class="moav-muted origin">{{ [stream.source, stream.entity].filter(Boolean).join(', ') }}</span>
++          </th>
++          <td class="number">
++            <strong data-testid="value">{{ stream.value }}</strong>{{ ' '
++            }}<span class="moav-muted" data-testid="unit">{{ stream.unit ?? '' }}</span>
++          </td>
++          <td>
++            <ToneChip :tone="stream.look.tone" data-testid="stream-status">{{ stream.look.label }}</ToneChip>
++            <span v-if="stream.latest?.flags.length" class="d-block">
++              {{ stream.latest.flags.map(inWords).join(', ') }}
++            </span>
++            <span v-if="stream.row?.notice" class="d-block text-warning" data-testid="stream-notice">
++              {{ stream.row.notice }}
++            </span>
++            <span v-if="stream.row?.error" class="d-block text-error" data-testid="stream-error">
++              {{ stream.row.error }}
++              <v-btn size="x-small" @click="store.retry(stream.id)">Resubscribe</v-btn>
++            </span>
++          </td>
++          <td class="quality">
++            <span data-testid="validity" :class="{ 'text-error': stream.latest?.validity === 'invalid' }">{{
++              stream.latest?.validity
++            }}</span>
++            <span data-testid="availability">{{ stream.latest?.availability }}</span>
++            <span data-testid="freshness" :class="{ 'text-warning': stream.row?.freshness === 'stale' }">{{
++              inWords(stream.row?.freshness ?? '')
++            }}</span>
++          </td>
++          <td data-testid="source-timestamp">
++            <TimeStamp v-if="stream.latest" :value="stream.latest.sourceTimestamp" time-only missing="not provided" />
++          </td>
++          <td data-testid="received-timestamp">
++            <TimeStamp v-if="stream.latest" :value="stream.latest.receivedTimestamp" time-only />
++          </td>
++          <td data-testid="delivery">
++            {{ inWords(stream.row?.delivery ?? '') }}
++            <span v-if="stream.row?.origin" class="moav-muted d-block">{{ stream.row.origin }}</span>
++          </td>
++          <td>
++            <v-btn
++              size="x-small"
++              :aria-label="`Remove ${stream.source} ${stream.entity} ${stream.name}`"
++              data-testid="remove-stream"
++              @click="store.remove(stream.id)"
++            >
++              Remove
++            </v-btn>
++          </td>
++        </tr>
++      </tbody>
++    </table>
++  </ScrollArea>
++</template>
++
++<style scoped>
++.name {
++  display: block;
++  font-weight: 600;
++}
++
++.origin,
++.quality {
++  white-space: nowrap;
++}
++
++.quality span + span::before {
++  content: ', ';
++}
++</style>
+diff --git a/apps/demo/src/features/live/UnitChart.vue b/apps/demo/src/features/live/UnitChart.vue
+new file mode 100644
+index 0000000..580c51d
+--- /dev/null
++++ b/apps/demo/src/features/live/UnitChart.vue
+@@ -0,0 +1,237 @@
++<script setup lang="ts">
++// The legend is the readout: each stream's colour, name and current value, or its value under the pointer.
++import { computed, ref } from 'vue';
++import { formatAxis, formatClock, formatValue } from '../../format';
++import { seriesColors } from '../../tokens';
++import { nearest } from './chart';
++import type { Vertex } from './chart';
++import { useMoavStore } from './store';
++import type { Chart } from './store';
++
++const props = defineProps<{ chart: Chart; from: number; to: number }>();
++const store = useMoavStore();
++
++const WIDTH = 600;
++const HEIGHT = 160;
++const PAD = 4;
++/** Colour follows the stream; past eight colours the dash pattern tells them apart. */
++const COLOURS = seriesColors.light.length;
++const DASHES = ['', '8 4', '2 4'];
++
++const span = computed(() => Math.max(props.to - props.from, 1));
++const x = (at: number): number => ((at - props.from) / span.value) * WIDTH;
++const y = (value: number): number =>
++  HEIGHT - PAD - ((value - props.chart.min) / (props.chart.max - props.chart.min)) * (HEIGHT - 2 * PAD);
++const ticks = computed(() => [props.chart.max, (props.chart.max + props.chart.min) / 2, props.chart.min]);
++
++const colour = (slot: number): string => `rgb(var(--v-theme-series-${(slot % COLOURS) + 1}))`;
++const dash = (slot: number): string => DASHES[Math.floor(slot / COLOURS) % DASHES.length] ?? '';
++
++function path(line: readonly Vertex[]): string {
++  const points = line.map((v) => `${x(v.at).toFixed(1)},${y(v.y).toFixed(1)}`);
++  // A lone point is a zero-length line, drawn as a dot by the round cap.
++  return `M${points.join('L')}${points.length === 1 ? 'h0' : ''}`;
++}
++
++const hover = ref<number | null>(null);
++
++function onMove(clientX: number, plot: unknown): void {
++  const box = (plot as { getBoundingClientRect(): { left: number; width: number } }).getBoundingClientRect();
++  hover.value = props.from + ((clientX - box.left) / box.width) * span.value;
++}
++
++const readout = computed(() =>
++  props.chart.series.map((series) => {
++    const latest = store.data.signals.get(series.id)?.latest;
++    const at = hover.value;
++    const value =
++      at === null
++        ? latest && formatValue(latest, undefined)
++        : nearest(series.lines, at, span.value / 50)?.y.toLocaleString('en', { maximumFractionDigits: 6 });
++    return { id: series.id, slot: series.slot, name: series.name, origin: series.origin, value: value ?? '–' };
++  }),
++);
++</script>
++
++<template>
++  <figure class="live-chart" data-testid="unit-chart" :data-unit="chart.unit ?? ''">
++    <figcaption>
++      <span class="moav-subheading">{{ chart.title }}</span>
++      <span class="moav-muted moav-caption" data-testid="chart-readout">
++        {{ hover === null ? 'Current values' : `Values at ${formatClock(hover)}` }}
++      </span>
++    </figcaption>
++    <div class="scale moav-muted" aria-hidden="true">
++      <span v-for="(tick, index) in ticks" :key="index">{{ formatAxis(tick) }}</span>
++    </div>
++    <svg
++      class="plot"
++      :viewBox="`0 0 ${WIDTH} ${HEIGHT}`"
++      preserveAspectRatio="none"
++      role="img"
++      :aria-label="`${chart.title} over receipt time, from ${formatAxis(chart.min)} to ${formatAxis(chart.max)}. The table of current values below has the same streams.`"
++      @pointermove="onMove($event.clientX, $event.currentTarget)"
++      @pointerleave="hover = null"
++    >
++      <line v-for="(tick, index) in ticks" :key="index" class="grid" x1="0" :x2="WIDTH" :y1="y(tick)" :y2="y(tick)" />
++      <line v-if="hover !== null" class="crosshair" :x1="x(hover)" :x2="x(hover)" y1="0" :y2="HEIGHT" />
++      <g v-for="series in chart.series" :key="series.id" data-testid="chart-series">
++        <path
++          v-for="(line, index) in series.lines"
++          :key="index"
++          class="series"
++          :d="path(line)"
++          :style="{ stroke: colour(series.slot), strokeDasharray: dash(series.slot) }"
++        />
++      </g>
++    </svg>
++    <div class="times moav-muted">
++      <span>{{ formatClock(from) }}</span>
++      <span>receipt time</span>
++      <span>{{ formatClock(to) }}</span>
++    </div>
++    <ul class="readout">
++      <li v-for="entry in readout" :key="entry.id">
++        <svg width="20" height="6" aria-hidden="true">
++          <line
++            class="series key"
++            x1="2"
++            x2="18"
++            y1="3"
++            y2="3"
++            :style="{ stroke: colour(entry.slot), strokeDasharray: dash(entry.slot) }"
++          />
++        </svg>
++        <span class="who">
++          <span class="name">{{ entry.name }}</span>
++          <span class="moav-muted">{{ entry.origin }}</span>
++        </span>
++        <span class="value moav-display">{{ entry.value }}</span>
++      </li>
++    </ul>
++  </figure>
++</template>
++
++<style scoped>
++.live-chart {
++  display: grid;
++  grid-template-areas:
++    'caption caption'
++    'scale plot'
++    '. times'
++    'readout readout';
++  grid-template-columns: minmax(2.5rem, max-content) minmax(0, 1fr);
++  column-gap: var(--moav-space-sm);
++  margin: 0 0 var(--moav-space-lg);
++  font-size: var(--moav-text-caption);
++}
++
++figcaption {
++  display: flex;
++  grid-area: caption;
++  align-items: baseline;
++  justify-content: space-between;
++}
++
++.scale {
++  display: flex;
++  grid-area: scale;
++  flex-direction: column;
++  justify-content: space-between;
++  text-align: right;
++  font-variant-numeric: tabular-nums;
++  line-height: 1;
++}
++
++.plot {
++  display: block;
++  grid-area: plot;
++  width: 100%;
++  height: 10rem;
++}
++
++.times {
++  display: flex;
++  grid-area: times;
++  justify-content: space-between;
++  font-variant-numeric: tabular-nums;
++}
++
++.readout {
++  display: grid;
++  grid-area: readout;
++  grid-template-columns: repeat(auto-fill, minmax(min(100%, 13rem), 1fr));
++  gap: var(--moav-space-xs) var(--moav-space-lg);
++  margin: var(--moav-space-sm) 0 0;
++  padding: 0;
++  list-style: none;
++}
++
++.readout li {
++  display: flex;
++  align-items: center;
++  gap: var(--moav-space-sm);
++}
++
++.readout svg {
++  flex: none;
++}
++
++.who {
++  display: grid;
++  min-width: 0;
++  margin-right: auto;
++  line-height: 1.3;
++}
++
++.name {
++  font-weight: 600;
++}
++
++.value {
++  font-size: var(--moav-text-readout);
++  font-weight: 600;
++  line-height: 1.2;
++}
++
++.series {
++  fill: none;
++  stroke-width: 2;
++  stroke-linecap: round;
++  stroke-linejoin: round;
++  vector-effect: non-scaling-stroke;
++}
++
++.key {
++  stroke-width: 4;
++}
++
++.grid,
++.crosshair {
++  stroke: currentcolor;
++  stroke-opacity: 0.14;
++  vector-effect: non-scaling-stroke;
++}
++
++.crosshair {
++  stroke-opacity: 0.55;
++}
++
++/* The readouts stand beside the plot, level with the traces. */
++@media (min-width: 1000px) {
++  .live-chart {
++    grid-template-areas:
++      'caption caption readout'
++      'scale plot readout'
++      '. times readout';
++    grid-template-columns: minmax(2.5rem, max-content) minmax(0, 1fr) 15rem;
++  }
++
++  .readout {
++    grid-template-columns: minmax(0, 1fr);
++    align-content: center;
++    gap: var(--moav-space-sm);
++    margin: 0 0 0 var(--moav-space-md);
++  }
++}
++</style>
+diff --git a/apps/demo/src/features/live/chart.ts b/apps/demo/src/features/live/chart.ts
+new file mode 100644
+index 0000000..0363aa2
+--- /dev/null
++++ b/apps/demo/src/features/live/chart.ts
+@@ -0,0 +1,124 @@
++// Geometry of the live charts. A line never crosses a gap: it is cut into segments, never interpolated.
++import type { Point } from './window';
++
++export interface Vertex {
++  readonly at: number;
++  readonly y: number;
++}
++
++export interface SegmentOptions {
++  /** Times after which the line is cut. */
++  readonly gaps: readonly number[];
++  /** Silence longer than this cuts the line; `undefined` when the stream declares no production interval. */
++  readonly maxSilenceMs: number | undefined;
++  readonly from: number;
++  readonly to: number;
++  /** Horizontal resolution: a column keeps its first, lowest, highest and last value. */
++  readonly columns: number;
++}
++
++/** Nominal production interval multiples that count as silence when only the interval is declared. */
++const SILENCE_INTERVALS = 3;
++
++export function silenceLimit(descriptor: {
++  readonly staleAfterMs?: number;
++  readonly expectedIntervalMs?: number;
++}): number | undefined {
++  if (descriptor.staleAfterMs !== undefined) {
++    return descriptor.staleAfterMs;
++  }
++  return descriptor.expectedIntervalMs === undefined ? undefined : descriptor.expectedIntervalMs * SILENCE_INTERVALS;
++}
++
++export function segments(points: readonly Point[], options: SegmentOptions): Vertex[][] {
++  const { from, to, columns, maxSilenceMs } = options;
++  const gaps = [...options.gaps].sort((a, b) => a - b);
++  const width = Math.max(to - from, 1) / columns;
++  const result: Vertex[][] = [];
++  let segment: Vertex[] = [];
++  let column: Vertex[] = [];
++  let columnIndex = -1;
++  let nextGap = 0;
++  let previous: number | undefined;
++
++  const flushColumn = (): void => {
++    if (column.length <= 2) {
++      segment.push(...column);
++    } else {
++      let low = column[0] as Vertex;
++      let high = low;
++      for (const vertex of column) {
++        if (vertex.y < low.y) low = vertex;
++        if (vertex.y > high.y) high = vertex;
++      }
++      const kept = new Set([column[0] as Vertex, low, high, column[column.length - 1] as Vertex]);
++      segment.push(...column.filter((vertex) => kept.has(vertex)));
++    }
++    column = [];
++  };
++  const cut = (): void => {
++    flushColumn();
++    if (segment.length) {
++      result.push(segment);
++      segment = [];
++    }
++  };
++
++  for (const point of points) {
++    if (point.at < from || point.at > to) {
++      continue;
++    }
++    let crossed = false;
++    while (nextGap < gaps.length && (gaps[nextGap] as number) < point.at) {
++      crossed ||= previous !== undefined && (gaps[nextGap] as number) >= previous;
++      nextGap++;
++    }
++    if (crossed || (previous !== undefined && maxSilenceMs !== undefined && point.at - previous > maxSilenceMs)) {
++      cut();
++    }
++    previous = point.at;
++    if (point.y === null) {
++      cut();
++      continue;
++    }
++    const index = Math.floor((point.at - from) / width);
++    if (index !== columnIndex) {
++      flushColumn();
++      columnIndex = index;
++    }
++    column.push({ at: point.at, y: point.y });
++  }
++  cut();
++  return result;
++}
++
++/** Value range of all segments, widened so that a constant line is drawn in the middle. */
++export function valueRange(series: readonly (readonly (readonly Vertex[])[])[]): { min: number; max: number } {
++  let min = Infinity;
++  let max = -Infinity;
++  for (const lines of series) {
++    for (const line of lines) {
++      for (const { y } of line) {
++        min = Math.min(min, y);
++        max = Math.max(max, y);
++      }
++    }
++  }
++  if (min > max) {
++    return { min: 0, max: 1 };
++  }
++  return min === max ? { min: min - 1, max: max + 1 } : { min, max };
++}
++
++/** The vertex closest in time to `at`, or `undefined` when nothing is within `tolerance`. */
++export function nearest(lines: readonly (readonly Vertex[])[], at: number, tolerance: number): Vertex | undefined {
++  let best: Vertex | undefined;
++  for (const line of lines) {
++    for (const vertex of line) {
++      if (Math.abs(vertex.at - at) <= tolerance && (!best || Math.abs(vertex.at - at) < Math.abs(best.at - at))) {
++        best = vertex;
++      }
++    }
++  }
++  return best;
++}
+diff --git a/apps/demo/src/features/live/index.ts b/apps/demo/src/features/live/index.ts
+new file mode 100644
+index 0000000..1902594
+--- /dev/null
++++ b/apps/demo/src/features/live/index.ts
+@@ -0,0 +1,13 @@
++import type { Workspace } from '../../shell/registry';
++import LiveView from './LiveView.vue';
++
++const workspace: Workspace = {
++  id: 'live',
++  title: 'Live',
++  order: 10,
++  // A line chart.
++  icon: 'M3 3h2v16h16v2H3V3m4 10 4-4 3 3 5-6 1.5 1.3-6.4 7.6-3.1-3.1-2.6 2.6L7 13Z',
++  component: LiveView,
++};
++
++export default workspace;
+diff --git a/apps/demo/src/features/live/selection.ts b/apps/demo/src/features/live/selection.ts
+new file mode 100644
+index 0000000..18f72d8
+--- /dev/null
++++ b/apps/demo/src/features/live/selection.ts
+@@ -0,0 +1,159 @@
++// What the user selected, and how it is remembered. Preferences are scoped by deployment, adapter and source and
++// revalidated against the catalog (simulation.md "Composition rules" 6).
++import type { CatalogManifest, ReportDescriptor, ReportKey, SignalDescriptor, StreamKey } from '@moav/client';
++import { findSignal, isNumericSignal, requiresEntity } from '../../catalog';
++
++export const MAX_SIGNAL_STREAMS = 20;
++/** The gateway accepts 50 report streams per connection; a few are enough to inspect payloads. */
++export const MAX_REPORT_STREAMS = 10;
++
++export type Selected =
++  | { readonly kind: 'signal'; readonly id: string; readonly shape: string; readonly key: StreamKey }
++  | { readonly kind: 'report'; readonly id: string; readonly shape: string; readonly key: ReportKey };
++
++export function signalSelectionId(key: StreamKey): string {
++  return JSON.stringify(['signal', key.providerId, key.entityId ?? null, key.signalId]);
++}
++
++export function reportSelectionId(key: ReportKey): string {
++  return JSON.stringify(['report', key.providerId, key.entityId ?? null, key.reportId]);
++}
++
++/** The parts of a descriptor that make earlier data incomparable when they change. */
++function signalShape(signal: SignalDescriptor): string {
++  return JSON.stringify([signal.valueType, signal.unit ?? null]);
++}
++
++function reportShape(report: ReportDescriptor): string {
++  return JSON.stringify([report.schemaId, report.schemaVersion]);
++}
++
++function hasEntity(catalog: CatalogManifest, providerId: string, entityId: string): boolean {
++  return catalog.entities.some((e) => e.providerId === providerId && e.id === entityId);
++}
++
++function entityMatches(catalog: CatalogManifest, providerId: string, entityId: string | undefined, scoped: boolean) {
++  return scoped ? entityId !== undefined && hasEntity(catalog, providerId, entityId) : entityId === undefined;
++}
++
++/** The selection for a stream the catalog declares and that can be shown live, else `undefined`. */
++export function selectSignalKey(catalog: CatalogManifest, key: StreamKey): Selected | undefined {
++  const signal = findSignal(catalog, key.providerId, key.signalId);
++  if (
++    !signal ||
++    !isNumericSignal(signal) ||
++    !entityMatches(catalog, key.providerId, key.entityId, requiresEntity(catalog, signal))
++  ) {
++    return undefined;
++  }
++  return { kind: 'signal', id: signalSelectionId(key), shape: signalShape(signal), key };
++}
++
++export function selectReportKey(catalog: CatalogManifest, key: ReportKey): Selected | undefined {
++  const report = catalog.reports.find((r) => r.providerId === key.providerId && r.id === key.reportId);
++  if (!report || !entityMatches(catalog, key.providerId, key.entityId, report.entityScoped)) {
++    return undefined;
++  }
++  return { kind: 'report', id: reportSelectionId(key), shape: reportShape(report), key };
++}
++
++/** The selection as the catalog declares it now, or `undefined` when it is gone or changed its type. */
++export function revalidate(catalog: CatalogManifest, selected: Selected): Selected | undefined {
++  const current =
++    selected.kind === 'signal' ? selectSignalKey(catalog, selected.key) : selectReportKey(catalog, selected.key);
++  return current?.shape === selected.shape ? current : undefined;
++}
++
++export function selectionLabel(selected: Selected): string {
++  const { providerId, entityId } = selected.key;
++  const id = selected.kind === 'signal' ? selected.key.signalId : selected.key.reportId;
++  return [providerId, entityId, id].filter(Boolean).join('/');
++}
++
++export interface PreferenceStorage {
++  getItem(key: string): string | null;
++  setItem(key: string, value: string): void;
++}
++
++export interface Scope {
++  readonly deployment: string;
++  readonly adapter: string;
++}
++
++function storageKey(scope: Scope): string {
++  return `moav-demo:live:${JSON.stringify([scope.deployment, scope.adapter])}`;
++}
++
++interface Entry {
++  readonly kind: 'signal' | 'report';
++  readonly entityId?: string;
++  readonly id: string;
++  readonly shape: string;
++  /** Position in the selection, across sources. */
++  readonly order: number;
++}
++
++function isEntry(value: unknown): value is Entry {
++  const e = value as Partial<Entry> | null;
++  return (
++    typeof e === 'object' &&
++    e !== null &&
++    (e.kind === 'signal' || e.kind === 'report') &&
++    typeof e.id === 'string' &&
++    typeof e.shape === 'string' &&
++    typeof e.order === 'number' &&
++    (e.entityId === undefined || typeof e.entityId === 'string')
++  );
++}
++
++/** Stores the selections grouped by source. Blocked or missing storage is ignored. */
++export function saveSelections(
++  storage: PreferenceStorage | undefined,
++  scope: Scope,
++  selections: readonly Selected[],
++): void {
++  const sources: Record<string, Entry[]> = {};
++  selections.forEach((selected, order) => {
++    const { providerId, entityId } = selected.key;
++    (sources[providerId] ??= []).push({
++      kind: selected.kind,
++      ...(entityId === undefined ? {} : { entityId }),
++      id: selected.kind === 'signal' ? selected.key.signalId : selected.key.reportId,
++      shape: selected.shape,
++      order,
++    });
++  });
++  try {
++    storage?.setItem(storageKey(scope), JSON.stringify({ sources }));
++  } catch {
++    // Not persisted.
++  }
++}
++
++/** The stored selections, not yet revalidated. Unreadable content counts as nothing stored. */
++export function loadSelections(storage: PreferenceStorage | undefined, scope: Scope): Selected[] {
++  let stored: unknown;
++  try {
++    stored = JSON.parse(storage?.getItem(storageKey(scope)) ?? 'null');
++  } catch {
++    return [];
++  }
++  const sources = (stored as { sources?: unknown } | null)?.sources;
++  if (typeof sources !== 'object' || sources === null) {
++    return [];
++  }
++  return Object.entries(sources)
++    .flatMap(([providerId, entries]) =>
++      (Array.isArray(entries) ? entries.filter(isEntry) : []).map((entry) => ({ providerId, entry })),
++    )
++    .sort((a, b) => a.entry.order - b.entry.order)
++    .map(({ providerId, entry }): Selected => {
++      const scoped = { providerId, ...(entry.entityId === undefined ? {} : { entityId: entry.entityId }) };
++      if (entry.kind === 'signal') {
++        const key = { ...scoped, signalId: entry.id };
++        return { kind: 'signal', id: signalSelectionId(key), shape: entry.shape, key };
++      }
++      const key = { ...scoped, reportId: entry.id };
++      return { kind: 'report', id: reportSelectionId(key), shape: entry.shape, key };
++    });
++}
+diff --git a/apps/demo/src/features/live/status.ts b/apps/demo/src/features/live/status.ts
+new file mode 100644
+index 0000000..eff3f6e
+--- /dev/null
++++ b/apps/demo/src/features/live/status.ts
+@@ -0,0 +1,32 @@
++// How the state of a live stream is worded, coloured and announced.
++import type { StatusTone } from '../../tokens';
++import type { StreamStatus } from './store';
++
++export const STATUS_LOOKS: Readonly<Record<StreamStatus, { readonly label: string; readonly tone: StatusTone }>> = {
++  waitingForConnection: { label: 'waiting for connection', tone: 'neutral' },
++  waitingForCatalog: { label: 'waiting for catalog', tone: 'neutral' },
++  subscribing: { label: 'subscribing', tone: 'info' },
++  initializing: { label: 'initializing', tone: 'info' },
++  live: { label: 'live', tone: 'success' },
++  recovering: { label: 'recovering', tone: 'warning' },
++  interrupted: { label: 'interrupted', tone: 'warning' },
++  closed: { label: 'closed', tone: 'neutral' },
++  failed: { label: 'failed', tone: 'error' },
++};
++
++/** What an interruption means for what is on screen, or `null` when every stream is delivered. */
++export function interruptionText(statuses: readonly StreamStatus[]): string | null {
++  const affected = statuses.filter((s) => s === 'interrupted' || s === 'recovering').length;
++  if (!affected) return null;
++  const which = affected === statuses.length ? 'every selected stream' : `${affected} of ${statuses.length} streams`;
++  return `Delivery is interrupted for ${which}. The last values stay visible, and delivery resumes by itself.`;
++}
++
++/** One sentence for screen readers. It changes with the states only, not with the values. */
++export function statusSummary(streams: readonly { readonly name: string; readonly status: StreamStatus }[]): string {
++  const names = new Map<StreamStatus, string[]>();
++  for (const { name, status } of streams) {
++    names.set(status, [...(names.get(status) ?? []), name]);
++  }
++  return [...names].map(([status, list]) => `${list.join(', ')}: ${STATUS_LOOKS[status].label}.`).join(' ');
++}
+diff --git a/apps/demo/src/features/live/store.ts b/apps/demo/src/features/live/store.ts
+new file mode 100644
+index 0000000..1f33324
+--- /dev/null
++++ b/apps/demo/src/features/live/store.ts
+@@ -0,0 +1,790 @@
++import { MoavApiError, MoavConnectionError, MoavDeliveryGapError, observationValue } from '@moav/client';
++import type {
++  CatalogManifest,
++  CommunicationClient,
++  CurrentReportState,
++  CurrentSignalState,
++  Freshness,
++  ReportKey,
++  ReportObservation,
++  ReportSubscription,
++  SignalObservation,
++  SignalSubscription,
++  StreamKey,
++  SubscribeSignalsOptions,
++} from '@moav/client';
++import { defineStore } from 'pinia';
++import { computed, ref, shallowRef, watch } from 'vue';
++import { compareSequence, findSignal, sourceOptions } from '../../catalog';
++import { describeError, exactText } from '../../format';
++import { useInvestigationStore } from '../../stores/investigation';
++import { PROVIDER_START_RETRY_MS, isProviderStarting, useSessionStore } from '../../stores/session';
++import { segments, silenceLimit, valueRange } from './chart';
++import type { Vertex } from './chart';
++import {
++  MAX_REPORT_STREAMS,
++  MAX_SIGNAL_STREAMS,
++  loadSelections,
++  revalidate,
++  saveSelections,
++  selectReportKey,
++  selectSignalKey,
++  selectionLabel,
++} from './selection';
++import type { PreferenceStorage, Scope, Selected } from './selection';
++import { LiveWindow, WINDOW_LIMITS } from './window';
++
++/** Rendering is published at most four times a second. */
++export const PUBLISH_INTERVAL_MS = 250;
++/** Without news, what depends on time (window expiry, freshness) is refreshed this often. */
++const IDLE_PUBLISH_MS = 1000;
++/** How many times in a row a delivery gap triggers a new subscription before the stream is reported as failed. */
++export const GAP_RESUBSCRIBE_LIMIT = 1;
++const CHART_COLUMNS = 600;
++export const HISTORY_WORKSPACE_ID = 'history';
++
++export type StreamStatus =
++  | 'waitingForConnection'
++  | 'waitingForCatalog'
++  | 'subscribing'
++  | 'initializing'
++  | 'live'
++  | 'recovering'
++  | 'interrupted'
++  | 'closed'
++  | 'failed';
++
++/** How the shown observation reached the application. */
++export type Origin = 'snapshot' | 'live' | 'recovered';
++
++interface Row {
++  readonly status: StreamStatus;
++  readonly error: string | null;
++  readonly notice: string | null;
++  /** Delivery mode the gateway made effective. */
++  readonly delivery: string | undefined;
++  readonly origin: Origin | undefined;
++  /** How often a newer observation replaced the shown one. */
++  readonly updates: number;
++}
++
++export interface SignalRow extends Row {
++  readonly latest: SignalObservation | undefined;
++  readonly freshness: Freshness;
++  readonly truncated: number;
++}
++
++export interface ReportRow extends Row {
++  readonly latest: ReportObservation | undefined;
++}
++
++export interface ChartSeries {
++  readonly id: string;
++  readonly name: string;
++  /** Source and entity. */
++  readonly origin: string;
++  /** Stable for as long as the stream is selected. */
++  readonly slot: number;
++  readonly lines: readonly (readonly Vertex[])[];
++}
++
++export interface Chart {
++  readonly key: string;
++  readonly unit: string | undefined;
++  readonly title: string;
++  readonly min: number;
++  readonly max: number;
++  readonly series: readonly ChartSeries[];
++}
++
++export interface LiveData {
++  /** The visible interval, in gateway receipt time. */
++  readonly from: number;
++  readonly to: number;
++  readonly signals: ReadonlyMap<string, SignalRow>;
++  readonly reports: ReadonlyMap<string, ReportRow>;
++  readonly charts: readonly Chart[];
++  readonly total: number;
++  readonly truncated: number;
++}
++
++const EMPTY_DATA: LiveData = {
++  from: 0,
++  to: 0,
++  signals: new Map(),
++  reports: new Map(),
++  charts: [],
++  total: 0,
++  truncated: 0,
++};
++
++interface Subscription {
++  readonly abort: AbortController;
++  readonly backfill: boolean;
++  handle?: SignalSubscription | ReportSubscription;
++  /** The handle's snapshot promise already listened to; the SDK makes a new one after a reconnect. */
++  snapshot?: Promise<unknown>;
++  discontinuities: number;
++}
++
++/** Everything known about one selected stream while the workspace is open. */
++interface Runtime {
++  sub?: Subscription | undefined;
++  error: string | null;
++  notice: string | null;
++  gapRetries: number;
++  signal?: SignalObservation | undefined;
++  report?: ReportObservation | undefined;
++  origin?: Origin | undefined;
++  updates: number;
++  freshAt?: number | undefined;
++  snapshotFreshness?: Freshness | undefined;
++  /** Delivery was interrupted and it is not yet known whether observations are missing. */
++  interrupted: boolean;
++  interruptedAfter?: number | undefined;
++  publishedStatus?: StreamStatus;
++}
++
++function freshRuntime(): Runtime {
++  return { error: null, notice: null, gapRetries: 0, updates: 0, interrupted: false };
++}
++
++function browserStorage(): PreferenceStorage | undefined {
++  try {
++    return globalThis.localStorage;
++  } catch {
++    return undefined;
++  }
++}
++
++/** `ack` throws while the SDK subscribes the handle again after a reconnect. */
++function effectiveDelivery(handle: SignalSubscription | ReportSubscription | undefined): string | undefined {
++  try {
++    return handle?.ack.effective?.delivery;
++  } catch {
++    return undefined;
++  }
++}
++
++/** A newer observation of the same gateway session, or one of another session. */
++function supersedes(next: SignalObservation | ReportObservation, shown: typeof next | undefined): boolean {
++  return (
++    !shown ||
++    shown.gatewaySessionId !== next.gatewaySessionId ||
++    compareSequence(next.ingestionSequence, shown.ingestionSequence) > 0
++  );
++}
++
++function plotValue(observation: SignalObservation): number | null {
++  const value = observationValue(observation);
++  if (value.kind !== 'present' || observation.validity === 'invalid') {
++    return null;
++  }
++  const number = Number(exactText(value.value));
++  return Number.isFinite(number) ? number : null;
++}
++
++/** The selected streams, their subscriptions and the application-owned live window. */
++export const useMoavStore = defineStore('live', () => {
++  const session = useSessionStore();
++  const investigation = useInvestigationStore();
++  const storage = browserStorage();
++  // Not reactive: handles and observations are owned here; templates see the published `data` only.
++  const runtimes = new Map<string, Runtime>();
++  const slots = new Map<string, number>();
++  const liveWindow = new LiveWindow();
++  let scope: Scope | undefined;
++  let active = false;
++  let timer: ReturnType<typeof setInterval> | undefined;
++  let dirty = false;
++  let publishedAt = 0;
++  /** Gateway clock minus the local clock, estimated from live deliveries. */
++  let clockOffset: number | undefined;
++  /** The gateway refused a backfill policy; reconnects then recover from a snapshot. */
++  let historyUnavailable = false;
++
++  const selections = shallowRef<readonly Selected[]>([]);
++  const data = shallowRef<LiveData>(EMPTY_DATA);
++  /** Why the last selection was refused. */
++  const refusal = ref<string | null>(null);
++  /** Selections that were dropped because the catalog no longer declares them. */
++  const notice = ref<string | null>(null);
++
++  const catalog = computed(() => session.catalog);
++  const signalCount = computed(() => selections.value.filter((s) => s.kind === 'signal').length);
++  const selectedIds = computed(() => new Set(selections.value.map((s) => s.id)));
++
++  // ---- Selection ----------------------------------------------------------------------------------------------------
++
++  function persist(): void {
++    if (scope) {
++      saveSelections(storage, scope, selections.value);
++    }
++  }
++
++  function assignSlot(id: string): void {
++    const used = new Set(slots.values());
++    let slot = 0;
++    while (used.has(slot)) slot++;
++    slots.set(id, slot);
++  }
++
++  function add(selected: Selected | undefined): void {
++    refusal.value = null;
++    if (!selected || selectedIds.value.has(selected.id)) {
++      return;
++    }
++    const limit = selected.kind === 'signal' ? MAX_SIGNAL_STREAMS : MAX_REPORT_STREAMS;
++    if (selections.value.filter((s) => s.kind === selected.kind).length >= limit) {
++      const what = selected.kind === 'signal' ? 'numeric streams' : 'reports';
++      refusal.value = `At most ${limit} ${what} can be selected. Remove one before adding ${selectionLabel(selected)}.`;
++      return;
++    }
++    selections.value = [...selections.value, selected];
++    assignSlot(selected.id);
++    persist();
++    sync();
++  }
++
++  function addSignal(key: StreamKey): void {
++    add(catalog.value ? selectSignalKey(catalog.value, key) : undefined);
++  }
++
++  function addReport(key: ReportKey): void {
++    add(catalog.value ? selectReportKey(catalog.value, key) : undefined);
++  }
++
++  /** Releases and forgets one selection, without persisting. */
++  function drop(id: string): void {
++    const runtime = runtimes.get(id);
++    if (runtime) {
++      void release(runtime);
++      runtimes.delete(id);
++    }
++    liveWindow.remove(id);
++    slots.delete(id);
++    selections.value = selections.value.filter((s) => s.id !== id);
++    dirty = true;
++  }
++
++  function remove(id: string): void {
++    refusal.value = null;
++    drop(id);
++    persist();
++  }
++
++  function removeAll(): void {
++    refusal.value = null;
++    for (const { id } of selections.value) drop(id);
++    persist();
++  }
++
++  /**
++   * Keeps only what the catalog still declares with the same type, and loads the stored selections when the adapter
++   * (or deployment) is another one than before.
++   */
++  function applyCatalog(manifest: CatalogManifest): void {
++    historyUnavailable = false;
++    const next: Scope = { deployment: session.baseUrl ?? '', adapter: manifest.adapterInstanceId };
++    const rescoped = scope?.deployment !== next.deployment || scope.adapter !== next.adapter;
++    let candidates = selections.value;
++    if (rescoped) {
++      if (candidates.length) {
++        for (const { id } of candidates) drop(id);
++      }
++      scope = next;
++      candidates = loadSelections(storage, next);
++    }
++    const kept: Selected[] = [];
++    const lost: string[] = [];
++    const count = { signal: 0, report: 0 };
++    for (const candidate of candidates) {
++      const current = revalidate(manifest, candidate);
++      const limit = candidate.kind === 'signal' ? MAX_SIGNAL_STREAMS : MAX_REPORT_STREAMS;
++      if (current && count[current.kind] < limit) {
++        count[current.kind]++;
++        kept.push(current);
++      } else {
++        lost.push(selectionLabel(candidate));
++        if (!rescoped) drop(candidate.id);
++      }
++    }
++    if (rescoped) {
++      for (const { id } of kept) assignSlot(id);
++      selections.value = kept;
++    }
++    if (lost.length) {
++      notice.value = `Removed from the selection, no longer in the catalog or changed type: ${lost.join(', ')}.`;
++    }
++    persist();
++    dirty = true;
++  }
++
++  // ---- Subscriptions ------------------------------------------------------------------------------------------------
++
++  /** Subscribes every selection that has no subscription and no error, once connection and catalog allow it. */
++  function sync(): void {
++    const client = session.client();
++    if (!active || !client || client.connectionState !== 'connected' || !session.catalogCurrent) {
++      dirty = true;
++      return;
++    }
++    for (const selected of selections.value) {
++      let runtime = runtimes.get(selected.id);
++      if (!runtime) {
++        runtime = freshRuntime();
++        runtimes.set(selected.id, runtime);
++      }
++      if (!runtime.sub && !runtime.error) {
++        void subscribe(client, selected, runtime);
++      }
++    }
++    dirty = true;
++  }
++
++  async function subscribe(client: CommunicationClient, selected: Selected, runtime: Runtime): Promise<void> {
++    const sub: Subscription = { abort: new AbortController(), backfill: !historyUnavailable, discontinuities: 0 };
++    runtime.sub = sub;
++    const recovery: SubscribeSignalsOptions['recovery'] = sub.backfill
++      ? { mode: 'historicalBackfill', durationMs: WINDOW_LIMITS.durationMs }
++      : 'snapshot';
++    const options = {
++      delivery: 'everyObservation' as const,
++      includeSnapshot: true,
++      recovery,
++      signal: sub.abort.signal,
++    };
++    let handle: SignalSubscription | ReportSubscription;
++    try {
++      handle =
++        selected.kind === 'signal'
++          ? await client.subscribeSignals({ ...options, streams: [selected.key] })
++          : await client.subscribeReports({ ...options, streams: [selected.key] });
++    } catch (error) {
++      if (runtime.sub !== sub) {
++        return;
++      }
++      runtime.sub = undefined;
++      if (sub.backfill && error instanceof MoavApiError && !isProviderStarting(error)) {
++        // No history to backfill from: recover from a snapshot instead.
++        historyUnavailable = true;
++        await subscribe(client, selected, runtime);
++        return;
++      }
++      failed(selected, runtime, error);
++      return;
++    }
++    if (runtime.sub !== sub) {
++      await handle.unsubscribe().catch(() => undefined);
++      return;
++    }
++    sub.handle = handle;
++    attach(selected, runtime, sub, handle);
++  }
++
++  function attach(
++    selected: Selected,
++    runtime: Runtime,
++    sub: Subscription,
++    handle: SignalSubscription | ReportSubscription,
++  ): void {
++    if (selected.kind === 'signal') {
++      (handle as SignalSubscription).onBatch((batch) => {
++        if (runtime.sub !== sub) return;
++        for (const observation of batch.observations) {
++          if (!batch.recovered) {
++            const offset = Date.parse(observation.receivedTimestamp) - Date.now();
++            clockOffset = Math.max(clockOffset ?? offset, offset);
++          }
++          acceptSignal(selected.id, runtime, observation, batch.recovered ? 'recovered' : 'live');
++        }
++        runtime.gapRetries = 0;
++      });
++    } else {
++      (handle as ReportSubscription).onBatch((batch) => {
++        if (runtime.sub !== sub) return;
++        for (const observation of batch.observations) {
++          acceptReport(runtime, observation, batch.recovered ? 'recovered' : 'live');
++        }
++        runtime.gapRetries = 0;
++      });
++    }
++    void handle.closed.then((info) => {
++      if (runtime.sub !== sub) return;
++      runtime.sub = undefined;
++      interrupt(selected.id, runtime);
++      if (info.error) {
++        failed(selected, runtime, info.error);
++      }
++      dirty = true;
++    });
++    listenForSnapshot(selected, runtime, sub);
++    dirty = true;
++  }
++
++  function listenForSnapshot(selected: Selected, runtime: Runtime, sub: Subscription): void {
++    const handle = sub.handle;
++    if (!handle || sub.snapshot === handle.snapshot) {
++      return;
++    }
++    sub.snapshot = handle.snapshot;
++    void (handle.snapshot as Promise<readonly (CurrentSignalState | CurrentReportState)[]>).then(
++      (states) => {
++        if (runtime.sub !== sub) return;
++        // One stream per subscription.
++        const state = states[0];
++        const latest = state?.latest;
++        const shown = runtime.signal ?? runtime.report;
++        if (!latest) {
++          // Nothing from an earlier gateway session is current in this one.
++          if (shown && shown.gatewaySessionId !== handle.ack.gatewaySessionId) {
++            runtime.signal = runtime.report = runtime.origin = undefined;
++          }
++        } else if (selected.kind === 'signal') {
++          runtime.snapshotFreshness = (state as CurrentSignalState).freshness;
++          acceptSignal(selected.id, runtime, latest as SignalObservation, 'snapshot');
++        } else {
++          acceptReport(runtime, latest as ReportObservation, 'snapshot');
++        }
++        dirty = true;
++      },
++      () => undefined,
++    );
++  }
++
++  function acceptSignal(id: string, runtime: Runtime, observation: SignalObservation, origin: Origin): void {
++    // Duplicate and late occurrences never replace current state and are not drawn.
++    if (observation.flags.includes('duplicate') || observation.flags.includes('outOfOrder')) {
++      return;
++    }
++    const at = Date.parse(observation.receivedTimestamp);
++    liveWindow.add(id, { at, ref: observation.observationRef, y: plotValue(observation) });
++    if (supersedes(observation, runtime.signal)) {
++      runtime.signal = observation;
++      runtime.origin = origin;
++      runtime.updates++;
++      if (observation.availability !== 'absent') {
++        runtime.freshAt = at;
++      }
++    }
++    dirty = true;
++  }
++
++  function acceptReport(runtime: Runtime, observation: ReportObservation, origin: Origin): void {
++    if (observation.flags.includes('duplicate') || observation.flags.includes('outOfOrder')) {
++      return;
++    }
++    if (supersedes(observation, runtime.report)) {
++      runtime.report = observation;
++      runtime.origin = origin;
++      runtime.updates++;
++      dirty = true;
++    }
++  }
++
++  function failed(selected: Selected, runtime: Runtime, error: unknown): void {
++    dirty = true;
++    if (error instanceof MoavDeliveryGapError) {
++      interrupt(selected.id, runtime);
++      if (runtime.gapRetries < GAP_RESUBSCRIBE_LIMIT) {
++        runtime.gapRetries++;
++        runtime.notice = `Delivery gap (${error.gap.lost} observations lost), resubscribed`;
++        sync();
++      } else {
++        runtime.notice = null;
++        runtime.error = `The subscription lost observations again after resubscribing: ${describeError(error)}`;
++      }
++      return;
++    }
++    if (error instanceof MoavConnectionError && session.client()?.connectionState !== 'connected') {
++      // The session subscribes again once the connection is back.
++      session.refreshConnectionState();
++      return;
++    }
++    if (isProviderStarting(error)) {
++      setTimeout(sync, PROVIDER_START_RETRY_MS);
++      return;
++    }
++    runtime.error = describeError(error);
++  }
++
++  function retry(id: string): void {
++    const runtime = runtimes.get(id);
++    if (runtime) {
++      runtime.error = null;
++      runtime.gapRetries = 0;
++      sync();
++    }
++  }
++
++  async function release(runtime: Runtime): Promise<void> {
++    const sub = runtime.sub;
++    runtime.sub = undefined;
++    if (!sub) {
++      return;
++    }
++    sub.abort.abort();
++    // A rejection means the handle is already gone (connection lost or client disposed).
++    await sub.handle?.unsubscribe().catch(() => undefined);
++  }
++
++  // ---- Gaps and publishing ------------------------------------------------------------------------------------------
++
++  function interrupt(id: string, runtime: Runtime): void {
++    if (!runtime.interrupted) {
++      runtime.interrupted = true;
++      runtime.interruptedAfter = liveWindow.lastTime(id);
++    }
++  }
++
++  /** Once delivery is live again: keeps the break unless the SDK backfilled the whole outage. */
++  function settleInterruption(id: string, runtime: Runtime): void {
++    const handle = runtime.sub?.handle;
++    if (!runtime.interrupted || handle?.state !== 'live' || session.connectionState !== 'connected') {
++      return;
++    }
++    const backfilled = runtime.sub?.backfill === true && handle.recoveries > 0 && !handle.recoveryError;
++    if (!backfilled && runtime.interruptedAfter !== undefined) {
++      liveWindow.markGap(id, runtime.interruptedAfter);
++    }
++    runtime.interrupted = false;
++    runtime.interruptedAfter = undefined;
++    dirty = true;
++  }
++
++  function statusOf(runtime: Runtime): StreamStatus {
++    if (runtime.error) {
++      return 'failed';
++    }
++    const state = runtime.sub?.handle?.state;
++    if (session.connectionState !== 'connected') {
++      return state || runtime.signal || runtime.report ? 'interrupted' : 'waitingForConnection';
++    }
++    if (!runtime.sub) {
++      return session.catalogCurrent ? 'subscribing' : 'waitingForCatalog';
++    }
++    if (state === 'interrupted') {
++      return 'interrupted';
++    }
++    if (state === 'faulted') {
++      return 'failed';
++    }
++    if (runtime.interrupted && state !== 'live') {
++      return 'recovering';
++    }
++    return !state || state === 'pending' ? 'subscribing' : state;
++  }
++
++  function serverNow(): number {
++    return Date.now() + (clockOffset ?? 0);
++  }
++
++  function tick(): void {
++    for (const selected of selections.value) {
++      const runtime = runtimes.get(selected.id);
++      if (!runtime?.sub?.handle) continue;
++      const handle = runtime.sub.handle;
++      listenForSnapshot(selected, runtime, runtime.sub);
++      if (handle.discontinuities > runtime.sub.discontinuities) {
++        runtime.sub.discontinuities = handle.discontinuities;
++        const at = liveWindow.lastTime(selected.id);
++        if (at !== undefined) liveWindow.markGap(selected.id, at);
++        dirty = true;
++      }
++      settleInterruption(selected.id, runtime);
++    }
++    const changed = selections.value.some((s) => {
++      const runtime = runtimes.get(s.id);
++      return runtime !== undefined && statusOf(runtime) !== runtime.publishedStatus;
++    });
++    if (dirty || changed || Date.now() - publishedAt >= IDLE_PUBLISH_MS) {
++      publish();
++    }
++  }
++
++  function describe(selected: Selected): { source: string; entity: string; name: string; unit: string | undefined } {
++    const manifest = catalog.value;
++    const { providerId, entityId } = selected.key;
++    const source = manifest && sourceOptions(manifest).find((s) => s.value === providerId)?.title;
++    const entity = manifest?.entities.find((e) => e.providerId === providerId && e.id === entityId)?.displayName;
++    const descriptor =
++      selected.kind === 'signal'
++        ? manifest && findSignal(manifest, providerId, selected.key.signalId)
++        : manifest?.reports.find((r) => r.providerId === providerId && r.id === selected.key.reportId);
++    return {
++      source: source ?? providerId,
++      entity: entity ?? entityId ?? '',
++      name: descriptor?.displayName ?? (selected.kind === 'signal' ? selected.key.signalId : selected.key.reportId),
++      unit: descriptor && 'unit' in descriptor ? descriptor.unit : undefined,
++    };
++  }
++
++  function publish(): void {
++    dirty = false;
++    publishedAt = Date.now();
++    const now = serverNow();
++    liveWindow.prune(now);
++    const signals = new Map<string, SignalRow>();
++    const reports = new Map<string, ReportRow>();
++    const charted: { selected: Selected & { kind: 'signal' }; runtime: Runtime | undefined }[] = [];
++    let truncated = 0;
++    let latestAt = now;
++    for (const selected of selections.value) {
++      const runtime = runtimes.get(selected.id) ?? freshRuntime();
++      const status = statusOf(runtime);
++      runtime.publishedStatus = status;
++      const row: Row = {
++        status,
++        error: runtime.error ?? null,
++        notice: runtime.sub?.handle?.recoveryError
++          ? `Recovery incomplete: ${runtime.sub.handle.recoveryError.message}`
++          : runtime.notice,
++        delivery: effectiveDelivery(runtime.sub?.handle),
++        origin: runtime.origin,
++        updates: runtime.updates,
++      };
++      if (selected.kind === 'report') {
++        reports.set(selected.id, { ...row, latest: runtime.report });
++        continue;
++      }
++      const manifest = catalog.value;
++      const staleAfter = manifest && findSignal(manifest, selected.key.providerId, selected.key.signalId)?.staleAfterMs;
++      let freshness: Freshness = 'neverReceived';
++      if (runtime.signal) {
++        freshness =
++          staleAfter === undefined || staleAfter === null || runtime.freshAt === undefined
++            ? (runtime.snapshotFreshness ?? 'unknown')
++            : now - runtime.freshAt > staleAfter
++              ? 'stale'
++              : 'fresh';
++      }
++      const dropped = liveWindow.truncated(selected.id);
++      truncated += dropped;
++      latestAt = Math.max(latestAt, liveWindow.lastTime(selected.id) ?? now);
++      signals.set(selected.id, { ...row, latest: runtime.signal, freshness, truncated: dropped });
++      charted.push({ selected, runtime });
++    }
++    const to = latestAt;
++    const from = liveWindow.earliest() ?? to;
++    data.value = { from, to, signals, reports, charts: charts(charted, from, to), total: liveWindow.total, truncated };
++  }
++
++  /** One chart per unit; streams without a unit share a chart only with the same signal. */
++  function charts(
++    streams: readonly { selected: Selected & { kind: 'signal' }; runtime: Runtime | undefined }[],
++    from: number,
++    to: number,
++  ): Chart[] {
++    const groups = new Map<string, { unit: string | undefined; title: string; series: ChartSeries[] }>();
++    for (const { selected, runtime } of streams) {
++      const { source, entity, name, unit } = describe(selected);
++      const key = JSON.stringify(unit ? [unit] : [null, selected.key.providerId, selected.key.signalId]);
++      let group = groups.get(key);
++      if (!group) {
++        group = { unit, title: unit ?? `${name} (no unit)`, series: [] };
++        groups.set(key, group);
++      }
++      const manifest = catalog.value;
++      const descriptor = manifest && findSignal(manifest, selected.key.providerId, selected.key.signalId);
++      const pending = runtime?.interruptedAfter;
++      const lines = segments(liveWindow.points(selected.id), {
++        gaps: pending === undefined ? liveWindow.gaps(selected.id) : [...liveWindow.gaps(selected.id), pending],
++        maxSilenceMs: descriptor ? silenceLimit(descriptor) : undefined,
++        from,
++        to,
++        columns: CHART_COLUMNS,
++      });
++      group.series.push({
++        id: selected.id,
++        name,
++        origin: [source, entity].filter(Boolean).join(', '),
++        slot: slots.get(selected.id) ?? 0,
++        lines,
++      });
++    }
++    return [...groups].map(([key, group]) => ({ key, ...group, ...valueRange(group.series.map((s) => s.lines)) }));
++  }
++
++  // ---- Lifecycle ----------------------------------------------------------------------------------------------------
++
++  function releaseAll(): Promise<void> {
++    const releases = [...runtimes.values()].map(release);
++    runtimes.clear();
++    liveWindow.clear();
++    data.value = EMPTY_DATA;
++    return Promise.all(releases).then(() => undefined);
++  }
++
++  /** The workspace is on screen: subscribe the selection and start rendering. */
++  function activate(): void {
++    if (active) return;
++    active = true;
++    if (session.catalog && !scope) {
++      applyCatalog(session.catalog);
++    }
++    timer = setInterval(tick, PUBLISH_INTERVAL_MS);
++    sync();
++  }
++
++  /** The workspace was left: release every subscription. The selection is kept. */
++  async function deactivate(): Promise<void> {
++    active = false;
++    clearInterval(timer);
++    timer = undefined;
++    refusal.value = null;
++    await releaseAll();
++  }
++
++  /** Hands the selected numeric streams and the visible interval to the history workspace. */
++  function investigate(): boolean {
++    const streams = selections.value.flatMap((s) => (s.kind === 'signal' ? [s.key] : []));
++    const { from, to } = data.value;
++    if (!streams.length || !to) {
++      return false;
++    }
++    investigation.open(HISTORY_WORKSPACE_ID, {
++      streams,
++      // Half-open [from, to): the newest point is included.
++      interval: { from: new Date(from).toISOString(), to: new Date(to + 1).toISOString() },
++    });
++    return true;
++  }
++
++  watch(
++    () => session.connectionState,
++    (state, previous) => {
++      if (previous === 'connected' && state !== 'connected') {
++        for (const [id, runtime] of runtimes) interrupt(id, runtime);
++      }
++      dirty = true;
++    },
++    { flush: 'sync' },
++  );
++
++  session.extend({
++    onCatalog: applyCatalog,
++    onReady: sync,
++    onStopping: async () => {
++      await releaseAll();
++      return undefined;
++    },
++  });
++
++  return {
++    selections,
++    selectedIds,
++    signalCount,
++    data,
++    refusal,
++    notice,
++    describe,
++    addSignal,
++    addReport,
++    remove,
++    removeAll,
++    retry,
++    investigate,
++    activate,
++    deactivate,
++  };
++});
+diff --git a/apps/demo/src/features/live/tree.ts b/apps/demo/src/features/live/tree.ts
+new file mode 100644
+index 0000000..905cf0d
+--- /dev/null
++++ b/apps/demo/src/features/live/tree.ts
+@@ -0,0 +1,133 @@
++// The discovery tree, built from catalog descriptors only: source → entity → category path → report → signal.
++import type { CatalogManifest, ReportDescriptor, ReportKey, SignalDescriptor, StreamKey } from '@moav/client';
++import { isNumericSignal, requiresEntity, signalLabel, sourceOptions } from '../../catalog';
++
++export interface TreeNode {
++  /** Unique within the tree. */
++  readonly id: string;
++  readonly type: 'source' | 'entity' | 'category' | 'report' | 'signal';
++  readonly label: string;
++  /** Identifiers and tags the search also looks at. */
++  readonly terms: string;
++  readonly detail?: string;
++  /** Set on a numeric signal that can be selected. */
++  readonly stream?: StreamKey;
++  /** Set on a report that can be subscribed. */
++  readonly report?: ReportKey;
++  readonly children: readonly TreeNode[];
++}
++
++interface Branch extends TreeNode {
++  readonly children: Branch[];
++}
++
++function node(parent: string, type: TreeNode['type'], key: string, label: string, extra: Partial<Branch> = {}): Branch {
++  return { id: `${parent}/${JSON.stringify([type, key])}`, type, label, terms: key, children: [], ...extra };
++}
++
++/** The node at `path` below `parent`, creating the categories that are missing. */
++function category(parent: Branch, path: readonly string[]): Branch {
++  let current = parent;
++  for (const name of path) {
++    let next = current.children.find((c) => c.type === 'category' && c.label === name);
++    if (!next) {
++      next = node(current.id, 'category', name, name);
++      current.children.push(next);
++    }
++    current = next;
++  }
++  return current;
++}
++
++function startsWith(path: readonly string[], prefix: readonly string[]): boolean {
++  return prefix.every((part, i) => path[i] === part);
++}
++
++function addSignal(
++  parent: Branch,
++  inherited: readonly string[],
++  signal: SignalDescriptor,
++  stream: StreamKey | undefined,
++): void {
++  // A signal's own categories nest below its report's; a different path is shown in full.
++  const path = startsWith(signal.categoryPath, inherited)
++    ? signal.categoryPath.slice(inherited.length)
++    : signal.categoryPath;
++  const target = category(parent, path);
++  target.children.push(
++    node(target.id, 'signal', signal.id, signalLabel(signal), {
++      terms: [signal.id, ...signal.tags].join(' '),
++      detail: signal.valueType,
++      ...(stream && isNumericSignal(signal) ? { stream } : {}),
++    }),
++  );
++}
++
++/** Adds a report with its signals below `parent`; `entityId` is `null` when nothing can be subscribed here. */
++function addReport(
++  parent: Branch,
++  report: ReportDescriptor,
++  signals: readonly SignalDescriptor[],
++  entityId: string | undefined | null,
++): void {
++  const { providerId } = report;
++  const scope = entityId ? { providerId, entityId } : { providerId };
++  const target = category(parent, report.categoryPath);
++  const branch = node(target.id, 'report', report.id, report.displayName || report.id, {
++    terms: [report.id, ...report.tags].join(' '),
++    ...(entityId === null ? { detail: 'no entity declared' } : { report: { ...scope, reportId: report.id } }),
++  });
++  target.children.push(branch);
++  for (const signal of signals) {
++    addSignal(branch, report.categoryPath, signal, entityId === null ? undefined : { ...scope, signalId: signal.id });
++  }
++}
++
++export function buildTree(catalog: CatalogManifest): TreeNode[] {
++  return sourceOptions(catalog).map(({ value: providerId, title }) => {
++    const source = node('', 'source', providerId, title);
++    const entities = catalog.entities
++      .filter((e) => e.providerId === providerId)
++      .map((e) => node(source.id, 'entity', e.id, e.displayName || e.id, { terms: `${e.id} ${e.entityType ?? ''}` }));
++    const entityIds = catalog.entities.filter((e) => e.providerId === providerId).map((e) => e.id);
++    source.children.push(...entities);
++
++    const reports = catalog.reports.filter((r) => r.providerId === providerId);
++    const signals = catalog.signals.filter((s) => s.providerId === providerId);
++    for (const report of reports) {
++      const owned = signals.filter((s) => s.reportId === report.id);
++      if (!report.entityScoped) {
++        addReport(source, report, owned, undefined);
++      } else if (entities.length === 0) {
++        addReport(source, report, owned, null);
++      } else {
++        entities.forEach((entity, i) => addReport(entity, report, owned, entityIds[i]));
++      }
++    }
++    // Signals whose report the catalog does not describe are still discoverable.
++    for (const signal of signals.filter((s) => !reports.some((r) => r.id === s.reportId))) {
++      const key = { providerId, signalId: signal.id };
++      if (requiresEntity(catalog, signal)) {
++        entities.forEach((entity, i) => addSignal(entity, [], signal, { ...key, entityId: entityIds[i] as string }));
++      } else {
++        addSignal(source, [], signal, key);
++      }
++    }
++    return source;
++  });
++}
++
++/** Keeps matching nodes with everything below them, and the ancestors of matching nodes. */
++export function filterTree(nodes: readonly TreeNode[], query: string): readonly TreeNode[] {
++  const needle = query.trim().toLowerCase();
++  if (!needle) {
++    return nodes;
++  }
++  return nodes.flatMap((candidate) => {
++    if (`${candidate.label} ${candidate.terms} ${candidate.detail ?? ''}`.toLowerCase().includes(needle)) {
++      return [candidate];
++    }
++    const children = filterTree(candidate.children, needle);
++    return children.length ? [{ ...candidate, children }] : [];
++  });
++}
+diff --git a/apps/demo/src/features/live/window.ts b/apps/demo/src/features/live/window.ts
+new file mode 100644
+index 0000000..1ddec96
+--- /dev/null
++++ b/apps/demo/src/features/live/window.ts
+@@ -0,0 +1,183 @@
++// The application-owned live window (sdk.md "Reference consumers"): bounded by age, per stream and in total. Not
++// reactive on purpose; the store publishes what it needs from here at a throttled rate.
++
++export interface WindowLimits {
++  readonly durationMs: number;
++  readonly perStream: number;
++  readonly total: number;
++}
++
++export const WINDOW_LIMITS: WindowLimits = { durationMs: 5 * 60_000, perStream: 20_000, total: 200_000 };
++
++export interface Point {
++  /** Gateway receipt time in epoch milliseconds. */
++  readonly at: number;
++  /** Occurrence reference; an occurrence delivered twice (snapshot, backfill overlap) is kept once. */
++  readonly ref: string;
++  /** Plottable value, or `null` when there is nothing to draw (null, absent, invalid or non-finite). */
++  readonly y: number | null;
++}
++
++/** A queue with cheap removal from the front. */
++class Series {
++  private items: Point[] = [];
++  private head = 0;
++  /** Observations dropped because of a count limit (never because of age). */
++  truncated = 0;
++  /** Times after which the line must not continue into the next point. */
++  gaps: number[] = [];
++
++  get size(): number {
++    return this.items.length - this.head;
++  }
++
++  get first(): Point | undefined {
++    return this.items[this.head];
++  }
++
++  get last(): Point | undefined {
++    return this.size ? this.items[this.items.length - 1] : undefined;
++  }
++
++  points(): readonly Point[] {
++    this.compact(0);
++    return this.items;
++  }
++
++  /** Inserts in time order. Returns false for an occurrence that is already held. */
++  insert(point: Point): boolean {
++    const last = this.last;
++    let index = this.items.length;
++    if (last && point.at <= last.at) {
++      let low = this.head;
++      while (low < index) {
++        const middle = (low + index) >> 1;
++        if ((this.items[middle] as Point).at <= point.at) {
++          low = middle + 1;
++        } else {
++          index = middle;
++        }
++      }
++      for (let i = index - 1; i >= this.head && (this.items[i] as Point).at === point.at; i--) {
++        if ((this.items[i] as Point).ref === point.ref) {
++          return false;
++        }
++      }
++    }
++    if (index === this.items.length) {
++      this.items.push(point);
++    } else {
++      this.items.splice(index, 0, point);
++    }
++    return true;
++  }
++
++  shift(): void {
++    this.head++;
++    this.compact(1024);
++  }
++
++  private compact(slack: number): void {
++    if (this.head > slack && (slack === 0 || this.head * 2 > this.items.length)) {
++      this.items = this.items.slice(this.head);
++      this.head = 0;
++    }
++  }
++}
++
++export class LiveWindow {
++  private readonly series = new Map<string, Series>();
++  private count = 0;
++
++  constructor(private readonly limits: WindowLimits = WINDOW_LIMITS) {}
++
++  get total(): number {
++    return this.count;
++  }
++
++  add(id: string, point: Point): void {
++    let series = this.series.get(id);
++    if (!series) {
++      series = new Series();
++      this.series.set(id, series);
++    }
++    if (!series.insert(point)) {
++      return;
++    }
++    this.count++;
++    if (series.size > this.limits.perStream) {
++      this.truncate(series);
++    }
++    if (this.count > this.limits.total) {
++      // Drop the oldest observation of the whole window.
++      let oldest = series;
++      for (const other of this.series.values()) {
++        if (other.first && (!oldest.first || other.first.at < oldest.first.at)) {
++          oldest = other;
++        }
++      }
++      this.truncate(oldest);
++    }
++  }
++
++  /** Records that observations may be missing after the newest point currently held. */
++  markGap(id: string, at: number): void {
++    this.series.get(id)?.gaps.push(at);
++  }
++
++  /** Removes everything older than the window at `now`. */
++  prune(now: number): void {
++    const cutoff = now - this.limits.durationMs;
++    for (const series of this.series.values()) {
++      while (series.first && series.first.at < cutoff) {
++        series.shift();
++        this.count--;
++      }
++      series.gaps = series.gaps.filter((at) => at >= cutoff);
++    }
++  }
++
++  remove(id: string): void {
++    this.count -= this.series.get(id)?.size ?? 0;
++    this.series.delete(id);
++  }
++
++  clear(): void {
++    this.series.clear();
++    this.count = 0;
++  }
++
++  points(id: string): readonly Point[] {
++    return this.series.get(id)?.points() ?? [];
++  }
++
++  gaps(id: string): readonly number[] {
++    return this.series.get(id)?.gaps ?? [];
++  }
++
++  lastTime(id: string): number | undefined {
++    return this.series.get(id)?.last?.at;
++  }
++
++  truncated(id: string): number {
++    return this.series.get(id)?.truncated ?? 0;
++  }
++
++  /** Time of the oldest observation held by any stream. */
++  earliest(): number | undefined {
++    let earliest: number | undefined;
++    for (const series of this.series.values()) {
++      const at = series.first?.at;
++      if (at !== undefined && (earliest === undefined || at < earliest)) {
++        earliest = at;
++      }
++    }
++    return earliest;
++  }
++
++  private truncate(series: Series): void {
++    series.shift();
++    series.truncated++;
++    this.count--;
++  }
++}

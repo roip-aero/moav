@@ -1,0 +1,1288 @@
+diff --git a/apps/demo/src/features/sources/ControlForm.vue b/apps/demo/src/features/sources/ControlForm.vue
+new file mode 100644
+index 0000000..d34023a
+--- /dev/null
++++ b/apps/demo/src/features/sources/ControlForm.vue
+@@ -0,0 +1,131 @@
++<script setup lang="ts">
++import { computed, ref, watch } from 'vue';
++import type { Option } from '../../catalog';
++import { CONTROL_LABELS, defaultValues } from './model';
++import { useSourcesStore } from './store';
++import type { Control } from './store';
++
++/** One operation of one source. The inputs and their names come from its input schema. */
++const props = defineProps<{ providerId: string; sourceName: string; control: Control; entities: readonly Option[] }>();
++const store = useSourcesStore();
++
++const values = ref<Record<string, string | boolean>>({});
++const entityId = ref('');
++const targeted = computed(() => props.control.operation.target.requirement !== 'none');
++const action = computed(() => CONTROL_LABELS[props.control.kind]);
++const plain = computed(() => props.control.fields?.length === 0 && !targeted.value);
++
++watch(
++  () => props.control.fields,
++  (fields) => {
++    values.value = defaultValues(fields ?? []);
++  },
++  { immediate: true },
++);
++
++function submit(): void {
++  void store.run(props.providerId, props.control, values.value, entityId.value || undefined);
++}
++</script>
++
++<template>
++  <form
++    class="control"
++    :class="{ plain }"
++    data-testid="control"
++    :data-kind="control.kind"
++    novalidate
++    @submit.prevent="submit"
++  >
++    <template v-if="control.fields">
++      <label
++        v-for="field in control.fields"
++        :key="field.name"
++        class="field"
++        :class="{ check: field.kind === 'boolean' }"
++      >
++        <span>{{ field.name }}</span>
++        <select v-if="field.choices" v-model="values[field.name]" :data-field="field.name">
++          <option value="" disabled>Choose…</option>
++          <option v-for="choice in field.choices" :key="choice" :value="choice">{{ choice }}</option>
++        </select>
++        <input v-else-if="field.kind === 'boolean'" v-model="values[field.name]" type="checkbox" />
++        <input
++          v-else
++          v-model="values[field.name]"
++          type="text"
++          :inputmode="field.kind === 'string' ? 'text' : 'decimal'"
++          :data-field="field.name"
++          size="6"
++        />
++      </label>
++      <label v-if="targeted" class="field">
++        <span>Target</span>
++        <select v-model="entityId">
++          <option value="">None</option>
++          <option v-for="entity in entities" :key="entity.value" :value="entity.value">{{ entity.title }}</option>
++        </select>
++      </label>
++      <v-btn
++        type="submit"
++        size="small"
++        :aria-label="`${action}: ${sourceName}`"
++        :loading="control.pending"
++        :disabled="control.pending"
++      >
++        {{ action }}
++      </v-btn>
++    </template>
++    <span v-else-if="control.schemaError" class="moav-caption">
++      {{ action }}: input description unavailable ({{ control.schemaError }})
++      <v-btn size="small" variant="text" @click="store.loadSchemas()">Retry</v-btn>
++    </span>
++    <span v-else-if="control.fields === null" class="moav-muted moav-caption">
++      {{ action }}: this input cannot be edited here.
++    </span>
++    <span v-else class="moav-muted moav-caption">{{ action }}: loading…</span>
++  </form>
++</template>
++
++<style scoped>
++.control {
++  display: flex;
++  flex: 1 1 100%;
++  flex-wrap: wrap;
++  gap: var(--moav-space-sm);
++  align-items: end;
++}
++
++/* Controls without inputs share a line. */
++.control.plain {
++  flex: 0 0 auto;
++}
++
++.field {
++  display: grid;
++  gap: 2px;
++  font-size: var(--moav-text-caption);
++}
++
++.field.check {
++  display: flex;
++  gap: var(--moav-space-xs);
++  align-items: center;
++  min-height: 28px;
++}
++
++.field :is(select, input:not([type='checkbox'])) {
++  min-height: 28px;
++  max-width: 11rem;
++  padding: 0 var(--moav-space-sm);
++  border: 1px solid rgba(var(--v-theme-on-surface), 0.5);
++  border-radius: var(--moav-radius-control);
++  background: rgb(var(--v-theme-surface));
++  color: inherit;
++}
++
++.field option {
++  background: rgb(var(--v-theme-surface));
++  color: rgb(var(--v-theme-on-surface));
++}
++</style>
+diff --git a/apps/demo/src/features/sources/SourceCard.vue b/apps/demo/src/features/sources/SourceCard.vue
+new file mode 100644
+index 0000000..2b97286
+--- /dev/null
++++ b/apps/demo/src/features/sources/SourceCard.vue
+@@ -0,0 +1,174 @@
++<script setup lang="ts">
++import { computed } from 'vue';
++import { entityOptions } from '../../catalog';
++import DataView from '../../components/DataView.vue';
++import SectionCard from '../../components/SectionCard.vue';
++import TimeStamp from '../../components/TimeStamp.vue';
++import ToneChip from '../../components/ToneChip.vue';
++import { formatCount } from '../../format';
++import { useSessionStore } from '../../stores/session';
++import ControlForm from './ControlForm.vue';
++import { CONTROL_KINDS, CONTROL_LABELS } from './model';
++import type { ControlKind } from './model';
++import type { SourceCard } from './store';
++import { useSourcesStore } from './store';
++
++const props = defineProps<{ card: SourceCard }>();
++const session = useSessionStore();
++const store = useSourcesStore();
++
++const entities = computed(() => (session.catalog ? entityOptions(session.catalog, props.card.providerId) : []));
++const counted = ['attempted', 'suppressed', 'emitted', 'duplicate', 'delayed', 'malformed'] as const;
++
++/** Controls without inputs first, so they share one line. */
++const controls = computed(() =>
++  [...props.card.controls].sort((a, b) => Number(!!a.fields?.length) - Number(!!b.fields?.length)),
++);
++
++function actionOf(kind: string): string {
++  return CONTROL_KINDS.includes(kind as ControlKind) ? CONTROL_LABELS[kind as ControlKind] : kind;
++}
++</script>
++
++<template>
++  <SectionCard :title="card.name" data-testid="source-card" :data-provider="card.providerId">
++    <template #status>
++      <ToneChip :tone="card.state.tone" data-testid="source-state">{{ card.state.label }}</ToneChip>
++    </template>
++    <dl class="moav-facts">
++      <dt>Provider</dt>
++      <dd>{{ card.providerId }}</dd>
++      <dt>Connectivity</dt>
++      <dd data-testid="source-connectivity">{{ card.health?.connectivity ?? 'unknown' }}</dd>
++      <dt>Activity</dt>
++      <dd data-testid="source-activity">{{ card.health?.activity ?? 'unknown' }}</dd>
++      <dt>Health</dt>
++      <dd data-testid="source-health">{{ card.state.health }}{{ store.stale ? ' (last known)' : '' }}</dd>
++      <dt>State changed</dt>
++      <dd data-testid="source-changed"><TimeStamp :value="card.health?.changedAt" missing="unknown" /></dd>
++      <dt>Last observation</dt>
++      <dd data-testid="source-last-data" :title="card.watched ?? undefined">
++        <TimeStamp :value="card.lastDataAt" missing="none yet" />
++      </dd>
++    </dl>
++    <v-alert v-if="card.watchError" type="warning" class="mt-3">Stream not watched: {{ card.watchError }}</v-alert>
++
++    <h3 class="moav-subheading mt-4">Simulation controls</h3>
++    <p v-if="!card.controls.length" class="moav-muted" data-testid="no-controls">
++      This source declares no simulation controls. Its state is read-only here.
++    </p>
++    <div v-else class="controls">
++      <ControlForm
++        v-for="control in controls"
++        :key="control.operation.id"
++        :provider-id="card.providerId"
++        :source-name="card.name"
++        :control="control"
++        :entities="entities"
++      />
++    </div>
++
++    <template v-if="card.requests.length">
++      <h3 class="moav-subheading mt-4">Latest requests</h3>
++      <ul class="requests" :aria-label="`Requests to ${card.name}`">
++        <li v-for="request in card.requests" :key="request.id" data-testid="request" :data-kind="request.kind">
++          <span class="line">
++            {{ actionOf(request.kind) }}
++            <strong data-testid="request-status">{{ request.status }}</strong>
++            <v-btn
++              v-if="request.open && request.error"
++              size="x-small"
++              :aria-label="`Check the status of ${actionOf(request.kind)}`"
++              @click="store.revalidate(request)"
++            >
++              Check status
++            </v-btn>
++          </span>
++          <span v-if="request.error" class="d-block" data-testid="request-error">{{ request.error }}</span>
++          <details v-if="request.result != null">
++            <summary class="moav-muted">Result of {{ actionOf(request.kind).toLowerCase() }}</summary>
++            <DataView :value="request.result" label="Request result" testid="request-result" />
++          </details>
++        </li>
++      </ul>
++    </template>
++
++    <h3 class="moav-subheading mt-4">Produced by the source</h3>
++    <table class="counts" data-testid="provider-counts" aria-label="Reports the source says it produced">
++      <tbody v-if="card.counts">
++        <tr v-for="name in counted" :key="name">
++          <th scope="row">{{ name }}</th>
++          <td :data-count="name">{{ formatCount(card.counts[name]) }}</td>
++        </tr>
++      </tbody>
++      <tbody v-else>
++        <tr>
++          <td class="none">The source reports no production counts.</td>
++        </tr>
++      </tbody>
++    </table>
++  </SectionCard>
++</template>
++
++<style scoped>
++.controls {
++  display: flex;
++  flex-wrap: wrap;
++  gap: var(--moav-space-sm);
++}
++
++.requests {
++  margin: 0;
++  padding: 0;
++  list-style: none;
++  font-size: var(--moav-text-caption);
++  overflow-wrap: anywhere;
++}
++
++.requests li {
++  padding: var(--moav-space-xs) 0;
++}
++
++.requests li + li {
++  border-top: 1px solid rgba(var(--v-border-color), var(--v-border-opacity));
++}
++
++.line {
++  display: flex;
++  flex-wrap: wrap;
++  align-items: center;
++  gap: var(--moav-space-xs) var(--moav-space-sm);
++}
++
++.counts {
++  width: 100%;
++  border-collapse: collapse;
++  font-size: var(--moav-text-caption);
++}
++
++/* Two pairs a line. */
++.counts tbody {
++  display: grid;
++  grid-template-columns: repeat(2, minmax(0, 1fr));
++  gap: 0 var(--moav-space-lg);
++}
++
++.counts tr {
++  display: flex;
++  justify-content: space-between;
++}
++
++.counts th {
++  font-weight: 400;
++  text-transform: capitalize;
++  color: rgba(var(--v-theme-on-surface), var(--v-medium-emphasis-opacity));
++}
++
++.counts td {
++  font-variant-numeric: tabular-nums;
++}
++
++.counts tr:has(.none) {
++  grid-column: 1 / -1;
++}
++</style>
+diff --git a/apps/demo/src/features/sources/SourcesView.vue b/apps/demo/src/features/sources/SourcesView.vue
+new file mode 100644
+index 0000000..8822ee7
+--- /dev/null
++++ b/apps/demo/src/features/sources/SourcesView.vue
+@@ -0,0 +1,158 @@
++<script setup lang="ts">
++import { computed, onMounted, onUnmounted } from 'vue';
++import DegradedBanner from '../../components/DegradedBanner.vue';
++import EmptyState from '../../components/EmptyState.vue';
++import ErrorState from '../../components/ErrorState.vue';
++import LiveAnnouncer from '../../components/LiveAnnouncer.vue';
++import LoadingState from '../../components/LoadingState.vue';
++import PageHeader from '../../components/PageHeader.vue';
++import ScrollArea from '../../components/ScrollArea.vue';
++import SectionCard from '../../components/SectionCard.vue';
++import TimeStamp from '../../components/TimeStamp.vue';
++import { formatCount } from '../../format';
++import { useSessionStore } from '../../stores/session';
++import SourceCard from './SourceCard.vue';
++import { useSourcesStore } from './store';
++
++const session = useSessionStore();
++const store = useSourcesStore();
++
++onMounted(() => store.activate());
++onUnmounted(() => void store.deactivate());
++
++const classified = [
++  ['accepted', 'Accepted'],
++  ['rejected', 'Rejected'],
++  ['duplicates', 'Duplicates'],
++  ['identityConflicts', 'Identity conflicts'],
++  ['outOfOrder', 'Out of order'],
++  ['duplicateWindowEvictions', 'Duplicate window evictions'],
++] as const;
++
++const announcement = computed(() => store.cards.map((c) => `${c.name}: ${c.state.label}.`).join(' '));
++</script>
++
++<template>
++  <PageHeader
++    title="Sources"
++    description="See the state of each source on its own, steer its simulation, and read what happened to the connection."
++  />
++  <LiveAnnouncer :message="announcement" />
++  <ErrorState
++    v-if="!session.catalog && session.catalogError"
++    :message="`Catalog unavailable: ${session.catalogError}`"
++    data-testid="catalog-error"
++    @retry="session.retryCatalog()"
++  />
++  <LoadingState v-else-if="!session.catalog" message="Loading the sources…" data-testid="catalog-loading" />
++  <EmptyState
++    v-else-if="!store.cards.length"
++    title="No sources"
++    message="The catalog declares no sources. Configure a provider on the gateway, then reload the catalog."
++    data-testid="sources-empty"
++  >
++    <v-btn size="small" @click="session.retryCatalog()">Reload catalog</v-btn>
++  </EmptyState>
++  <template v-else>
++    <DegradedBanner v-if="store.banner" :message="store.banner" class="mb-4" data-testid="sources-banner" />
++    <v-alert v-if="store.pollError" type="warning" class="mb-4" data-testid="poll-error">
++      Status could not be read: {{ store.pollError }}. It is read again every two seconds.
++    </v-alert>
++    <div class="cards">
++      <SourceCard v-for="card in store.cards" :key="card.providerId" :card="card" />
++    </div>
++
++    <div class="below">
++      <SectionCard title="Classified by the gateway">
++        <p class="moav-muted moav-caption mb-2">Reports of all sources together, since the gateway started.</p>
++        <table class="moav-table" data-testid="gateway-counts" aria-label="Reports classified by the gateway">
++          <tbody v-if="store.gatewayCounts">
++            <tr v-for="[name, label] in classified" :key="name">
++              <th scope="row">{{ label }}</th>
++              <td class="number" :data-count="name">{{ formatCount(store.gatewayCounts[name]) }}</td>
++            </tr>
++          </tbody>
++          <tbody v-else>
++            <tr>
++              <td>Not read yet.</td>
++            </tr>
++          </tbody>
++        </table>
++      </SectionCard>
++      <SectionCard title="Connection timeline" note="Newest first">
++        <EmptyState
++          v-if="!store.timeline.length"
++          title="No interruption yet"
++          message="Lost connections, source state changes, backfills and gaps are listed here as they happen."
++          data-testid="timeline-empty"
++        />
++        <ScrollArea v-else label="Connection timeline" max-height="20rem">
++          <ol class="timeline">
++            <li
++              v-for="entry in store.timeline"
++              :key="entry.id"
++              data-testid="timeline-entry"
++              :data-kind="entry.kind"
++              :data-source="entry.source ?? ''"
++            >
++              <TimeStamp class="moav-muted" :value="entry.at" time-only />
++              <strong>{{ entry.kind }}</strong>
++              <span>{{ entry.source ?? 'Client connection' }}: {{ entry.text }}</span>
++            </li>
++          </ol>
++        </ScrollArea>
++      </SectionCard>
++    </div>
++  </template>
++</template>
++
++<style scoped>
++.cards {
++  display: grid;
++  grid-template-columns: repeat(auto-fit, minmax(min(100%, 22rem), 1fr));
++  gap: var(--moav-space-md);
++  align-items: start;
++}
++
++.below {
++  display: grid;
++  gap: var(--moav-space-md);
++  align-items: start;
++  margin-top: var(--moav-space-md);
++}
++
++.timeline {
++  margin: 0;
++  padding: 0;
++  list-style: none;
++  font-size: var(--moav-text-caption);
++}
++
++.timeline li {
++  display: grid;
++  grid-template-columns: max-content 6rem minmax(0, 1fr);
++  gap: var(--moav-space-sm);
++  padding: var(--moav-space-xs) 0;
++  overflow-wrap: anywhere;
++}
++
++.timeline li + li {
++  border-top: 1px solid rgba(var(--v-border-color), var(--v-border-opacity));
++}
++
++@media (max-width: 599px) {
++  .timeline li {
++    grid-template-columns: max-content minmax(0, 1fr);
++  }
++
++  .timeline li span {
++    grid-column: 1 / -1;
++  }
++}
++
++@media (min-width: 1200px) {
++  .below {
++    grid-template-columns: 22rem minmax(0, 1fr);
++  }
++}
++</style>
+diff --git a/apps/demo/src/features/sources/index.ts b/apps/demo/src/features/sources/index.ts
+new file mode 100644
+index 0000000..ac78a8e
+--- /dev/null
++++ b/apps/demo/src/features/sources/index.ts
+@@ -0,0 +1,13 @@
++import type { Workspace } from '../../shell/registry';
++import SourcesView from './SourcesView.vue';
++
++const workspace: Workspace = {
++  id: 'sources',
++  title: 'Sources',
++  order: 30,
++  // A server stack.
++  icon: 'M4 3h16v5H4V3m0 7h16v5H4v-5m0 7h16v4H4v-4m2-12v1h2V5H6m0 7v1h2v-1H6m0 6.5v1h2v-1H6Z',
++  component: SourcesView,
++};
++
++export default workspace;
+diff --git a/apps/demo/src/features/sources/model.ts b/apps/demo/src/features/sources/model.ts
+new file mode 100644
+index 0000000..24424db
+--- /dev/null
++++ b/apps/demo/src/features/sources/model.ts
+@@ -0,0 +1,206 @@
++import { isLosslessNumber } from '@moav/client';
++import type { CatalogManifest, OperationDescriptor, OriginHealth } from '@moav/client';
++import type { StatusTone } from '../../tokens';
++
++export type SourceStateKind =
++  'active' | 'paused' | 'silent' | 'interrupted' | 'degraded' | 'unavailable' | 'faulted' | 'unknown';
++
++export interface SourceState {
++  readonly kind: SourceStateKind;
++  readonly label: string;
++  readonly health: 'healthy' | 'degraded' | 'unavailable' | 'unknown';
++  readonly tone: StatusTone;
++}
++
++const STATES: Readonly<Record<SourceStateKind, SourceState>> = {
++  active: { kind: 'active', label: 'Active', health: 'healthy', tone: 'success' },
++  paused: { kind: 'paused', label: 'Paused (intentional)', health: 'healthy', tone: 'info' },
++  silent: { kind: 'silent', label: 'Silent (unexpected)', health: 'degraded', tone: 'warning' },
++  interrupted: { kind: 'interrupted', label: 'Interrupted', health: 'unavailable', tone: 'error' },
++  degraded: { kind: 'degraded', label: 'Degraded', health: 'degraded', tone: 'warning' },
++  unavailable: { kind: 'unavailable', label: 'Unavailable', health: 'unavailable', tone: 'error' },
++  faulted: { kind: 'faulted', label: 'Faulted', health: 'unavailable', tone: 'error' },
++  unknown: { kind: 'unknown', label: 'Unknown', health: 'unknown', tone: 'neutral' },
++};
++
++/** Connectivity first: a source that is not connected is never shown as merely paused or silent. */
++export function sourceState(health: OriginHealth | undefined): SourceState {
++  if (!health) {
++    return STATES.unknown;
++  }
++  switch (health.connectivity) {
++    case 'connected':
++      break;
++    case 'reconnecting':
++      return STATES.interrupted;
++    case 'degraded':
++      return STATES.degraded;
++    case 'faulted':
++      return STATES.faulted;
++    default:
++      return STATES.unavailable;
++  }
++  switch (health.activity) {
++    case 'active':
++    case 'paused':
++    case 'silent':
++    case 'degraded':
++    case 'unavailable':
++      return STATES[health.activity];
++    default:
++      return STATES.unknown;
++  }
++}
++
++/** The newer of the pushed (`subscribeHealth`) and polled (`getProviderStatus`) states; the pushed one on a tie. */
++export function latestHealth(
++  pushed: OriginHealth | undefined,
++  polled: OriginHealth | undefined,
++): OriginHealth | undefined {
++  if (!pushed || !polled) {
++    return pushed ?? polled;
++  }
++  return Date.parse(polled.changedAt) > Date.parse(pushed.changedAt) ? polled : pushed;
++}
++
++/** Names the affected sources only; `null` when none is. An intentional pause does not degrade a source. */
++export function degradedMessage(
++  sources: readonly { readonly name: string; readonly state: SourceState }[],
++): string | null {
++  const affected = sources.filter((s) => s.state.health === 'degraded' || s.state.health === 'unavailable');
++  return affected.length
++    ? `Degraded: ${affected.map((s) => `${s.name} (${s.state.label.toLowerCase()})`).join(', ')}`
++    : null;
++}
++
++export const CONTROL_KINDS = ['pause', 'resume', 'step', 'reset', 'speed', 'scenario', 'sample', 'statistics'] as const;
++export type ControlKind = (typeof CONTROL_KINDS)[number];
++
++/** What the button of a control says. */
++export const CONTROL_LABELS: Readonly<Record<ControlKind, string>> = {
++  pause: 'Pause',
++  resume: 'Resume',
++  step: 'Step',
++  reset: 'Reset',
++  speed: 'Set speed',
++  scenario: 'Run scenario',
++  sample: 'Take sample',
++  statistics: 'Read statistics',
++};
++
++export interface DeclaredControl {
++  readonly kind: ControlKind;
++  readonly operation: OperationDescriptor;
++}
++
++/** The controls a source offers: one per operation of it that declares a known `simulation.*` capability. */
++export function simulationControls(catalog: CatalogManifest, providerId: string): DeclaredControl[] {
++  const operations = (catalog.operations ?? []).filter((o) => o.providerId === providerId);
++  return CONTROL_KINDS.flatMap((kind) =>
++    operations.filter((o) => o.capabilities.includes(`simulation.${kind}`)).map((operation) => ({ kind, operation })),
++  );
++}
++
++export interface Field {
++  readonly name: string;
++  readonly kind: 'integer' | 'number' | 'string' | 'boolean';
++  readonly required: boolean;
++  readonly minimum?: number;
++  readonly maximum?: number;
++  readonly choices?: readonly string[];
++}
++
++function record(value: unknown): Record<string, unknown> | undefined {
++  return typeof value === 'object' && value !== null && !Array.isArray(value)
++    ? (value as Record<string, unknown>)
++    : undefined;
++}
++
++function bound(value: unknown): number | undefined {
++  if (isLosslessNumber(value)) {
++    return value.toNumber();
++  }
++  return typeof value === 'number' ? value : undefined;
++}
++
++/**
++ * The editable members of an operation input schema (a flat object). `null` when the input cannot be edited
++ * generically; optional members of unsupported types are left out.
++ */
++export function parseFields(schema: unknown): Field[] | null {
++  const root = record(schema);
++  if (root?.['type'] !== 'object') {
++    return null;
++  }
++  const required = Array.isArray(root['required']) ? (root['required'] as unknown[]) : [];
++  const fields: Field[] = [];
++  for (const [name, value] of Object.entries(record(root['properties']) ?? {})) {
++    const property = record(value);
++    const type = property?.['type'];
++    const isRequired = required.includes(name);
++    if (type !== 'integer' && type !== 'number' && type !== 'string' && type !== 'boolean') {
++      if (isRequired) return null;
++      continue;
++    }
++    const minimum = bound(property?.['minimum']);
++    const maximum = bound(property?.['maximum']);
++    const choices = property?.['enum'];
++    fields.push({
++      name,
++      kind: type,
++      required: isRequired,
++      ...(minimum !== undefined ? { minimum } : {}),
++      ...(maximum !== undefined ? { maximum } : {}),
++      ...(Array.isArray(choices) ? { choices: choices.filter((c): c is string => typeof c === 'string') } : {}),
++    });
++  }
++  return fields;
++}
++
++export type FieldValues = Readonly<Record<string, string | boolean>>;
++
++/** Starting form values. A choice is never preselected. */
++export function defaultValues(fields: readonly Field[]): Record<string, string | boolean> {
++  return Object.fromEntries(
++    fields.map((field) => {
++      if (field.kind === 'boolean') return [field.name, false];
++      if (field.choices || field.kind === 'string') return [field.name, ''];
++      const { minimum = -Infinity, maximum = Infinity } = field;
++      const one = minimum <= 1 && maximum >= 1;
++      return [field.name, String(field.kind === 'number' && one ? 1 : Number.isFinite(minimum) ? minimum : 1)];
++    }),
++  );
++}
++
++export type BuiltInput = { readonly input: Record<string, unknown> } | { readonly error: string };
++
++/** The operation input under the schema's member names, or why the values cannot be sent. */
++export function buildInput(fields: readonly Field[], values: FieldValues): BuiltInput {
++  const input: Record<string, unknown> = {};
++  for (const field of fields) {
++    const value = values[field.name];
++    if (field.kind === 'boolean') {
++      input[field.name] = value === true;
++      continue;
++    }
++    const text = String(value ?? '').trim();
++    if (!text) {
++      if (field.required) return { error: `${field.name} is required.` };
++      continue;
++    }
++    if (field.kind === 'string') {
++      input[field.name] = text;
++      continue;
++    }
++    const number = Number(text);
++    const { minimum = -Infinity, maximum = Infinity } = field;
++    if (!Number.isFinite(number) || (field.kind === 'integer' && !Number.isInteger(number))) {
++      return { error: `${field.name} must be ${field.kind === 'integer' ? 'a whole number' : 'a number'}.` };
++    }
++    if (number < minimum || number > maximum) {
++      return { error: `${field.name} must be between ${minimum} and ${maximum}.` };
++    }
++    input[field.name] = number;
++  }
++  return { input };
++}
+diff --git a/apps/demo/src/features/sources/store.ts b/apps/demo/src/features/sources/store.ts
+new file mode 100644
+index 0000000..dbd4441
+--- /dev/null
++++ b/apps/demo/src/features/sources/store.ts
+@@ -0,0 +1,570 @@
++import { MoavApiError } from '@moav/client';
++import type {
++  CatalogManifest,
++  CommunicationClient,
++  GatewayCounters,
++  OriginCounters,
++  OriginHealth,
++  SignalObservation,
++  SignalSubscription,
++  StreamKey,
++} from '@moav/client';
++import { defineStore } from 'pinia';
++import { computed, ref, shallowRef, watch } from 'vue';
++import { isNumericSignal, resolveStream } from '../../catalog';
++import { describeError, formatTimestamp } from '../../format';
++import { useSessionStore } from '../../stores/session';
++import { buildInput, degradedMessage, latestHealth, parseFields, simulationControls, sourceState } from './model';
++import type { DeclaredControl, Field, FieldValues, SourceState } from './model';
++
++const TICK_MS = 250;
++const POLL_MS = 2000;
++export const TIMELINE_LIMIT = 100;
++const REQUEST_LIMIT = 5;
++const BACKFILL_MS = 5 * 60 * 1000;
++/** How many times in a row a lost subscription is replaced before the source is left unwatched. */
++const RESUBSCRIBE_LIMIT = 3;
++
++export type TimelineKind = 'disconnect' | 'reconnect' | 'revalidation' | 'backfill' | 'gap' | 'source' | 'request';
++
++export interface TimelineEntry {
++  readonly id: number;
++  readonly at: string;
++  readonly kind: TimelineKind;
++  /** Display name of the source, or `null` for the client connection. */
++  readonly source: string | null;
++  readonly text: string;
++}
++
++export interface RequestEntry {
++  readonly id: number;
++  readonly providerId: string;
++  readonly operationId: string;
++  readonly kind: string;
++  readonly requestId: string | null;
++  readonly status: string;
++  readonly error: string | null;
++  readonly result: unknown;
++  /** True while the request is accepted but its outcome has not been read. */
++  readonly open: boolean;
++}
++
++export interface Control extends DeclaredControl {
++  /** `undefined` while the input schema loads, `null` when it cannot be edited generically. */
++  readonly fields: readonly Field[] | null | undefined;
++  readonly schemaError: string | null;
++  readonly pending: boolean;
++}
++
++export interface SourceCard {
++  readonly providerId: string;
++  readonly name: string;
++  readonly state: SourceState;
++  readonly health: OriginHealth | undefined;
++  /** Gateway receipt time of the newest observation of the watched stream. */
++  readonly lastDataAt: string | null;
++  readonly watched: string | null;
++  readonly watchError: string | null;
++  readonly controls: readonly Control[];
++  readonly counts: OriginCounters | undefined;
++  readonly requests: readonly RequestEntry[];
++}
++
++/** One subscription per source; it shows what the connection does to a live handle. */
++interface Probe {
++  readonly providerId: string;
++  handle?: SignalSubscription | undefined;
++  abort?: AbortController | undefined;
++  backfill: boolean;
++  subscribed: boolean;
++  failures: number;
++  recoveries: number;
++  discontinuities: number;
++  recovered: number;
++}
++
++interface Schema {
++  readonly fields?: readonly Field[] | null;
++  readonly error?: string;
++}
++
++const schemaKey = (control: DeclaredControl): string =>
++  `${control.operation.inputSchema.schemaId}@${control.operation.inputSchema.version}`;
++
++/** `crypto.randomUUID` needs a secure context; `getRandomValues` does not. */
++function idempotencyKey(): string {
++  return Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, '0')).join('');
++}
++
++/** The first numeric stream of a source, to watch its delivery. */
++function probeStream(catalog: CatalogManifest, providerId: string): StreamKey | undefined {
++  const entityId = catalog.entities.find((e) => e.providerId === providerId)?.id ?? null;
++  for (const signal of catalog.signals) {
++    if (signal.providerId === providerId && isNumericSignal(signal)) {
++      const key = resolveStream(catalog, { providerId, entityId, signalId: signal.id });
++      if (key) return key;
++    }
++  }
++  return undefined;
++}
++
++export const useSourcesStore = defineStore('sources', () => {
++  const session = useSessionStore();
++  const probes = new Map<string, Probe>();
++  let active = false;
++  let timer: ReturnType<typeof setInterval> | undefined;
++  let polledAt = 0;
++  let sequence = 0;
++  let wasDisconnected = false;
++
++  /** The newest state seen of each source, pushed or polled; kept while the connection is away. */
++  const known = shallowRef<ReadonlyMap<string, OriginHealth>>(new Map());
++  const originCounts = shallowRef<readonly OriginCounters[]>([]);
++  const gatewayCounts = shallowRef<GatewayCounters | null>(null);
++  const pollError = ref<string | null>(null);
++  const schemas = shallowRef<ReadonlyMap<string, Schema>>(new Map());
++  const requests = shallowRef<readonly RequestEntry[]>([]);
++  const timeline = shallowRef<readonly TimelineEntry[]>([]);
++  const lastData = shallowRef<ReadonlyMap<string, string>>(new Map());
++  const watchErrors = shallowRef<ReadonlyMap<string, string>>(new Map());
++  const watched = shallowRef<ReadonlyMap<string, string>>(new Map());
++
++  function sourceName(providerId: string): string {
++    return session.catalog?.sources.find((s) => s.providerId === providerId)?.displayName || providerId;
++  }
++
++  function record(kind: TimelineKind, providerId: string | null, text: string): void {
++    const entry = {
++      id: ++sequence,
++      at: new Date().toISOString(),
++      kind,
++      source: providerId === null ? null : sourceName(providerId),
++      text,
++    };
++    timeline.value = [entry, ...timeline.value].slice(0, TIMELINE_LIMIT);
++  }
++
++  function withEntry<T>(map: ReadonlyMap<string, T>, key: string, value: T | undefined): ReadonlyMap<string, T> {
++    const next = new Map(map);
++    if (value === undefined) next.delete(key);
++    else next.set(key, value);
++    return next;
++  }
++
++  // ---- Cards --------------------------------------------------------------------------------------------------------
++
++  /** A pushed state always applies; a polled one only when it is newer than what is known. */
++  function learn(sources: readonly OriginHealth[], pushed: boolean): void {
++    const next = new Map(known.value);
++    for (const source of sources) {
++      const newest = pushed ? source : latestHealth(next.get(source.providerId), source);
++      if (newest) next.set(source.providerId, newest);
++    }
++    known.value = next;
++  }
++
++  watch(
++    () => session.health,
++    (health) => {
++      if (health) learn(health.sources, true);
++    },
++    { immediate: true },
++  );
++
++  const healthBySource = computed(
++    () => new Map((session.catalog?.sources ?? []).map((s) => [s.providerId, known.value.get(s.providerId)])),
++  );
++
++  const cards = computed<SourceCard[]>(() => {
++    const manifest = session.catalog;
++    if (!manifest) return [];
++    return manifest.sources.map(({ providerId }) => {
++      const health = healthBySource.value.get(providerId);
++      const mine = requests.value.filter((r) => r.providerId === providerId);
++      return {
++        providerId,
++        name: sourceName(providerId),
++        state: sourceState(health),
++        health,
++        lastDataAt: lastData.value.get(providerId) ?? null,
++        watched: watched.value.get(providerId) ?? null,
++        watchError: watchErrors.value.get(providerId) ?? null,
++        controls: simulationControls(manifest, providerId).map((declared) => {
++          const schema = schemas.value.get(schemaKey(declared));
++          return {
++            ...declared,
++            fields: schema?.fields,
++            schemaError: schema?.error ?? null,
++            pending: mine.some((r) => r.operationId === declared.operation.id && r.status === 'submitting'),
++          };
++        }),
++        counts: originCounts.value.find((c) => c.providerId === providerId),
++        requests: mine,
++      };
++    });
++  });
++
++  const banner = computed(() => degradedMessage(cards.value));
++  /** True while what the cards show was read before the connection was lost. */
++  const stale = computed(() => session.connectionState !== 'connected');
++
++  // ---- Controls -----------------------------------------------------------------------------------------------------
++
++  async function loadSchemas(): Promise<void> {
++    const client = session.client();
++    const manifest = session.catalog;
++    if (!client || !manifest) return;
++    const wanted = manifest.sources.flatMap((s) => simulationControls(manifest, s.providerId));
++    await Promise.all(
++      wanted.map(async (control) => {
++        const key = schemaKey(control);
++        if (schemas.value.get(key)?.fields !== undefined) return;
++        const { schemaId, version } = control.operation.inputSchema;
++        try {
++          const descriptor = await client.getSchema(schemaId, version, { catalogRevision: manifest.revision });
++          if (session.catalog?.revision === manifest.revision) {
++            schemas.value = withEntry(schemas.value, key, { fields: parseFields(descriptor.schema) });
++          }
++        } catch (error) {
++          schemas.value = withEntry(schemas.value, key, { error: describeError(error) });
++        }
++      }),
++    );
++  }
++
++  function addRequest(entry: RequestEntry): void {
++    const others = requests.value.filter((r) => r.providerId !== entry.providerId);
++    const mine = requests.value.filter((r) => r.providerId === entry.providerId);
++    requests.value = [...others, entry, ...mine.slice(0, REQUEST_LIMIT - 1)];
++  }
++
++  function updateRequest(id: number, change: Partial<RequestEntry>): void {
++    requests.value = requests.value.map((r) => (r.id === id ? { ...r, ...change } : r));
++  }
++
++  function settle(id: number, detail: Awaited<ReturnType<CommunicationClient['getRequest']>>): void {
++    const error = detail.outcome?.error;
++    updateRequest(id, {
++      status: detail.status,
++      error: error ? `${error.code}: ${error.message}` : null,
++      result: detail.outcome?.result,
++      open: !detail.outcome,
++    });
++  }
++
++  /** Submits one control to the one source that owns it, and follows the request to its outcome. */
++  async function run(providerId: string, control: Control, values: FieldValues, entityId?: string): Promise<void> {
++    const client = session.client();
++    const operation = control.operation;
++    if (!client || operation.providerId !== providerId || !control.fields) return;
++    const entry: RequestEntry = {
++      id: ++sequence,
++      providerId,
++      operationId: operation.id,
++      kind: control.kind,
++      requestId: null,
++      status: 'submitting',
++      error: null,
++      result: undefined,
++      open: false,
++    };
++    const built = buildInput(control.fields, values);
++    if ('error' in built) {
++      addRequest({ ...entry, status: 'invalid input', error: built.error });
++      return;
++    }
++    addRequest(entry);
++    let handle;
++    try {
++      handle = await client.submit({
++        providerId,
++        operationId: operation.id,
++        operationVersion: operation.version,
++        idempotencyKey: idempotencyKey(),
++        input: built.input,
++        ...(entityId ? { entityId } : {}),
++      });
++    } catch (error) {
++      // The gateway's refusals are client errors or 503; anything else leaves the admission unknown.
++      const refused = error instanceof MoavApiError && (error.status < 500 || error.status === 503);
++      updateRequest(entry.id, {
++        status: refused ? 'rejected' : 'not confirmed',
++        error: describeError(error),
++      });
++      return;
++    }
++    updateRequest(entry.id, { requestId: handle.requestId, status: handle.accepted.status, open: true });
++    try {
++      settle(entry.id, await handle.wait());
++      await poll();
++    } catch (error) {
++      updateRequest(entry.id, { error: `Outcome unknown: ${describeError(error)}` });
++    } finally {
++      handle.dispose();
++    }
++  }
++
++  /** Reads an accepted request again; its ledger entry is authoritative. */
++  async function revalidate(entry: RequestEntry): Promise<void> {
++    const client = session.client();
++    if (!client || !entry.requestId) return;
++    try {
++      const detail = await client.getRequest(entry.requestId);
++      settle(entry.id, detail);
++      record('request', entry.providerId, `Request ${entry.requestId} revalidated: ${detail.status}`);
++    } catch (error) {
++      updateRequest(entry.id, { error: `Outcome unknown: ${describeError(error)}` });
++    }
++  }
++
++  // ---- Status and diagnostics ---------------------------------------------------------------------------------------
++
++  async function poll(): Promise<void> {
++    const client = session.client();
++    if (!client || client.connectionState !== 'connected') return;
++    polledAt = Date.now();
++    try {
++      const [status, diagnostics] = await Promise.all([client.getProviderStatus(), client.getSystemDiagnostics()]);
++      if (session.client() !== client) return;
++      learn(status.sources, false);
++      originCounts.value = diagnostics.sources;
++      gatewayCounts.value = diagnostics.gateway;
++      pollError.value = null;
++    } catch (error) {
++      pollError.value = describeError(error);
++    }
++  }
++
++  // ---- Watched streams ----------------------------------------------------------------------------------------------
++
++  function sync(): void {
++    const client = session.client();
++    const manifest = session.catalog;
++    if (!active || !client || !manifest || client.connectionState !== 'connected' || !session.catalogCurrent) return;
++    for (const { providerId } of manifest.sources) {
++      const key = probeStream(manifest, providerId);
++      if (!key) continue;
++      let probe = probes.get(providerId);
++      if (!probe) {
++        probe = {
++          providerId,
++          backfill: true,
++          subscribed: false,
++          failures: 0,
++          recoveries: 0,
++          discontinuities: 0,
++          recovered: 0,
++        };
++        probes.set(providerId, probe);
++      }
++      if (!probe.handle && !probe.abort && probe.failures <= RESUBSCRIBE_LIMIT) {
++        watched.value = withEntry(watched.value, providerId, key.signalId);
++        void subscribe(client, probe, key);
++      }
++    }
++  }
++
++  function observed(providerId: string, observation: SignalObservation): void {
++    const previous = lastData.value.get(providerId);
++    if (!previous || Date.parse(observation.receivedTimestamp) > Date.parse(previous)) {
++      lastData.value = withEntry(lastData.value, providerId, observation.receivedTimestamp);
++    }
++  }
++
++  async function subscribe(client: CommunicationClient, probe: Probe, key: StreamKey): Promise<void> {
++    const abort = new AbortController();
++    probe.abort = abort;
++    const current = (): boolean => probes.get(probe.providerId) === probe && probe.abort === abort;
++    let handle: SignalSubscription;
++    try {
++      handle = await client.subscribeSignals({
++        streams: [key],
++        delivery: 'latest',
++        includeSnapshot: true,
++        recovery: probe.backfill ? { mode: 'historicalBackfill', durationMs: BACKFILL_MS } : 'snapshot',
++        signal: abort.signal,
++      });
++    } catch (error) {
++      if (!current()) return;
++      probe.abort = undefined;
++      if (probe.backfill && error instanceof MoavApiError) {
++        // No history to backfill from: recovery then only restores current state.
++        probe.backfill = false;
++        await subscribe(client, probe, key);
++        return;
++      }
++      probe.failures++;
++      watchErrors.value = withEntry(watchErrors.value, probe.providerId, describeError(error));
++      return;
++    }
++    if (!current()) {
++      await handle.unsubscribe().catch(() => undefined);
++      return;
++    }
++    probe.handle = handle;
++    probe.recoveries = handle.recoveries;
++    probe.discontinuities = handle.discontinuities;
++    probe.recovered = 0;
++    watchErrors.value = withEntry(watchErrors.value, probe.providerId, undefined);
++    if (probe.subscribed) {
++      record('revalidation', probe.providerId, 'Handle revalidated with a new subscription (current state only)');
++    }
++    probe.subscribed = true;
++    handle.onBatch((batch) => {
++      if (probe.handle !== handle) return;
++      if (batch.recovered) probe.recovered += batch.observations.length;
++      else probe.failures = 0;
++      for (const observation of batch.observations) observed(probe.providerId, observation);
++    });
++    void handle.snapshot.then(
++      (states) => {
++        const latest = states[0]?.latest;
++        if (probe.handle === handle && latest) observed(probe.providerId, latest as SignalObservation);
++      },
++      () => undefined,
++    );
++    void handle.closed.then((info) => {
++      if (probe.handle !== handle) return;
++      probe.handle = undefined;
++      probe.abort = undefined;
++      probe.failures++;
++      const why = info.error ? describeError(info.error) : 'the subscription closed';
++      record('gap', probe.providerId, `Gap: observations may be missing, ${why}`);
++      sync();
++    });
++  }
++
++  /** Looks at what each handle went through since the last look. */
++  function inspect(probe: Probe): void {
++    const handle = probe.handle;
++    if (!handle) return;
++    const id = probe.providerId;
++    if (handle.discontinuities > probe.discontinuities) {
++      probe.discontinuities = handle.discontinuities;
++      record('gap', id, 'Gap: a live batch was lost');
++    }
++    if (handle.recoveries > probe.recoveries && handle.state === 'live') {
++      probe.recoveries = handle.recoveries;
++      record('revalidation', id, `Handle revalidated (gateway session ${handle.ack.gatewaySessionId})`);
++      if (handle.recoveryError) {
++        record('gap', id, `Gap: backfill incomplete, ${handle.recoveryError.message}`);
++      } else if (probe.backfill) {
++        record('backfill', id, `Backfill complete: ${probe.recovered} recovered observations`);
++      } else {
++        record('gap', id, 'Gap: observations during the outage were not backfilled (no history)');
++      }
++      probe.recovered = 0;
++    }
++  }
++
++  async function releaseAll(): Promise<void> {
++    const releases = [...probes.values()].map(async (probe) => {
++      const { handle, abort } = probe;
++      probe.handle = undefined;
++      probe.abort = undefined;
++      abort?.abort();
++      await handle?.unsubscribe().catch(() => undefined);
++    });
++    probes.clear();
++    await Promise.all(releases);
++  }
++
++  // ---- Lifecycle ----------------------------------------------------------------------------------------------------
++
++  function tick(): void {
++    for (const probe of probes.values()) inspect(probe);
++    if (Date.now() - polledAt >= POLL_MS) void poll();
++  }
++
++  function refresh(): void {
++    sync();
++    void loadSchemas();
++    void poll();
++  }
++
++  function activate(): void {
++    if (active) return;
++    active = true;
++    timer = setInterval(tick, TICK_MS);
++    refresh();
++  }
++
++  async function deactivate(): Promise<void> {
++    active = false;
++    clearInterval(timer);
++    timer = undefined;
++    await releaseAll();
++  }
++
++  watch(
++    () => session.connectionState,
++    (state, previous) => {
++      if (previous === 'connected' && state !== 'connected') {
++        wasDisconnected = true;
++        record('disconnect', null, `Client connection ${state === 'reconnecting' ? 'lost, reconnecting' : state}`);
++      } else if (state === 'connected' && wasDisconnected) {
++        wasDisconnected = false;
++        record('reconnect', null, 'Client connection restored');
++      }
++    },
++    { flush: 'sync' },
++  );
++
++  // A state transition of a source, recorded on that source only.
++  watch(healthBySource, (next, previous) => {
++    for (const [providerId, health] of next) {
++      const before = previous.get(providerId);
++      if (!before || !health) continue;
++      const from = sourceState(before);
++      const to = sourceState(health);
++      if (from.kind === to.kind) continue;
++      record('source', providerId, `${from.label} → ${to.label}`);
++      if (from.kind === 'interrupted' || from.kind === 'silent') {
++        const interval = `${formatTimestamp(before.changedAt)} to ${formatTimestamp(health.changedAt)}`;
++        record('gap', providerId, `Gap: no observations from ${interval}`);
++      }
++    }
++  });
++
++  watch(
++    () => session.catalog,
++    () => {
++      if (active) void loadSchemas();
++    },
++  );
++
++  session.extend({
++    onCatalog: (catalog, previous) => {
++      if (previous && previous.revision !== catalog.revision) {
++        schemas.value = new Map();
++        void releaseAll().then(sync);
++      }
++    },
++    onReady: () => {
++      for (const entry of requests.value) {
++        if (entry.open && entry.error) void revalidate(entry);
++      }
++      if (!active) return;
++      for (const probe of probes.values()) probe.failures = 0;
++      refresh();
++    },
++    onStopping: async () => {
++      await releaseAll();
++      return undefined;
++    },
++  });
++
++  return {
++    cards,
++    banner,
++    stale,
++    gatewayCounts,
++    pollError,
++    timeline,
++    run,
++    revalidate,
++    loadSchemas,
++    activate,
++    deactivate,
++  };
++});

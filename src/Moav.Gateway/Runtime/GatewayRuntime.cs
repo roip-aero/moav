@@ -72,6 +72,13 @@ internal sealed class GatewayRuntime
     /// <summary>Catalog and state, or null before the catalog compiled (or when it never will).</summary>
     public RuntimeData? Data => data;
 
+    internal volatile ComposedProvider? Provider;
+
+    internal event Action? HealthChanged;
+
+    internal void NotifyHealthChanged(object? sender, Moav.Provider.Abstractions.ProviderHealthSnapshot snapshot) =>
+        HealthChanged?.Invoke();
+
     /// <summary>True once the provider has been released during shutdown.</summary>
     public bool ProviderReleased { get; private set; }
 

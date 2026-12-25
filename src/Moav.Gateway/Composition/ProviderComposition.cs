@@ -9,7 +9,9 @@ namespace Moav.Gateway.Composition;
 /// <param name="Lifecycle">Initialize, start, stop and release.</param>
 internal sealed record ComposedProvider(IMetadataProvider Metadata, IReportSource Reports, IProviderLifecycle Lifecycle)
 {
-    internal Func<string, string, long?>? ConfirmedGeneration { get; init; }
+    internal IProviderHealth? Health { get; init; } = Lifecycle as IProviderHealth;
+    internal IProviderDiagnostics? Diagnostics { get; init; } = Lifecycle as IProviderDiagnostics;
+    internal ISyntheticSessions? Sessions { get; init; } = Lifecycle as ISyntheticSessions;
 
     /// <summary>Optional operation port; null for a read-only provider.</summary>
     internal IOperationExecutor? Operations { get; init; }
@@ -28,6 +30,12 @@ internal interface IProviderFactory
 /// </summary>
 internal sealed class ProviderComposition : IProviderFactory
 {
+    private sealed class SingleSession(SyntheticUavAProvider provider) : ISyntheticSessions
+    {
+        public long? ConfirmedGeneration(string providerId, string sourceSessionId) =>
+            provider.CurrentSessionId == sourceSessionId && provider.Current.Sources[0].ProviderId == providerId ? 1 : null;
+    }
+
     /// <inheritdoc />
     ComposedProvider? IProviderFactory.Create(ProviderOptions options, TimeProvider time) => Create(options, time);
 
@@ -59,7 +67,7 @@ internal sealed class ProviderComposition : IProviderFactory
                     {
                         Operations = provider,
                         // The host starts this adapter once per gateway runtime.
-                        ConfirmedGeneration = (_, id) => provider.CurrentSessionId == id ? 1 : null
+                        Sessions = new SingleSession(provider)
                     };
                 }
                 catch (Exception ex) when (settings.CatalogPath is not null &&

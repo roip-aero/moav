@@ -69,6 +69,7 @@ internal static class GatewayComposition
         services.AddSingleton<LoggerFactory>();
         services.Replace(ServiceDescriptor.Singleton<ILoggerFactory, GatewayLoggerFactory>());
         services.AddSingleton<GatewayRuntime>();
+        services.AddSingleton<OperationalHealth>();
         services.TryAddSingleton<IHistoryStore>(sp =>
             new SqliteHistoryStore(sp.GetRequiredService<IOptions<HistoryOptions>>().Value.Path));
         // Resolve only after catalog compilation. The runtime owns the recorder's bounded async drain.

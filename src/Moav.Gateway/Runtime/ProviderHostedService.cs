@@ -189,6 +189,11 @@ internal sealed partial class ProviderHostedService(
         await WaitBoundedAsync(requestStop, cancellationToken).ConfigureAwait(false);
         await dispatcher.CloseAllAsync(cancellationToken).ConfigureAwait(false);
         ingestionMetrics?.Dispose();
+        if (provider?.Health is { } health)
+        {
+            health.HealthChanged -= runtime.NotifyHealthChanged;
+        }
+
         runtime.MarkStopped(released);
         LogStopped(logger, runtime.Data?.Processor.Counters.Accepted ?? 0);
     }
@@ -221,6 +226,11 @@ internal sealed partial class ProviderHostedService(
             var composed = providerFactory.Create(providerOptions.Value, time)
                 ?? throw new InvalidOperationException("No provider is configured.");
             provider = composed;
+            runtime.Provider = composed;
+            if (composed.Health is { } health)
+            {
+                health.HealthChanged += runtime.NotifyHealthChanged;
+            }
 
             await composed.Lifecycle.InitializeAsync(cancellationToken).ConfigureAwait(false);
             var providerCatalog = await composed.Metadata.LoadCatalogAsync(cancellationToken).ConfigureAwait(false);
@@ -276,7 +286,7 @@ internal sealed partial class ProviderHostedService(
             // Both loops are invoked directly so their synchronous parts run now: the pump's reader is attached to the
             // provider's report source before the provider starts, so a stop can always end the pump's stream.
             processor = RunLoopAsync("processor", history.ProcessAsync(ordered, ingestionChannel, processorCts.Token));
-            pump = RunLoopAsync("pump", ReportPump.RunAsync(composed.Reports, ingestionChannel.Writer, time, pumpCts.Token, composed.ConfirmedGeneration, history.Recorder));
+            pump = RunLoopAsync("pump", ReportPump.RunAsync(composed.Reports, ingestionChannel.Writer, time, pumpCts.Token, composed.Sessions is { } sessions ? sessions.ConfirmedGeneration : null, history.Recorder));
 
             await composed.Lifecycle.StartAsync(cancellationToken).ConfigureAwait(false);
             providerStarted = true;

@@ -44,6 +44,10 @@ internal sealed class CommunicationHub(SubscriptionDispatcher dispatcher) : Hub
     public Task<SubscriptionAck> SubscribeSignals(SubscribeSignalsRequest request) =>
         dispatcher.SubscribeAsync(Context.ConnectionId, request, Clients.Caller, Context.ConnectionAborted);
 
+    [HubMethodName(HubNames.SubscribeHealth)]
+    public Task<SubscriptionAck> SubscribeHealth(SubscribeHealthRequest request) =>
+        dispatcher.SubscribeHealthAsync(Context.ConnectionId, request, Clients.Caller, Context.ConnectionAborted);
+
     [HubMethodName(HubNames.SubscribeReports)]
     public Task<ReportSubscriptionAck> SubscribeReports(SubscribeReportsRequest request) =>
         dispatcher.SubscribeReportsAsync(Context.ConnectionId, request, Clients.Caller, Context.ConnectionAborted);

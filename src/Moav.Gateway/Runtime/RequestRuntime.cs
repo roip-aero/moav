@@ -48,6 +48,10 @@ internal sealed partial class RequestRuntime(
 
     public bool CanExecute(string providerId) => executor is not null && dispatching && !closed && runtime.AcceptsSubscriptions;
 
+    public bool IsConnected(string providerId) => runtime.Provider?.Health is not { } health ||
+        health.Current.Sources.Any(s => s.ProviderId == providerId &&
+            s.Connectivity is SourceConnectivity.Connected or SourceConnectivity.Degraded);
+
     public void Signal() => dispatcher?.Signal();
 
     public Task<CancellationOutcome> CancelAsync(string requestId, CancellationToken cancellationToken) =>

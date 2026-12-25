@@ -50,7 +50,7 @@ internal sealed partial class SubscriptionDispatcher
                 throw Reject(ErrorCodes.ProviderUnavailable, "The connection or the gateway is closing.");
             }
 
-            if (connection.Subscriptions.ContainsKey(id!) || connection.Requests.ContainsKey(id!))
+            if (connection.Subscriptions.ContainsKey(id!) || connection.Requests.ContainsKey(id!) || connection.Health.ContainsKey(id!))
             {
                 return Refuse(ErrorCodes.DuplicateSubscription, "The subscriptionId already exists on this connection.");
             }

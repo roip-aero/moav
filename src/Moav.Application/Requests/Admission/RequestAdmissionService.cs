@@ -4,6 +4,7 @@ using Moav.Application.Requests.Abstractions;
 using Moav.Application.Requests.Execution;
 using Moav.Contracts.Errors;
 using Moav.Contracts.Requests;
+using Moav.Provider.Abstractions;
 
 namespace Moav.Application.Requests.Admission;
 
@@ -103,7 +104,10 @@ public sealed class RequestAdmissionService(
                 $"timeoutMs must be between {descriptor.Timeout.MinimumMs} and {descriptor.Timeout.MaximumMs}.", "/timeoutMs");
         }
 
-        if (!environment.CanExecute(submission.ProviderId))
+        if (!environment.CanExecute(submission.ProviderId) ||
+            (!environment.IsConnected(submission.ProviderId) && !descriptor.Capabilities.Any(capability =>
+                capability is SimulationCapabilities.Resume or SimulationCapabilities.Reset or
+                    SimulationCapabilities.Scenario or SimulationCapabilities.Statistics)))
         {
             return ProviderUnavailable(submission);
         }

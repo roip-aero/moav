@@ -34,6 +34,7 @@ internal sealed class DeliveryOptions
 /// </remarks>
 internal sealed partial class SubscriptionDispatcher(
     GatewayRuntime runtime,
+    Health.OperationalHealth health,
     IHubContext<CommunicationHub> hub,
     IOptions<IngestionOptions> ingestionOptions,
     IOptions<DeliveryOptions> deliveryOptions,
@@ -223,7 +224,7 @@ internal sealed partial class SubscriptionDispatcher(
             }
 
             connection.Subscriptions.TryGetValue(id, out previous);
-            if (!replace && (previous is not null || connection.Requests.ContainsKey(id)))
+            if (!replace && (previous is not null || connection.Requests.ContainsKey(id) || connection.Health.ContainsKey(id)))
             {
                 throw Reject(ErrorCodes.DuplicateSubscription, $"Subscription '{id}' already exists on this connection.");
             }
@@ -315,6 +316,18 @@ internal sealed partial class SubscriptionDispatcher(
         if (subscriptionId is null || !connections.TryGetValue(connectionId, out var connection))
         {
             return false;
+        }
+
+        HealthRegistration? state;
+        lock (connection.Sync)
+        {
+            connection.Health.Remove(subscriptionId, out state);
+        }
+
+        if (state is not null)
+        {
+            state.Stop();
+            return true;
         }
 
         RequestRegistration? requests;
@@ -588,12 +601,15 @@ internal sealed partial class SubscriptionDispatcher(
     private List<Task> Release(ConnectionState connection, bool closeConnection)
     {
         List<Registration> released;
+        List<HealthRegistration> states;
         List<RequestRegistration> requests;
         lock (connection.Sync)
         {
             connection.Closed |= closeConnection;
             released = [.. connection.Subscriptions.Values];
             connection.Subscriptions.Clear();
+            states = [.. connection.Health.Values];
+            connection.Health.Clear();
             requests = [.. connection.Requests.Values];
             connection.Requests.Clear();
             foreach (var request in requests)
@@ -608,6 +624,12 @@ internal sealed partial class SubscriptionDispatcher(
         }
 
         var loops = new List<Task>(released.Count);
+        foreach (var state in states)
+        {
+            state.Stop();
+            loops.Add(state.Loop);
+        }
+
         foreach (var registration in released)
         {
             registration.StopDelivery();
@@ -641,6 +663,8 @@ internal sealed partial class SubscriptionDispatcher(
     private sealed class ConnectionState(string connectionId, long generation, Action abort)
     {
         public string ConnectionId { get; } = connectionId;
+
+        public Dictionary<string, HealthRegistration> Health { get; } = new(StringComparer.Ordinal);
 
         public Dictionary<string, RequestRegistration> Requests { get; } = new(StringComparer.Ordinal);
 

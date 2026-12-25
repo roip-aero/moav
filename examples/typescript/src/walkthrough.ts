@@ -78,11 +78,12 @@ export async function walkthrough(
     timeBasis: 'effective' as const,
     limit: PAGE_SIZE,
   };
-  const reportHistory = await readHistory((cursor) =>
-    client.history.reports({ ...range, streams: reports, ...(cursor ? { cursor } : {}) }, { signal }),
-  );
+  // Signals first: the later report query then holds the parent of every signal, also when data arrives between.
   const signalHistory = await readHistory((cursor) =>
     client.history.signals({ ...range, streams: signals, ...(cursor ? { cursor } : {}) }, { signal }),
+  );
+  const reportHistory = await readHistory((cursor) =>
+    client.history.reports({ ...range, streams: reports, ...(cursor ? { cursor } : {}) }, { signal }),
   );
   log(`Read ${reportHistory.length} report and ${signalHistory.length} signal history items.`);
 

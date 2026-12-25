@@ -1,6 +1,6 @@
 # Implementation roadmap
 
-**Status** · M0 to M5 are implemented and verified in CI through [GitHub Actions](../../.github/workflows/ci.yml). The [M5 crash and parity additions](evidence/m5/README.md) have so far passed locally only. M3 passed [local SQLite feasibility checks](evidence/m3/README.md#sustained-measurements) at a recorder capacity of 2,048. See the [evidence matrix](requirements.md) for test counts and outstanding V1 requirements.
+**Status** · M0 to M6 are implemented and verified in CI through [GitHub Actions](../../.github/workflows/ci.yml). The [M5 crash and parity additions](evidence/m5/README.md) have so far passed locally only. M3 passed [local SQLite feasibility checks](evidence/m3/README.md#sustained-measurements) at a recorder capacity of 2,048. See the [evidence matrix](requirements.md) for test counts and outstanding V1 requirements.
 
 ## M0 · Foundation
 
@@ -53,11 +53,16 @@ M4 leaves these open. The system capabilities, provider, health and diagnostics 
 
 M5 leaves these open. Provider-wide scenario changes belong to M7. Branch coverage is unmeasured. The C# watch delivers hints while the TypeScript watch delivers request details. One TypeScript pruning trigger is untested. Crash tests kill the process and do not simulate power loss. See [limits](evidence/m5/README.md#coverage-and-limits).
 
+## M6 · Packaging, SDK parity and reference BFF
+
+**Exit notes** · Run `node scripts/verify-m6.mjs` after [clean setup](../development.md#verify-m6-and-consume-local-packages). On Windows with SDK 10.0.405 and Node 24.21.0, the [project and workspace counts](requirements.md#m6-verification) totalled 1,969 .NET passes with four skips and 755 npm passes with one skip. Four NuGet packages and one npm tarball at 0.1.0 passed [metadata and isolation checks](m6-evidence.md#package-and-smoke-results). Installed .NET and Node 24 examples agreed, and Chromium and the two-consumer BFF smoke passed. Node 20 consumption was not run locally.
+
+The [exit record](m6-evidence.md) covers the recovered snapshot, resource limits, one shared subscription, final release and transactional checkpoint rollback. Health, diagnostics, full telemetry, broader CI and compatibility checks continue through M9.
+
 ## Remaining milestones
 
 | Stage | Deliverable and exit evidence |
 | --- | --- |
-| M6 | Installable packages, isolated examples, reference BFF and shared subscription verification |
 | M7 | Real synthetic A, B and station standalone and combined. Finish deterministic scenarios, Benchmark provider and source-isolation walkthrough |
 | M8 | Complete direct demonstration, cross-source investigation and seven end-to-end workflows with capability-based behavior |
 | M9 | Compose, CI, benchmarks, endurance, failure recovery, conformance and documentation. Verify clean installations before V1 release |

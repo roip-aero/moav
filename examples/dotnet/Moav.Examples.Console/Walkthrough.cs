@@ -71,15 +71,16 @@ public static class Walkthrough
         var now = DateTimeOffset.UtcNow;
         var from = Timestamp(now - options.HistoryWindow);
         var to = Timestamp(now.AddSeconds(1));
-        var reportHistory = await HistoryAsync(
-            cursor => client.QueryReportHistoryAsync(
-                new HistoryQuery<ReportKey>(selection.ReportStreams, from, to, TimeBasis.Effective, Limit: PageSize, Cursor: cursor),
-                cancellationToken));
+        // Signals first: the later report query then holds the parent of every signal, also when data arrives between.
         var signalHistory = await HistoryAsync(
             cursor => client.QuerySignalHistoryAsync(
                 new HistoryQuery<SignalKey>(
                     [.. selection.SignalStreams.Select(s => new SignalKey(s.ProviderId, s.EntityId, s.Id))],
                     from, to, TimeBasis.Effective, Limit: PageSize, Cursor: cursor),
+                cancellationToken));
+        var reportHistory = await HistoryAsync(
+            cursor => client.QueryReportHistoryAsync(
+                new HistoryQuery<ReportKey>(selection.ReportStreams, from, to, TimeBasis.Effective, Limit: PageSize, Cursor: cursor),
                 cancellationToken));
         log($"Read {reportHistory.Count} report and {signalHistory.Count} signal history items.");
 

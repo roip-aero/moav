@@ -111,20 +111,43 @@ public sealed partial class CompositionTests
         const int capacity = 2;
         await using var trio = new RealTrio(capacity, sourceCapacity: capacity);
         await trio.StartAsync();
+
+        // A source has met backpressure once its buffer and merge queue are full and it holds one more, unadmitted report.
+        static bool Blocked(SyntheticCounts c) => c.Emitted >= 2 * capacity && c.Attempted - c.Emitted - c.Suppressed == 1;
+        SyntheticCounts[] held = [];
+        var unchanged = 0;
+        var started = TimeProvider.System.GetTimestamp();
+        while (unchanged < 25 || !held.All(Blocked))
+        {
+            Assert.True(TimeProvider.System.GetElapsedTime(started) < Sources.Limit, "The producers never all blocked.");
+            trio.Advance();
+            await Task.Delay(10, Token);
+            SyntheticCounts[] now = [.. trio.Demo.GetCounts()];
+            unchanged = now.SequenceEqual(held) ? unchanged + 1 : 0;
+            held = now;
+        }
+
+        // More logical time without a reader changes nothing: the merge queue, the source buffer and one report in each
+        // hand-over are all a source can hold.
         for (var i = 0; i < 100; i++)
         {
             trio.Advance();
         }
 
-        // The merge queue, the source buffer and one report in each hand-over are all a source can hold.
+        await Task.Delay(100, Token);
+        Assert.Equal(held, trio.Demo.GetCounts());
         const int bound = (2 * capacity) + 3;
-        Assert.All(trio.Demo.GetCounts(), c => Assert.InRange(c.Attempted, 0, bound));
+        Assert.All(held, c => Assert.InRange(c.Attempted, (2 * capacity) + 1, bound));
+
         await using var reader = trio.Demo.ReadAsync(Token).GetAsyncEnumerator(Token);
         var received = new List<IncomingReport>();
         while (received.Count < 60)
         {
             received.Add(await Next(reader));
         }
+
+        // Production resumed where it stopped, on every source.
+        Assert.All(trio.Demo.GetCounts().Zip(held), pair => Assert.True(pair.First.Emitted > pair.Second.Emitted));
 
         foreach (var source in trio.All)
         {

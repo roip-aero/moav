@@ -106,6 +106,27 @@ To check host-only behavior, run the gateway command with `--Provider:Type=None`
 
 To try a different synthetic descriptor, copy `contracts/fixtures/a-overview/catalog.json`, change a signal display name or unit and bump the revision. Set `Provider:CatalogPath` in appsettings.json, set `Provider__CatalogPath` in the environment, or pass `--Provider:CatalogPath <absolute-path>` to the gateway. The command line takes precedence. Leave it unset for the embedded catalog.
 
+### Provider types
+
+A gateway process runs one provider type, chosen at startup. From the repository root run `dotnet run --project src/Moav.Gateway -- --Provider:Type=<type>`. It listens on `http://127.0.0.1:5080`. To switch, stop it with Ctrl+C and start it again.
+
+| `Provider:Type` | Sources | Default instance ID |
+| --- | --- | --- |
+| `SyntheticUavA` | UAV A, fixture dataset. Add `--Provider:Dataset=Simulation` for the simulation dataset and its controls | `synthetic-uav-a` |
+| `SyntheticUavB` | UAV B | `synthetic-uav-b` |
+| `GroundStation` | Ground station | `ground-station` |
+| `Demo` | A (simulation dataset), B and the station together | `demo.combined` |
+| `Benchmark` | Load generator with no operations | `benchmark` |
+| `None` | Host probes only | |
+
+For example
+
+```sh
+dotnet run --project src/Moav.Gateway -- --Provider:Type=Demo --Provider:Seed=17
+```
+
+`Provider:Seed`, `Provider:IntervalMs`, `Provider:BufferCapacity` and `Provider:InstanceId` are optional. `Provider:CatalogPath` replaces the catalog of A or B only. In environment variables write `Provider__Type` and so on. Inspect [/api/v1/system/provider](http://127.0.0.1:5080/api/v1/system/provider) for the running sources and [/api/v1/operations](http://127.0.0.1:5080/api/v1/operations) for their controls. History keeps each occurrence's origin and catalog revision, so the same database can be used across provider types.
+
 ### Native history
 
 History defaults to disabled. To record synthetic data, use a writable local directory and keep the path stable across restarts. From the repository root in PowerShell, run

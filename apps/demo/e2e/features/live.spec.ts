@@ -79,8 +79,8 @@ test('subscribes three comparable signals and a report, shows them advancing and
       await expect(stream.getByTestId('validity')).toHaveText(/^(valid|invalid)$/);
       await expect(stream.getByTestId('availability')).toHaveText(/^(present|null|absent)$/);
       await expect(stream.getByTestId('freshness')).toHaveText(/^(fresh|stale)$/);
-      await expect(stream.getByTestId('delivery')).toContainText('everyObservation');
-      await expect(stream.getByTestId('source-timestamp')).toContainText(/\d{4}-\d{2}-\d{2}T|not provided/);
+      await expect(stream.getByTestId('delivery')).toContainText('every observation');
+      await expect(stream.getByTestId('source-timestamp')).toContainText(/\d{2}:\d{2}:\d{2}\.\d{3}|not provided/);
       await expectAdvance(stream.getByTestId('received-timestamp'));
       await expectAdvance(stream.getByTestId('value'));
     }

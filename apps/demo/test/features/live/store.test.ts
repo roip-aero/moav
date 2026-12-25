@@ -104,6 +104,36 @@ describe('live store', () => {
     expect(chartLines(store)).toEqual([[4, 5]]);
   });
 
+  it('subscribes again by itself while the provider of a restarted gateway starts', async () => {
+    const { store, client } = await open();
+    store.addSignal(DEPTH);
+    await advance(250);
+    const starting = new MoavApiError(503, { code: 'PROVIDER_UNAVAILABLE' } as never);
+    client.subscribeErrors.push(starting);
+    handle(client).end({ state: 'faulted', error: starting });
+    await advance(500);
+    expect(store.data.signals.get(DEPTH_ID)).toMatchObject({ error: null });
+    await advance(3000);
+    expect(client.handles).toHaveLength(2);
+    expect(handle(client).options.recovery).toMatchObject({ mode: 'historicalBackfill' });
+    expect(store.data.signals.get(DEPTH_ID)?.status).toBe('live');
+  });
+
+  it('keeps publishing while the SDK subscribes a handle again', async () => {
+    const { store, client } = await open();
+    store.addSignal(DEPTH);
+    await advance(250);
+    const subscribed = handle(client);
+    Object.defineProperty(subscribed, 'ack', {
+      get: () => {
+        throw new Error('The subscription has not been acknowledged yet.');
+      },
+    });
+    subscribed.state = 'interrupted';
+    await advance(250);
+    expect(store.data.signals.get(DEPTH_ID)).toMatchObject({ status: 'interrupted', delivery: undefined });
+  });
+
   it('computes freshness from the descriptor and draws silence as a break', async () => {
     const { store, client } = await open({
       catalog: {

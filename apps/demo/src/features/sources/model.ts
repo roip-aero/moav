@@ -76,6 +76,18 @@ export function degradedMessage(
 export const CONTROL_KINDS = ['pause', 'resume', 'step', 'reset', 'speed', 'scenario', 'sample', 'statistics'] as const;
 export type ControlKind = (typeof CONTROL_KINDS)[number];
 
+/** What the button of a control says. */
+export const CONTROL_LABELS: Readonly<Record<ControlKind, string>> = {
+  pause: 'Pause',
+  resume: 'Resume',
+  step: 'Step',
+  reset: 'Reset',
+  speed: 'Set speed',
+  scenario: 'Run scenario',
+  sample: 'Take sample',
+  statistics: 'Read statistics',
+};
+
 export interface DeclaredControl {
   readonly kind: ControlKind;
   readonly operation: OperationDescriptor;

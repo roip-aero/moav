@@ -4,15 +4,30 @@ defineProps<{ message: string; title?: string }>();
 </script>
 
 <template>
-  <div class="moav-state text-medium-emphasis">
-    <p v-if="title" class="text-subtitle-1">{{ title }}</p>
-    <p>{{ message }}</p>
-    <slot />
+  <div class="empty-state">
+    <p v-if="title" class="moav-subheading title">{{ title }}</p>
+    <p class="moav-muted">{{ message }}</p>
+    <div v-if="$slots.default" class="actions"><slot /></div>
   </div>
 </template>
 
 <style scoped>
-.moav-state {
-  padding: var(--moav-space-sm) 0;
+.empty-state {
+  padding: var(--moav-space-md);
+  border: 1px dashed rgba(var(--v-border-color), 0.32);
+  border-radius: var(--moav-radius-control);
+}
+
+p {
+  margin: 0;
+  max-width: 64ch;
+}
+
+.title {
+  margin-bottom: var(--moav-space-xs);
+}
+
+.actions {
+  margin-top: var(--moav-space-sm);
 }
 </style>

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import SectionCard from '../../components/SectionCard.vue';
 import { BUCKET_COUNTS, FILTER_FLAGS, FLAG_LABELS } from './model';
 import type { FilterFlag, FlagFilter } from './model';
 import { useHistoryStore } from './store';
@@ -32,11 +33,11 @@ function setFlag(flag: FilterFlag, value: FlagFilter): void {
 </script>
 
 <template>
-  <v-card>
-    <v-card-title>Historical investigation</v-card-title>
-    <v-card-text>
+  <SectionCard title="Query">
+    <form class="form" novalidate @submit.prevent="store.run()">
       <v-select
         v-model="store.form.selected"
+        class="wide"
         label="Streams"
         :items="store.options"
         multiple
@@ -45,74 +46,79 @@ function setFlag(flag: FilterFlag, value: FlagFilter): void {
         no-data-text="No signals in the catalog"
         data-testid="history-streams"
       />
-      <v-row dense>
-        <v-col cols="12" sm="6">
-          <v-text-field v-model="store.form.from" label="From (UTC, included)" data-testid="history-from" />
-        </v-col>
-        <v-col cols="12" sm="6">
-          <v-text-field v-model="store.form.to" label="To (UTC, excluded)" data-testid="history-to" />
-        </v-col>
-      </v-row>
-      <div class="d-flex flex-wrap ga-2 mb-4">
+      <v-text-field v-model="store.form.from" label="From (UTC, included)" data-testid="history-from" />
+      <v-text-field v-model="store.form.to" label="To (UTC, excluded)" data-testid="history-to" />
+      <div class="recent wide" role="group" aria-label="Recent intervals">
         <v-btn
           v-for="minutes in RECENT"
           :key="minutes"
           size="small"
-          variant="tonal"
+          :aria-label="`Last ${minutes} min`"
           :data-testid="`history-last-${minutes}`"
           @click="store.lastMinutes(minutes)"
         >
-          Last {{ minutes }} min
+          {{ minutes }} min
         </v-btn>
       </div>
-      <v-row dense>
-        <v-col cols="12" sm="4">
-          <v-select v-model="store.form.mode" label="Mode" :items="MODES" data-testid="history-mode" />
-        </v-col>
-        <v-col cols="12" sm="4">
-          <v-select v-model="store.form.timeBasis" label="Time basis" :items="BASES" data-testid="history-basis" />
-        </v-col>
-        <v-col cols="12" sm="4">
-          <v-select
-            v-model="store.form.qualityPolicy"
-            label="Quality policy"
-            :items="POLICIES"
-            data-testid="history-quality"
-          />
-        </v-col>
-        <v-col v-for="flag in FILTER_FLAGS" :key="flag" cols="12" sm="4">
-          <v-select
-            :model-value="store.form.flags[flag]"
-            :label="`${FLAG_LABELS[flag]} observations`"
-            :items="FILTERS"
-            :data-testid="`history-flag-${flag}`"
-            @update:model-value="setFlag(flag, $event as FlagFilter)"
-          />
-        </v-col>
-        <v-col v-if="store.form.mode === 'numericBuckets'" cols="12" sm="4">
-          <v-select
-            v-model="store.form.bucketCount"
-            label="Buckets"
-            :items="[...BUCKET_COUNTS]"
-            data-testid="history-buckets-count"
-          />
-        </v-col>
-      </v-row>
-      <p v-if="store.queryProblem" class="text-medium-emphasis" role="status" data-testid="history-problem">
+      <v-select v-model="store.form.mode" label="Mode" :items="MODES" data-testid="history-mode" />
+      <v-select
+        v-if="store.form.mode === 'numericBuckets'"
+        v-model="store.form.bucketCount"
+        label="Buckets"
+        :items="[...BUCKET_COUNTS]"
+        data-testid="history-buckets-count"
+      />
+      <v-select v-model="store.form.timeBasis" label="Time basis" :items="BASES" data-testid="history-basis" />
+      <v-select
+        v-model="store.form.qualityPolicy"
+        label="Quality policy"
+        :items="POLICIES"
+        data-testid="history-quality"
+      />
+      <v-select
+        v-for="flag in FILTER_FLAGS"
+        :key="flag"
+        :model-value="store.form.flags[flag]"
+        :label="`${FLAG_LABELS[flag]} observations`"
+        :items="FILTERS"
+        :data-testid="`history-flag-${flag}`"
+        @update:model-value="setFlag(flag, $event as FlagFilter)"
+      />
+      <p v-if="store.queryProblem" class="wide moav-muted moav-caption" role="status" data-testid="history-problem">
         {{ store.queryProblem }}
       </p>
-    </v-card-text>
-    <v-card-actions>
       <v-btn
+        class="wide"
+        type="submit"
         variant="flat"
         color="primary"
         :disabled="store.queryProblem !== null"
         :loading="store.loading"
         data-testid="history-run"
-        @click="store.run()"
       >
         Run query
       </v-btn>
-    </v-card-actions>
-  </v-card>
+    </form>
+  </SectionCard>
 </template>
+
+<style scoped>
+.form {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 17rem), 1fr));
+  gap: 0.75rem;
+  align-items: start;
+  padding-top: var(--moav-space-xs);
+}
+
+.wide {
+  grid-column: 1 / -1;
+  margin: 0;
+}
+
+.recent {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: var(--moav-space-sm);
+}
+</style>

@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url';
 
 /** Repository root (apps/demo/e2e/support → ../../../..). */
 export const repoRoot = fileURLToPath(new URL('../../../../', import.meta.url));
+export const GATEWAY_PROJECT = 'src/Moav.Gateway/Moav.Gateway.csproj';
 /** The demo application directory. */
 export const appRoot = fileURLToPath(new URL('../../', import.meta.url));
 
@@ -31,8 +32,11 @@ export interface GatewayOptions {
 
 export interface Gateway extends OwnedProcess {
   readonly port: number;
-  /** Kills the running process and starts a new one on the same port with the same storage. */
-  restart(): Promise<void>;
+  /**
+   * Kills the running process and starts a new one on the same port with the same storage, with `changes` applied to the
+   * options it was started with.
+   */
+  restart(changes?: GatewayOptions): Promise<void>;
 }
 
 const GATEWAY_LISTENING = /Now listening on:\s*(http:\/\/127\.0\.0\.1:\d+)/;
@@ -49,7 +53,8 @@ export async function startGateway(
   const launch = async (port: number) => {
     const child = spawn(
       'dotnet',
-      ['run', '--project', 'src/Moav.Gateway/Moav.Gateway.csproj', '-c', 'Release', '--no-launch-profile'],
+      // `global-setup.ts` built it, once for the whole run.
+      ['run', '--project', GATEWAY_PROJECT, '-c', 'Release', '--no-build', '--no-launch-profile'],
       {
         cwd: repoRoot,
         env: {
@@ -64,9 +69,8 @@ export async function startGateway(
           Requests__Path: path.join(dataDirectory, 'requests.db'),
           DOTNET_CLI_TELEMETRY_OPTOUT: '1',
           DOTNET_NOLOGO: '1',
-          // Build nodes and the compiler server would outlive the killed tree; keep every process inside it.
+          // A reused build node would outlive the killed tree; keep every process inside it.
           MSBUILDDISABLENODEREUSE: '1',
-          UseSharedCompilation: 'false',
           ...options.env,
         },
         stdio: ['ignore', 'pipe', 'pipe'],
@@ -96,7 +100,8 @@ export async function startGateway(
     },
     output: () => running.output(),
     stop: () => running.stop(),
-    async restart() {
+    async restart(changes) {
+      options = { ...options, ...changes };
       await running.stop();
       running = (await launch(port)).running;
     },
@@ -114,7 +119,8 @@ export async function startAppServer(gatewayUrl: string, timeoutMs = 60_000): Pr
   const vite = path.join(path.dirname(createRequire(import.meta.url).resolve('vite/package.json')), 'bin', 'vite.js');
   const child = spawn(
     process.execPath,
-    [vite, command, '--host', '127.0.0.1', '--port', String(port), '--strictPort'],
+    // Several stacks may serve the same build at once; Vite otherwise refuses a second server for one project.
+    [vite, command, '--host', '127.0.0.1', '--port', String(port), '--strictPort', '--bypass-lock'],
     {
       cwd: appRoot,
       env: { ...process.env, MOAV_GATEWAY_URL: gatewayUrl, NO_COLOR: '1', FORCE_COLOR: '0' },

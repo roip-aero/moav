@@ -4,10 +4,10 @@ const emit = defineEmits<{ retry: [] }>();
 </script>
 
 <template>
-  <v-alert type="error" variant="tonal">
+  <v-alert type="error">
     {{ message }}
     <template #append>
-      <v-btn variant="text" @click="emit('retry')">{{ retryLabel }}</v-btn>
+      <v-btn variant="outlined" size="small" @click="emit('retry')">{{ retryLabel }}</v-btn>
     </template>
   </v-alert>
 </template>

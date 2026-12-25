@@ -4,5 +4,5 @@ defineProps<{ message: string }>();
 </script>
 
 <template>
-  <v-alert type="warning" variant="tonal" role="status">{{ message }}</v-alert>
+  <v-alert type="warning" role="status">{{ message }}</v-alert>
 </template>

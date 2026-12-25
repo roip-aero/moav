@@ -21,10 +21,10 @@ export const STATUS_LOOKS: Readonly<Record<ShownStatus, StatusLook>> = {
   cancellationRequested: { label: 'Cancellation requested', glyph: '◌', tone: 'warning', variant: 'outlined' },
   succeeded: { label: 'Succeeded', glyph: '✓', tone: 'success', variant: 'tonal' },
   failed: { label: 'Failed', glyph: '✕', tone: 'error', variant: 'tonal' },
-  invalidOutput: { label: 'Invalid output', glyph: '⚠', tone: 'error', variant: 'outlined' },
-  rejected: { label: 'Rejected', glyph: '⛔', tone: 'error', variant: 'flat' },
+  invalidOutput: { label: 'Invalid output', glyph: '△', tone: 'error', variant: 'outlined' },
+  rejected: { label: 'Rejected', glyph: '⊗', tone: 'error', variant: 'flat' },
   cancelled: { label: 'Cancelled', glyph: '⊘', tone: 'neutral', variant: 'tonal' },
-  timedOut: { label: 'Timed out', glyph: '⏱', tone: 'warning', variant: 'tonal' },
+  timedOut: { label: 'Timed out', glyph: '◷', tone: 'warning', variant: 'tonal' },
   indeterminate: { label: 'Indeterminate', glyph: '?', tone: 'warning', variant: 'flat' },
 };
 

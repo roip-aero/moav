@@ -1,6 +1,10 @@
 <script setup lang="ts">
-import { computed } from 'vue';
+import { computed, ref, watch } from 'vue';
+import DataView from '../../components/DataView.vue';
 import LoadingState from '../../components/LoadingState.vue';
+import ScrollArea from '../../components/ScrollArea.vue';
+import SectionCard from '../../components/SectionCard.vue';
+import TimeStamp from '../../components/TimeStamp.vue';
 import { useSessionStore } from '../../stores/session';
 import FailureState from './FailureState.vue';
 import FlagList from './FlagList.vue';
@@ -14,71 +18,109 @@ const report = computed(() => store.parent?.data?.item.report);
 const older = computed(
   () => session.catalogRevision !== null && report.value?.catalogRevision !== session.catalogRevision,
 );
+
+// The report opens below the table it was opened from: bring it into view and move the keyboard there.
+interface CardElement {
+  scrollIntoView(options: { block: 'nearest' | 'start' }): void;
+  querySelector(selector: string): { focus(options: { preventScroll: boolean }): void } | null;
+}
+const card = ref<{ $el: CardElement } | null>(null);
+watch(
+  () => store.parent?.data,
+  (data) => {
+    if (!data || !card.value) return;
+    card.value.$el.querySelector('h2')?.focus({ preventScroll: true });
+    card.value.$el.scrollIntoView({ block: 'nearest' });
+  },
+  { flush: 'post' },
+);
 </script>
 
 <template>
-  <v-card v-if="store.parent" data-testid="history-parent">
-    <v-card-title class="d-flex align-center">
-      Parent report
-      <v-btn class="ml-auto" variant="text" size="small" @click="store.closeParent()">Close</v-btn>
-    </v-card-title>
-    <v-card-text>
-      <LoadingState v-if="store.parent.loading" />
-      <FailureState
-        v-else-if="store.parent.failure"
-        :failure="store.parent.failure"
-        @retry="store.openParent(store.parent.ref)"
-      />
-      <template v-else-if="store.parent.data && report">
-        <p v-if="older" class="mb-2" data-testid="history-parent-older">
-          Recorded under an earlier catalog revision; shown with the definition and schema of that time.
-        </p>
-        <dl class="history-facts">
+  <SectionCard v-if="store.parent" ref="card" title="Original report" class="parent" data-testid="history-parent">
+    <template #actions>
+      <v-btn size="x-small" aria-label="Close the original report" @click="store.closeParent()">Close</v-btn>
+    </template>
+    <LoadingState v-if="store.parent.loading" message="Reading the report…" />
+    <FailureState
+      v-else-if="store.parent.failure"
+      :failure="store.parent.failure"
+      @retry="store.openParent(store.parent.ref)"
+    />
+    <template v-else-if="store.parent.data && report">
+      <p v-if="older" class="mb-2" data-testid="history-parent-older">
+        Recorded under an earlier catalog revision; shown with the definition and schema of that time.
+      </p>
+      <div class="columns">
+        <dl class="moav-facts">
+          <dt>Report</dt>
+          <dd>{{ store.parent.data.definition.displayName }} ({{ report.reportId }})</dd>
           <dt>Provider</dt>
           <dd data-testid="history-parent-provider">{{ report.providerId }}</dd>
           <dt>Entity</dt>
           <dd>{{ report.entityId ?? 'none' }}</dd>
-          <dt>Report</dt>
-          <dd>{{ store.parent.data.definition.displayName }} ({{ report.reportId }})</dd>
-          <dt>Catalog revision</dt>
-          <dd data-testid="history-parent-catalog">{{ report.catalogRevision }}</dd>
-          <dt>Schema revision</dt>
+          <dt>Source time</dt>
+          <dd><TimeStamp :value="report.sourceTimestamp" missing="not provided" /></dd>
+          <dt>Receipt time</dt>
+          <dd data-testid="history-parent-received"><TimeStamp :value="report.receivedTimestamp" /></dd>
+          <dt>Flags</dt>
+          <dd><FlagList :flags="report.flags" :validity="report.validity" /></dd>
+          <dt>Schema</dt>
           <dd data-testid="history-parent-schema">
             {{ store.parent.data.schema.schemaId }} version {{ store.parent.data.schema.version }}
           </dd>
-          <dt>Source time</dt>
-          <dd>{{ report.sourceTimestamp ?? 'not supplied' }}</dd>
-          <dt>Receipt time</dt>
-          <dd data-testid="history-parent-received">{{ report.receivedTimestamp }}</dd>
-          <dt>Flags</dt>
-          <dd><FlagList :flags="report.flags" :validity="report.validity" /></dd>
+          <dt>Catalog revision</dt>
+          <dd data-testid="history-parent-catalog" :title="report.catalogRevision">
+            <code>{{ report.catalogRevision.slice(0, 12) }}</code>
+          </dd>
         </dl>
-        <h3 class="text-subtitle-1 mt-3">Signals</h3>
-        <ul class="ml-4">
-          <li v-for="signal in store.parent.data.item.signals" :key="signal.signalId">
-            {{ signal.signalId }}: {{ valueText(signal) }}
-            <FlagList :flags="signal.flags" :validity="signal.validity" />
-          </li>
-        </ul>
-        <h3 class="text-subtitle-1 mt-3">Payload</h3>
-        <pre class="history-json" data-testid="history-parent-payload">{{ exactJson(report.data) }}</pre>
-        <details>
-          <summary>Schema</summary>
-          <pre class="history-json">{{ exactJson(store.parent.data.schema.schema) }}</pre>
-        </details>
-      </template>
-    </v-card-text>
-  </v-card>
+        <div>
+          <h3 class="moav-subheading">Payload</h3>
+          <DataView :value="report.data" label="Report payload" testid="history-parent-payload" />
+        </div>
+      </div>
+      <h3 class="moav-subheading mt-4">Signals taken from it</h3>
+      <ScrollArea label="Signals of the report">
+        <table class="moav-table">
+          <thead>
+            <tr>
+              <th scope="col">Signal</th>
+              <th scope="col">Value</th>
+              <th scope="col">Flags</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr v-for="signal in store.parent.data.item.signals" :key="signal.signalId">
+              <th scope="row">{{ signal.signalId }}</th>
+              <td>{{ valueText(signal) }}</td>
+              <td><FlagList :flags="signal.flags" :validity="signal.validity" /></td>
+            </tr>
+          </tbody>
+        </table>
+      </ScrollArea>
+      <details class="mt-3">
+        <summary class="moav-muted moav-caption">Show the schema</summary>
+        <pre class="schema" tabindex="0" aria-label="Report schema">{{
+          exactJson(store.parent.data.schema.schema)
+        }}</pre>
+      </details>
+    </template>
+  </SectionCard>
 </template>
 
 <style scoped>
-.history-facts {
-  display: grid;
-  grid-template-columns: max-content 1fr;
-  gap: var(--moav-space-xs) var(--moav-space-md);
-  overflow-wrap: anywhere;
+.parent {
+  scroll-margin: 4.5rem 0 var(--moav-space-md);
 }
-.history-json {
+
+.columns {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 18rem), 1fr));
+  gap: var(--moav-space-md) var(--moav-space-lg);
+  align-items: start;
+}
+
+.schema {
   max-height: 20rem;
   overflow: auto;
 }

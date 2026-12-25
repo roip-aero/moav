@@ -5,7 +5,8 @@ import { describe, expect, it } from 'vitest';
 
 // Enforces the reference-application rules on everything under src/:
 // 1. the gateway is reached only through @moav/client (no direct HTTP, WebSocket, SSE or SignalR usage);
-// 2. no fixture identities are hardcoded; everything is discovered from the catalog at runtime.
+// 2. no fixture identities are hardcoded; everything is discovered from the catalog at runtime;
+// 3. components take their colours from the tokens, so both themes stay complete.
 
 const appRoot = fileURLToPath(new URL('../', import.meta.url));
 const srcRoot = path.join(appRoot, 'src');
@@ -22,6 +23,9 @@ const FORBIDDEN_ACCESS: readonly { readonly name: string; readonly pattern: RegE
   { name: 'HTTP client libraries', pattern: /from\s+['"](?:axios|ky|ofetch|undici)['"]/ },
   { name: 'gateway paths', pattern: /['"`/]api\/v1\b|\/hubs\/v1\b/ },
 ];
+
+/** A literal colour: 3, 4, 6 or 8 hexadecimal digits. */
+const HEX_COLOUR = /#(?:[0-9a-f]{3,4}|[0-9a-f]{6}|[0-9a-f]{8})\b/i;
 
 interface Catalog {
   readonly revision: string;
@@ -117,6 +121,14 @@ describe('source rules', () => {
     expect(violations("const id = 'a.level';")).toContain("fixture identity 'a.level'");
     expect(violations('const path = `/api/v1/catalog`;')).toContain('gateway paths');
     expect(violations('const level = data.level; client.getCatalog();')).toEqual([]);
+  });
+
+  it('takes every colour of a component from the tokens', () => {
+    expect('color: #1a2B3c').toMatch(HEX_COLOUR);
+    expect('href="#/live"').not.toMatch(HEX_COLOUR);
+    const components = files.filter((f) => f.endsWith('.vue'));
+    const literal = components.filter((f) => HEX_COLOUR.test(readFileSync(f, 'utf8')));
+    expect(literal.map((f) => path.relative(appRoot, f))).toEqual([]);
   });
 
   it.each(files.map((f) => [path.relative(appRoot, f), f] as const))(

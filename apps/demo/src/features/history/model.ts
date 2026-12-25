@@ -1,5 +1,5 @@
 // Pure rules of the historical investigation: form → query, pages → rows, coverage → warnings, errors → states.
-import { MoavApiError, MoavConnectionError, isLosslessNumber, streamKeyToString } from '@moav/client';
+import { MoavApiError, MoavConnectionError, streamKeyToString } from '@moav/client';
 import type {
   CatalogManifest,
   ExportRequest,
@@ -12,7 +12,9 @@ import type {
   StreamKey,
 } from '@moav/client';
 import { isNumericSignal, requiresEntity, signalLabel } from '../../catalog';
-import { describeError } from '../../format';
+import { describeError, exactJson, formatCount, formatTimestamp, inWords } from '../../format';
+
+export { exactJson };
 
 /** Rows asked for per page of raw observations. */
 export const PAGE_SIZE = 200;
@@ -195,23 +197,6 @@ export function pageIsEmpty(page: SignalHistoryPage): boolean {
   return page.items.every((s) => s.items.length === 0 && (s.buckets ?? []).every((b) => b.totalCount === 0));
 }
 
-/** JSON text that keeps numbers the SDK could not hold in a `number` exactly as received. */
-export function exactJson(value: unknown, indent = ''): string {
-  if (isLosslessNumber(value)) {
-    return value.value;
-  }
-  if (value === null || typeof value !== 'object') {
-    return JSON.stringify(value) ?? 'null';
-  }
-  const inner = `${indent}  `;
-  const list = Array.isArray(value);
-  const parts = list
-    ? value.map((v) => exactJson(v, inner))
-    : Object.entries(value).map(([k, v]) => `${JSON.stringify(k)}: ${exactJson(v, inner)}`);
-  const [open, close] = list ? ['[', ']'] : ['{', '}'];
-  return parts.length ? `${open}\n${inner}${parts.join(`,\n${inner}`)}\n${indent}${close}` : `${open}${close}`;
-}
-
 /** An observation's value as text, keeping explicit `null` apart from a missing value. */
 export function valueText(observation: SignalObservation, unit?: string): string {
   if (observation.availability === 'absent') {
@@ -236,9 +221,10 @@ const RETENTION_REASONS: readonly string[] = ['retention', 'diskPressure'];
 type Gap = HistoryAvailability['receiptCoverage']['gaps'][number];
 
 function gapText(gap: Gap): string {
-  const lost = gap.lostCount === undefined ? '' : `, ${gap.lostCount} lost`;
+  const lost = gap.lostCount === undefined ? '' : `, ${formatCount(gap.lostCount)} lost`;
   const source = gap.providerId === undefined ? '' : `, source ${gap.providerId}`;
-  return `${gap.interval.from} to ${gap.interval.to} (${gap.reason}${source}${lost}${gap.uncertain ? ', uncertain' : ''})`;
+  const interval = `${formatTimestamp(gap.interval.from)} to ${formatTimestamp(gap.interval.to)}`;
+  return `${interval} (${inWords(gap.reason)}${source}${lost}${gap.uncertain ? ', uncertain' : ''})`;
 }
 
 function gapList(gaps: readonly Gap[]): string {

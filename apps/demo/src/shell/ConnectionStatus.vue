@@ -21,6 +21,7 @@ const color = computed(() => TONES[session.linkStatus]);
     <v-chip
       :color="color"
       variant="flat"
+      size="small"
       role="status"
       data-testid="connection-state"
       :data-sdk-state="session.connectionState"
@@ -30,7 +31,6 @@ const color = computed(() => TONES[session.linkStatus]);
     </v-chip>
     <v-btn
       v-if="session.baseUrl !== null && session.linkStatus === 'disconnected'"
-      variant="outlined"
       size="small"
       data-testid="reconnect"
       @click="session.reconnect()"

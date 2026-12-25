@@ -46,26 +46,25 @@ function toggleReport(): void {
           @change="toggleSignal($event.target as unknown as { checked: boolean })"
         />
         <span>{{ node.label }}</span>
-        <span class="text-medium-emphasis">{{ node.detail }}</span>
+        <span class="moav-muted kind">{{ node.detail }}</span>
       </label>
-      <span v-else class="leaf">
+      <span v-else class="leaf plain">
         <span>{{ node.label }}</span>
-        <span class="text-medium-emphasis">{{ node.detail }}, not plottable</span>
+        <span class="moav-muted kind">{{ node.detail }}, not plottable</span>
       </span>
     </template>
     <template v-else>
       <details open>
-        <summary>
-          <span :class="{ 'font-weight-medium': node.type !== 'category' }">{{ node.label }}</span>
-          <span class="text-medium-emphasis ml-2">{{ node.type }}</span>
-          <span v-if="node.detail" class="text-medium-emphasis ml-2">{{ node.detail }}</span>
+        <summary :class="node.type">
+          <span class="name">{{ node.label }}</span>
+          <span class="moav-muted kind">{{ node.type }}</span>
+          <span v-if="node.detail" class="moav-muted kind">{{ node.detail }}</span>
         </summary>
         <v-btn
           v-if="node.report"
           size="x-small"
-          variant="outlined"
-          class="ml-4 my-1"
-          :aria-pressed="reportSelected"
+          class="toggle"
+          :aria-label="`${reportSelected ? 'Remove report' : 'Subscribe report'} ${node.label}`"
           :data-provider="node.report.providerId"
           :data-entity="node.report.entityId ?? ''"
           :data-report="node.report.reportId"
@@ -77,7 +76,7 @@ function toggleReport(): void {
         <ul v-if="node.children.length">
           <DiscoveryNode v-for="child in node.children" :key="child.id" :node="child" />
         </ul>
-        <p v-else class="text-medium-emphasis ml-4">Nothing declared.</p>
+        <p v-else class="moav-muted ml-4">Nothing declared.</p>
       </details>
     </template>
   </li>
@@ -89,18 +88,56 @@ li {
 }
 
 ul {
-  padding-left: var(--moav-space-md);
+  margin-left: 5px;
+  padding-left: 0.75rem;
+  border-left: 1px solid rgba(var(--v-border-color), var(--v-border-opacity));
 }
 
 summary {
-  cursor: pointer;
+  padding: 2px 0;
+}
+
+.name {
+  font-weight: 600;
+}
+
+.category .name {
+  font-weight: 400;
+}
+
+.source .name {
+  font-family: var(--moav-font-display);
+  font-size: var(--moav-text-body);
+}
+
+.kind {
+  margin-left: var(--moav-space-sm);
+}
+
+.toggle {
+  margin: 2px 0 var(--moav-space-xs) 1.125rem;
 }
 
 .leaf {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: var(--moav-space-sm);
-  padding: var(--moav-space-xs) 0;
+  min-height: 1.75rem;
+}
+
+.leaf input {
+  width: 1rem;
+  height: 1rem;
+  margin: 0 var(--moav-space-sm) 0 0;
+  accent-color: rgb(var(--v-theme-primary));
+}
+
+label.leaf {
+  cursor: pointer;
+}
+
+/* Lines up with the names that have a checkbox. */
+.plain {
+  padding-left: 1.5rem;
 }
 </style>

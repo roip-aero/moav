@@ -1,24 +1,30 @@
 <script setup lang="ts">
+// The legend is the readout: each stream's colour, name and current value, or its value under the pointer.
 import { computed, ref } from 'vue';
+import { formatAxis, formatClock, formatValue } from '../../format';
+import { seriesColors } from '../../tokens';
 import { nearest } from './chart';
 import type { Vertex } from './chart';
+import { useMoavStore } from './store';
 import type { Chart } from './store';
 
 const props = defineProps<{ chart: Chart; from: number; to: number }>();
+const store = useMoavStore();
 
 const WIDTH = 600;
 const HEIGHT = 160;
 const PAD = 4;
 /** Colour follows the stream; past eight colours the dash pattern tells them apart. */
-const COLOURS = 8;
+const COLOURS = seriesColors.light.length;
 const DASHES = ['', '8 4', '2 4'];
 
 const span = computed(() => Math.max(props.to - props.from, 1));
 const x = (at: number): number => ((at - props.from) / span.value) * WIDTH;
 const y = (value: number): number =>
   HEIGHT - PAD - ((value - props.chart.min) / (props.chart.max - props.chart.min)) * (HEIGHT - 2 * PAD);
+const ticks = computed(() => [props.chart.max, (props.chart.max + props.chart.min) / 2, props.chart.min]);
 
-const colour = (slot: number): string => `var(--series-${(slot % COLOURS) + 1})`;
+const colour = (slot: number): string => `rgb(var(--v-theme-series-${(slot % COLOURS) + 1}))`;
 const dash = (slot: number): string => DASHES[Math.floor(slot / COLOURS) % DASHES.length] ?? '';
 
 function path(line: readonly Vertex[]): string {
@@ -34,36 +40,40 @@ function onMove(clientX: number, plot: unknown): void {
   hover.value = props.from + ((clientX - box.left) / box.width) * span.value;
 }
 
-const readout = computed(() => {
-  const at = hover.value;
-  if (at === null) return [];
-  return props.chart.series.map((series) => ({
-    id: series.id,
-    label: series.label,
-    value: nearest(series.lines, at, span.value / 50)?.y,
-  }));
-});
-
-const time = (at: number): string => new Date(at).toLocaleTimeString();
+const readout = computed(() =>
+  props.chart.series.map((series) => {
+    const latest = store.data.signals.get(series.id)?.latest;
+    const at = hover.value;
+    const value =
+      at === null
+        ? latest && formatValue(latest, undefined)
+        : nearest(series.lines, at, span.value / 50)?.y.toLocaleString('en', { maximumFractionDigits: 6 });
+    return { id: series.id, slot: series.slot, name: series.name, origin: series.origin, value: value ?? '–' };
+  }),
+);
 </script>
 
 <template>
   <figure class="live-chart" data-testid="unit-chart" :data-unit="chart.unit ?? ''">
-    <figcaption class="text-subtitle-2">{{ chart.title }}</figcaption>
-    <div class="scale">
-      <span>{{ chart.max }}</span>
-      <span>{{ chart.min }}</span>
+    <figcaption>
+      <span class="moav-subheading">{{ chart.title }}</span>
+      <span class="moav-muted moav-caption" data-testid="chart-readout">
+        {{ hover === null ? 'Current values' : `Values at ${formatClock(hover)}` }}
+      </span>
+    </figcaption>
+    <div class="scale moav-muted" aria-hidden="true">
+      <span v-for="(tick, index) in ticks" :key="index">{{ formatAxis(tick) }}</span>
     </div>
     <svg
+      class="plot"
       :viewBox="`0 0 ${WIDTH} ${HEIGHT}`"
       preserveAspectRatio="none"
       role="img"
-      :aria-label="`${chart.title} over receipt time. The table below lists the current values.`"
+      :aria-label="`${chart.title} over receipt time, from ${formatAxis(chart.min)} to ${formatAxis(chart.max)}. The table of current values below has the same streams.`"
       @pointermove="onMove($event.clientX, $event.currentTarget)"
       @pointerleave="hover = null"
     >
-      <line class="grid" x1="0" :x2="WIDTH" :y1="PAD" :y2="PAD" />
-      <line class="grid" x1="0" :x2="WIDTH" :y1="HEIGHT - PAD" :y2="HEIGHT - PAD" />
+      <line v-for="(tick, index) in ticks" :key="index" class="grid" x1="0" :x2="WIDTH" :y1="y(tick)" :y2="y(tick)" />
       <line v-if="hover !== null" class="crosshair" :x1="x(hover)" :x2="x(hover)" y1="0" :y2="HEIGHT" />
       <g v-for="series in chart.series" :key="series.id" data-testid="chart-series">
         <path
@@ -72,94 +82,116 @@ const time = (at: number): string => new Date(at).toLocaleTimeString();
           class="series"
           :d="path(line)"
           :style="{ stroke: colour(series.slot), strokeDasharray: dash(series.slot) }"
-        >
-          <title>{{ series.label }}</title>
-        </path>
+        />
       </g>
     </svg>
-    <div class="times">
-      <span>{{ time(from) }}</span>
+    <div class="times moav-muted">
+      <span>{{ formatClock(from) }}</span>
       <span>receipt time</span>
-      <span>{{ time(to) }}</span>
+      <span>{{ formatClock(to) }}</span>
     </div>
-    <ul class="legend">
-      <li v-for="series in chart.series" :key="series.id">
-        <svg width="24" height="8" aria-hidden="true">
+    <ul class="readout">
+      <li v-for="entry in readout" :key="entry.id">
+        <svg width="20" height="6" aria-hidden="true">
           <line
-            class="series"
+            class="series key"
             x1="2"
-            x2="22"
-            y1="4"
-            y2="4"
-            :style="{ stroke: colour(series.slot), strokeDasharray: dash(series.slot) }"
+            x2="18"
+            y1="3"
+            y2="3"
+            :style="{ stroke: colour(entry.slot), strokeDasharray: dash(entry.slot) }"
           />
         </svg>
-        {{ series.label }}
+        <span class="who">
+          <span class="name">{{ entry.name }}</span>
+          <span class="moav-muted">{{ entry.origin }}</span>
+        </span>
+        <span class="value moav-display">{{ entry.value }}</span>
       </li>
     </ul>
-    <p v-if="hover !== null" class="text-caption" data-testid="chart-readout">
-      {{ time(hover) }}:
-      <span v-for="entry in readout" :key="entry.id" class="mr-3">{{ entry.label }} {{ entry.value ?? '—' }}</span>
-    </p>
   </figure>
 </template>
 
-<style>
-.live-chart {
-  --series-1: #257de0;
-  --series-2: #f47230;
-  --series-3: #00b894;
-  --series-4: #f2a600;
-  --series-5: #ee7fac;
-  --series-6: #008a17;
-  --series-7: #6a4ce2;
-  --series-8: #ec4647;
-}
-
-.v-theme--dark .live-chart {
-  --series-1: #338ced;
-  --series-2: #e76624;
-  --series-3: #00a888;
-  --series-4: #d28e05;
-  --series-5: #e24d8b;
-  --series-6: #0aac23;
-  --series-7: #9887ef;
-  --series-8: #eb6263;
-}
-</style>
-
 <style scoped>
-figure {
+.live-chart {
+  display: grid;
+  grid-template-areas:
+    'caption caption'
+    'scale plot'
+    '. times'
+    'readout readout';
+  grid-template-columns: minmax(2.5rem, max-content) minmax(0, 1fr);
+  column-gap: var(--moav-space-sm);
   margin: 0 0 var(--moav-space-lg);
+  font-size: var(--moav-text-caption);
 }
 
-figure > svg {
-  display: block;
-  width: 100%;
-  height: 10rem;
+figcaption {
+  display: flex;
+  grid-area: caption;
+  align-items: baseline;
+  justify-content: space-between;
 }
 
 .scale {
   display: flex;
-  flex-direction: row-reverse;
+  grid-area: scale;
+  flex-direction: column;
   justify-content: space-between;
-  gap: var(--moav-space-md);
-  font-size: var(--moav-text-caption);
+  text-align: right;
   font-variant-numeric: tabular-nums;
+  line-height: 1;
 }
 
-.scale span:first-child::before {
-  content: 'max ';
-}
-
-.scale span:last-child::before {
-  content: 'min ';
+.plot {
+  display: block;
+  grid-area: plot;
+  width: 100%;
+  height: 10rem;
 }
 
 .times {
   display: flex;
+  grid-area: times;
   justify-content: space-between;
-  font-size: var(--moav-text-caption);
+  font-variant-numeric: tabular-nums;
+}
+
+.readout {
+  display: grid;
+  grid-area: readout;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 13rem), 1fr));
+  gap: var(--moav-space-xs) var(--moav-space-lg);
+  margin: var(--moav-space-sm) 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.readout li {
+  display: flex;
+  align-items: center;
+  gap: var(--moav-space-sm);
+}
+
+.readout svg {
+  flex: none;
+}
+
+.who {
+  display: grid;
+  min-width: 0;
+  margin-right: auto;
+  line-height: 1.3;
+}
+
+.name {
+  font-weight: 600;
+}
+
+.value {
+  font-size: var(--moav-text-readout);
+  font-weight: 600;
+  line-height: 1.2;
 }
 
 .series {
@@ -170,22 +202,36 @@ figure > svg {
   vector-effect: non-scaling-stroke;
 }
 
+.key {
+  stroke-width: 4;
+}
+
 .grid,
 .crosshair {
   stroke: currentcolor;
-  stroke-opacity: 0.15;
+  stroke-opacity: 0.14;
   vector-effect: non-scaling-stroke;
 }
 
 .crosshair {
-  stroke-opacity: 0.5;
+  stroke-opacity: 0.55;
 }
 
-.legend {
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--moav-space-sm) var(--moav-space-md);
-  list-style: none;
-  font-size: var(--moav-text-caption);
+/* The readouts stand beside the plot, level with the traces. */
+@media (min-width: 1000px) {
+  .live-chart {
+    grid-template-areas:
+      'caption caption readout'
+      'scale plot readout'
+      '. times readout';
+    grid-template-columns: minmax(2.5rem, max-content) minmax(0, 1fr) 15rem;
+  }
+
+  .readout {
+    grid-template-columns: minmax(0, 1fr);
+    align-content: center;
+    gap: var(--moav-space-sm);
+    margin: 0 0 0 var(--moav-space-md);
+  }
 }
 </style>

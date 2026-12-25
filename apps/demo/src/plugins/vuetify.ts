@@ -82,6 +82,15 @@ export const vuetify = createVuetify({
     VTextField,
     VTooltip,
   },
+  // One look for every workspace; components state only what differs.
+  defaults: {
+    VAlert: { variant: 'tonal', border: 'start', density: 'compact' },
+    VBtn: { variant: 'outlined' },
+    VCard: { variant: 'flat', border: true },
+    VSelect: { variant: 'outlined', density: 'compact', hideDetails: 'auto', color: 'primary' },
+    VTextField: { variant: 'outlined', density: 'compact', hideDetails: 'auto', color: 'primary' },
+    VTextarea: { variant: 'outlined', density: 'compact', hideDetails: 'auto', color: 'primary' },
+  },
   icons: { defaultSet: 'mdi', aliases, sets: { mdi } },
   // The first paint follows the system; the shell then applies the stored preference.
   theme: {

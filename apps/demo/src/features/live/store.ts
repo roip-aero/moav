@@ -18,7 +18,7 @@ import { computed, ref, shallowRef, watch } from 'vue';
 import { compareSequence, findSignal, sourceOptions } from '../../catalog';
 import { describeError, exactText } from '../../format';
 import { useInvestigationStore } from '../../stores/investigation';
-import { useSessionStore } from '../../stores/session';
+import { PROVIDER_START_RETRY_MS, isProviderStarting, useSessionStore } from '../../stores/session';
 import { segments, silenceLimit, valueRange } from './chart';
 import type { Vertex } from './chart';
 import {
@@ -80,7 +80,9 @@ export interface ReportRow extends Row {
 
 export interface ChartSeries {
   readonly id: string;
-  readonly label: string;
+  readonly name: string;
+  /** Source and entity. */
+  readonly origin: string;
   /** Stable for as long as the stream is selected. */
   readonly slot: number;
   readonly lines: readonly (readonly Vertex[])[];
@@ -150,6 +152,15 @@ function freshRuntime(): Runtime {
 function browserStorage(): PreferenceStorage | undefined {
   try {
     return globalThis.localStorage;
+  } catch {
+    return undefined;
+  }
+}
+
+/** `ack` throws while the SDK subscribes the handle again after a reconnect. */
+function effectiveDelivery(handle: SignalSubscription | ReportSubscription | undefined): string | undefined {
+  try {
+    return handle?.ack.effective?.delivery;
   } catch {
     return undefined;
   }
@@ -354,7 +365,7 @@ export const useMoavStore = defineStore('live', () => {
         return;
       }
       runtime.sub = undefined;
-      if (sub.backfill && error instanceof MoavApiError) {
+      if (sub.backfill && error instanceof MoavApiError && !isProviderStarting(error)) {
         // No history to backfill from: recover from a snapshot instead.
         historyUnavailable = true;
         await subscribe(client, selected, runtime);
@@ -488,6 +499,10 @@ export const useMoavStore = defineStore('live', () => {
     if (error instanceof MoavConnectionError && session.client()?.connectionState !== 'connected') {
       // The session subscribes again once the connection is back.
       session.refreshConnectionState();
+      return;
+    }
+    if (isProviderStarting(error)) {
+      setTimeout(sync, PROVIDER_START_RETRY_MS);
       return;
     }
     runtime.error = describeError(error);
@@ -624,7 +639,7 @@ export const useMoavStore = defineStore('live', () => {
         notice: runtime.sub?.handle?.recoveryError
           ? `Recovery incomplete: ${runtime.sub.handle.recoveryError.message}`
           : runtime.notice,
-        delivery: runtime.sub?.handle?.ack.effective?.delivery,
+        delivery: effectiveDelivery(runtime.sub?.handle),
         origin: runtime.origin,
         updates: runtime.updates,
       };
@@ -681,7 +696,8 @@ export const useMoavStore = defineStore('live', () => {
       });
       group.series.push({
         id: selected.id,
-        label: [source, entity, name].filter(Boolean).join(' · '),
+        name,
+        origin: [source, entity].filter(Boolean).join(', '),
         slot: slots.get(selected.id) ?? 0,
         lines,
       });

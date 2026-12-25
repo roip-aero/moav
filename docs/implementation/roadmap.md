@@ -1,6 +1,6 @@
 # Implementation roadmap
 
-**Status** · M0 to M7 are implemented and verified in CI through [GitHub Actions](../../.github/workflows/ci.yml). The [M5 crash and parity additions](evidence/m5/README.md) and the [M7 walkthroughs and anomaly matrix](evidence/m7/README.md) have so far passed locally only. M3 passed [local SQLite feasibility checks](evidence/m3/README.md#sustained-measurements) at a recorder capacity of 2,048. See the [evidence matrix](requirements.md) for test counts and outstanding V1 requirements.
+**Status** · M0 to M8 are implemented. [GitHub Actions](../../.github/workflows/ci.yml) verifies the build, .NET and Vitest suites, smoke test and packages. It does not run the M8 browser workflows, which passed [locally](m8-evidence.md) (30 Playwright tests), and the CI results of the M8 changes have not been recorded. The [M5 crash and parity additions](evidence/m5/README.md) and the [M7 walkthroughs and anomaly matrix](evidence/m7/README.md) were recorded from local runs only. M3 passed [local SQLite feasibility checks](evidence/m3/README.md#sustained-measurements) at a recorder capacity of 2,048. See the [evidence matrix](requirements.md) for test counts and outstanding V1 requirements.
 
 ## M0 · Foundation
 
@@ -23,7 +23,7 @@
 
 **Exit** · A generated observation reaches both SDKs and the visualization with matching source, entity, timestamp and value. This slice uses one provider. The complete three-source demonstration is required at M7–M8.
 
-**Exit notes** · The [shared fixture](../../contracts/fixtures/a-overview/) drives catalog revision `demo-a-r1`. [LiveSubscriptionTests](../../tests/Moav.Application.Tests/LiveSubscriptionTests.cs) checks exactly-once delivery across snapshot initialization. The [browser smoke](../development.md#smoke-test-and-trace-evidence) matched one live observation across C#, Node and Vue. Two [Playwright tests](../../apps/demo/e2e/live-signal.spec.ts) passed in Edge, including descriptor changes and visible disconnect.
+**Exit notes** · The [shared fixture](../../contracts/fixtures/a-overview/) drives catalog revision `demo-a-r1`. [LiveSubscriptionTests](../../tests/Moav.Application.Tests/LiveSubscriptionTests.cs) checks exactly-once delivery across snapshot initialization. The [browser smoke](../development.md#smoke-test-and-trace-evidence) matched one live observation across C#, Node and Vue. Two Playwright tests passed in Edge, including descriptor changes and visible disconnect. The [M8 browser suite](m8-evidence.md#workflows) has since replaced them.
 
 State is volatile. Overflow closes the subscription with a gap and requires a new snapshot. Automatic restoration, history and operations remain open. Since M1, [generated REST types and drift checks](m2-evidence.md#sdk-fixtures-and-openapi) have landed. CI includes Node 20 and 24.
 
@@ -65,11 +65,18 @@ The [exit record](m6-evidence.md) covers the recovered snapshot, resource limits
 
 M7 leaves these open. DEMO-01 still needs the demonstration in the Vue application, and M8 adds cross-source investigation and the seven workflows. REL-01 still needs endurance and deployment verification, and M9 adds benchmarks, Compose and clean installation checks. API-01 lacks the `/system/capabilities` route.
 
+## M8 · Demonstration and workflows
+
+Complete direct demonstration, cross-source investigation and seven end-to-end workflows with capability-based behavior.
+
+**Exit notes** · The Vue application covers the seven workflows over the three sources. On Windows the .NET solution run passed 2,404 tests with four skips, Vitest 980 with one skip and Playwright 30 of 30. The [exit record](m8-evidence.md) maps each workflow to its test and pictures, and the [runbook](../../apps/demo/README.md#live-demo-runbook) gives the presenter's script. APP-01 and DEMO-01 passed locally. APP-02 stays partial.
+
+M8 leaves these open. One BFF log test failed once in six runs and its cause is unknown. A saturated BFF consumer was not demonstrated. The headless walkthrough and the manual runbook clicks were not run. The Aspire start shows source A only. See [not run and limits](m8-evidence.md#not-run).
+
 ## Remaining milestones
 
 | Stage | Deliverable and exit evidence |
 | --- | --- |
-| M8 | Complete direct demonstration, cross-source investigation and seven end-to-end workflows with capability-based behavior |
 | M9 | Compose, CI, benchmarks, endurance, failure recovery, conformance and documentation. Verify clean installations before V1 release |
 | M10 | Optional isolated fictional transport milestone after V1. Core tests remain independent |
 

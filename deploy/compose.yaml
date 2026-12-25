@@ -1,0 +1,145 @@
+# Local Compose path (docs/specification/operations.md "Development modes"). Synthetic data only, no authentication:
+# every published port binds 127.0.0.1. See deploy/README.md.
+#
+# Keep to plain block YAML: scripts/compose-check.mjs reads this file without Docker and refuses anchors, merge keys
+# and block scalars.
+name: moav
+
+services:
+  gateway:
+    build:
+      context: ..
+      dockerfile: deploy/dotnet.Dockerfile
+      target: gateway
+    environment:
+      ASPNETCORE_ENVIRONMENT: Production
+      ASPNETCORE_URLS: http://0.0.0.0:8080
+      # "gateway" is the name other services use; the loopback names serve the published port and the health check.
+      AllowedHosts: gateway;localhost;127.0.0.1;[::1]
+      Gateway__AllowedOrigins__0: http://127.0.0.1:${MOAV_DEMO_PORT:-8080}
+      Gateway__AllowedOrigins__1: http://localhost:${MOAV_DEMO_PORT:-8080}
+      Provider__Type: Demo
+      History__Enabled: 'true'
+      History__Path: /data/history/history.sqlite
+      Requests__Path: /data/requests/requests.db
+    volumes:
+      # Separate volumes; each holds its database and the -wal and -shm files beside it.
+      - history-data:/data/history
+      - requests-data:/data/requests
+    ports:
+      - '127.0.0.1:${MOAV_GATEWAY_PORT:-5080}:8080'
+    networks:
+      - backend
+      - gateway-edge
+    healthcheck:
+      test: ['CMD', 'bash', '/usr/local/bin/probe.sh', '/health/ready']
+      interval: 5s
+      timeout: 5s
+      retries: 6
+      start_period: 90s
+    # Longer than the gateway's own 15 second shutdown deadline.
+    stop_grace_period: 20s
+    restart: unless-stopped
+
+  demo:
+    build:
+      context: ..
+      dockerfile: deploy/demo.Dockerfile
+    depends_on:
+      - gateway
+    ports:
+      - '127.0.0.1:${MOAV_DEMO_PORT:-8080}:8080'
+    networks:
+      - backend
+      - demo-edge
+    healthcheck:
+      # The web server's own liveness; it stays healthy while the gateway is away, so the page can say so.
+      test: ['CMD', 'wget', '-q', '-O', '/dev/null', 'http://127.0.0.1:8080/health/live']
+      interval: 5s
+      timeout: 5s
+      retries: 6
+      start_period: 5s
+    restart: unless-stopped
+
+  bff:
+    profiles:
+      - bff
+    build:
+      context: ..
+      dockerfile: deploy/dotnet.Dockerfile
+      target: bff
+    depends_on:
+      - gateway
+    environment:
+      ASPNETCORE_ENVIRONMENT: Production
+      ASPNETCORE_URLS: http://0.0.0.0:8080
+      AllowedHosts: bff;localhost;127.0.0.1;[::1]
+      Bff__Gateways__0__Name: primary
+      Bff__Gateways__0__BaseAddress: http://gateway:8080/
+      Bff__DatabasePath: /data/bff/bff-records.db
+    volumes:
+      - bff-data:/data/bff
+    ports:
+      - '127.0.0.1:${MOAV_BFF_PORT:-5090}:8080'
+    networks:
+      - backend
+      - bff-edge
+    healthcheck:
+      test: ['CMD', 'bash', '/usr/local/bin/probe.sh', '/health/live']
+      interval: 5s
+      timeout: 5s
+      retries: 6
+      start_period: 30s
+    restart: unless-stopped
+
+  # A second gateway with the read-only benchmark source, for load measurements. It shares no storage with "gateway".
+  benchmark:
+    profiles:
+      - benchmark
+    build:
+      context: ..
+      dockerfile: deploy/dotnet.Dockerfile
+      target: gateway
+    environment:
+      ASPNETCORE_ENVIRONMENT: Production
+      ASPNETCORE_URLS: http://0.0.0.0:8080
+      AllowedHosts: benchmark;localhost;127.0.0.1;[::1]
+      Gateway__AllowedOrigins__0: http://127.0.0.1:${MOAV_BENCHMARK_PORT:-5081}
+      Provider__Type: Benchmark
+      Provider__Profile: ${MOAV_BENCHMARK_PROFILE:-Sustained}
+      History__Enabled: 'true'
+      History__Path: /data/history/history.sqlite
+      Requests__Path: /data/requests/requests.db
+    volumes:
+      - benchmark-history-data:/data/history
+      - benchmark-requests-data:/data/requests
+    ports:
+      - '127.0.0.1:${MOAV_BENCHMARK_PORT:-5081}:8080'
+    networks:
+      - backend
+      - benchmark-edge
+    healthcheck:
+      test: ['CMD', 'bash', '/usr/local/bin/probe.sh', '/health/ready']
+      interval: 5s
+      timeout: 5s
+      retries: 6
+      start_period: 90s
+    stop_grace_period: 20s
+    restart: unless-stopped
+
+networks:
+  # Service-to-service traffic. No route out of the host.
+  backend:
+    internal: true
+  # Docker cannot publish a port from an internal network, so each published service has an edge network of its own.
+  gateway-edge: {}
+  demo-edge: {}
+  bff-edge: {}
+  benchmark-edge: {}
+
+volumes:
+  history-data: {}
+  requests-data: {}
+  bff-data: {}
+  benchmark-history-data: {}
+  benchmark-requests-data: {}

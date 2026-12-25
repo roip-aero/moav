@@ -91,7 +91,7 @@ function shortRevision(revision: string): string {
         </li>
       </ul>
     </v-navigation-drawer>
-    <v-app-bar height="52" border="b" flat>
+    <v-app-bar height="52" border="b" flat aria-label="Application">
       <v-app-bar-nav-icon
         v-if="!mdAndUp"
         aria-label="Workspaces menu"
@@ -129,7 +129,7 @@ function shortRevision(revision: string): string {
         />
       </template>
     </v-app-bar>
-    <v-main ref="content" tabindex="-1" class="content">
+    <v-main ref="content" tabindex="-1" class="content" aria-label="Workspace content">
       <div class="page">
         <DegradedBanner v-if="banner" :message="banner" class="mb-4" data-testid="degraded-banner" />
         <component :is="current.component" v-if="current" :key="current.id" />

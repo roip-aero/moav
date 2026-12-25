@@ -1,13 +1,31 @@
+using Moav.Contracts.Errors;
+using Moav.Contracts.Requests;
 using Moav.Provider.Abstractions;
 
 namespace Moav.Provider.Demo;
 
 public enum DemoRole { UavA, UavB, Station }
 
+/// <summary>The ports of one composed source. The optional ports default to what the lifecycle object implements.</summary>
 public sealed record DemoSource(DemoRole Role, IMetadataProvider Metadata, IReportSource Stream,
-    IProviderLifecycle Lifecycle, IProviderHealth Health);
+    IProviderLifecycle Lifecycle, IProviderHealth Health)
+{
+    /// <summary>Operation port; required when the source's catalog declares operations.</summary>
+    public IOperationExecutor? Operations { get; init; } = Lifecycle as IOperationExecutor;
 
-public sealed class DemoProvider : IMetadataProvider, IProviderLifecycle, IReportSource, IProviderHealth
+    /// <summary>Session generation authority of this source only.</summary>
+    public ISyntheticSessions? Sessions { get; init; } = Lifecycle as ISyntheticSessions;
+
+    /// <summary>Production counters of this source only.</summary>
+    public IProviderDiagnostics? Diagnostics { get; init; } = Lifecycle as IProviderDiagnostics;
+}
+
+/// <summary>
+/// The fixed combined adapter (ADR-004): one catalog of three origins, a fair merge of their reports, and operations,
+/// session generations, health and diagnostics routed to the owning origin only. Nothing is broadcast.
+/// </summary>
+public sealed class DemoProvider : IMetadataProvider, IProviderLifecycle, IReportSource, IProviderHealth,
+    IOperationExecutor, ISyntheticSessions, IProviderDiagnostics
 {
     private readonly DemoSource[] sources;
     private readonly TimeProvider clock;
@@ -97,6 +115,57 @@ public sealed class DemoProvider : IMetadataProvider, IProviderLifecycle, IRepor
     }
 
     public int ActiveWorkers => merge.ActiveWorkers;
+
+    // Origins are fixed by the published catalog, which lists one source per role in role order.
+    private DemoSource? Owner(string providerId)
+    {
+        if (catalog is not { } published)
+        {
+            return null;
+        }
+
+        for (var i = 0; i < sources.Length; i++)
+        {
+            if (published.Sources[i].ProviderId == providerId)
+            {
+                return sources[i];
+            }
+        }
+
+        return null;
+    }
+
+    /// <inheritdoc />
+    /// <remarks>An unknown origin, or an operation that the named origin does not declare, reaches no source.</remarks>
+    public Task<OperationResult> ExecuteAsync(
+        OperationInvocation invocation, IProgress<RequestProgress> progress, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(invocation);
+        ArgumentNullException.ThrowIfNull(progress);
+        ObjectDisposedException.ThrowIf(state == State.Released, this);
+        cancellationToken.ThrowIfCancellationRequested();
+        var declared = catalog?.Operations?.Any(o => o.ProviderId == invocation.ProviderId &&
+            o.Id == invocation.OperationId && o.Version == invocation.OperationVersion) == true;
+        return declared && Owner(invocation.ProviderId)?.Operations is { } executor
+            ? executor.ExecuteAsync(invocation, progress, cancellationToken)
+            : Task.FromResult(OperationResult.Failure(ErrorCodes.UnknownOperation, "No source offers the operation."));
+    }
+
+    /// <inheritdoc />
+    public long? ConfirmedGeneration(string providerId, string sourceSessionId) =>
+        Owner(providerId)?.Sessions?.ConfirmedGeneration(providerId, sourceSessionId);
+
+    /// <inheritdoc />
+    public IReadOnlyList<SyntheticCounts> GetCounts()
+    {
+        if (catalog is not { } published)
+        {
+            return [];
+        }
+
+        return [.. sources.SelectMany((source, i) => (source.Diagnostics?.GetCounts() ?? [])
+            .Where(c => c.ProviderId == published.Sources[i].ProviderId))];
+    }
 
     public IAsyncEnumerable<IncomingReport> ReadAsync(CancellationToken cancellationToken) =>
         merge.ReadAsync(cancellationToken);

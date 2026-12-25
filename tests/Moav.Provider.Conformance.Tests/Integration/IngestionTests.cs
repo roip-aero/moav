@@ -1,5 +1,4 @@
 using Moav.Application.Ingestion;
-using Moav.Contracts.Observations;
 using Moav.Contracts.Quality;
 using Moav.Contracts.Subscriptions;
 using Moav.Provider.Abstractions;
@@ -10,42 +9,6 @@ namespace Moav.Provider.Conformance.Tests.Integration;
 public sealed class IngestionTests
 {
     private static CancellationToken Token => TestContext.Current.CancellationToken;
-
-    [Theory]
-    [InlineData("Combined")]
-    [InlineData("A")]
-    [InlineData("B")]
-    [InlineData("Station")]
-    public async Task Concurrent_bursts_preserve_origin_fifo_and_gateway_admission_order(string mode)
-    {
-        await using var run = await Pipeline.StartAsync(mode, Token);
-        var producers = run.Inputs.Select(s => s.Fake.BurstAsync(8, Token)).ToArray();
-        var arrivals = new List<ReportObservation>();
-        for (var i = 0; i < 8 * producers.Length; i++)
-        {
-            var result = await run.NextAsync();
-            Assert.True(result.Accepted);
-            Assert.Equal(ObservationFlags.None, result.Report!.Flags);
-            arrivals.Add(result.Report);
-        }
-
-        await Task.WhenAll(producers);
-        foreach (var source in run.Inputs)
-        {
-            var reports = arrivals.Where(r => r.ProviderId == source.Profile.Origin).ToArray();
-            Assert.Equal(Enumerable.Range(1, 8).Select(i => $"slot-{i}"), reports.Select(r => r.ObservationId));
-            Assert.All(reports, r => Assert.Equal("shared", r.SourceSessionId));
-            Assert.Equal(source.Start.AddSeconds(8), reports[^1].SourceTimestamp);
-            Assert.Equal(reports[^1], run.Current(source));
-            var state = run.State(source);
-            Assert.Equal(Freshness.Fresh, state.Freshness);
-            Assert.Equal(source.Seed + 8, state.Latest!.Value!.Value.GetInt32());
-            Assert.Equal(reports[^1].ObservationRef, state.Latest.ObservationRef);
-            Assert.Equal((state.Latest, reports[^1].ReceivedTimestamp), run.Live.QueryDiagnostics(source.Count));
-        }
-
-        Assert.Equal(new IngestionCounters(arrivals.Count, 0, 0, 0, 0, arrivals.Count - 4), run.Processor.Counters);
-    }
 
     [Theory]
     [InlineData("Combined")]

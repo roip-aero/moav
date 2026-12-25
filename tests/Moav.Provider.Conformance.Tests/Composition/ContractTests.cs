@@ -21,13 +21,24 @@ public sealed partial class CompositionTests
             ReportsPerTick = 3,
         };
 
+    private static ProviderUnderTest Combined(RealTrio trio) =>
+        new(trio.Demo, trio.Demo, trio.Demo, trio.Demo)
+        {
+            Advance = _ =>
+            {
+                trio.Advance();
+                return Task.CompletedTask;
+            },
+            ReportsPerTick = 3,
+        };
+
     [Fact]
     public async Task Combined_provider_passes_every_conformance_check()
     {
-        var trios = new List<Trio>();
+        var trios = new List<RealTrio>();
         ProviderUnderTest Create()
         {
-            trios.Add(new Trio());
+            trios.Add(new RealTrio());
             return Combined(trios[^1]);
         }
 
@@ -125,7 +136,7 @@ public sealed partial class CompositionTests
     [Fact]
     public async Task Cancelled_stop_preserves_the_running_session()
     {
-        await using var trio = new Trio();
+        await using var trio = new RealTrio();
         await using var run = Combined(trio);
         await run.StartAsync(Token);
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => run.Lifecycle.StopAsync(new CancellationToken(true)));
@@ -138,7 +149,7 @@ public sealed partial class CompositionTests
     [Fact]
     public async Task Reader_cancellation_before_and_after_start_and_pending_shutdown()
     {
-        await using var trio = new Trio();
+        await using var trio = new RealTrio();
         await using var run = Combined(trio);
         await run.Lifecycle.InitializeAsync(Token);
         await CancelRead();
@@ -148,7 +159,7 @@ public sealed partial class CompositionTests
         Assert.False(pending.IsCompleted);
         await run.Lifecycle.StartAsync(Token);
         await run.Lifecycle.StartAsync(Token);
-        await trio.A.StepAsync(Token);
+        trio.A.Advance();
         Assert.True(await pending.WaitAsync(Limit, Token));
         await reader.DisposeAsync();
         await CancelRead();
@@ -174,14 +185,14 @@ public sealed partial class CompositionTests
     [Fact]
     public async Task Immutable_catalog_covers_replay_and_restart_by_origin()
     {
-        await using var trio = new Trio();
-        await using var other = new Trio();
+        await using var trio = new RealTrio();
+        await using var other = new RealTrio();
         await using var run = Combined(trio);
         await using var replay = Combined(other);
         var catalog = await run.Metadata.LoadCatalogAsync(Token);
         CatalogAssertions.Immutable(catalog);
         var snapshot = JsonSerializer.Serialize(catalog);
-        Assert.Equal(["a.overview-r1", "b.inspection-r1", "station.activity-r1"], catalog.Sources.Select(s => s.Revision));
+        Assert.Equal(["a-sim-r1", "demo-b-r1", "demo-station-r1"], catalog.Sources.Select(s => s.Revision));
         var compiled = CatalogCompiler.Compile(catalog, "test.adapter");
         await run.StartAsync(Token);
         await replay.StartAsync(Token);

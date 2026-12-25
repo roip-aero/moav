@@ -86,6 +86,59 @@ public sealed class ConfigValidationTests
         Assert.Contains("demo-a-r1", output, StringComparison.Ordinal);
     }
 
+    [Theory]
+    [InlineData("None", "no provider configured")]
+    [InlineData("Demo", "(demo.combined)")]
+    [InlineData("SyntheticUavA", "(synthetic-uav-a)")]
+    [InlineData("SyntheticUavB", "demo-b-r1")]
+    [InlineData("GroundStation", "demo-station-r1")]
+    [InlineData("Benchmark", "5000 signal(s)")]
+    public async Task Every_provider_type_is_a_valid_configuration(string type, string expected)
+    {
+        var (code, output) = await ValidateAsync(new() { ["Provider:Type"] = type });
+
+        Assert.True(code == 0, output);
+        Assert.Contains(expected, output, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("SyntheticUavA", "Fixture", "demo-a-r1")]
+    [InlineData("SyntheticUavA", "Simulation", "demo-a-sim-r1")]
+    [InlineData("Demo", "Simulation", "(demo.combined)")]
+    public async Task Dataset_selects_the_catalog_of_a(string type, string dataset, string expected)
+    {
+        var (code, output) = await ValidateAsync(new() { ["Provider:Type"] = type, ["Provider:Dataset"] = dataset });
+
+        Assert.True(code == 0, output);
+        Assert.Contains(expected, output, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("Demo", "Provider:Type", "99")]
+    [InlineData("Demo", "Provider:Type", "")]
+    [InlineData("Demo", "Provider:InstanceId", "Not Valid")]
+    [InlineData("Demo", "Provider:Dataset", "Fixture")]
+    [InlineData("SyntheticUavA", "Provider:Dataset", "Bogus")]
+    [InlineData("SyntheticUavA", "Provider:Dataset", "7")]
+    [InlineData("SyntheticUavA", "Provider:Dataset", "")]
+    [InlineData("Demo", "Provider:CatalogPath", "catalog.json")]
+    [InlineData("GroundStation", "Provider:CatalogPath", "catalog.json")]
+    [InlineData("Benchmark", "Provider:CatalogPath", "catalog.json")]
+    [InlineData("SyntheticUavB", "Provider:CatalogPath", "missing.json")]
+    [InlineData("SyntheticUavB", "Provider:IntervalMs", "0")]
+    [InlineData("GroundStation", "Provider:BufferCapacity", "0")]
+    [InlineData("Benchmark", "Provider:BufferCapacity", "10001")]
+    public async Task Bad_values_of_a_provider_type_exit_one_with_the_option_path(string type, string key, string value)
+    {
+        var settings = new Dictionary<string, string?> { ["Provider:Type"] = type };
+        settings[key] = value;
+
+        var (code, output) = await ValidateAsync(settings);
+
+        Assert.Equal(1, code);
+        Assert.Contains(key, output, StringComparison.Ordinal);
+    }
+
     [Fact]
     public async Task No_provider_is_a_valid_configuration()
     {

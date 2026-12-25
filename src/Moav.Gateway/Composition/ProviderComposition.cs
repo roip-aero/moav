@@ -1,5 +1,9 @@
 using Moav.Provider.Abstractions;
+using Moav.Provider.Benchmark;
+using Moav.Provider.Demo;
+using Moav.Provider.GroundStation;
 using Moav.Provider.SyntheticUavA;
+using Moav.Provider.SyntheticUavB;
 
 namespace Moav.Gateway.Composition;
 
@@ -30,12 +34,6 @@ internal interface IProviderFactory
 /// </summary>
 internal sealed class ProviderComposition : IProviderFactory
 {
-    private sealed class SingleSession(SyntheticUavAProvider provider) : ISyntheticSessions
-    {
-        public long? ConfirmedGeneration(string providerId, string sourceSessionId) =>
-            provider.CurrentSessionId == sourceSessionId && provider.Current.Sources[0].ProviderId == providerId ? 1 : null;
-    }
-
     /// <inheritdoc />
     ComposedProvider? IProviderFactory.Create(ProviderOptions options, TimeProvider time) => Create(options, time);
 
@@ -48,35 +46,86 @@ internal sealed class ProviderComposition : IProviderFactory
         {
             case ProviderType.None:
                 return null;
+            case ProviderType.Demo:
+                return Combined(options, time);
             case ProviderType.SyntheticUavA:
-                var settings = new SyntheticUavAOptions { IntervalMs = options.IntervalMs, CatalogPath = options.CatalogPath };
-                if (options.Seed is { } seed)
-                {
-                    settings.Seed = seed;
-                }
-
-                if (options.BufferCapacity is { } capacity)
-                {
-                    settings.BufferCapacity = capacity;
-                }
-
-                try
-                {
-                    var provider = new SyntheticUavAProvider(settings, time);
-                    return new ComposedProvider(provider, provider, provider)
-                    {
-                        Operations = provider,
-                        // The host starts this adapter once per gateway runtime.
-                        Sessions = new SingleSession(provider)
-                    };
-                }
-                catch (Exception ex) when (settings.CatalogPath is not null &&
-                    ex is IOException or UnauthorizedAccessException or System.Text.Json.JsonException or InvalidOperationException or ArgumentException)
-                {
-                    throw new InvalidOperationException($"Provider:CatalogPath could not load the synthetic catalog: {ex.Message}", ex);
-                }
+                var a = UavA(options, time, options.Dataset ?? SyntheticUavADataset.Fixture);
+                return new(a, a, a) { Operations = a };
+            case ProviderType.SyntheticUavB:
+                var b = UavB(options, time, options.Seed);
+                return new(b, b, b) { Operations = b };
+            case ProviderType.GroundStation:
+                var station = Station(options, time);
+                return new(station, station, station) { Operations = station };
+            case ProviderType.Benchmark:
+                var benchmark = Benchmark(options, time);
+                return new(benchmark, benchmark, benchmark);
             default:
                 throw new InvalidOperationException($"{ProviderOptions.SectionName}:{nameof(ProviderOptions.Type)} '{options.Type}' is not supported.");
+        }
+    }
+
+    // Each origin keeps its own seed, clock-driven schedule, session, buffer and health.
+    private static ComposedProvider Combined(ProviderOptions options, TimeProvider time)
+    {
+        var a = UavA(options, time, SyntheticUavADataset.Simulation);
+        var b = UavB(options, time, options.Seed is { } seed ? unchecked(seed + 1) : null);
+        var station = Station(options, time);
+        var demo = new DemoProvider(
+            [
+                new(DemoRole.UavA, a, a, a, a),
+                new(DemoRole.UavB, b, b, b, b),
+                new(DemoRole.Station, station, station, station, station),
+            ],
+            clock: time);
+        return new(demo, demo, demo) { Operations = demo };
+    }
+
+    private static SyntheticUavAProvider UavA(ProviderOptions options, TimeProvider time, SyntheticUavADataset dataset) =>
+        WithCatalog(options.CatalogPath, () => new SyntheticUavAProvider(
+            new SyntheticUavAOptions
+            {
+                Dataset = dataset,
+                Seed = options.Seed ?? SyntheticUavAOptions.DefaultSeed,
+                IntervalMs = options.IntervalMs,
+                CatalogPath = options.CatalogPath,
+                BufferCapacity = options.BufferCapacity ?? SyntheticUavAOptions.DefaultBufferCapacity,
+            },
+            time));
+
+    private static SyntheticUavBProvider UavB(ProviderOptions options, TimeProvider time, int? seed) =>
+        WithCatalog(options.CatalogPath, () => new SyntheticUavBProvider(
+            new SyntheticUavBOptions
+            {
+                Seed = seed ?? 0,
+                IntervalMs = options.IntervalMs,
+                CatalogPath = options.CatalogPath,
+                BufferCapacity = options.BufferCapacity ?? SyntheticUavBOptions.DefaultBufferCapacity,
+            },
+            time));
+
+    private static GroundStationProvider Station(ProviderOptions options, TimeProvider time) =>
+        new(
+            new GroundStationOptions
+            {
+                IntervalMs = options.IntervalMs,
+                BufferCapacity = options.BufferCapacity ?? GroundStationOptions.DefaultBufferCapacity,
+            },
+            time);
+
+    private static BenchmarkProvider Benchmark(ProviderOptions options, TimeProvider time) =>
+        new(new BenchmarkOptions { BufferCapacity = options.BufferCapacity ?? BenchmarkOptions.DefaultBufferCapacity }, time);
+
+    private static T WithCatalog<T>(string? catalogPath, Func<T> create)
+    {
+        try
+        {
+            return create();
+        }
+        catch (Exception ex) when (catalogPath is not null &&
+            ex is IOException or UnauthorizedAccessException or System.Text.Json.JsonException or InvalidOperationException or ArgumentException)
+        {
+            throw new InvalidOperationException($"Provider:CatalogPath could not load the synthetic catalog: {ex.Message}", ex);
         }
     }
 }

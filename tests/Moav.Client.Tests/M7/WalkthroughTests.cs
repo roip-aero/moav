@@ -326,9 +326,12 @@ public sealed class WalkthroughTests
                     parent = await client.GetHistoryParentAsync(observationRef, Ct);
                     return true;
                 }
-                catch (MoavApiException error) when (error.Status == System.Net.HttpStatusCode.NotFound)
+                catch (MoavApiException error)
+                    when (error.Status == System.Net.HttpStatusCode.NotFound
+                        || (error.Status == System.Net.HttpStatusCode.Conflict && error.Code == "PARENT_PENDING"))
                 {
-                    // Live publication may precede persistence.
+                    // Live publication may precede persistence, and the gateway answers PARENT_PENDING until recording
+                    // catches up.
                     return false;
                 }
             },

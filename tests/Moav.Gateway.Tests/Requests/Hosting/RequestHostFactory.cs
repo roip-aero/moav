@@ -20,12 +20,12 @@ internal sealed class LedgerDirectory : IDisposable
     public string LedgerPath => Path.Combine(root, "requests.db");
 
     /// <summary>
-    /// Deletes the directory. A ledger call still finishing after the host stopped (a request that has only just timed out)
-    /// holds the file for a moment on Windows, so deletion is retried; a lasting lock still fails the test.
+    /// Deletes the directory. A stopped host holds no handle (<see cref="LedgerReleaseTests"/>); a killed gateway process can
+    /// keep one for a moment on Windows, so deletion is retried and a lasting lock still fails the test.
     /// </summary>
     public void Dispose()
     {
-        for (var attempt = 1; ; attempt++)
+        for (var attempt = 1; Directory.Exists(root); attempt++)
         {
             try
             {
@@ -38,6 +38,11 @@ internal sealed class LedgerDirectory : IDisposable
             }
         }
     }
+
+    /// <summary>Deletes the directory now, with no retry: fails while any handle on a file in it is open.</summary>
+    public void DeleteNow() => Directory.Delete(root, recursive: true);
+
+    public bool Exists => Directory.Exists(root);
 
     public string CatalogWithTelemetry()
     {

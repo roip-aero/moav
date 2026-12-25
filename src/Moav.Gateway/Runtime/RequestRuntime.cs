@@ -36,6 +36,7 @@ internal sealed partial class RequestRuntime(
     private volatile RequestDispatcher? dispatcher;
     private volatile bool dispatching;
     private volatile bool closed;
+    private volatile bool abandonedHandlers;
     private IOperationExecutor? executor;
     private Task activation = Task.CompletedTask;
     private Task maintenance = Task.CompletedTask;
@@ -124,9 +125,17 @@ internal sealed partial class RequestRuntime(
         }
 
         var active = running.ActiveExecutions;
+        abandonedHandlers = active > 0;
         await running.DisposeAsync().ConfigureAwait(false);
         await ReportUnresolvedAsync(active).ConfigureAwait(false);
     }
+
+    /// <summary>
+    /// Waits for running ledger calls, so the gateway holds no handle on the file afterwards; call after
+    /// <see cref="StopAsync"/>. Later calls are refused, except while an abandoned handler may still report late evidence.
+    /// </summary>
+    public Task ReleaseLedgerAsync(CancellationToken cancellationToken) =>
+        ledger.DrainAsync(close: !abandonedHandlers, cancellationToken);
 
     public void Dispose() => stopping.Dispose();
 

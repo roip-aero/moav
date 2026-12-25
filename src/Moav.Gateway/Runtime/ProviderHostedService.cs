@@ -188,6 +188,9 @@ internal sealed partial class ProviderHostedService(
 
         await WaitBoundedAsync(requestStop, cancellationToken).ConfigureAwait(false);
         await dispatcher.CloseAllAsync(cancellationToken).ConfigureAwait(false);
+
+        // Last use of the ledger: once the host has stopped, no call holds requests.db open.
+        await WaitBoundedAsync(requests.ReleaseLedgerAsync(CancellationToken.None), cancellationToken).ConfigureAwait(false);
         ingestionMetrics?.Dispose();
         if (provider?.Health is { } health)
         {

@@ -1,4 +1,7 @@
 using System.Text.Json;
+using Microsoft.AspNetCore.Hosting.Server;
+using Microsoft.AspNetCore.Hosting.Server.Features;
+using Microsoft.Extensions.DependencyInjection;
 using Moav.Contracts.Requests;
 using Moav.Contracts.Serialization;
 
@@ -6,6 +9,9 @@ namespace Moav.Client.Tests.Requests.Parity;
 
 public sealed class RequestParityTests
 {
+    // Longer than the guard, so only the guard's token ever ends a wait.
+    private static readonly TimeSpan BeyondGuard = TimeSpan.FromMinutes(2);
+
     [Fact]
     public async Task SharedOutcomesAcrossIndependentClients()
     {
@@ -15,13 +21,13 @@ public sealed class RequestParityTests
         var path = Path.Combine(AppContext.BaseDirectory, "../../../../../scripts/requests/parity.json");
         var cases = JsonSerializer.Deserialize<Scenario[]>(await File.ReadAllTextAsync(path, token), MoavJson.Options)!;
         await using var gateway = new KestrelGateway { Operations = true };
-        await gateway.InitializeAsync();
-        await using var observer = gateway.CreateSdkClient();
+        var address = await StartAsync(gateway, token);
+        await using var observer = CreateClient(address);
         await observer.ConnectAsync(token);
         var cancel = cases.Single(c => c.Stage != null);
         await using var watch = await observer.WatchRequestsAsync(correlationIds: [cancel.Submission.CorrelationId!], cancellationToken: token);
         string id;
-        await using (var owner = gateway.CreateSdkClient())
+        await using (var owner = CreateClient(address))
         {
             await owner.ConnectAsync(token);
             await using var handle = await owner.SubmitAsync(cancel.Submission, token);
@@ -62,15 +68,15 @@ public sealed class RequestParityTests
         Assert.Single(gateway.Invocations, requestId => requestId == id);
         await watch.DisposeAsync();
         Assert.Equal(0, observer.ActiveSubscriptionCount);
-        var timeout = cases.Single(c => c.Submission.TimeoutMs != null);
+        var timeout = cases.Single(c => c.Status == RequestStatus.TimedOut);
         var timedOut = await observer.ExecuteAsync(timeout.Submission, token);
         Check(timeout, timedOut);
 
         // No hub connection for this client. Establish completion before the first wait.
-        await using var offline = gateway.CreateSdkClient();
+        await using var offline = CreateClient(address);
         var missed = cases.Single(c => c.Result != null);
         await using var pending = await offline.SubmitAsync(missed.Submission, token);
-        await Eventually.TrueAsync(async () => (await observer.GetRequestAsync(pending.RequestId, token)).Outcome != null, "terminal REST detail");
+        await Eventually.TrueAsync(async () => (await observer.GetRequestAsync(pending.RequestId, token)).Outcome != null, "terminal REST detail", BeyondGuard);
         var authoritative = await observer.GetRequestAsync(pending.RequestId, token);
         var recovered = await pending.WaitAsync(token);
         Check(missed, recovered);
@@ -90,6 +96,32 @@ public sealed class RequestParityTests
             Assert.Single(gateway.Invocations, invoked => invoked == requestId);
         }
     }
+
+    // Not KestrelGateway.InitializeAsync and CreateSdkClient: their startup and client timeouts are shorter than the guard.
+    private static async Task<Uri> StartAsync(KestrelGateway gateway, CancellationToken token)
+    {
+        gateway.StartServer();
+        var listening = gateway.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>()!.Addresses.First();
+        var address = new Uri(listening.Replace("[::]", "127.0.0.1", StringComparison.Ordinal).TrimEnd('/') + "/");
+        using var http = new HttpClient { BaseAddress = address, Timeout = BeyondGuard };
+        await Eventually.TrueAsync(
+            async () =>
+            {
+                using var response = await http.GetAsync(new Uri("health/ready", UriKind.Relative), token);
+                return response.IsSuccessStatusCode;
+            },
+            "gateway readiness",
+            BeyondGuard);
+        return address;
+    }
+
+    private static CommunicationClient CreateClient(Uri address) => new(new CommunicationClientOptions
+    {
+        BaseAddress = address,
+        ApplicationId = "client-tests",
+        RequestTimeout = BeyondGuard,
+        ConnectTimeout = BeyondGuard,
+    });
 
     private static void Check(Scenario scenario, RequestDetail detail)
     {

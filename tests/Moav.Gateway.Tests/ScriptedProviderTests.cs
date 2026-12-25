@@ -13,7 +13,15 @@ using Moav.Provider.Abstractions;
 
 namespace Moav.Gateway.Tests;
 
+/// <summary>Runs alone: its shutdown bounds are wall-clock measurements, which parallel hosts would distort.</summary>
+[CollectionDefinition(Name, DisableParallelization = true)]
+public sealed class ShutdownTimingGroup
+{
+    public const string Name = "Shutdown timing";
+}
+
 /// <summary>Gateway behaviour driven by a scripted provider: exact inputs, independent expectations, deterministic loss.</summary>
+[Collection(ShutdownTimingGroup.Name)]
 public sealed class ScriptedProviderTests
 {
     private const string ProviderA = "demo.uav-a";

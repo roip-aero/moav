@@ -58,7 +58,7 @@ public sealed class RecoveryTests
         };
         var link = new GatewayLink("primary", client.Client, TimeProvider.System);
         using var connector = new GatewayConnector([link], Options.Create(new BffOptions { RetryDelayMs = 10 }),
-            NullLogger<GatewayConnector>.Instance);
+            TimeProvider.System, NullLogger<GatewayConnector>.Instance);
         await connector.StartAsync(token);
         await Wait.UntilAsync(() => Volatile.Read(ref checks) >= 6);
         await connector.StopAsync(token);

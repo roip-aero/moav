@@ -2,8 +2,10 @@ using System.Collections.Concurrent;
 using System.Net;
 using System.Net.Http.Json;
 using System.Net.ServerSentEvents;
+using System.Net.Sockets;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using System.Text.RegularExpressions;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.Data.Sqlite;
 using Microsoft.Extensions.DependencyInjection;
@@ -125,6 +127,33 @@ public sealed class BffTests : IDisposable
     }
 
     [Fact]
+    public async Task A_reconnect_attempt_that_is_never_answered_does_not_strand_the_gateway_link()
+    {
+        var gateway = await StartGatewayAsync("history.db");
+        var port = gateway.BaseAddress.Port;
+        // Shorter than the default so the test need not sit out the SDK's longest backoff.
+        await using var bff = await StartBffAsync(gateway.BaseAddress, "--Bff:ReconnectStallMs=2000");
+        using var http = Http(bff);
+        var streams = await NumericStreamsAsync(http);
+        await using var consumer = await Consumer.ConnectAsync(http, [streams[0]]);
+        await consumer.NextReadingAsync();
+        await gateway.DisposeAsync();
+        await consumer.NextStateAsync(UpstreamState.Stale);
+
+        // Something accepts the reconnect attempt and then never answers it, as a frozen or half-stopped gateway does.
+        using var silent = new TcpListener(IPAddress.Loopback, port);
+        silent.Start();
+        using var held = await silent.AcceptSocketAsync(Ct).AsTask().WaitAsync(TimeSpan.FromSeconds(40), Ct);
+        silent.Stop();
+
+        var restarted = DateTimeOffset.UtcNow;
+        using var again = await StartGatewayAsync("history.db", port);
+        await Poll.UntilAsync(async () => await UpstreamAsync(http) == UpstreamState.Live, "live status");
+        await consumer.NextStateAsync(UpstreamState.Live);
+        await Poll.UntilAsync(async () => (await consumer.NextReadingAsync()).ReceivedTime > restarted, "readings after restart");
+    }
+
+    [Fact]
     public async Task A_replaced_gateway_history_is_shown_as_incomplete_coverage()
     {
         var gateway = await StartGatewayAsync("history.db");
@@ -177,8 +206,28 @@ public sealed class BffTests : IDisposable
         Assert.NotEmpty((await response.Content.ReadFromJsonAsync<ReadingsDto>(Json, Ct))!.Readings);
         Assert.Contains(observations.CurrentQueryTraceParents, parent => parent.Contains(Trace, StringComparison.Ordinal));
         Assert.NotEmpty(logs.Messages);
-        Assert.DoesNotContain(logs.Messages, message => values.Any(value => message.Contains(value, StringComparison.Ordinal)));
+        Assert.DoesNotContain(logs.Messages, message => values.Any(value => Carries(message, value)));
     }
+
+    [Theory]
+    [InlineData("""{"x":2.812,"y":1}""", "2.812", true)]
+    [InlineData("value=2.812", "2.812", true)]
+    [InlineData("Latest value 2.812.", "2.812", true)]
+    [InlineData("readings [-12.019]", "-12.019", true)]
+    [InlineData("12.8123ms, then the reading 2.812", "2.812", true)]
+    [InlineData("Request finished - 200 - 12.8123ms", "2.812", false)]
+    [InlineData("Received response headers after 2.8127ms - 200", "2.812", false)]
+    [InlineData("Received response headers after 42.812ms - 200", "2.812", false)]
+    [InlineData("10:15:12.812 heartbeat", "2.812", false)]
+    public void A_logged_payload_value_is_told_apart_from_digits_inside_another_number(string message, string value, bool carried) =>
+        Assert.Equal(carried, Carries(message, value));
+
+    /// <summary>
+    /// Whether <paramref name="message"/> holds <paramref name="value"/> as a number of its own. Trace logs are full of
+    /// request durations and timestamps, whose digits can contain a short decimal by chance.
+    /// </summary>
+    private static bool Carries(string message, string value) =>
+        Regex.IsMatch(message, $@"(?<!\d){Regex.Escape(value)}(?!\d|ms\b)", RegexOptions.CultureInvariant);
 
     [Fact]
     public async Task An_unreachable_gateway_does_not_block_start_up_and_bad_requests_are_refused()
@@ -204,7 +253,7 @@ public sealed class BffTests : IDisposable
     private Task<TestGateway> StartGatewayAsync(string history, int port = 0) =>
         TestGateway.StartAsync(Path.Combine(directory, history), observations, port);
 
-    private async Task<WebApplication> StartBffAsync(Uri gateway)
+    private async Task<WebApplication> StartBffAsync(Uri gateway, params string[] settings)
     {
         var app = BffHost.Build(
             [
@@ -216,6 +265,7 @@ public sealed class BffTests : IDisposable
                 "--Bff:DatabasePath=bff.db",
                 "--Bff:CollectIntervalMs=100",
                 "--Bff:RetryDelayMs=100",
+                .. settings,
             ],
             builder =>
             {

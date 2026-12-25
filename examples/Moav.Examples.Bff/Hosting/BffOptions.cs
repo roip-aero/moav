@@ -23,6 +23,12 @@ public sealed class BffOptions
     /// <summary>Delay between attempts to reach a gateway or to re-establish a consumer's interest.</summary>
     public int RetryDelayMs { get; set; } = 500;
 
+    /// <summary>
+    /// How long a gateway may answer requests while the live connection to it is still reconnecting, before the connection
+    /// is replaced. Above the SDK's longest reconnect delay (30 s), so a healthy reconnect is never cut short.
+    /// </summary>
+    public int ReconnectStallMs { get; set; } = 35_000;
+
     public int MaxStreamsPerConsumer { get; set; } = 100;
 
     public void Validate()
@@ -38,6 +44,7 @@ public sealed class BffOptions
         ArgumentException.ThrowIfNullOrWhiteSpace(DatabasePath);
         ArgumentOutOfRangeException.ThrowIfLessThan(CollectIntervalMs, 10);
         ArgumentOutOfRangeException.ThrowIfLessThan(RetryDelayMs, 10);
+        ArgumentOutOfRangeException.ThrowIfLessThan(ReconnectStallMs, 1000);
         ArgumentOutOfRangeException.ThrowIfLessThan(MaxStreamsPerConsumer, 1);
     }
 }

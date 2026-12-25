@@ -1,0 +1,26 @@
+Implement task T-80: Per-source health, provider and diagnostics routes, health hub events and synthetic provider ports.
+You are working in an isolated git worktree of the Moav repository on branch agent/T-80-m7-health-api.
+Read C:/Workspaces/moav/.agents/GOAL.md and C:/Workspaces/moav/.agents/context/architecture.md (absolute paths in the main checkout; the "Orchestrator decisions" section is binding and newer than any copy in this worktree), and these ADR/spec references: docs/decisions/README.md, .agents/context/architecture.md, .agents/context/roadmap-map.md#milestone-m7.
+Files you own (do not touch anything else): src/Moav.Contracts/**, src/Moav.Provider.Abstractions/**, src/Moav.Application/Requests/**, src/Moav.Gateway/**, tests/Moav.Contracts.Tests/**, tests/Moav.Application.Tests/Requests/**, tests/Moav.Gateway.Tests/Health/**, tests/Moav.Gateway.Tests/Requests/**, tests/Moav.Gateway.Tests/ScriptedProvider.cs, packages/client/src/generated/**, tests/Moav.Gateway.Tests/Requests/Subscriptions/**.
+NEVER edit Moav.slnx or Directory.Packages.props: build/test your projects by path (dotnet build <csproj>, dotnet test <csproj>); if you need a NuGet package not centrally declared, use VersionOverride on the PackageReference.
+Acceptance criteria:
+- Provider.Abstractions gains two optional ports with XML docs: ISyntheticSessions { long? ConfirmedGeneration(string providerId, string sourceSessionId) } and IProviderDiagnostics returning per-origin attempted, suppressed, emitted, duplicate, delayed and malformed counts. It also gains constants for the capabilities simulation.pause, .resume, .step, .reset, .speed, .scenario, .sample and .statistics.
+- API-01: GET /api/v1/system/health, /system/provider and /system/diagnostics are served (api.md#rest-under-api-v1). Health lists components (provider, history, requests) and, per origin, connectivity, activity, reasonCode and changedAt (operations.md#configuration-and-startup 4). Diagnostics lists bounded gateway counters and, when the port exists, per-origin synthetic counts. No payloads or stack traces appear.
+- ADR-004: one degraded or faulted origin makes aggregate health degraded, not unhealthy. /health/ready stays 200 while the core is ready. A ScriptedProvider test with three origins proves only the affected origin changes.
+- SUB-01, OPS-03: the hub accepts SubscribeHealth with a connection-scoped subscription ID, sends the ack, then current health, then HealthChanged on transitions, and Unsubscribe releases it (api.md#signalr-hubs-v1-communication). The outbound queue is bounded and coalesces to the latest state per component. A blocked client does not delay the provider's HealthChanged callback or other clients, and no registration remains after disconnect.
+- A request for an origin whose connectivity is not Connected or Degraded is rejected with 503 before durable acceptance, unless the operation declares simulation.resume, .reset, .scenario or .statistics. Other origins still accept work. Paused activity does not block admission (simulation.md#composition-rules 5). Tests cover each branch.
+- The gateway takes the health, diagnostics and session ports from ComposedProvider. SyntheticUavA's existing health is exposed and its current tests stay green.
+- The OpenAPI document includes the new routes and packages/client/src/generated/rest.ts is regenerated with no drift.
+- Do not edit Moav.slnx or Directory.Packages.props: list needed projects/packages in the summary (the orchestrator adds them)
+If C:/Workspaces/moav/.agents/reviews/T-80-findings.md exists (absolute path, outside this worktree), fix every listed blocker in it first.
+Write tests first where the docs require it. Use only invented synthetic data.
+Before finishing run: dotnet build and dotnet test for your projects (-c Release, warnings are errors), dotnet format <csproj> --verify-no-changes, and for npm work: npm run lint, npm run format:check, npm test. Fix failures. Do NOT commit; leave changes in the working tree. End with a short summary of files changed and test results.
+
+ADDITIONAL INSTRUCTIONS (this round):
+RESUME: your previous session on this task was cut off by a usage limit, and its changes are still in the working tree. Review what is already done against every acceptance criterion above. Finish whatever is missing, make all verify commands pass (including any failing tests), and do not redo or revert completed work. Do not commit. End with a summary that lists each acceptance criterion and how it is met.
+
+Also fix the flaky test tests/Moav.Gateway.Tests/Requests/Subscriptions/RequestSubscriptionTests.cs:221 MetricsDistinguishRequestOutcomesWithoutHighCardinalityLabels (fails about 1 run in 6 under the full suite; passes alone). Likely cause: its MeterListener records measurements from other tests running in parallel. Make it filter to its own host's meter instance or tags, without weakening the assertions. Run the Gateway tests 3 times.
+
+Work only inside C:/Workspaces/wt-T-80. Do not commit, push, or change git branches.
+The orchestrator runs the task verify commands EXACTLY as listed (same paths, same script arguments). Before finishing, run every one of them yourself and make each pass; do not rename projects or change script interfaces away from them.
+End with a concise summary per acceptance criterion.

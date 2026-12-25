@@ -167,3 +167,14 @@ M7 delivered the deterministic simulation library, per-source health, provider a
 - **Milestone gate:** Codex returned NOT READY, with 6 high, 6 medium and 1 low finding (`.agents/reviews/M7-gate-review.md`). Fixed in T-98 and T-99 (started by Codex, finished by Claude after Codex hit its weekly limit), with H5, H6 and M6 fixed in T-86.
 - **Gate on main:** 2,262 .NET tests; SDK, demo, Playwright (10) and smoke all green.
 - **Codex's weekly limit** means it is unavailable until Dec 30. Claude implements the remaining work and Gemini reviews it.
+
+## M8 complete: full demo (2026-12-25)
+
+M8 delivered the demo foundation (shell, design tokens, shared session store, e2e harness), the live, history, operations and sources workspaces, the headless three-source acceptance walkthrough, UI polish with seven-workflow Playwright coverage, axe accessibility checks and screenshot evidence (`docs/implementation/m8-screenshots/`), and the exit record and demo runbook:
+
+- **Implementation:** T-90 to T-97, all by Claude. T-96 (polish) used Opus with frontend-design guidance.
+- **Milestone gate:** Codex was unavailable, so the review was split.
+  - **Backend:** Gemini reported 5 findings; a Claude verification rejected all 5.
+  - **UI:** a Claude Opus read-only review found 1 high, 4 medium and 10 low findings, fixed in T-108. A fix check confirmed all of them fixed.
+  - **Gemini's limits:** the free tier could not review the large UI diff (quota) and hallucinated two findings, so it remains the per-task reviewer only.
+- **Gate on main:** 2,408 .NET tests; SDK, demo, Playwright and smoke all green.

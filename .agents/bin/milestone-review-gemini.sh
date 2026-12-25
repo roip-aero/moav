@@ -13,7 +13,7 @@ PR
 [ -n "${5:-}" ] && cat "$5" >> $P
 git diff $B HEAD -- $PATHS > $D
 for attempt in 1 2 3; do
-  if cat $D | timeout 1200 .agents/bin/gemini-run.sh --approval-mode plan -o text -p "$(cat $P)" > .agents/reviews/$M-gate-$PART.md 2> .agents/reviews/$M-gate-$PART.log && grep -q "verdict" .agents/reviews/$M-gate-$PART.md; then break; fi
+  if cat $D | timeout 1200 .agents/bin/gemini-run.sh -m "${GEMINI_GATE_MODEL:-gemini-3.5-flash-lite}" --approval-mode plan -o text -p "$(cat $P)" > .agents/reviews/$M-gate-$PART.md 2> .agents/reviews/$M-gate-$PART.log && grep -q "verdict" .agents/reviews/$M-gate-$PART.md; then break; fi
   echo "[gate] $M $PART attempt $attempt failed; retrying in 90s"; sleep 90
 done
 grep -E "^### |verdict" .agents/reviews/$M-gate-$PART.md

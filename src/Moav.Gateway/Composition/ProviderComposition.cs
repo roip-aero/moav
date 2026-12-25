@@ -113,8 +113,14 @@ internal sealed class ProviderComposition : IProviderFactory
             },
             time);
 
+    internal static BenchmarkOptions BenchmarkSettings(ProviderOptions options) => new()
+    {
+        Profile = options.Profile ?? BenchmarkProfile.Sustained,
+        BufferCapacity = options.BufferCapacity ?? BenchmarkOptions.DefaultBufferCapacity,
+    };
+
     private static BenchmarkProvider Benchmark(ProviderOptions options, TimeProvider time) =>
-        new(new BenchmarkOptions { BufferCapacity = options.BufferCapacity ?? BenchmarkOptions.DefaultBufferCapacity }, time);
+        new(BenchmarkSettings(options), time);
 
     private static T WithCatalog<T>(string? catalogPath, Func<T> create)
     {

@@ -1,5 +1,6 @@
 using Microsoft.Extensions.Options;
 using Moav.Contracts.Identity;
+using Moav.Provider.Benchmark;
 using Moav.Provider.SyntheticUavA;
 
 namespace Moav.Gateway.Composition;
@@ -71,6 +72,9 @@ public sealed class ProviderOptions
 
     /// <summary>Reports buffered by each source for its reader. Null uses the provider default.</summary>
     public int? BufferCapacity { get; set; }
+
+    /// <summary>Rate profile of the benchmark source; only valid for it. Null uses the sustained profile.</summary>
+    public BenchmarkProfile? Profile { get; set; }
 }
 
 /// <summary>Validates <see cref="ProviderOptions"/>; failure messages name the option path.</summary>
@@ -105,6 +109,18 @@ internal sealed class ProviderOptionsValidator : IValidateOptions<ProviderOption
             else if (options.Type == ProviderType.Demo && dataset != SyntheticUavADataset.Simulation)
             {
                 failures.Add($"{Section}:{nameof(ProviderOptions.Dataset)} must be {nameof(SyntheticUavADataset.Simulation)} or omitted for {options.Type}.");
+            }
+        }
+
+        if (options.Profile is { } profile)
+        {
+            if (!Enum.IsDefined(profile))
+            {
+                failures.Add($"{Section}:{nameof(ProviderOptions.Profile)} '{profile}' is not a known benchmark profile.");
+            }
+            else if (options.Type != ProviderType.Benchmark)
+            {
+                failures.Add($"{Section}:{nameof(ProviderOptions.Profile)} is not supported for {options.Type}.");
             }
         }
 

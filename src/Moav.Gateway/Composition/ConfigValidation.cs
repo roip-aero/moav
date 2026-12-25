@@ -78,12 +78,14 @@ internal static class ConfigValidation
 
         ProviderOptions providerOptions;
         IngestionOptions ingestionOptions;
+        GatewayOptions gatewayOptions;
         try
         {
             // Same semantics as ValidateOnStart: every registered options validator runs and all failures are reported.
             provider.GetService<IStartupValidator>()?.Validate();
             providerOptions = provider.GetRequiredService<IOptions<ProviderOptions>>().Value;
             ingestionOptions = provider.GetRequiredService<IOptions<IngestionOptions>>().Value;
+            gatewayOptions = provider.GetRequiredService<IOptions<GatewayOptions>>().Value;
         }
         catch (OptionsValidationException ex)
         {
@@ -97,6 +99,13 @@ internal static class ConfigValidation
         {
             // Binding failures (e.g. an unknown enum value) carry the option path in their message.
             return await FailAsync(output, [ex.Message]).ConfigureAwait(false);
+        }
+
+        // Not a startup failure: a running gateway degrades only history when its storage is unusable. Validation still says so.
+        var history = provider.GetRequiredService<IOptions<HistoryOptions>>().Value;
+        if (history.Enabled && Directory.Exists(history.Path))
+        {
+            return await FailAsync(output, ["History:Path must name a file, not a directory."]).ConfigureAwait(false);
         }
 
         ComposedProvider? composed;
@@ -115,11 +124,14 @@ internal static class ConfigValidation
             return 0;
         }
 
+        // The setting that selected the catalog, so a catalog failure points at what to change.
+        var source = $"{ProviderOptions.SectionName}:{(providerOptions.CatalogPath is null ? nameof(ProviderOptions.Type) : nameof(ProviderOptions.CatalogPath))}";
         try
         {
             await composed.Lifecycle.InitializeAsync(cancellationToken).ConfigureAwait(false);
             var catalog = await composed.Metadata.LoadCatalogAsync(cancellationToken).ConfigureAwait(false);
-            var compiled = CatalogCompiler.Compile(catalog, providerOptions.ResolvedInstanceId, ingestionOptions.MaxDepth);
+            var compiled = CatalogCompiler.Compile(catalog, providerOptions.ResolvedInstanceId, ingestionOptions.MaxDepth,
+                limits: gatewayOptions.ToCatalogLimits());
             await output.WriteLineAsync(
                 $"Configuration valid: provider {providerOptions.Type} ({providerOptions.ResolvedInstanceId}), catalog {compiled.Revision} " +
                 $"with {compiled.Manifest.Reports.Count} report(s) and {compiled.Manifest.Signals.Count} signal(s).").ConfigureAwait(false);
@@ -127,11 +139,11 @@ internal static class ConfigValidation
         }
         catch (CatalogValidationException ex)
         {
-            return await FailAsync(output, ex.Errors.Select(e => "Catalog: " + e)).ConfigureAwait(false);
+            return await FailAsync(output, ex.Errors.Select(e => $"{source} Catalog: {e}")).ConfigureAwait(false);
         }
         catch (Exception ex) when (ex is not OperationCanceledException and not OutOfMemoryException)
         {
-            return await FailAsync(output, [$"Provider preparation failed: {ex.Message}"]).ConfigureAwait(false);
+            return await FailAsync(output, [$"{source} Provider preparation failed: {ex.Message}"]).ConfigureAwait(false);
         }
         finally
         {

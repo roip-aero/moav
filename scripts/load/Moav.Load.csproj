@@ -1,0 +1,28 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- Benchmark and endurance harness (verification.md "Workloads"). Kept outside Moav.slnx, like scripts/history-load. -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <RootNamespace>Moav.Load</RootNamespace>
+    <!-- The gateway runs inside a child of this executable, so catalog schema compilation needs the compile context here. -->
+    <PreserveCompilationContext>true</PreserveCompilationContext>
+    <!-- A console tool: no library synchronization context, and its internal types are only used here. -->
+    <NoWarn>$(NoWarn);CA2007;CA1515</NoWarn>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="../../src/Moav.Gateway/Moav.Gateway.csproj" />
+    <ProjectReference Include="../../src/Moav.Client/Moav.Client.csproj" />
+    <ProjectReference Include="../../src/Moav.Infrastructure.Sqlite/Moav.Infrastructure.Sqlite.csproj" />
+    <ProjectReference Include="../../providers/Moav.Provider.Benchmark/Moav.Provider.Benchmark.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="BenchmarkDotNet" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <None Include="../../src/Moav.Gateway/appsettings.json" Link="gateway/appsettings.json" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
+</Project>

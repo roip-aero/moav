@@ -1,0 +1,3233 @@
+diff --git a/packages/client/src/health.ts b/packages/client/src/health.ts
+index 0ca16f1..517f7a0 100644
+--- a/packages/client/src/health.ts
++++ b/packages/client/src/health.ts
+@@ -83,6 +83,8 @@ export class HealthWatch implements HealthSubscription {
+   readonly #detached = new AbortController();
+   #id = '';
+   #session = '';
++  #generation: string | undefined;
++  readonly #early = new Map<string, SystemHealth>();
+   #events = 0;
+   #registration: Promise<unknown> | undefined;
+   #release: Promise<void> | undefined;
+@@ -102,6 +104,8 @@ export class HealthWatch implements HealthSubscription {
+   async start(id: string, session: string): Promise<void> {
+     this.#id = id;
+     this.#session = session;
++    this.#generation = undefined;
++    this.#early.clear();
+     const signal = this.#controller.signal;
+     const invocation = this.#context.hub.invoke('SubscribeHealth', { subscriptionId: id });
+     this.#registration = invocation;
+@@ -119,7 +123,14 @@ export class HealthWatch implements HealthSubscription {
+     if (ack['accepted'] !== true) this.#id = '';
+     if (ack['accepted'] !== true || ack['subscriptionId'] !== id || ack['gatewaySessionId'] !== session)
+       reader.fail('$', 'unexpected acknowledgement');
++    reader.int64(ack, 'generation', '$');
++    const generation = reader.string(ack, 'generation', '$');
++    if (BigInt(generation) <= 0n) reader.fail('$.generation', 'expected a positive generation');
++    this.#generation = generation;
+     this.state = 'live';
++    const early = this.#early.get(generation);
++    this.#early.clear();
++    if (early) this.#accept(early);
+   }
+ 
+   interrupt(): void {
+@@ -192,13 +203,22 @@ export class HealthWatch implements HealthSubscription {
+     try {
+       const change = validateHealthChanged(payload);
+       if (change.gatewaySessionId !== this.#session) return;
+-      this.#events++;
+-      this.#offer(change.health);
++      if (this.#generation === undefined) {
++        // Bound the latest snapshots retained while waiting for the gateway's generation.
++        if (this.#early.size >= 8 && !this.#early.has(change.generation))
++          reader.fail('$.generation', 'too many health generations before acknowledgement');
++        this.#early.set(change.generation, change.health);
++      } else if (this.#generation === change.generation) this.#accept(change.health);
+     } catch (error) {
+       this.fail(error);
+     }
+   };
+ 
++  #accept(health: SystemHealth): void {
++    this.#events++;
++    this.#offer(health);
++  }
++
+   /** A hub event that arrives during the read is at least as new, so the read is then dropped. */
+   async #reconcile(signal: AbortSignal): Promise<void> {
+     const events = this.#events;
+diff --git a/packages/client/test/health.test.ts b/packages/client/test/health.test.ts
+index b4675bb..07c9a3f 100644
+--- a/packages/client/test/health.test.ts
++++ b/packages/client/test/health.test.ts
+@@ -131,6 +131,40 @@ describe('health reads', () => {
+ });
+ 
+ describe('health subscriptions', () => {
++  it('delivers only the acknowledged generation, including events before the reply', async () => {
++    const { client, hub, ids, emit } = await connected();
++    const invoke = hub.onInvoke;
++    if (!invoke) throw new Error('Missing fake hub handler');
++    const stale = (subscriptionId: string) =>
++      hub.emit('HealthChanged', { ...ack(subscriptionId), generation: '2', health: healthy('obsolete') });
++    hub.onInvoke = (source, method, args) => {
++      if (method === 'SubscribeHealth') {
++        const { subscriptionId } = args[0] as { subscriptionId: string };
++        stale(subscriptionId);
++        emit(subscriptionId, healthy());
++      }
++      return invoke(source, method, args);
++    };
++    const seen: string[] = [];
++    const handle = await client.subscribeHealth((health) => void seen.push(health.status));
++    await tick();
++    stale(nth(ids(), 0));
++    await tick();
++    expect(seen).toEqual(['healthy']);
++    expect(handle.state).toBe('live');
++  });
++
++  it.each([{ generation: '0' }, { gatewaySessionId: 'other' }])('rejects an invalid health ack %o', async (change) => {
++    const { client, hub } = await connected();
++    const invoke = hub.onInvoke;
++    if (!invoke) throw new Error('Missing fake hub handler');
++    hub.onInvoke = async (source, method, args) => {
++      const result = await invoke(source, method, args);
++      return method === 'SubscribeHealth' ? { ...(result as object), ...change } : result;
++    };
++    await expect(client.subscribeHealth(() => undefined)).rejects.toThrow();
++  });
++
+   it('delivers changes only, parses the shared envelope and unsubscribes', async () => {
+     const { client, ids, emit, registrations } = await connected();
+     const seen: SystemHealth[] = [];
+diff --git a/packages/client/test/m7-walkthrough.test.ts b/packages/client/test/m7-walkthrough.test.ts
+new file mode 100644
+index 0000000..50f6108
+--- /dev/null
++++ b/packages/client/test/m7-walkthrough.test.ts
+@@ -0,0 +1,330 @@
++// simulation.md#three-source-acceptance-walkthrough through the TypeScript SDK against the real combined gateway with
++// history, then a restart in each standalone configuration. Origins, entities, streams and operations all come from
++// discovery. Skip with MOAV_SKIP_INTEGRATION=1.
++import { mkdtempSync, rmSync } from 'node:fs';
++import { tmpdir } from 'node:os';
++import { join } from 'node:path';
++import { afterAll, describe, expect, it, vi } from 'vitest';
++import { CommunicationClient } from '../src/index.js';
++import type { ReportKey, SignalObservation, StreamKey, SystemHealth } from '../src/index.js';
++import { startGateway } from './helpers/gateway.js';
++import type { GatewayProcess } from './helpers/gateway.js';
++
++const skip = process.env['MOAV_SKIP_INTEGRATION'] === '1';
++
++/** One discovered source and the streams the walkthrough reads from it. */
++interface Origin {
++  readonly id: string;
++  readonly signal: StreamKey;
++  readonly report: ReportKey;
++}
++
++function must<T>(value: T | null | undefined): T {
++  if (value === null || value === undefined) throw new Error('Expected a value');
++  return value;
++}
++
++const start = (type: string, directory: string): Promise<GatewayProcess> =>
++  startGateway(120_000, false, {
++    Provider__Type: type,
++    Provider__Seed: '17',
++    Provider__IntervalMs: '200',
++    History__Path: join(directory, 'history.sqlite'),
++    Requests__Path: join(directory, 'requests.db'),
++    // Standalone A offers its simulation controls with the dataset the combined adapter runs.
++    ...(type === 'SyntheticUavA' ? { Provider__Dataset: 'Simulation' } : {}),
++  });
++
++const until = <T>(condition: () => T | Promise<T>): Promise<T> =>
++  vi.waitFor(condition, { timeout: 30_000, interval: 50 });
++
++const assert = (condition: boolean, what: string): void => {
++  if (!condition) throw new Error(`Still waiting for ${what}`);
++};
++
++/** Everything discovery offers about the sources, by the same code for every configuration. */
++async function discover(client: CommunicationClient) {
++  const catalog = await client.getCatalog();
++  const origins = catalog.sources.map(({ providerId }): Origin => {
++    const signals = catalog.signals.filter(
++      (s) => s.providerId === providerId && s.unit === 'count' && s.tags.includes('comparable'),
++    );
++    const entities = catalog.entities.filter((e) => e.providerId === providerId);
++    expect([signals.length, entities.length]).toEqual([1, 1]);
++    const [signal, entity] = [must(signals[0]), must(entities[0])];
++    return {
++      id: providerId,
++      signal: { providerId, entityId: entity.id, signalId: signal.id },
++      report: { providerId, entityId: entity.id, reportId: signal.reportId },
++    };
++  });
++  const operations = (await client.getOperations({ limit: 100 })).items;
++  return { catalog, origins, operations };
++}
++
++type Operations = Awaited<ReturnType<typeof discover>>['operations'];
++
++async function control(
++  client: CommunicationClient,
++  operations: Operations,
++  providerId: string,
++  capability: string,
++  input: Record<string, unknown>,
++): Promise<string> {
++  const matches = operations.filter((o) => o.providerId === providerId && o.capabilities.includes(capability));
++  expect(matches).toHaveLength(1);
++  const operation = must(matches[0]);
++  const outcome = await client.execute({
++    providerId,
++    operationId: operation.id,
++    operationVersion: operation.version,
++    idempotencyKey: crypto.randomUUID(),
++    input,
++  });
++  expect(outcome.status).toBe('succeeded');
++  return outcome.requestId;
++}
++
++async function current(client: CommunicationClient, stream: StreamKey) {
++  return must((await client.queryCurrentSignals([stream])).items[0]);
++}
++
++const range = (from: number, to: number) =>
++  ({ from: new Date(from).toISOString(), to: new Date(to).toISOString(), timeBasis: 'received' }) as const;
++
++async function signalHistory(client: CommunicationClient, stream: StreamKey, from: number, to: number) {
++  const page = await client.history.signals({ streams: [stream], ...range(from, to) });
++  expect(page.hasMore).toBe(false);
++  return must(page.items[0]).items.map((i) => i.observation);
++}
++
++async function reportHistory(client: CommunicationClient, report: ReportKey, from: number, to: number) {
++  const page = await client.history.reports({ streams: [report], ...range(from, to) });
++  expect(page.hasMore).toBe(false);
++  return must(page.items[0]).items.map((i) => i.observation);
++}
++
++/** Live publication may precede persistence, so a parent is asked for until it is recorded. */
++const parentOf = (client: CommunicationClient, ref: string) => until(() => client.history.parent(ref));
++
++/** Reads a subscription into a growing array until it closes. */
++function collect<T>(subscription: AsyncIterable<{ readonly observations: readonly T[] }>): T[] {
++  const items: T[] = [];
++  void (async () => {
++    for await (const batch of subscription) items.push(...batch.observations);
++  })().catch(() => undefined); // A stopped gateway ends the loop; the assertions judge what arrived.
++  return items;
++}
++
++describe.skipIf(skip)('M7 three-source walkthrough', { timeout: 600_000 }, () => {
++  const directory = mkdtempSync(join(tmpdir(), 'moav-m7-'));
++  let gateway: GatewayProcess | undefined;
++  const clients: CommunicationClient[] = [];
++
++  const connect = async (): Promise<CommunicationClient> => {
++    const client = new CommunicationClient({ baseUrl: must(gateway).baseUrl, applicationId: 'm7-walkthrough' });
++    clients.push(client);
++    await client.connect();
++    return client;
++  };
++
++  const shutDown = async (): Promise<void> => {
++    await Promise.all(clients.splice(0).map((c) => c.dispose()));
++    await gateway?.stop();
++    gateway = undefined;
++  };
++
++  afterAll(async () => {
++    await shutDown();
++    rmSync(directory, { recursive: true, force: true, maxRetries: 5 });
++  }, 60_000);
++
++  it('keeps three sources isolated and their history through standalone restarts', async () => {
++    gateway = await start('Demo', directory);
++    const client = await connect();
++    const other = await connect();
++    const started = Date.now() - 5_000;
++
++    const { catalog, origins, operations } = await discover(client);
++    expect(new Set(origins.map((o) => o.id)).size).toBe(3);
++    const [a, b, station] = [must(origins[0]), must(origins[1]), must(origins[2])];
++    const adapter = (await client.getSystemInfo()).adapterInstanceId;
++
++    const seen: SystemHealth[] = [];
++    const seenByOther: SystemHealth[] = [];
++    await client.subscribeHealth((value) => void seen.push(value));
++    await other.subscribeHealth((value) => void seenByOther.push(value));
++    const health = (all: SystemHealth[], id: string) => all.at(-1)?.sources.find((s) => s.providerId === id);
++
++    // One client: three comparable signals, then a report.
++    const subscription = await client.subscribeSignals({
++      streams: origins.map((o) => o.signal),
++      delivery: 'everyObservation',
++    });
++    const signals = collect(subscription);
++    const reports = collect(await client.subscribeReports({ streams: [b.report], delivery: 'everyObservation' }));
++    const of = (id: string): SignalObservation[] => signals.filter((s) => s.providerId === id);
++    const newest = (id: string) => must(of(id).at(-1)).observationRef;
++    await until(() =>
++      assert(
++        origins.every((o) => of(o.id).length >= 2) && reports.length > 0,
++        'live values from all three sources and the report',
++      ),
++    );
++
++    // Each parent reference resolves to the report of its own source.
++    const first = new Map<string, SignalObservation>();
++    for (const origin of origins) {
++      const observation = must(of(origin.id)[0]);
++      first.set(origin.id, observation);
++      const parent = await parentOf(client, observation.observationRef);
++      expect(parent.item.report).toMatchObject({
++        providerId: origin.id,
++        reportId: origin.report.reportId,
++        entityId: origin.signal.entityId,
++      });
++      const recorded = parent.item.signals.find((s) => s.signalId === origin.signal.signalId);
++      expect(String(recorded?.value)).toBe(String(observation.value));
++    }
++    const reported = must(reports[0]);
++    expect(reported.providerId).toBe(b.id);
++    expect((await parentOf(client, reported.observationRef)).item.report.providerId).toBe(b.id);
++
++    // Interrupt B through its discovered scenario operation.
++    const scenario = (providerId: string, name: string) =>
++      control(client, operations, providerId, 'simulation.scenario', { scenario: name });
++    const interruptedRequest = await scenario(b.id, 'interrupted');
++    await until(() =>
++      assert(
++        [seen, seenByOther].every((all) => health(all, b.id)?.connectivity === 'reconnecting'),
++        'both clients to see B reconnecting',
++      ),
++    );
++    const interruptedAt = Date.now();
++    const [aCount, stationCount] = [of(a.id).length, of(station.id).length];
++    const stale = await until(async () => {
++      const state = await current(client, b.signal);
++      assert(state.freshness === 'stale', 'B to become stale');
++      return state;
++    });
++    for (const origin of [a, station]) {
++      expect((await current(client, origin.signal)).freshness).toBe('fresh');
++      expect(health(seen, origin.id)).toMatchObject({ connectivity: 'connected', activity: 'active' });
++    }
++    expect(of(a.id).length).toBeGreaterThan(aCount + 10);
++    expect(of(station.id).length).toBeGreaterThan(stationCount + 10);
++    expect(newest(b.id)).toBe(must(stale.latest).observationRef);
++
++    // Recover: B delivers again.
++    const recoveredAt = Date.now();
++    await scenario(b.id, 'normal');
++    const bCount = of(b.id).length;
++    await until(() => assert(of(b.id).length >= bCount + 3, 'B to deliver again'));
++    expect((await current(client, b.signal)).freshness).toBe('fresh');
++
++    // Pause B so current state, history and a new snapshot can be compared. Both clients see the pause.
++    const pauseRequest = await control(client, operations, b.id, 'simulation.pause', {});
++    await until(() =>
++      assert(
++        [seen, seenByOther].every((all) => health(all, b.id)?.activity === 'paused'),
++        'both clients to see B paused',
++      ),
++    );
++    const latest = await until(async () => {
++      const state = must((await current(client, b.signal)).latest);
++      assert(newest(b.id) === state.observationRef, 'live delivery to reach current state');
++      return state;
++    });
++    const history = await until(async () => {
++      const items = await signalHistory(client, b.signal, started, Date.now() + 5_000);
++      assert(items.at(-1)?.observationRef === latest.observationRef, 'history to reach current state');
++      return items;
++    });
++    const again = await other.subscribeSignals({ streams: [b.signal] });
++    expect((await again.snapshot)[0]?.latest?.observationRef).toBe(latest.observationRef);
++    await again.unsubscribe();
++
++    // No current update was delivered twice, none went backwards and each one is recorded once.
++    const live = of(b.id);
++    const liveRefs = live.map((s) => s.observationRef);
++    expect(new Set(liveRefs).size).toBe(liveRefs.length);
++    const sequences = live.map((s) => BigInt(s.ingestionSequence));
++    expect(sequences.every((s, i) => i === 0 || s > must(sequences[i - 1]))).toBe(true);
++    const recordedRefs = history.map((s) => s.observationRef);
++    expect(new Set(recordedRefs).size).toBe(recordedRefs.length);
++    expect(recordedRefs).toEqual(expect.arrayContaining(liveRefs));
++    expect(subscription.deliveryGaps).toHaveLength(0);
++
++    // The interruption is a visible hole in B's history only, and in B's own occurrence numbering.
++    const quietFrom = interruptedAt + 1_000;
++    expect(recoveredAt - quietFrom).toBeGreaterThan(3_000);
++    expect(await signalHistory(client, b.signal, quietFrom, recoveredAt)).toHaveLength(0);
++    expect((await signalHistory(client, a.signal, quietFrom, recoveredAt)).length).toBeGreaterThan(0);
++    expect((await signalHistory(client, station.signal, quietFrom, recoveredAt)).length).toBeGreaterThan(0);
++    const numbers = (await reportHistory(client, b.report, started, Date.now() + 5_000)).map((r) =>
++      Number(must(r.observationId).split('-').at(-1)),
++    );
++    expect(numbers.some((n, i) => i > 0 && n - must(numbers[i - 1]) > 10)).toBe(true);
++    await control(client, operations, b.id, 'simulation.resume', {});
++
++    // A station scenario change reaches the station and neither UAV.
++    const mark = Date.now();
++    const stationRequest = await scenario(station.id, 'out-of-range');
++    await until(() =>
++      assert(of(station.id).filter((s) => String(s.value) === '9999').length >= 5, 'the station scenario values'),
++    );
++    const end = Date.now();
++    for (const origin of [a, b]) {
++      const items = await reportHistory(client, origin.report, mark, end);
++      expect(items.length).toBeGreaterThanOrEqual(3);
++      expect(items.every((r) => r.flags.length === 0)).toBe(true);
++      expect(new Set(items.map((r) => r.sourceSessionId)).size).toBe(1);
++      expect(of(origin.id).every((s) => s.flags.length === 0)).toBe(true);
++      expect(health(seen, origin.id)).toMatchObject({ connectivity: 'connected' });
++    }
++    await scenario(station.id, 'normal');
++
++    // The changes are in the request history of the second client, with their owning source.
++    const requests = (await other.listRequests({ limit: 100 })).items;
++    for (const [requestId, providerId] of [
++      [interruptedRequest, b.id],
++      [pauseRequest, b.id],
++      [stationRequest, station.id],
++    ]) {
++      expect(requests.find((r) => r.requestId === requestId)).toMatchObject({ providerId, status: 'succeeded' });
++    }
++
++    // Ends before any standalone gateway records into the same database.
++    const ended = Date.now();
++    await shutDown();
++
++    for (const [type, expected] of [
++      ['SyntheticUavA', a],
++      ['SyntheticUavB', b],
++      ['GroundStation', station],
++    ] as const) {
++      gateway = await start(type, directory);
++      const standalone = await connect();
++      const found = await discover(standalone);
++      expect(found.origins).toEqual([expected]);
++      expect((await standalone.getSystemInfo()).adapterInstanceId).not.toBe(adapter);
++      expect(found.catalog.revision).not.toBe(catalog.revision);
++      expect(found.operations.length).toBeGreaterThan(0);
++      expect(found.operations.every((o) => o.providerId === expected.id)).toBe(true);
++
++      const next = await standalone.subscribeSignals({ streams: [expected.signal], includeSnapshot: false });
++      const values = collect(next);
++      await until(() => assert(values.length > 0, 'a live value'));
++      expect(values[0]?.catalogRevision).toBe(found.catalog.revision);
++
++      // The combined run's records keep their origin and revision.
++      const old = must(first.get(expected.id));
++      const items = await signalHistory(standalone, expected.signal, started, ended);
++      expect(items.find((s) => s.observationRef === old.observationRef)).toBeDefined();
++      expect(items.every((s) => s.providerId === expected.id && s.catalogRevision === catalog.revision)).toBe(true);
++      const parent = await standalone.history.parent(old.observationRef);
++      expect(parent.item.report).toMatchObject({ providerId: expected.id, catalogRevision: catalog.revision });
++      await shutDown();
++    }
++  });
++});
+diff --git a/packages/client/test/requests-parity.test.ts b/packages/client/test/requests-parity.test.ts
+index 74ec510..8c8b8c6 100644
+--- a/packages/client/test/requests-parity.test.ts
++++ b/packages/client/test/requests-parity.test.ts
+@@ -39,11 +39,16 @@ it.skipIf(process.env['MOAV_SKIP_INTEGRATION'] === '1')(
+     const gateway = await startGateway(90_000, true);
+     const clients: CommunicationClient[] = [];
+     const create = () => {
+-      const client = new CommunicationClient({ baseUrl: gateway.baseUrl });
++      const client = new CommunicationClient({
++        baseUrl: gateway.baseUrl,
++        requestTimeoutMs: 120_000,
++        connectTimeoutMs: 120_000,
++      });
+       clients.push(client);
+       return client;
+     };
+-    const wait = { timeout: 30_000 };
++    // Longer than the C# twin's 90 s guard: a slow machine must not end a wait early.
++    const wait = { timeout: 90_000 };
+     try {
+       const observer = create();
+       await observer.connect();
+diff --git a/providers/Moav.Provider.Benchmark/BenchmarkProvider.cs b/providers/Moav.Provider.Benchmark/BenchmarkProvider.cs
+index 4cb78a6..8c5ea47 100644
+--- a/providers/Moav.Provider.Benchmark/BenchmarkProvider.cs
++++ b/providers/Moav.Provider.Benchmark/BenchmarkProvider.cs
+@@ -30,7 +30,8 @@ public sealed class BenchmarkProvider : IMetadataProvider, IReportSource, IProvi
+     private readonly BenchmarkWorkload workload;
+     private readonly Dictionary<string, long> sessions = new(StringComparer.Ordinal);
+     private readonly Queue<string> sessionOrder = new();
+-    private readonly Queue<ProviderHealthSnapshot> healthOutbox = new();
++    private ProviderHealthSnapshot? pendingHealth;
++    private long skippedHealthTransitions;
+     private State state = State.Created;
+     private BenchmarkRun? run;
+     private TaskCompletionSource<BenchmarkRun?> nextRun = NewRunSignal();
+@@ -79,6 +80,9 @@ public sealed class BenchmarkProvider : IMetadataProvider, IReportSource, IProvi
+     /// <inheritdoc />
+     public ProviderHealthSnapshot Current => current;
+ 
++    /// <summary>Complete pending snapshots replaced while a health subscriber was busy.</summary>
++    public long SkippedHealthTransitions => Interlocked.Read(ref skippedHealthTransitions);
++
+     /// <inheritdoc />
+     /// <remarks>Raised outside the provider's lock, in transition order. Subscriber exceptions are contained.</remarks>
+     public event EventHandler<ProviderHealthSnapshot>? HealthChanged;
+@@ -404,7 +408,12 @@ public sealed class BenchmarkProvider : IMetadataProvider, IReportSource, IProvi
+     private void Transition(SourceConnectivity connectivity, SourceActivity activity, string reasonCode)
+     {
+         current = Health(connectivity, activity, reasonCode);
+-        healthOutbox.Enqueue(current);
++        if (pendingHealth is not null)
++        {
++            Interlocked.Increment(ref skippedHealthTransitions);
++        }
++
++        pendingHealth = current;
+     }
+ 
+     private ProviderHealthSnapshot Health(SourceConnectivity connectivity, SourceActivity activity, string? reasonCode) =>
+@@ -428,7 +437,9 @@ public sealed class BenchmarkProvider : IMetadataProvider, IReportSource, IProvi
+             ProviderHealthSnapshot? next;
+             lock (gate)
+             {
+-                if (!healthOutbox.TryDequeue(out next))
++                next = pendingHealth;
++                pendingHealth = null;
++                if (next is null)
+                 {
+                     publishingHealth = false;
+                     return;
+diff --git a/providers/Moav.Provider.GroundStation/GroundStationProvider.cs b/providers/Moav.Provider.GroundStation/GroundStationProvider.cs
+index beae543..31fe44a 100644
+--- a/providers/Moav.Provider.GroundStation/GroundStationProvider.cs
++++ b/providers/Moav.Provider.GroundStation/GroundStationProvider.cs
+@@ -19,8 +19,8 @@ namespace Moav.Provider.GroundStation;
+ /// <para>Each start opens a new session in the normal scenario, running at speed 1. A reset opens a new session inside the
+ /// running stream and keeps pause, speed and scenario. Session generations increase across both. Observation IDs and
+ /// payloads repeat for equal ordered inputs; source time is the session start plus logical time.</para>
+-/// <para>A full buffer makes production wait, so a slow reader never loses reports. Counts are of production: reports still
+-/// buffered or in flight when the provider stops stay counted as emitted. <see cref="ReadAsync"/> supports one reader; it
++/// <para>A full buffer makes production wait, so a slow reader never loses reports. Only buffered reports count as
++/// emitted. Stopping suppresses any remaining unbuffered occurrences. <see cref="ReadAsync"/> supports one reader; it
+ /// completes on stop after draining the buffer, and at once on release.</para>
+ /// </remarks>
+ public sealed class GroundStationProvider : IMetadataProvider, IReportSource, IProviderLifecycle, IProviderHealth,
+@@ -36,8 +36,10 @@ public sealed class GroundStationProvider : IMetadataProvider, IReportSource, IP
+     private readonly IReadOnlyDictionary<string, AnomalyPlan> scenarios;
+     private readonly Dictionary<string, long> sessions = new(StringComparer.Ordinal);
+     private readonly Queue<string> sessionOrder = new();
+-    private readonly Queue<ProviderHealthSnapshot> healthOutbox = new();
++    private ProviderHealthSnapshot? pendingHealth;
++    private long skippedHealthTransitions;
+     private State state = State.Created;
++    private ReplayJournal? replay;
+     private StationRun? run;
+     private TaskCompletionSource<StationRun?> nextRun = NewRunSignal();
+     private SyntheticCounts finished;
+@@ -92,6 +94,20 @@ public sealed class GroundStationProvider : IMetadataProvider, IReportSource, IP
+     /// <inheritdoc />
+     public ProviderHealthSnapshot Current => current;
+ 
++    /// <summary>Complete pending snapshots replaced while a health subscriber was busy.</summary>
++    public long SkippedHealthTransitions => Interlocked.Read(ref skippedHealthTransitions);
++
++    public IReadOnlyList<ReplaySession> ReplaySessions
++    {
++        get
++        {
++            lock (gate)
++            {
++                return replay?.Snapshot() ?? [];
++            }
++        }
++    }
++
+     /// <inheritdoc />
+     /// <remarks>Raised outside the provider's lock, in transition order. Subscriber exceptions are contained.</remarks>
+     public event EventHandler<ProviderHealthSnapshot>? HealthChanged;
+@@ -158,11 +174,12 @@ public sealed class GroundStationProvider : IMetadataProvider, IReportSource, IP
+                 return Task.CompletedTask;
+             }
+ 
+-            started = new StationRun(time, Period, bufferCapacity, schemaVersion, scenarios, _ => OpenSession());
++            replay ??= new ReplayJournal(ProviderId, StationDefinitions.Catalog.Sources[0].Revision, "station-scenarios-r1", 0, Period);
++            started = new StationRun(time, Period, bufferCapacity, schemaVersion, scenarios, _ => OpenSession(), replay);
+             run = started;
+             state = State.Running;
+             nextRun.TrySetResult(started);
+-            Transition(SourceConnectivity.Connected, SourceActivity.Active, "started");
++            Transition(SourceConnectivity.Connected, SourceActivity.Active, "active-normal");
+         }
+ 
+         // Runs up to its first wait, outside the lock.
+@@ -376,7 +393,16 @@ public sealed class GroundStationProvider : IMetadataProvider, IReportSource, IP
+ 
+                 foreach (var report in batch)
+                 {
+-                    await producing.Buffer.Writer.WriteAsync(report, stop).ConfigureAwait(false);
++                    if (!await producing.Buffer.Writer.WaitToWriteAsync(stop).ConfigureAwait(false))
++                    {
++                        return;
++                    }
++
++                    lock (gate)
++                    {
++                        stop.ThrowIfCancellationRequested();
++                        producing.Admit(report);
++                    }
+                 }
+             }
+         }
+@@ -522,8 +548,9 @@ public sealed class GroundStationProvider : IMetadataProvider, IReportSource, IP
+             { Scenario: StationScenarios.Silent } => (SourceConnectivity.Connected, SourceActivity.Silent, "silent"),
+             _ => (SourceConnectivity.Connected, SourceActivity.Active, "active"),
+         };
++        reason = $"{reason}-{control.Scenario}";
+         var source = current.Sources[0];
+-        if (source.Connectivity != connectivity || source.Activity != activity)
++        if (source.Connectivity != connectivity || source.Activity != activity || source.ReasonCode != reason)
+         {
+             Transition(connectivity, activity, reason);
+         }
+@@ -533,13 +560,18 @@ public sealed class GroundStationProvider : IMetadataProvider, IReportSource, IP
+     private void Transition(SourceConnectivity connectivity, SourceActivity activity, string reasonCode)
+     {
+         current = Health(connectivity, activity, reasonCode);
+-        healthOutbox.Enqueue(current);
++        if (pendingHealth is not null)
++        {
++            Interlocked.Increment(ref skippedHealthTransitions);
++        }
++
++        pendingHealth = current;
+     }
+ 
+     private ProviderHealthSnapshot Health(SourceConnectivity connectivity, SourceActivity activity, string? reasonCode) =>
+         new([new SourceHealth(StationDefinitions.ProviderId, connectivity, activity, reasonCode, time.GetUtcNow())]);
+ 
+-    // Delivers queued transitions outside the gate, one publisher at a time, so handlers see them in order and may call back.
++    // Delivers the newest pending state outside the gate, one publisher at a time, so handlers see them in order and may call back.
+     private void PublishHealth()
+     {
+         lock (gate)
+@@ -557,7 +589,9 @@ public sealed class GroundStationProvider : IMetadataProvider, IReportSource, IP
+             ProviderHealthSnapshot? next;
+             lock (gate)
+             {
+-                if (!healthOutbox.TryDequeue(out next))
++                next = pendingHealth;
++                pendingHealth = null;
++                if (next is null)
+                 {
+                     publishingHealth = false;
+                     return;
+diff --git a/providers/Moav.Provider.GroundStation/StationRun.cs b/providers/Moav.Provider.GroundStation/StationRun.cs
+index faf7aa8..263ce01 100644
+--- a/providers/Moav.Provider.GroundStation/StationRun.cs
++++ b/providers/Moav.Provider.GroundStation/StationRun.cs
+@@ -27,21 +27,21 @@ internal sealed class StationRun
+         int capacity,
+         int schemaVersion,
+         IReadOnlyDictionary<string, AnomalyPlan> scenarios,
+-        Func<long, string> newSessionId)
++        Func<long, string> newSessionId, ReplayJournal replay)
+     {
+         this.time = time;
+         this.schemaVersion = schemaVersion;
+         Scheduler = new SimulationScheduler(time, [period]);
+         // Every behavior is certain, so the pipeline seed has no influence.
+         pipeline = new AnomalyPipeline(seed: 0);
+-        Controller = new SimulationController(Scheduler, pipeline, scenarios, StationScenarios.Normal, newSessionId);
++        epoch = time.GetUtcNow();
++        Controller = new SimulationController(Scheduler, pipeline, scenarios, StationScenarios.Normal, newSessionId, replay, epoch);
+         Buffer = Channel.CreateBounded<IncomingReport>(new BoundedChannelOptions(capacity)
+         {
+             SingleReader = true,
+             SingleWriter = true,
+             FullMode = BoundedChannelFullMode.Wait,
+         });
+-        epoch = time.GetUtcNow();
+         Stopping = stopping.Token;
+     }
+ 
+@@ -58,15 +58,27 @@ internal sealed class StationRun
+ 
+     public AnomalyStatistics Statistics => pipeline.Statistics;
+ 
++    // Called under the provider lock, serialized with Stop and statistics snapshots.
++    public void Admit(IncomingReport report)
++    {
++        if (!Buffer.Writer.TryWrite(report))
++        {
++            throw new InvalidOperationException("The single writer lost its reserved capacity.");
++        }
++
++        pipeline.ConfirmAdmission();
++    }
++
+     public void Reset()
+     {
+-        Controller.Reset();
+         epoch = time.GetUtcNow();
++        Controller.Reset(epoch);
+     }
+ 
+     /// <summary>Scripts the scheduled report and applies the active scenario. Empty for an event of an earlier session.</summary>
+     public IReadOnlyList<IncomingReport> Produce(ScheduledEvent scheduled)
+     {
++        Controller.RecordEvent(scheduled);
+         var state = Controller.State;
+         if (scheduled.Generation != state.Generation)
+         {
+@@ -85,7 +97,7 @@ internal sealed class StationRun
+             state.Generation);
+         return
+         [
+-            .. pipeline.Process(item).Select(emission => new IncomingReport(
++            .. pipeline.Stage(item).Select(emission => new IncomingReport(
+                 emission.Item.ProviderId,
+                 emission.Item.EntityId,
+                 emission.Item.ReportId,
+@@ -103,7 +115,7 @@ internal sealed class StationRun
+         Abandoned = abandon;
+         stopping.Cancel();
+         Buffer.Writer.TryComplete();
+-        pipeline.Reset(Scheduler.Generation + 1);
++        pipeline.AbandonPending();
+         return pipeline.Statistics;
+     }
+ }
+diff --git a/providers/Moav.Provider.SyntheticUavA/SimulationCore.cs b/providers/Moav.Provider.SyntheticUavA/SimulationCore.cs
+index 759f09b..006957f 100644
+--- a/providers/Moav.Provider.SyntheticUavA/SimulationCore.cs
++++ b/providers/Moav.Provider.SyntheticUavA/SimulationCore.cs
+@@ -32,7 +32,16 @@ internal sealed class SimulationCore
+         periods = [.. generator.Periods.Select(p => periodOverride ?? p)];
+         Scheduler = new SimulationScheduler(time, periods);
+         Pipeline = new AnomalyPipeline(seed);
+-        Controller = new SimulationController(Scheduler, Pipeline, definition.Scenarios, NormalScenario, _ => newSessionId());
++        var scenarios = new Dictionary<string, AnomalyPlan>(definition.Scenarios, StringComparer.Ordinal);
++        if (periodOverride is { } period)
++        {
++            // Keep the delay window aligned with the first of every five reports.
++            scenarios["late"] = new AnomalyPlan(scenarios["late"].Behaviors.Select(b =>
++                b with { Start = period, Duration = period, RepeatEvery = period * 5 }));
++        }
++
++        Replay = new ReplayJournal(definition.ProviderId, definition.DatasetRevision, "a-scenarios-r1", seed, periods[0], "speed");
++        Controller = new SimulationController(Scheduler, Pipeline, scenarios, NormalScenario, _ => newSessionId(), Replay, Start);
+     }
+ 
+     /// <summary>Makes controls atomic with the sampling of an event.</summary>
+@@ -42,6 +51,8 @@ internal sealed class SimulationCore
+ 
+     public AnomalyPipeline Pipeline { get; }
+ 
++    public ReplayJournal Replay { get; }
++
+     public SimulationController Controller { get; }
+ 
+     /// <summary>Source time of logical zero for the current lifecycle start.</summary>
+@@ -57,7 +68,7 @@ internal sealed class SimulationCore
+         {
+             Start = start;
+             generator = new DatasetGenerator(definition, seed, start);
+-            Controller.Reset();
++            Controller.Reset(start);
+         }
+     }
+ 
+@@ -67,8 +78,9 @@ internal sealed class SimulationCore
+     /// </summary>
+     public (IReadOnlyList<AnomalyEmission> Emissions, string SessionId) Produce(ScheduledEvent scheduled)
+     {
++        Controller.RecordEvent(scheduled);
+         var sample = generator.Sample(scheduled);
+-        return (sample is null ? [] : Pipeline.Process(sample.ToAnomalyItem()), Controller.State.SessionId);
++        return (sample is null ? [] : Pipeline.Stage(sample.ToAnomalyItem()), Controller.State.SessionId);
+     }
+ 
+     public IncomingReport ToReport(AnomalyItem item, string sessionId)
+diff --git a/providers/Moav.Provider.SyntheticUavA/SimulationSession.cs b/providers/Moav.Provider.SyntheticUavA/SimulationSession.cs
+index 82c7f77..763e1a2 100644
+--- a/providers/Moav.Provider.SyntheticUavA/SimulationSession.cs
++++ b/providers/Moav.Provider.SyntheticUavA/SimulationSession.cs
+@@ -60,8 +60,12 @@ internal sealed class SimulationSession : IProductionSession, IDisposable
+             return;
+         }
+ 
+-        stopping.Cancel();
+-        reports.Writer.TryComplete();
++        lock (core.Gate)
++        {
++            stopping.Cancel();
++            reports.Writer.TryComplete();
++            core.Pipeline.AbandonPending();
++        }
+     }
+ 
+     public void Abandon()
+@@ -89,13 +93,28 @@ internal sealed class SimulationSession : IProductionSession, IDisposable
+                 foreach (var emission in emissions)
+                 {
+                     var report = core.ToReport(emission.Item, sessionId);
+-                    if (!reports.Writer.TryWrite(report))
++                    var ready = reports.Writer.WaitToWriteAsync(stop);
++                    if (!ready.IsCompletedSuccessfully)
+                     {
+                         counters.Waited();
+-                        await reports.Writer.WriteAsync(report, stop).ConfigureAwait(false);
+                     }
+ 
+-                    counters.Emitted();
++                    if (!await ready.ConfigureAwait(false))
++                    {
++                        return null;
++                    }
++
++                    lock (core.Gate)
++                    {
++                        stop.ThrowIfCancellationRequested();
++                        if (!reports.Writer.TryWrite(report))
++                        {
++                            throw new InvalidOperationException("The single writer lost its reserved capacity.");
++                        }
++
++                        core.Pipeline.ConfirmAdmission();
++                        counters.Emitted();
++                    }
+                 }
+ 
+                 (IReadOnlyList<Simulation.Anomalies.AnomalyEmission>, string) Produce()
+@@ -119,6 +138,7 @@ internal sealed class SimulationSession : IProductionSession, IDisposable
+         catch (Exception exception)
+         {
+             Interlocked.Exchange(ref stopped, 1);
++            core.Pipeline.AbandonPending();
+             Contain(commitFault);
+             reports.Writer.TryComplete(exception);
+             ThreadPool.QueueUserWorkItem(static s => s.Contain(s.onFault), this, preferLocal: false);
+diff --git a/providers/Moav.Provider.SyntheticUavA/SyntheticUavAProvider.cs b/providers/Moav.Provider.SyntheticUavA/SyntheticUavAProvider.cs
+index 28654bd..463dc07 100644
+--- a/providers/Moav.Provider.SyntheticUavA/SyntheticUavAProvider.cs
++++ b/providers/Moav.Provider.SyntheticUavA/SyntheticUavAProvider.cs
+@@ -4,6 +4,7 @@ using System.Security.Cryptography;
+ using Moav.Contracts.Errors;
+ using Moav.Contracts.Requests;
+ using Moav.Provider.Abstractions;
++using Moav.Simulation.Control;
+ using Moav.Simulation.Generators;
+ 
+ namespace Moav.Provider.SyntheticUavA;
+@@ -41,6 +42,7 @@ public sealed class SyntheticUavAProvider : IMetadataProvider, IReportSource, IP
+     ISyntheticSessions, IProviderDiagnostics
+ {
+     private const int SessionHistory = 1024;
++    private const int HealthBacklog = 8;
+     private readonly TimeProvider time;
+     private readonly TimeProvider retryClock;
+     private readonly int seed;
+@@ -49,7 +51,10 @@ public sealed class SyntheticUavAProvider : IMetadataProvider, IReportSource, IP
+     private readonly EmbeddedCatalog catalog;
+     private readonly ProductionCounters counters = new();
+     private readonly Lock gate = new();
++    // A queue, not only the newest state: a fault is published later than it is committed, so an immediate restart must
++    // not replace it.
+     private readonly Queue<ProviderHealthSnapshot> healthOutbox = new();
++    private long skippedHealthTransitions;
+     private readonly DatasetDefinition? definition;
+     private readonly TimeSpan? periodOverride;
+     private readonly Dictionary<string, long> fixtureSessions = new(StringComparer.Ordinal);
+@@ -150,6 +155,11 @@ public sealed class SyntheticUavAProvider : IMetadataProvider, IReportSource, IP
+     /// <inheritdoc />
+     public ProviderHealthSnapshot Current => current;
+ 
++    /// <summary>Oldest pending health snapshots discarded because a busy subscriber let the backlog fill.</summary>
++    public long SkippedHealthTransitions => Interlocked.Read(ref skippedHealthTransitions);
++
++    public IReadOnlyList<ReplaySession> ReplaySessions => simulation?.Replay.Snapshot() ?? [];
++
+     /// <inheritdoc />
+     /// <remarks>Simulation mode counts resets and restarts, fixture mode counts starts. The latest 1024 are remembered.</remarks>
+     public long? ConfirmedGeneration(string providerId, string sourceSessionId)
+@@ -251,8 +261,8 @@ public sealed class SyntheticUavAProvider : IMetadataProvider, IReportSource, IP
+ 
+             // Resolve readers waiting for this start before anything else can observe the new state.
+             nextSession.TrySetResult(started);
+-            var (connectivity, activity, _) = RunningHealth();
+-            Transition(connectivity, activity, "started");
++            var (connectivity, activity, reason) = RunningHealth();
++            Transition(connectivity, activity, simulation is null ? "started" : reason);
+         }
+ 
+         // A stop or release in the meantime has already cancelled the session; its loop then ends at once.
+@@ -397,15 +407,16 @@ public sealed class SyntheticUavAProvider : IMetadataProvider, IReportSource, IP
+             return OperationResult.Failure(ErrorCodes.ProviderFailure, "The simulation has not been started.");
+         }
+ 
+-        var result = SimulationOperations.Execute(invocation.OperationId, invocation.Input, core);
++        OperationResult result;
+         lock (gate)
+         {
+-            // Read the controller here, so concurrent controls cannot publish an older state last.
++            // Serialize the applied control and its health transition.
++            result = SimulationOperations.Execute(invocation.OperationId, invocation.Input, core);
+             if (state == State.Running)
+             {
+                 var (connectivity, activity, reason) = RunningHealth();
+                 var source = current.Sources[0];
+-                if (source.Connectivity != connectivity || source.Activity != activity)
++                if (source.Connectivity != connectivity || source.Activity != activity || source.ReasonCode != reason)
+                 {
+                     Transition(connectivity, activity, reason);
+                 }
+@@ -420,7 +431,7 @@ public sealed class SyntheticUavAProvider : IMetadataProvider, IReportSource, IP
+     private (SourceConnectivity, SourceActivity, string) RunningHealth()
+     {
+         var control = simulation?.Controller.State;
+-        return control switch
++        var (connectivity, activity, reason) = control switch
+         {
+             { Scenario: SimulationCore.InterruptedScenario } =>
+                 (SourceConnectivity.Reconnecting, SourceActivity.Unavailable, "interrupted"),
+@@ -428,6 +439,7 @@ public sealed class SyntheticUavAProvider : IMetadataProvider, IReportSource, IP
+             { Scenario: SimulationCore.SilentScenario } => (SourceConnectivity.Connected, SourceActivity.Silent, "silent"),
+             _ => (SourceConnectivity.Connected, SourceActivity.Active, "producing"),
+         };
++        return (connectivity, activity, control is null ? reason : $"{reason}-{control.Scenario}");
+     }
+ 
+     // Both session factories run under the gate.
+@@ -517,6 +529,12 @@ public sealed class SyntheticUavAProvider : IMetadataProvider, IReportSource, IP
+     {
+         var snapshot = Health(connectivity, activity, reasonCode);
+         current = snapshot;
++        if (healthOutbox.Count == HealthBacklog)
++        {
++            healthOutbox.Dequeue();
++            Interlocked.Increment(ref skippedHealthTransitions);
++        }
++
+         healthOutbox.Enqueue(snapshot);
+     }
+ 
+diff --git a/providers/Moav.Provider.SyntheticUavB/InspectionRun.cs b/providers/Moav.Provider.SyntheticUavB/InspectionRun.cs
+index e9ee4a3..0bfeb47 100644
+--- a/providers/Moav.Provider.SyntheticUavB/InspectionRun.cs
++++ b/providers/Moav.Provider.SyntheticUavB/InspectionRun.cs
+@@ -34,7 +34,7 @@ internal sealed class InspectionRun
+         string[] entities,
+         int schemaVersion,
+         IReadOnlyDictionary<string, AnomalyPlan> scenarios,
+-        Func<long, string> newSessionId)
++        Func<long, string> newSessionId, ReplayJournal replay)
+     {
+         this.time = time;
+         this.entities = entities;
+@@ -42,14 +42,14 @@ internal sealed class InspectionRun
+         this.schemaVersion = schemaVersion;
+         Scheduler = new SimulationScheduler(time, [.. entities.Select(_ => period)]);
+         pipeline = new AnomalyPipeline(seed);
+-        Controller = new SimulationController(Scheduler, pipeline, scenarios, InspectionScenarios.Normal, newSessionId);
++        epoch = time.GetUtcNow();
++        Controller = new SimulationController(Scheduler, pipeline, scenarios, InspectionScenarios.Normal, newSessionId, replay, epoch);
+         Buffer = Channel.CreateBounded<IncomingReport>(new BoundedChannelOptions(capacity)
+         {
+             SingleReader = true,
+             SingleWriter = true,
+             FullMode = BoundedChannelFullMode.Wait,
+         });
+-        epoch = time.GetUtcNow();
+         generators = CreateGenerators();
+         Stopping = stopping.Token;
+     }
+@@ -67,16 +67,28 @@ internal sealed class InspectionRun
+ 
+     public AnomalyStatistics Statistics => pipeline.Statistics;
+ 
++    // Called under the provider lock, serialized with Stop and statistics snapshots.
++    public void Admit(IncomingReport report)
++    {
++        if (!Buffer.Writer.TryWrite(report))
++        {
++            throw new InvalidOperationException("The single writer lost its reserved capacity.");
++        }
++
++        pipeline.ConfirmAdmission();
++    }
++
+     public void Reset()
+     {
+-        Controller.Reset();
+         epoch = time.GetUtcNow();
++        Controller.Reset(epoch);
+         generators = CreateGenerators();
+     }
+ 
+     /// <summary>Generates the scheduled event and applies the active scenario. Empty for an event of an earlier session.</summary>
+     public IReadOnlyList<IncomingReport> Produce(ScheduledEvent scheduled)
+     {
++        Controller.RecordEvent(scheduled);
+         var state = Controller.State;
+         if (scheduled.Generation != state.Generation)
+         {
+@@ -94,7 +106,7 @@ internal sealed class InspectionRun
+             state.Generation);
+         return
+         [
+-            .. pipeline.Process(item).Select(emission => new IncomingReport(
++            .. pipeline.Stage(item).Select(emission => new IncomingReport(
+                 emission.Item.ProviderId,
+                 emission.Item.EntityId,
+                 emission.Item.ReportId,
+@@ -112,7 +124,7 @@ internal sealed class InspectionRun
+         Abandoned = abandon;
+         stopping.Cancel();
+         Buffer.Writer.TryComplete();
+-        pipeline.Reset(Scheduler.Generation + 1);
++        pipeline.AbandonPending();
+         return pipeline.Statistics;
+     }
+ 
+diff --git a/providers/Moav.Provider.SyntheticUavB/SyntheticUavBProvider.cs b/providers/Moav.Provider.SyntheticUavB/SyntheticUavBProvider.cs
+index de0ab53..27019e8 100644
+--- a/providers/Moav.Provider.SyntheticUavB/SyntheticUavBProvider.cs
++++ b/providers/Moav.Provider.SyntheticUavB/SyntheticUavBProvider.cs
+@@ -7,6 +7,7 @@ using Moav.Contracts.Requests;
+ using Moav.Contracts.Serialization;
+ using Moav.Provider.Abstractions;
+ using Moav.Simulation.Anomalies;
++using Moav.Simulation.Control;
+ 
+ namespace Moav.Provider.SyntheticUavB;
+ 
+@@ -18,8 +19,8 @@ namespace Moav.Provider.SyntheticUavB;
+ /// <para>Each start opens a new session in the normal scenario, running at speed 1. A reset opens a new session inside the
+ /// running stream and keeps pause, speed and scenario. Session generations increase across both. Events, observation IDs
+ /// and payloads repeat for equal seed and ordered inputs; source time is the session start plus logical time.</para>
+-/// <para>A full buffer makes production wait, so a slow reader never loses reports. Counts are of production: reports still
+-/// buffered or in flight when the provider stops stay counted as emitted. <see cref="ReadAsync"/> supports one reader; it
++/// <para>A full buffer makes production wait, so a slow reader never loses reports. Only buffered reports count as
++/// emitted. Stopping suppresses any remaining unbuffered occurrences. <see cref="ReadAsync"/> supports one reader; it
+ /// completes on stop after draining the buffer, and at once on release.</para>
+ /// </remarks>
+ public sealed class SyntheticUavBProvider : IMetadataProvider, IReportSource, IProviderLifecycle, IProviderHealth,
+@@ -37,8 +38,10 @@ public sealed class SyntheticUavBProvider : IMetadataProvider, IReportSource, IP
+     private readonly IReadOnlyDictionary<string, AnomalyPlan> scenarios;
+     private readonly Dictionary<string, long> sessions = new(StringComparer.Ordinal);
+     private readonly Queue<string> sessionOrder = new();
+-    private readonly Queue<ProviderHealthSnapshot> healthOutbox = new();
++    private ProviderHealthSnapshot? pendingHealth;
++    private long skippedHealthTransitions;
+     private State state = State.Created;
++    private ReplayJournal? replay;
+     private InspectionRun? run;
+     private TaskCompletionSource<InspectionRun?> nextRun = NewRunSignal();
+     private SyntheticCounts finished;
+@@ -97,6 +100,20 @@ public sealed class SyntheticUavBProvider : IMetadataProvider, IReportSource, IP
+     /// <inheritdoc />
+     public ProviderHealthSnapshot Current => current;
+ 
++    /// <summary>Complete pending snapshots replaced while a health subscriber was busy.</summary>
++    public long SkippedHealthTransitions => Interlocked.Read(ref skippedHealthTransitions);
++
++    public IReadOnlyList<ReplaySession> ReplaySessions
++    {
++        get
++        {
++            lock (gate)
++            {
++                return replay?.Snapshot() ?? [];
++            }
++        }
++    }
++
+     /// <inheritdoc />
+     /// <remarks>Raised outside the provider's lock, in transition order. Subscriber exceptions are contained.</remarks>
+     public event EventHandler<ProviderHealthSnapshot>? HealthChanged;
+@@ -163,12 +180,13 @@ public sealed class SyntheticUavBProvider : IMetadataProvider, IReportSource, IP
+                 return Task.CompletedTask;
+             }
+ 
++            replay ??= new ReplayJournal(ProviderId, catalog.Sources[0].Revision, "b-scenarios-r1", seed, Period);
+             started = new InspectionRun(
+-                time, Period, bufferCapacity, seed, entities, schemaVersion, scenarios, _ => OpenSession());
++                time, Period, bufferCapacity, seed, entities, schemaVersion, scenarios, _ => OpenSession(), replay);
+             run = started;
+             state = State.Running;
+             nextRun.TrySetResult(started);
+-            Transition(SourceConnectivity.Connected, SourceActivity.Active, "started");
++            Transition(SourceConnectivity.Connected, SourceActivity.Active, "active-normal");
+         }
+ 
+         // Runs up to its first wait, outside the lock.
+@@ -382,7 +400,16 @@ public sealed class SyntheticUavBProvider : IMetadataProvider, IReportSource, IP
+ 
+                 foreach (var report in batch)
+                 {
+-                    await producing.Buffer.Writer.WriteAsync(report, stop).ConfigureAwait(false);
++                    if (!await producing.Buffer.Writer.WaitToWriteAsync(stop).ConfigureAwait(false))
++                    {
++                        return;
++                    }
++
++                    lock (gate)
++                    {
++                        stop.ThrowIfCancellationRequested();
++                        producing.Admit(report);
++                    }
+                 }
+             }
+         }
+@@ -528,8 +555,9 @@ public sealed class SyntheticUavBProvider : IMetadataProvider, IReportSource, IP
+             { Scenario: InspectionScenarios.Silent } => (SourceConnectivity.Connected, SourceActivity.Silent, "silent"),
+             _ => (SourceConnectivity.Connected, SourceActivity.Active, "active"),
+         };
++        reason = $"{reason}-{control.Scenario}";
+         var source = current.Sources[0];
+-        if (source.Connectivity != connectivity || source.Activity != activity)
++        if (source.Connectivity != connectivity || source.Activity != activity || source.ReasonCode != reason)
+         {
+             Transition(connectivity, activity, reason);
+         }
+@@ -539,13 +567,18 @@ public sealed class SyntheticUavBProvider : IMetadataProvider, IReportSource, IP
+     private void Transition(SourceConnectivity connectivity, SourceActivity activity, string reasonCode)
+     {
+         current = Health(connectivity, activity, reasonCode);
+-        healthOutbox.Enqueue(current);
++        if (pendingHealth is not null)
++        {
++            Interlocked.Increment(ref skippedHealthTransitions);
++        }
++
++        pendingHealth = current;
+     }
+ 
+     private ProviderHealthSnapshot Health(SourceConnectivity connectivity, SourceActivity activity, string? reasonCode) =>
+         new([new SourceHealth(InspectionCatalog.ProviderId, connectivity, activity, reasonCode, time.GetUtcNow())]);
+ 
+-    // Delivers queued transitions outside the gate, one publisher at a time, so handlers see them in order and may call back.
++    // Delivers the newest pending state outside the gate, one publisher at a time, so handlers see them in order and may call back.
+     private void PublishHealth()
+     {
+         lock (gate)
+@@ -563,7 +596,9 @@ public sealed class SyntheticUavBProvider : IMetadataProvider, IReportSource, IP
+             ProviderHealthSnapshot? next;
+             lock (gate)
+             {
+-                if (!healthOutbox.TryDequeue(out next))
++                next = pendingHealth;
++                pendingHealth = null;
++                if (next is null)
+                 {
+                     publishingHealth = false;
+                     return;
+diff --git a/providers/Moav.Simulation/Anomalies/AnomalyPipeline.cs b/providers/Moav.Simulation/Anomalies/AnomalyPipeline.cs
+index 9a41bc9..ce6c234 100644
+--- a/providers/Moav.Simulation/Anomalies/AnomalyPipeline.cs
++++ b/providers/Moav.Simulation/Anomalies/AnomalyPipeline.cs
+@@ -27,7 +27,7 @@ public sealed record AnomalyEmission(AnomalyItem Item, bool IsDuplicate = false,
+ /// <c>Attempted</c> counts offered occurrences plus the extra ones created by repeat and burst. <c>Suppressed</c> counts
+ /// occurrences that will never be emitted, including overflow and reset discards. <c>Delayed</c> counts occurrences held back.
+ /// <c>SuppressedFields</c> counts optional fields removed. <c>Overflowed</c> is the part of <c>Suppressed</c> lost because the
+-/// delayed buffer was full. <c>Pending</c> is the number held now.
++/// delayed buffer was full. <c>Pending</c> includes delayed occurrences and the batch awaiting channel admission.
+ /// </remarks>
+ public sealed record AnomalyStatistics(
+     long Attempted,
+@@ -52,6 +52,7 @@ public sealed class AnomalyPipeline
+     private readonly Lock gate = new();
+     private readonly long seed;
+     private readonly int capacity;
++    private readonly Queue<AnomalyEmission> pending = new();
+     private readonly List<Held> held = [];
+     private BehaviorState[] states = [];
+     private AnomalyPlan plan = AnomalyPlan.Empty;
+@@ -78,7 +79,7 @@ public sealed class AnomalyPipeline
+         {
+             lock (gate)
+             {
+-                return new(attempted, suppressed, emitted, duplicate, delayed, malformed, suppressedFields, overflowed, held.Count);
++                return new(attempted, suppressed, emitted, duplicate, delayed, malformed, suppressedFields, overflowed, held.Count + pending.Count);
+             }
+         }
+     }
+@@ -142,39 +143,89 @@ public sealed class AnomalyPipeline
+         }
+     }
+ 
++    /// <summary>Direct delivery. The caller accepts the full batch on return.</summary>
+     public IReadOnlyList<AnomalyEmission> Process(AnomalyItem item)
+     {
+-        ArgumentNullException.ThrowIfNull(item);
+         lock (gate)
+         {
+-            attempted++;
+-            if (item.Generation != generation)
++            var batch = Generate(item);
++            Count(batch);
++            return batch;
++        }
++    }
++
++    /// <summary>Stages one batch for a bounded writer. Confirm each successful write in order.</summary>
++    public IReadOnlyList<AnomalyEmission> Stage(AnomalyItem item)
++    {
++        lock (gate)
++        {
++            if (pending.Count != 0)
+             {
+-                // A late occurrence of an earlier session is never emitted, and never silently.
+-                suppressed++;
+-                return [];
++                throw new InvalidOperationException("The previous batch is still pending.");
+             }
+ 
+-            var decided = new List<(BehaviorState State, string? Field)>();
+-            foreach (var state in states)
++            var batch = Generate(item);
++            foreach (var emission in batch)
+             {
+-                if (state.Selects(item, out var field) && state.IsActive(item.Elapsed)
+-                    && state.Random.NextDouble() < state.Behavior.Probability
+-                    && (state.Behavior.Limit is not { } limit || state.Applied < limit))
+-                {
+-                    decided.Add((state, field));
+-                }
++                pending.Enqueue(emission);
+             }
+ 
+-            if (decided.Count > 0 && decided[0].State.Behavior.Kind is AnomalyKind.Silence or AnomalyKind.SuppressReport)
++            return batch;
++        }
++    }
++
++    public void ConfirmAdmission()
++    {
++        lock (gate)
++        {
++            var emission = pending.Dequeue();
++            emitted++;
++            duplicate += emission.IsDuplicate ? 1 : 0;
++            malformed += emission.IsMalformed ? 1 : 0;
++        }
++    }
++
++    /// <summary>Finalizes an interrupted writer, including occurrences still waiting for a newer report.</summary>
++    public void AbandonPending()
++    {
++        lock (gate)
++        {
++            suppressed += pending.Count + held.Count;
++            pending.Clear();
++            held.Clear();
++        }
++    }
++
++    private List<AnomalyEmission> Generate(AnomalyItem item)
++    {
++        ArgumentNullException.ThrowIfNull(item);
++        attempted++;
++        if (item.Generation != generation)
++        {
++            // A late occurrence of an earlier session is never emitted, and never silently.
++            suppressed++;
++            return [];
++        }
++
++        var decided = new List<(BehaviorState State, string? Field)>();
++        foreach (var state in states)
++        {
++            if (state.Selects(item, out var field) && state.IsActive(item.Elapsed)
++                && state.Random.NextDouble() < state.Behavior.Probability
++                && (state.Behavior.Limit is not { } limit || state.Applied < limit))
+             {
+-                decided[0].State.Applied++;
+-                suppressed++;
+-                return [];
++                decided.Add((state, field));
+             }
++        }
+ 
+-            return Emit(item, decided);
++        if (decided.Count > 0 && decided[0].State.Behavior.Kind is AnomalyKind.Silence or AnomalyKind.SuppressReport)
++        {
++            decided[0].State.Applied++;
++            suppressed++;
++            return [];
+         }
++
++        return Emit(item, decided);
+     }
+ 
+     private List<AnomalyEmission> Emit(AnomalyItem item, List<(BehaviorState State, string? Field)> decided)
+@@ -273,7 +324,8 @@ public sealed class AnomalyPipeline
+         for (var i = 0; i < held.Count; i++)
+         {
+             var older = held[i];
+-            if (older.Emission.Item.EntityId == item.EntityId && older.Emission.Item.ReportId == item.ReportId
++            if (older.Emission.Item.ProviderId == item.ProviderId
++                && older.Emission.Item.EntityId == item.EntityId && older.Emission.Item.ReportId == item.ReportId
+                 && --older.Remaining <= 0)
+             {
+                 group.Add(older.Emission);
+@@ -281,7 +333,6 @@ public sealed class AnomalyPipeline
+             }
+         }
+ 
+-        Count(group);
+         return group;
+     }
+ 
+diff --git a/providers/Moav.Simulation/Control/ReplayJournal.cs b/providers/Moav.Simulation/Control/ReplayJournal.cs
+new file mode 100644
+index 0000000..226ffc9
+--- /dev/null
++++ b/providers/Moav.Simulation/Control/ReplayJournal.cs
+@@ -0,0 +1,78 @@
++using System.Text.Json;
++using Moav.Simulation.Scheduling;
++
++namespace Moav.Simulation.Control;
++
++/// <summary>Commands are ordered by application, including multiple commands between two samples.</summary>
++public sealed record ReplayInput(long Order, long AfterEvents, TimeSpan Position, string Command, JsonElement Arguments);
++
++public sealed record ReplaySession(
++    string ProviderId, string EngineVersion, string DatasetRevision, string ScenarioRevision, int Seed,
++    DateTimeOffset Start, TimeSpan Period, SimulationState Initial, IReadOnlyList<ReplayInput> Inputs, long SkippedInputs);
++
++/// <summary>Per-provider replay history across resets and lifecycle starts. Snapshots own their input lists.</summary>
++public sealed class ReplayJournal(string providerId, string datasetRevision, string scenarioRevision, int seed, TimeSpan period, string speedMember = "multiplier")
++{
++    private const int MaximumSessions = 16;
++    private const int MaximumInputs = 1024;
++    private readonly Lock gate = new();
++    private readonly Queue<ReplaySession> history = new();
++    private readonly Queue<ReplayInput> inputs = new();
++    private ReplaySession? current;
++    private long order;
++    private long events;
++
++    internal string SpeedMember { get; } = speedMember;
++
++    internal TimeSpan Position { get; private set; }
++
++    public IReadOnlyList<ReplaySession> Snapshot()
++    {
++        lock (gate)
++        {
++            return current is null ? [] : [.. history, Capture()];
++        }
++    }
++
++    internal void Begin(SimulationState state, DateTimeOffset start)
++    {
++        lock (gate)
++        {
++            if (current is not null)
++            {
++                history.Enqueue(Capture());
++                if (history.Count >= MaximumSessions)
++                {
++                    history.Dequeue();
++                }
++            }
++
++            current = new(providerId, SimulationEngine.Version, datasetRevision, scenarioRevision, seed,
++                start, period, state, [], 0);
++            inputs.Clear();
++            events = order = 0;
++            Position = TimeSpan.Zero;
++        }
++    }
++
++    internal void Sampled(TimeSpan elapsed)
++    {
++        events++;
++        Position = elapsed;
++    }
++
++    internal void Append(string command, object? arguments)
++    {
++        lock (gate)
++        {
++            if (inputs.Count == MaximumInputs)
++            {
++                inputs.Dequeue();
++            }
++
++            inputs.Enqueue(new(++order, events, Position, command, JsonSerializer.SerializeToElement(arguments ?? new { })));
++        }
++    }
++
++    private ReplaySession Capture() => current! with { Inputs = inputs.ToArray(), SkippedInputs = order - inputs.Count };
++}
+diff --git a/providers/Moav.Simulation/Control/SimulationController.cs b/providers/Moav.Simulation/Control/SimulationController.cs
+index 9998507..ec4b61f 100644
+--- a/providers/Moav.Simulation/Control/SimulationController.cs
++++ b/providers/Moav.Simulation/Control/SimulationController.cs
+@@ -39,6 +39,8 @@ public sealed class SimulationController
+     public const int MaximumStep = 100;
+     public const int SessionHistory = 1024;
+ 
++    private readonly ReplayJournal? replay;
++    private DateTimeOffset start;
+     private readonly Lock gate = new();
+     private readonly SimulationScheduler scheduler;
+     private readonly AnomalyPipeline pipeline;
+@@ -55,12 +57,14 @@ public sealed class SimulationController
+         AnomalyPipeline pipeline,
+         IReadOnlyDictionary<string, AnomalyPlan> scenarios,
+         string initialScenario,
+-        Func<long, string>? newSessionId = null)
++        Func<long, string>? newSessionId = null, ReplayJournal? replay = null, DateTimeOffset start = default)
+     {
+         ArgumentNullException.ThrowIfNull(scheduler);
+         ArgumentNullException.ThrowIfNull(pipeline);
+         ArgumentNullException.ThrowIfNull(scenarios);
+         ArgumentNullException.ThrowIfNull(initialScenario);
++        this.replay = replay;
++        this.start = start;
+         this.scheduler = scheduler;
+         this.pipeline = pipeline;
+         this.scenarios = new Dictionary<string, AnomalyPlan>(scenarios, StringComparer.Ordinal);
+@@ -69,6 +73,20 @@ public sealed class SimulationController
+         pipeline.Reset(scheduler.Generation);
+         pipeline.Activate(this.scenarios[initialScenario], scheduler.Position);
+         OpenSession(scheduler.Generation);
++        replay?.Begin(Current(), start);
++    }
++
++    /// <summary>Record at sampling under the provider lock. A scheduler event may already be waiting for that lock.</summary>
++    public void RecordEvent(ScheduledEvent scheduled)
++    {
++        ArgumentNullException.ThrowIfNull(scheduled);
++        lock (gate)
++        {
++            if (scheduled.Generation == scheduler.Generation)
++            {
++                replay?.Sampled(scheduled.Elapsed);
++            }
++        }
+     }
+ 
+     public SimulationState State
+@@ -104,24 +122,24 @@ public sealed class SimulationController
+         }
+     }
+ 
+-    public ControlResult Pause() => Apply(() =>
++    public ControlResult Pause() => Apply("pause", null, () =>
+     {
+         scheduler.Pause();
+         return ControlStatus.Applied;
+     });
+ 
+-    public ControlResult Resume() => Apply(() =>
++    public ControlResult Resume() => Apply("resume", null, () =>
+     {
+         scheduler.Resume();
+         return ControlStatus.Applied;
+     });
+ 
+-    public ControlResult Step(int count = 1) => Apply(() =>
++    public ControlResult Step(int count = 1) => Apply("step", new { count }, () =>
+         count is < 1 or > MaximumStep ? ControlStatus.InvalidArgument
+         : scheduler.Step(count) ? ControlStatus.Applied
+         : scheduler.IsPaused ? ControlStatus.StepCapacityExceeded : ControlStatus.NotPaused);
+ 
+-    public ControlResult SetSpeed(double speed) => Apply(() =>
++    public ControlResult SetSpeed(double speed) => Apply("speed", new Dictionary<string, double> { [replay?.SpeedMember ?? "multiplier"] = speed }, () =>
+     {
+         if (speed is not (>= SimulationScheduler.MinimumMultiplier and <= SimulationScheduler.MaximumMultiplier))
+         {
+@@ -133,14 +151,14 @@ public sealed class SimulationController
+     });
+ 
+     /// <summary>Activates a scenario from the next event on.</summary>
+-    public ControlResult SelectScenario(string name) => Apply(() =>
++    public ControlResult SelectScenario(string name) => Apply("scenario", new { scenario = name }, () =>
+     {
+         if (name is null || !scenarios.TryGetValue(name, out var plan))
+         {
+             return ControlStatus.UnknownScenario;
+         }
+ 
+-        pipeline.Activate(plan, scheduler.Position);
++        pipeline.Activate(plan, replay?.Position ?? scheduler.Position);
+         scenario = name;
+         return ControlStatus.Applied;
+     });
+@@ -149,22 +167,33 @@ public sealed class SimulationController
+     /// Opens a new session with the next generation and rewinds logical time. Pause state, speed, scenario and cumulative
+     /// statistics are kept; the scenario timeline restarts.
+     /// </summary>
+-    public ControlResult Reset() => Apply(() =>
++    public ControlResult Reset(DateTimeOffset? epoch = null) => Apply("reset", null, () =>
+     {
+         // The pipeline first: an occurrence of the old generation processed in between is then counted as stale.
+         var next = scheduler.Generation + 1;
+         pipeline.Reset(next);
+         scheduler.Reset();
+         OpenSession(next);
++        start = epoch ?? start;
+         return ControlStatus.Applied;
+     });
+ 
+-    private ControlResult Apply(Func<ControlStatus> command)
++    private ControlResult Apply(string name, object? arguments, Func<ControlStatus> command)
+     {
+         lock (gate)
+         {
+             var status = command();
+-            return new ControlResult(status, Current());
++            var state = Current();
++            if (status == ControlStatus.Applied)
++            {
++                replay?.Append(name, arguments);
++                if (name == "reset")
++                {
++                    replay?.Begin(state, start);
++                }
++            }
++
++            return new ControlResult(status, state);
+         }
+     }
+ 
+diff --git a/providers/Moav.Simulation/Scheduling/SimulationScheduler.cs b/providers/Moav.Simulation/Scheduling/SimulationScheduler.cs
+index 020b902..1011ebb 100644
+--- a/providers/Moav.Simulation/Scheduling/SimulationScheduler.cs
++++ b/providers/Moav.Simulation/Scheduling/SimulationScheduler.cs
+@@ -4,7 +4,7 @@ namespace Moav.Simulation.Scheduling;
+ public static class SimulationEngine
+ {
+     /// <summary>Changes whenever equal inputs could give different logical events.</summary>
+-    public const string Version = "1";
++    public const string Version = "2";
+ }
+ 
+ /// <summary>How logical time currently advances.</summary>
+@@ -142,7 +142,6 @@ public sealed class SimulationScheduler
+             {
+                 anchorTimestamp = time.GetTimestamp();
+                 paused = false;
+-                pendingSteps = 0;
+                 Signal();
+             }
+         }
+@@ -206,16 +205,14 @@ public sealed class SimulationScheduler
+                 var next = Peek();
+                 signal = changed.Task;
+                 reading = time.GetTimestamp();
+-                if (paused)
++                if (pendingSteps > 0)
+                 {
+-                    if (pendingSteps > 0)
+-                    {
+-                        pendingSteps--;
+-                        anchor = next.Elapsed > anchor ? next.Elapsed : anchor;
+-                        return Deliver(next);
+-                    }
++                    pendingSteps--;
++                    anchor = next.Elapsed > anchor ? next.Elapsed : anchor;
++                    return Deliver(next);
+                 }
+-                else
++
++                if (!paused)
+                 {
+                     var now = anchor + Scale(time.GetElapsedTime(anchorTimestamp, reading), multiplier);
+                     if (next.Elapsed <= now)
+diff --git a/scripts/m8-processes.mjs b/scripts/m8-processes.mjs
+new file mode 100644
+index 0000000..af2be3d
+--- /dev/null
++++ b/scripts/m8-processes.mjs
+@@ -0,0 +1,211 @@
++// The processes of the M8 walkthrough: builds, the gateway, the reference BFF and its downstream consumers. Everything
++// started here is recorded and killed by killAll, which also runs when the script exits.
++/* global fetch, AbortController, AbortSignal, TextDecoderStream */
++import assert from 'node:assert/strict';
++import { join } from 'node:path';
++import { setTimeout as delay } from 'node:timers/promises';
++import { fileURLToPath, URL } from 'node:url';
++import { killTree, runProcess, start } from './m6-package-probes/process.mjs';
++
++export const root = fileURLToPath(new URL('..', import.meta.url));
++
++const TIMEOUT_MS = 60_000;
++
++const inherited =
++  /^(ASPNETCORE_|DOTNET_URLS|DOTNET_ENVIRONMENT|URLS$|ALLOWEDHOSTS|PROVIDER__|HISTORY__|REQUESTS__|INGESTION__|BFF__|LOGGING__|OTEL_)/i;
++
++/** The caller's environment without anything that could reconfigure a host started here. */
++const environment = {
++  ...Object.fromEntries(Object.entries(process.env).filter(([name]) => !inherited.test(name))),
++  DOTNET_NOLOGO: '1',
++  DOTNET_CLI_TELEMETRY_OPTOUT: '1',
++  // No build server may outlive the run.
++  DOTNET_CLI_USE_MSBUILD_SERVER: '0',
++  MSBUILDDISABLENODEREUSE: '1',
++  UseSharedCompilation: 'false',
++};
++
++const spawned = new Set();
++const services = new Set();
++
++export function killAll() {
++  // A build's process ID is only killed while the build runs; see build().
++  for (const pid of spawned) killTree(pid);
++  for (const service of services) if (!service.exited) killTree(service.pid);
++}
++
++/** Polls until `probe` returns something truthy, and returns it. */
++export async function until(what, probe, timeoutMs = TIMEOUT_MS) {
++  const deadline = Date.now() + timeoutMs;
++  let last;
++  while (Date.now() < deadline) {
++    try {
++      const result = await probe();
++      if (result) return result;
++      last = undefined;
++    } catch (error) {
++      if (error.fatal) throw error;
++      last = error;
++    }
++    await delay(100);
++  }
++  throw new Error(`Timed out waiting for ${what}.${last ? ` Last failure: ${last.message}` : ''}`);
++}
++
++/** Builds the gateway, the BFF and the SDK the script itself imports. */
++export async function build() {
++  const run = async (name, command, args) => {
++    const running = new Set();
++    const done = runProcess(name, command, args, { cwd: root, env: environment, timeoutMs: 420_000, spawned: running });
++    for (const pid of running) spawned.add(pid);
++    try {
++      await done;
++    } finally {
++      for (const pid of running) spawned.delete(pid);
++    }
++  };
++  for (const project of [
++    'src/Moav.Gateway/Moav.Gateway.csproj',
++    'examples/Moav.Examples.Bff/Moav.Examples.Bff.csproj',
++  ]) {
++    await run(`build ${project}`, 'dotnet', ['build', project, '-c', 'Release']);
++  }
++  const tsc = join(root, 'node_modules', 'typescript', 'bin', 'tsc');
++  await run('build @moav/client', process.execPath, [tsc, '-p', 'packages/client/tsconfig.build.json']);
++}
++
++/** A long-running .NET host that reports the loopback address it listens on. */
++async function startHost(name, assembly, args, { cwd, env }) {
++  const { child, output } = start('dotnet', [assembly, ...args], { cwd, env: { ...environment, ...env } });
++  const service = { pid: child.pid, exited: false };
++  services.add(service);
++  const closed = new Promise((done) => {
++    child.once('close', done);
++    child.once('error', done);
++  }).then(() => (service.exited = true));
++  const tail = () => `${output.stdout.slice(-4000)}\n${output.stderr.slice(-2000)}`;
++  const stop = async () => {
++    if (!service.exited) killTree(child.pid);
++    await Promise.race([closed, delay(15_000, undefined, { ref: false })]);
++    assert.ok(service.exited, `${name} did not stop.`);
++  };
++
++  try {
++    const url = await until(`${name} to listen`, () => {
++      if (service.exited) throw Object.assign(new Error(`${name} exited.\n${tail()}`), { fatal: true });
++      // The trailing whitespace keeps a partly received line from matching.
++      return /Now listening on: (http:\/\/127\.0\.0\.1:\d+)\s/.exec(output.stdout)?.[1];
++    });
++    return { url, stop, tail };
++  } catch (error) {
++    await stop();
++    throw error;
++  }
++}
++
++/** The gateway of one provider type, recording into `directory`. Port 0 lets it choose. */
++export async function startGateway(type, directory, port = 0) {
++  const project = join(root, 'src', 'Moav.Gateway');
++  const gateway = await startHost(
++    `the ${type} gateway`,
++    join(project, 'bin', 'Release', 'net10.0', 'Moav.Gateway.dll'),
++    [],
++    {
++      cwd: project,
++      env: {
++        ASPNETCORE_URLS: `http://127.0.0.1:${port}`,
++        ASPNETCORE_ENVIRONMENT: 'Production',
++        Provider__Type: type,
++        Provider__Seed: '17',
++        Provider__IntervalMs: '200',
++        History__Enabled: 'true',
++        History__Path: join(directory, 'history.sqlite'),
++        Requests__Path: join(directory, 'requests.db'),
++        // Standalone A offers its simulation controls with the dataset the combined adapter runs.
++        ...(type === 'SyntheticUavA' ? { Provider__Dataset: 'Simulation' } : {}),
++      },
++    },
++  );
++  try {
++    await until(`the ${type} gateway to be ready`, async () => {
++      const response = await fetch(`${gateway.url}/health/ready`, { signal: AbortSignal.timeout(2_000) });
++      await response.body?.cancel();
++      return response.status === 200;
++    });
++    return gateway;
++  } catch (error) {
++    await gateway.stop();
++    throw new Error(`${error.message}\n${gateway.tail()}`, { cause: error });
++  }
++}
++
++/** The reference BFF with its own directory and database, using one gateway. */
++export async function startBff(directory, gatewayUrl) {
++  const assembly = join(root, 'examples/Moav.Examples.Bff/bin/Release/net10.0/Moav.Examples.Bff.dll');
++  return startHost(
++    'the BFF',
++    assembly,
++    [
++      '--urls=http://127.0.0.1:0',
++      '--Bff:Gateways:0:Name=primary',
++      `--Bff:Gateways:0:BaseAddress=${gatewayUrl}/`,
++      `--Bff:DatabasePath=${join(directory, 'bff.db')}`,
++      '--Bff:CollectIntervalMs=200',
++      '--Bff:RetryDelayMs=100',
++    ],
++    { cwd: directory, env: { ASPNETCORE_ENVIRONMENT: 'Production' } },
++  );
++}
++
++export async function getJson(url) {
++  const response = await fetch(url, { signal: AbortSignal.timeout(10_000) });
++  assert.equal(response.status, 200, `GET ${url} answered ${response.status}`);
++  return response.json();
++}
++
++/** One downstream consumer of the BFF. It reads its server-sent events until closed. */
++export async function consumer(bffUrl, streams) {
++  const abort = new AbortController();
++  const query = streams.map((stream) => `stream=${encodeURIComponent(stream)}`).join('&');
++  const response = await fetch(`${bffUrl}/api/gateways/primary/live?${query}`, { signal: abort.signal });
++  assert.equal(response.status, 200, `the live request answered ${response.status}`);
++  const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
++  const readings = [];
++  let ended;
++
++  const reading = (async () => {
++    let buffer = '';
++    for (;;) {
++      const { done, value } = await reader.read();
++      if (done) break;
++      const events = (buffer + value.replaceAll('\r', '')).split('\n\n');
++      buffer = events.pop();
++      for (const event of events) {
++        const lines = event.split('\n');
++        if (!lines.includes('event: readings')) continue;
++        const data = lines.filter((line) => line.startsWith('data:')).map((line) => line.slice(5));
++        readings.push(...JSON.parse(data.join('\n')).readings);
++      }
++    }
++  })().then(
++    () => (ended = 'the event stream ended'),
++    (error) => (ended = error.message),
++  );
++
++  const of = (stream) => readings.filter((r) => r.stream === stream);
++  return {
++    of,
++    /** Waits for `more` further readings of every one of the streams. */
++    async more(wanted, more) {
++      const before = new Map(wanted.map((stream) => [stream, of(stream).length]));
++      await until(`${more} further downstream readings`, () => {
++        if (ended) throw Object.assign(new Error(ended), { fatal: true });
++        return wanted.every((stream) => of(stream).length >= before.get(stream) + more);
++      });
++    },
++    async close() {
++      abort.abort();
++      await reading;
++    },
++  };
++}
+diff --git a/scripts/m8-walkthrough.mjs b/scripts/m8-walkthrough.mjs
+new file mode 100644
+index 0000000..79e36be
+--- /dev/null
++++ b/scripts/m8-walkthrough.mjs
+@@ -0,0 +1,469 @@
++// Headless three-source acceptance walkthrough (docs/specification/simulation.md), followed by the reference BFF with two
++// downstream consumers and a restart in each standalone configuration. Gateway data is read through @moav/client only.
++// Usage: node scripts/m8-walkthrough.mjs [--output artifacts/m8/walkthrough.json] [--no-build]
++/* global crypto */
++import assert from 'node:assert/strict';
++import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
++import { tmpdir } from 'node:os';
++import { dirname, join, resolve } from 'node:path';
++import { clearTimeout, setTimeout } from 'node:timers';
++import { parseArgs } from 'node:util';
++import { build, consumer, getJson, killAll, startBff, startGateway, until } from './m8-processes.mjs';
++
++/** The acceptance expectation. Everything else is discovered. */
++const A = 'demo.uav-a';
++const B = 'demo.uav-b';
++const STATION = 'demo.station';
++
++const { values: options } = parseArgs({ options: { output: { type: 'string' }, 'no-build': { type: 'boolean' } } });
++const output = options.output && resolve(options.output);
++const result = { status: 'running', startedAt: new Date().toISOString(), steps: [] };
++
++function finish(status, error) {
++  result.status = status;
++  result.durationMs = Date.now() - Date.parse(result.startedAt);
++  if (error) result.error = String(error.stack ?? error);
++  if (!output) return;
++  mkdirSync(dirname(output), { recursive: true });
++  writeFileSync(output, `${JSON.stringify(result, null, 2)}\n`);
++}
++
++process.on('exit', killAll);
++for (const signal of ['SIGINT', 'SIGTERM', 'SIGBREAK']) process.on(signal, () => process.exit(1));
++
++// A hung step must not leave the run, or its processes, behind.
++const watchdog = setTimeout(() => {
++  finish('failed', new Error('The walkthrough did not finish within 12 minutes.'));
++  process.exit(1);
++}, 720_000);
++
++async function step(name, action) {
++  const entry = { name, status: 'running' };
++  result.steps.push(entry);
++  const started = Date.now();
++  process.stdout.write(`- ${name} ... `);
++  try {
++    const value = await action();
++    entry.status = 'passed';
++    process.stdout.write('ok\n');
++    return value;
++  } catch (error) {
++    entry.status = 'failed';
++    process.stdout.write('FAILED\n');
++    throw error;
++  } finally {
++    entry.durationMs = Date.now() - started;
++  }
++}
++
++/** @typedef {import('@moav/client').CommunicationClient} Client */
++
++/** @type {typeof import('@moav/client')} */
++let sdk;
++const clients = [];
++
++async function connect(baseUrl) {
++  const client = new sdk.CommunicationClient({ baseUrl, applicationId: 'm8-walkthrough' });
++  clients.push(client);
++  await client.connect();
++  return client;
++}
++
++const disconnect = async () => Promise.all(clients.splice(0).map((client) => client.dispose()));
++
++// ---- Consumer code, the same for the combined and every standalone configuration ----------------------------------------
++
++/**
++ * Every source the catalog offers, with its one comparable 'count' signal and the report that owns it.
++ * @param {Client} client
++ */
++async function discover(client) {
++  const catalog = await client.getCatalog();
++  const operations = (await client.getOperations({ limit: 100 })).items;
++  const origins = catalog.sources.map(({ providerId, displayName }) => {
++    const signals = catalog.signals.filter(
++      (s) => s.providerId === providerId && s.unit === 'count' && s.tags.includes('comparable'),
++    );
++    const entities = catalog.entities.filter((e) => e.providerId === providerId);
++    assert.deepEqual([signals.length, entities.length], [1, 1], `comparable signal and entity of ${providerId}`);
++    const [signal] = signals;
++    const entityId = entities[0].id;
++    return {
++      id: providerId,
++      name: displayName,
++      signalName: signal.displayName,
++      signal: { providerId, entityId, signalId: signal.id },
++      report: { providerId, entityId, reportId: signal.reportId },
++    };
++  });
++  return { revision: catalog.revision, origins, operations };
++}
++
++/**
++ * Runs the one operation of a source that has the capability.
++ * @param {Client} client
++ */
++async function control(client, operations, providerId, capability, input = {}) {
++  const matches = operations.filter((o) => o.providerId === providerId && o.capabilities.includes(capability));
++  assert.equal(matches.length, 1, `${capability} operations of ${providerId}`);
++  const outcome = await client.execute({
++    providerId,
++    operationId: matches[0].id,
++    operationVersion: matches[0].version,
++    idempotencyKey: crypto.randomUUID(),
++    input,
++  });
++  assert.equal(outcome.status, 'succeeded', `${matches[0].id} of ${providerId}`);
++  return outcome;
++}
++
++/** Reads a subscription into a growing array until it closes. */
++function collect(subscription) {
++  const items = [];
++  void (async () => {
++    for await (const batch of subscription) items.push(...batch.observations);
++  })().catch(() => undefined); // A stopped gateway ends the loop; the assertions judge what arrived.
++  return items;
++}
++
++/** @param {Client} client */
++const current = async (client, stream) => (await client.queryCurrentSignals([stream])).items[0];
++
++const range = (from, to) => ({
++  from: new Date(from).toISOString(),
++  to: new Date(to).toISOString(),
++  timeBasis: 'received',
++});
++
++/** @param {Client} client */
++async function signalHistory(client, stream, from, to) {
++  const page = await client.history.signals({ streams: [stream], ...range(from, to) });
++  assert.equal(page.hasMore, false, 'the history interval fits one page');
++  return page.items[0].items.map((item) => item.observation);
++}
++
++/** @param {Client} client */
++async function reportHistory(client, report, from, to) {
++  const page = await client.history.reports({ streams: [report], ...range(from, to) });
++  assert.equal(page.hasMore, false, 'the history interval fits one page');
++  return page.items[0].items.map((item) => item.observation);
++}
++
++/**
++ * Live publication may precede persistence, so a parent is asked for until it is recorded.
++ * @param {Client} client
++ */
++const parentOf = (client, ref) => until(`the parent of ${ref}`, () => client.history.parent(ref));
++
++const increasing = (observations) =>
++  observations.every((o, i) => i === 0 || BigInt(o.ingestionSequence) > BigInt(observations[i - 1].ingestionSequence));
++
++const unique = (observations) => new Set(observations.map((o) => o.observationRef)).size === observations.length;
++
++/** @param {Client} client */
++async function healthOf(client) {
++  const system = await client.getSystemHealth();
++  return { status: system.status, of: (id) => system.sources.find((s) => s.providerId === id) };
++}
++
++/** @param {Client} client */
++async function countsOf(client, providerId) {
++  const counts = (await client.getSystemDiagnostics()).sources.find((s) => s.providerId === providerId);
++  return Object.fromEntries(
++    ['emitted', 'suppressed', 'duplicate', 'delayed', 'malformed'].map((name) => [name, Number(counts[name])]),
++  );
++}
++
++// ---- The walkthrough ----------------------------------------------------------------------------------------------------
++
++/**
++ * @param {Client} client
++ * @param {Client} other
++ */
++async function threeSources(client, other) {
++  const started = Date.now() - 5_000;
++
++  const found = await step('discover exactly three origins', async () => {
++    const discovered = await discover(client);
++    assert.deepEqual(discovered.origins.map((o) => o.id).sort(), [STATION, A, B].sort());
++    return discovered;
++  });
++  const { origins, operations } = found;
++  const [a, b, station] = [A, B, STATION].map((id) => origins.find((o) => o.id === id));
++  const scenario = (origin, name) => control(client, operations, origin.id, 'simulation.scenario', { scenario: name });
++
++  let subscription;
++  let signals;
++  const of = (id) => signals.filter((s) => s.providerId === id);
++  await step('subscribe one comparable signal per origin and a report', async () => {
++    subscription = await client.subscribeSignals({
++      streams: origins.map((o) => o.signal),
++      delivery: 'everyObservation',
++    });
++    signals = collect(subscription);
++    const reports = collect(await client.subscribeReports({ streams: [b.report], delivery: 'everyObservation' }));
++    await until(
++      'live values of all three origins and the report',
++      () => origins.every((o) => of(o.id).length >= 2) && reports.length > 0,
++    );
++
++    for (const origin of origins) {
++      const observation = of(origin.id)[0];
++      const parent = await parentOf(client, observation.observationRef);
++      assert.equal(parent.item.report.providerId, origin.id, 'the parent of a signal belongs to its source');
++      assert.equal(parent.item.report.reportId, origin.report.reportId);
++      assert.equal(parent.item.report.entityId, origin.signal.entityId);
++      const recorded = parent.item.signals.find((s) => s.signalId === origin.signal.signalId);
++      assert.equal(String(recorded?.value), String(observation.value));
++    }
++    const parent = await parentOf(client, reports[0].observationRef);
++    assert.equal(parent.item.report.providerId, B, 'the parent of the report belongs to its source');
++  });
++
++  let interruptedAt;
++  await step('interrupt B: A and the station go on, only B is degraded', async () => {
++    await scenario(b, 'interrupted');
++    await until('B to lose its connection', async () => (await healthOf(client)).of(B).connectivity !== 'connected');
++    interruptedAt = Date.now();
++    const [aCount, stationCount] = [of(A).length, of(STATION).length];
++    const stale = await until('B to become stale', async () => {
++      const state = await current(client, b.signal);
++      return state.freshness === 'stale' && state;
++    });
++
++    const health = await healthOf(client);
++    assert.equal(health.status, 'degraded');
++    assert.equal(health.of(B).connectivity, 'reconnecting');
++    for (const origin of [a, station]) {
++      assert.equal(health.of(origin.id).connectivity, 'connected', origin.id);
++      assert.equal(health.of(origin.id).activity, 'active', origin.id);
++      assert.equal((await current(client, origin.signal)).freshness, 'fresh', origin.id);
++    }
++    await until(
++      'A and the station to keep updating',
++      () => of(A).length >= aCount + 10 && of(STATION).length >= stationCount + 10,
++    );
++    assert.equal(of(B).at(-1).observationRef, stale.latest.observationRef, 'B keeps its last eligible state');
++  });
++
++  await step('restore B: snapshot and history reconcile without a duplicate current update', async () => {
++    const recoveredAt = Date.now();
++    await scenario(b, 'normal');
++    const count = of(B).length;
++    await until('B to deliver again', () => of(B).length >= count + 3);
++    assert.equal((await current(client, b.signal)).freshness, 'fresh');
++
++    // A new snapshot taken while B produces: everything after it is newer than it.
++    const again = await other.subscribeSignals({ streams: [b.signal], delivery: 'everyObservation' });
++    const after = collect(again);
++    const [snapshot] = await again.snapshot;
++    await until('updates after the snapshot', () => after.length >= 3);
++    assert.ok(
++      BigInt(after[0].ingestionSequence) > BigInt(snapshot.latest.ingestionSequence),
++      'the snapshot state is not delivered again',
++    );
++    assert.ok(increasing(after) && unique(after), 'updates after the snapshot move forward');
++    await again.unsubscribe();
++
++    // Paused, so that live delivery, current state and history can be compared exactly.
++    await control(client, operations, B, 'simulation.pause');
++    await until('B to be paused', async () => (await healthOf(client)).of(B).activity === 'paused');
++    const latest = await until('live delivery to reach current state', async () => {
++      const state = (await current(client, b.signal)).latest;
++      return of(B).at(-1).observationRef === state.observationRef && state;
++    });
++    const history = await until('history to reach current state', async () => {
++      const items = await signalHistory(client, b.signal, started, Date.now() + 5_000);
++      return items.at(-1)?.observationRef === latest.observationRef && items;
++    });
++
++    const live = of(B);
++    assert.ok(increasing(live) && unique(live), 'no current update twice or backwards, by ingestionSequence');
++    assert.ok(unique(history), 'each occurrence is recorded once');
++    const recorded = new Map(history.map((s) => [s.observationRef, s.ingestionSequence]));
++    for (const observation of live) {
++      assert.equal(recorded.get(observation.observationRef), observation.ingestionSequence);
++    }
++    assert.equal(subscription.deliveryGaps.length, 0);
++    const reconciled = await other.subscribeSignals({ streams: [b.signal] });
++    assert.equal((await reconciled.snapshot)[0].latest.ingestionSequence, latest.ingestionSequence);
++    await reconciled.unsubscribe();
++
++    // The interruption is a hole in B's history only.
++    const quietFrom = interruptedAt + 1_000;
++    assert.ok(recoveredAt - quietFrom > 3_000, 'the interruption was long enough to show');
++    assert.equal((await signalHistory(client, b.signal, quietFrom, recoveredAt)).length, 0);
++    for (const origin of [a, station]) {
++      assert.ok((await signalHistory(client, origin.signal, quietFrom, recoveredAt)).length > 0, origin.id);
++    }
++    await control(client, operations, B, 'simulation.resume');
++  });
++
++  await step('a station scenario leaves both UAVs on the normal path', async () => {
++    const before = { [A]: await countsOf(client, A), [B]: await countsOf(client, B) };
++    const mark = Date.now();
++    await scenario(station, 'out-of-range');
++    await until('the station scenario values', () => of(STATION).filter((s) => String(s.value) === '9999').length >= 5);
++    const end = Date.now();
++    const health = await healthOf(client);
++    for (const uav of [a, b]) {
++      assert.ok(health.of(uav.id).reasonCode.endsWith('-normal'), `${uav.id}: ${health.of(uav.id).reasonCode}`);
++      const counts = await countsOf(client, uav.id);
++      assert.ok(counts.emitted > before[uav.id].emitted, `${uav.id} keeps emitting`);
++      for (const name of ['suppressed', 'duplicate', 'delayed', 'malformed']) {
++        assert.equal(counts[name], before[uav.id][name], `${uav.id} ${name}`);
++      }
++      const reports = await until(`${uav.id} reports recorded during the station scenario`, async () => {
++        const recorded = await reportHistory(client, uav.report, mark, end);
++        return recorded.length >= 3 && recorded;
++      });
++      assert.ok(reports.every((r) => r.flags.length === 0));
++      assert.equal(new Set(reports.map((r) => r.sourceSessionId)).size, 1);
++    }
++    await scenario(station, 'normal');
++  });
++
++  return found;
++}
++
++// ---- The BFF ------------------------------------------------------------------------------------------------------------
++
++/** The BFF's streams, described the way the BFF describes them; its stream IDs are opaque. */
++async function downstreamStream(bffUrl, origin) {
++  const streams = await getJson(`${bffUrl}/api/gateways/primary/streams`);
++  const matches = streams.filter((s) => s.source === origin.name && s.name === origin.signalName && s.unit === 'count');
++  assert.equal(matches.length, 1, `downstream streams of ${origin.id}`);
++  return matches[0].stream;
++}
++
++const upstreamLive = (bffUrl) =>
++  until('the BFF upstream to be live', async () => (await getJson(`${bffUrl}/api/status`))[0].state === 'live');
++
++async function twoConsumers(bffUrl, origins) {
++  const streams = [];
++  for (const origin of origins) streams.push(await downstreamStream(bffUrl, origin));
++
++  const first = await consumer(bffUrl, streams);
++  let second;
++  try {
++    second = await consumer(bffUrl, [...streams].reverse());
++    await Promise.all([first.more(streams, 2), second.more(streams, 2)]);
++    await first.close();
++    const left = Date.now();
++    await second.more(streams, 5);
++    for (const stream of streams) {
++      assert.ok(Date.parse(second.of(stream).at(-1).receivedTime) > left, 'readings newer than the cancellation');
++    }
++  } finally {
++    await first.close();
++    await second?.close();
++  }
++  return streams;
++}
++
++/** Workflow 6: the same consumer code against one standalone source, on the address the combined gateway had. */
++async function standalone(baseUrl, bffUrl, combined, expected, downstream) {
++  const client = await connect(baseUrl);
++  const found = await discover(client);
++  assert.deepEqual(
++    found.origins.map((o) => o.id),
++    [expected.id],
++  );
++  assert.deepEqual(found.origins[0].signal, expected.signal, 'the source keeps its stream identity');
++  assert.notEqual(found.revision, combined.revision, 'the metadata differs');
++  assert.ok(found.operations.length > 0 && found.operations.every((o) => o.providerId === expected.id));
++  await control(client, found.operations, expected.id, 'simulation.sample', { count: 1 });
++
++  // What the combined catalog offered and this one does not is a typed refusal.
++  const foreign = combined.origins.find((o) => o.id !== expected.id);
++  await assert.rejects(client.subscribeSignals({ streams: [foreign.signal] }), sdk.MoavSubscriptionError);
++  const operation = combined.operations.find((o) => o.providerId === foreign.id);
++  await assert.rejects(
++    client.execute({
++      providerId: foreign.id,
++      operationId: operation.id,
++      operationVersion: operation.version,
++      idempotencyKey: crypto.randomUUID(),
++      input: {},
++    }),
++    sdk.MoavApiError,
++  );
++
++  const values = collect(await client.subscribeSignals({ streams: [expected.signal], includeSnapshot: false }));
++  await until('a live value', () => values.length > 0);
++  const parent = await parentOf(client, values[0].observationRef);
++  assert.equal(parent.item.report.providerId, expected.id);
++  await disconnect();
++
++  await until('the BFF to offer this source only', async () => {
++    const streams = await getJson(`${bffUrl}/api/gateways/primary/streams`);
++    return streams.length > 0 && streams.every((s) => s.source === expected.name);
++  });
++  await upstreamLive(bffUrl);
++  assert.equal(await downstreamStream(bffUrl, expected), downstream, 'the same downstream stream');
++  const reader = await consumer(bffUrl, [downstream]);
++  try {
++    await reader.more([downstream], 2);
++  } finally {
++    await reader.close();
++  }
++}
++
++async function run(directory) {
++  if (!options['no-build']) await step('build the gateway, the BFF and @moav/client', build);
++  sdk = await import('@moav/client');
++
++  let gateway = await step('start the combined gateway', () => startGateway('Demo', directory));
++  const address = gateway.url;
++  const port = Number(new globalThis.URL(address).port);
++  let bff;
++  try {
++    const combined = await threeSources(await connect(address), await connect(address));
++    await disconnect();
++
++    bff = await step('start the reference BFF', () => startBff(directory, address));
++    await upstreamLive(bff.url);
++    const downstream = await step('two downstream consumers: cancelling one leaves the other live', () =>
++      twoConsumers(bff.url, combined.origins),
++    );
++
++    for (const [type, id] of [
++      ['SyntheticUavA', A],
++      ['SyntheticUavB', B],
++      ['GroundStation', STATION],
++    ]) {
++      await step(`restart as ${type} with the same consumer code`, async () => {
++        await gateway.stop();
++        gateway = await startGateway(type, directory, port);
++        const index = combined.origins.findIndex((o) => o.id === id);
++        await standalone(address, bff.url, combined, combined.origins[index], downstream[index]);
++      });
++    }
++  } catch (error) {
++    process.stderr.write(`\nGateway output:\n${gateway.tail()}\n${bff ? `BFF output:\n${bff.tail()}\n` : ''}`);
++    throw error;
++  } finally {
++    await disconnect();
++    await bff?.stop();
++    await gateway.stop();
++  }
++}
++
++const directory = mkdtempSync(join(tmpdir(), 'moav-m8-'));
++try {
++  await run(directory);
++  finish('passed');
++  process.stdout.write('M8 walkthrough passed.\n');
++} catch (error) {
++  finish('failed', error);
++  process.stderr.write(`${error.stack ?? error}\n`);
++  process.exitCode = 1;
++} finally {
++  clearTimeout(watchdog);
++  killAll();
++  try {
++    rmSync(directory, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
++  } catch {
++    // A killed host can hold a database a moment longer; a leftover temporary directory fails no run.
++  }
++}
+diff --git a/src/Moav.Application/Requests/Admission/RequestAdmissionService.cs b/src/Moav.Application/Requests/Admission/RequestAdmissionService.cs
+index 7ebf432..9c75f3e 100644
+--- a/src/Moav.Application/Requests/Admission/RequestAdmissionService.cs
++++ b/src/Moav.Application/Requests/Admission/RequestAdmissionService.cs
+@@ -105,9 +105,7 @@ public sealed class RequestAdmissionService(
+         }
+ 
+         if (!environment.CanExecute(submission.ProviderId) ||
+-            (!environment.IsConnected(submission.ProviderId) && !descriptor.Capabilities.Any(capability =>
+-                capability is SimulationCapabilities.Resume or SimulationCapabilities.Reset or
+-                    SimulationCapabilities.Scenario or SimulationCapabilities.Statistics)))
++            !AllowsExecution(plan, environment.IsConnected(submission.ProviderId)))
+         {
+             return ProviderUnavailable(submission);
+         }
+@@ -147,6 +145,11 @@ public sealed class RequestAdmissionService(
+         Reject(submission, AdmissionFailure.Conflict, ErrorCodes.IdempotencyKeyConflict,
+             "The idempotency key identifies a submission with different content.", "/idempotencyKey");
+ 
++    internal static bool AllowsExecution(OperationPlan plan, bool connected) =>
++        connected || plan.Descriptor.Capabilities.Any(capability =>
++            capability is SimulationCapabilities.Resume or SimulationCapabilities.Reset or
++                SimulationCapabilities.Scenario or SimulationCapabilities.Statistics);
++
+     private static AdmissionOutcome ProviderUnavailable(SubmitRequest submission) =>
+         Reject(submission, AdmissionFailure.Unavailable, ErrorCodes.ProviderUnavailable, "The provider is unavailable.");
+ 
+diff --git a/src/Moav.Application/Requests/Execution/RequestDispatcher.Execution.cs b/src/Moav.Application/Requests/Execution/RequestDispatcher.Execution.cs
+index c8d518e..008e7f5 100644
+--- a/src/Moav.Application/Requests/Execution/RequestDispatcher.Execution.cs
++++ b/src/Moav.Application/Requests/Execution/RequestDispatcher.Execution.cs
+@@ -1,5 +1,7 @@
+ using Moav.Application.Catalog;
+ using Moav.Application.Requests.Abstractions;
++using Moav.Application.Requests.Admission;
++using Moav.Contracts.Errors;
+ using Moav.Contracts.Requests;
+ using Moav.Domain.Requests;
+ using Moav.Provider.Abstractions;
+@@ -68,6 +70,13 @@ public sealed partial class RequestDispatcher
+             {
+                 outcome = new HandlerOutcome(HandlerEnd.Stopped);
+             }
++            else if (executor is IProviderHealth health && !RequestAdmissionService.AllowsExecution(plan,
++                health.Current.Sources.Any(source => source.ProviderId == request.Detail.ProviderId &&
++                    source.Connectivity is SourceConnectivity.Connected or SourceConnectivity.Degraded)))
++            {
++                outcome = new HandlerOutcome(HandlerEnd.Failed,
++                    Error: new RequestError(ErrorCodes.ProviderUnavailable, "The provider is unavailable."));
++            }
+             else
+             {
+                 invoked = true;
+diff --git a/src/Moav.Client/HealthClient.cs b/src/Moav.Client/HealthClient.cs
+index 1cf0202..2363fe5 100644
+--- a/src/Moav.Client/HealthClient.cs
++++ b/src/Moav.Client/HealthClient.cs
+@@ -169,6 +169,7 @@ public sealed partial class CommunicationClient
+                     break;
+                 }
+ 
++                var session = ConnectedSystemInfo?.GatewaySessionId;
+                 var ended = EpochEndedToken();
+                 if (active != connection)
+                 {
+@@ -180,9 +181,15 @@ public sealed partial class CommunicationClient
+                     continue;
+                 }
+ 
++                if (string.IsNullOrWhiteSpace(session))
++                {
++                    throw new MoavConnectionException("Missing gateway session for health subscription.");
++                }
++
+                 using var registration = CancellationTokenSource.CreateLinkedTokenSource(stop, ended);
+                 var id = Guid.NewGuid().ToString("N");
+                 var release = true;
++                handle.BeginRegistration(id, session);
+                 healthRoutes[id] = handle;
+                 try
+                 {
+@@ -195,12 +202,14 @@ public sealed partial class CommunicationClient
+                         ack = await connection.InvokeAsync<SubscriptionAck>(HubNames.SubscribeHealth, new SubscribeHealthRequest(id), invocation.Token).ConfigureAwait(false);
+                     }
+ 
+-                    if (ack is not { Accepted: true } || ack.SubscriptionId != id)
++                    if (ack is not { Accepted: true, Generation: > 0 } || ack.SubscriptionId != id || ack.GatewaySessionId != session)
+                     {
+                         release = ack is { Accepted: true };
+                         throw new MoavSubscriptionException(id, MoavSubscriptionException.ProtocolErrorCode, "Invalid health acknowledgement.");
+                     }
+ 
++                    registration.Token.ThrowIfCancellationRequested();
++                    handle.Confirm(ack.Generation);
+                     handle.Set(SubscriptionStatus.Live);
+                     handle.Ready.TrySetResult();
+                     if (registered)
+@@ -311,7 +320,10 @@ public sealed partial class CommunicationClient
+ 
+         try
+         {
+-            handle.Changed(HealthWire.Changed(payload));
++            if (!handle.TryChange(HealthWire.Changed(payload)))
++            {
++                Interlocked.Increment(ref unroutedEvents);
++            }
+         }
+         catch (MoavConnectionException ex)
+         {
+@@ -339,7 +351,7 @@ public sealed partial class CommunicationClient
+         return Task.WhenAll(active.Select(handle => handle.Worker));
+     }
+ 
+-    [LoggerMessage(Level = LogLevel.Warning, Message = "A health callback failed; the subscription stays live")]
++    [LoggerMessage(Level = LogLevel.Warning, Message = "A health callback failed")]
+     private partial void LogHealthCallbackFailed(Exception exception);
+ 
+     [LoggerMessage(Level = LogLevel.Warning, Message = "Reading health to reconcile a restored subscription failed")]
+diff --git a/src/Moav.Client/Internal/HealthSubscription.cs b/src/Moav.Client/Internal/HealthSubscription.cs
+index 2679184..5068614 100644
+--- a/src/Moav.Client/Internal/HealthSubscription.cs
++++ b/src/Moav.Client/Internal/HealthSubscription.cs
+@@ -1,5 +1,6 @@
+ using System.Threading.Channels;
+ using Microsoft.AspNetCore.SignalR.Client;
++using Moav.Contracts.Subscriptions;
+ using Moav.Contracts.System;
+ 
+ namespace Moav.Client.Internal;
+@@ -15,16 +16,22 @@ internal sealed class HealthSubscription : IHealthSubscription
+     private readonly Lock gate = new();
+     private readonly TimeSpan cleanupTimeout;
+     private readonly TimeProvider clock;
++    private readonly Action<Exception> callbackFailed;
+     private Task? cancellation;
+     private SubscriptionStatus status = SubscriptionStatus.Pending;
+     private SystemHealth? current;
+     private Exception? failure;
+     private long events;
++    private string? registrationId;
++    private string? session;
++    private long? generation;
++    private readonly Dictionary<long, SystemHealth> early = [];
+ 
+     public HealthSubscription(HubConnection connection, Func<SystemHealth, CancellationToken, Task> onChange, TimeSpan timeout,
+         TimeProvider clock, Action<Exception> callbackFailed)
+     {
+         Connection = connection;
++        this.callbackFailed = callbackFailed;
+         cleanupTimeout = timeout == Timeout.InfiniteTimeSpan ? CommunicationClientOptions.DefaultRequestTimeout : timeout;
+         this.clock = clock;
+         Stopped = stop.Token;
+@@ -81,15 +88,66 @@ internal sealed class HealthSubscription : IHealthSubscription
+         }
+     }
+ 
+-    public void Changed(SystemHealth health)
++    public void BeginRegistration(string id, string gatewaySession)
+     {
+         lock (gate)
+         {
+-            Interlocked.Increment(ref events);
+-            latest.Writer.TryWrite(health);
++            registrationId = id;
++            session = gatewaySession;
++            generation = null;
++            early.Clear();
+         }
+     }
+ 
++    public void Confirm(long acknowledgedGeneration)
++    {
++        lock (gate)
++        {
++            generation = acknowledgedGeneration;
++            if (early.TryGetValue(acknowledgedGeneration, out var health))
++            {
++                Publish(health);
++            }
++
++            early.Clear();
++        }
++    }
++
++    public bool TryChange(HealthChanged change)
++    {
++        lock (gate)
++        {
++            if (change.SubscriptionId != registrationId || change.GatewaySessionId != session ||
++                (generation.HasValue && generation != change.Generation))
++            {
++                return false;
++            }
++
++            if (generation.HasValue)
++            {
++                Publish(change.Health);
++            }
++            else
++            {
++                // Keep only the latest per candidate generation, bounded even for a misrouted stream.
++                if (early.Count >= 8 && !early.ContainsKey(change.Generation))
++                {
++                    throw new MoavConnectionException("Too many health generations before acknowledgement.");
++                }
++
++                early[change.Generation] = change.Health;
++            }
++
++            return true;
++        }
++    }
++
++    private void Publish(SystemHealth health)
++    {
++        Interlocked.Increment(ref events);
++        latest.Writer.TryWrite(health);
++    }
++
+     public void OfferIfNoEventSince(long seen, SystemHealth health)
+     {
+         lock (gate)
+@@ -113,8 +171,10 @@ internal sealed class HealthSubscription : IHealthSubscription
+             failure = error;
+             status = error is null ? SubscriptionStatus.Closed : SubscriptionStatus.Faulted;
+             latest.Writer.TryComplete();
+-            // Never awaited or disposed: consumer code may be attached to the token or still using it.
++            // Consumer registrations may block or throw. Observe their faults off the disposal path.
+             cancellation = stop.CancelAsync();
++            _ = cancellation.ContinueWith(task => callbackFailed(task.Exception!), CancellationToken.None,
++                TaskContinuationOptions.OnlyOnFaulted, TaskScheduler.Default);
+         }
+ 
+         if (error is null)
+diff --git a/src/Moav.Client/Internal/HealthWire.cs b/src/Moav.Client/Internal/HealthWire.cs
+index cb12b2a..7af7f7a 100644
+--- a/src/Moav.Client/Internal/HealthWire.cs
++++ b/src/Moav.Client/Internal/HealthWire.cs
+@@ -32,11 +32,11 @@ internal static class HealthWire
+         return Read<SystemDiagnostics>(body);
+     }
+ 
+-    public static SystemHealth Changed(JsonElement envelope)
++    public static HealthChanged Changed(JsonElement envelope)
+     {
+         Require(envelope, "gatewaySessionId", "generation", "subscriptionId", "health");
+         CheckHealth(envelope.GetProperty("health"));
+-        return Read<HealthChanged>(envelope).Health;
++        return Read<HealthChanged>(envelope);
+     }
+ 
+     private static void CheckHealth(JsonElement body)
+diff --git a/src/Moav.Gateway/Runtime/GatewayLedger.cs b/src/Moav.Gateway/Runtime/GatewayLedger.cs
+index 1798e1a..f42cdd7 100644
+--- a/src/Moav.Gateway/Runtime/GatewayLedger.cs
++++ b/src/Moav.Gateway/Runtime/GatewayLedger.cs
+@@ -10,16 +10,42 @@ namespace Moav.Gateway.Runtime;
+ /// <summary>
+ /// The gateway's request ledger. It opens <c>Requests:Path</c> on first use and tries again after a failed open, so an
+ /// unavailable or foreign file closes only request features. Nothing is ever deleted or replaced.
++/// <para>Every connection lives inside one call, so a ledger with no running call holds no handle on the file
++/// (<see cref="DrainAsync"/>).</para>
+ /// </summary>
+ internal sealed partial class GatewayLedger(IOptions<RequestOptions> options, ILogger<GatewayLedger> logger) : IRequestLedger
+ {
+     private readonly Lock gate = new();
+     private SqliteRequestLedger? ledger;
+     private volatile bool unavailable;
++    private TaskCompletionSource? idle;
++    private int calls;
++    private bool closed;
+ 
+     /// <summary>False while the most recent use failed.</summary>
+     public bool Available => !unavailable;
+ 
++    /// <summary>Test seam: runs inside a call, before it reaches the file.</summary>
++    internal Func<Task>? BeforeCallForTests { get; set; }
++
++    /// <summary>Completes once no call is running.</summary>
++    /// <param name="close">Also refuse further calls, which then fail as unavailable. Never reopened.</param>
++    /// <param name="cancellationToken">Ends the wait, not the running calls.</param>
++    public Task DrainAsync(bool close, CancellationToken cancellationToken)
++    {
++        lock (gate)
++        {
++            closed |= close;
++            if (calls == 0)
++            {
++                return Task.CompletedTask;
++            }
++
++            idle ??= new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
++            return idle.Task.WaitAsync(cancellationToken);
++        }
++    }
++
+     public Task<StoredRequest?> FindByKeyAsync(string idempotencyKey, CancellationToken cancellationToken) =>
+         UseAsync(l => l.FindByKeyAsync(idempotencyKey, cancellationToken));
+ 
+@@ -64,8 +90,23 @@ internal sealed partial class GatewayLedger(IOptions<RequestOptions> options, IL
+ 
+     private async Task<T> UseAsync<T>(Func<SqliteRequestLedger, Task<T>> call)
+     {
++        lock (gate)
++        {
++            if (closed)
++            {
++                throw new RequestLedgerUnavailableException("The request ledger is closed.");
++            }
++
++            calls++;
++        }
++
+         try
+         {
++            if (BeforeCallForTests is { } before)
++            {
++                await before().ConfigureAwait(false);
++            }
++
+             var result = await call(Open()).ConfigureAwait(false);
+             unavailable = false;
+             return result;
+@@ -80,6 +121,17 @@ internal sealed partial class GatewayLedger(IOptions<RequestOptions> options, IL
+ 
+             throw;
+         }
++        finally
++        {
++            lock (gate)
++            {
++                if (--calls == 0)
++                {
++                    idle?.TrySetResult();
++                    idle = null;
++                }
++            }
++        }
+     }
+ 
+     private SqliteRequestLedger Open()
+diff --git a/src/Moav.Gateway/Runtime/ProviderHostedService.cs b/src/Moav.Gateway/Runtime/ProviderHostedService.cs
+index cd94ff5..f11c1b3 100644
+--- a/src/Moav.Gateway/Runtime/ProviderHostedService.cs
++++ b/src/Moav.Gateway/Runtime/ProviderHostedService.cs
+@@ -188,6 +188,9 @@ internal sealed partial class ProviderHostedService(
+ 
+         await WaitBoundedAsync(requestStop, cancellationToken).ConfigureAwait(false);
+         await dispatcher.CloseAllAsync(cancellationToken).ConfigureAwait(false);
++
++        // Last use of the ledger: once the host has stopped, no call holds requests.db open.
++        await WaitBoundedAsync(requests.ReleaseLedgerAsync(CancellationToken.None), cancellationToken).ConfigureAwait(false);
+         ingestionMetrics?.Dispose();
+         if (provider?.Health is { } health)
+         {
+diff --git a/src/Moav.Gateway/Runtime/RequestRuntime.cs b/src/Moav.Gateway/Runtime/RequestRuntime.cs
+index e058573..36021cf 100644
+--- a/src/Moav.Gateway/Runtime/RequestRuntime.cs
++++ b/src/Moav.Gateway/Runtime/RequestRuntime.cs
+@@ -36,6 +36,7 @@ internal sealed partial class RequestRuntime(
+     private volatile RequestDispatcher? dispatcher;
+     private volatile bool dispatching;
+     private volatile bool closed;
++    private volatile bool abandonedHandlers;
+     private IOperationExecutor? executor;
+     private Task activation = Task.CompletedTask;
+     private Task maintenance = Task.CompletedTask;
+@@ -124,10 +125,18 @@ internal sealed partial class RequestRuntime(
+         }
+ 
+         var active = running.ActiveExecutions;
++        abandonedHandlers = active > 0;
+         await running.DisposeAsync().ConfigureAwait(false);
+         await ReportUnresolvedAsync(active).ConfigureAwait(false);
+     }
+ 
++    /// <summary>
++    /// Waits for running ledger calls, so the gateway holds no handle on the file afterwards; call after
++    /// <see cref="StopAsync"/>. Later calls are refused, except while an abandoned handler may still report late evidence.
++    /// </summary>
++    public Task ReleaseLedgerAsync(CancellationToken cancellationToken) =>
++        ledger.DrainAsync(close: !abandonedHandlers, cancellationToken);
++
+     public void Dispose() => stopping.Dispose();
+ 
+     private async Task<bool> TryStartAsync(CancellationToken cancellationToken)
+diff --git a/tests/Moav.Gateway.Tests/Demo/AnomalyCurrentStateTests.cs b/tests/Moav.Gateway.Tests/Demo/AnomalyCurrentStateTests.cs
+new file mode 100644
+index 0000000..53c95e5
+--- /dev/null
++++ b/tests/Moav.Gateway.Tests/Demo/AnomalyCurrentStateTests.cs
+@@ -0,0 +1,209 @@
++using System.Text.Json;
++using System.Text.Json.Nodes;
++using Moav.Contracts.History;
++using Moav.Contracts.Observations;
++using Moav.Contracts.Quality;
++using Moav.Contracts.Serialization;
++using Moav.Contracts.System;
++
++namespace Moav.Gateway.Tests.Demo;
++
++/// <summary>
++/// OBS-02, verification.md workflow 3: duplicate, late, malformed and no-source-time, injected into each of the three sources
++/// in turn through its registered scenario operation. Every source is paused and stepped, so the recorded occurrences, their
++/// flags, the diagnostics and current state are all exact.
++/// </summary>
++public sealed class AnomalyCurrentStateTests
++{
++    private const string A = DemoGateway.A;
++    private const string B = DemoGateway.B;
++    private const string Station = DemoGateway.Station;
++
++    private static readonly string[] Origins = [A, B, Station];
++
++    public static TheoryData<string, string> Cases()
++    {
++        var cases = new TheoryData<string, string>();
++        foreach (var origin in Origins)
++        {
++            foreach (var scenario in new[] { "duplicate", "late", "malformed", "no-source-time" })
++            {
++                cases.Add(origin, scenario);
++            }
++        }
++
++        return cases;
++    }
++
++    [Theory]
++    [MemberData(nameof(Cases))]
++    public async Task Injection_is_flagged_or_rejected_and_leaves_current_state_alone(string origin, string scenario)
++    {
++        await using var gateway = await DemoGateway.StartAsync(manualClock: true);
++        var source = await Source.DiscoverAsync(gateway, origin);
++        var others = new List<Source>();
++        foreach (var other in Origins.Where(o => o != origin))
++        {
++            others.Add(await Source.DiscoverAsync(gateway, other));
++        }
++
++        foreach (var each in Origins)
++        {
++            await gateway.ControlAsync(each, "pause");
++        }
++
++        // Stepping moves logical source time ahead of a standing clock; keep every source time in the past.
++        gateway.Clock!.Advance(TimeSpan.FromMinutes(1));
++        foreach (var each in Origins)
++        {
++            await gateway.ControlAsync(each, "step", new { count = 1 });
++        }
++
++        await WaitForAsync(gateway, accepted: 3, rejected: 0);
++        var baseline = Assert.Single(await source.RecordedAsync(gateway, 1));
++        var stateBefore = await source.CurrentAsync(gateway);
++        var othersBefore = await ReferencesAsync(gateway, others);
++
++        // Source A holds a late report until two newer ones have passed; B and the station hold it for one.
++        var steps = scenario == "late" ? (origin == A ? 3 : 2) : 1;
++        await gateway.ControlAsync(origin, "scenario", new { scenario });
++        await gateway.ControlAsync(origin, "step", new { count = steps });
++
++        // Occurrences the gateway receives for the injection: a duplicate adds one, a malformed report is refused.
++        var admitted = scenario switch
++        {
++            "duplicate" => 2,
++            "late" => steps,
++            "malformed" => 0,
++            _ => 1,
++        };
++        var rejected = scenario == "malformed" ? 1 : 0;
++        await WaitForAsync(gateway, accepted: 3 + admitted, rejected);
++        var recorded = await source.RecordedAsync(gateway, 1 + admitted);
++        var current = await source.CurrentAsync(gateway);
++
++        Assert.Equal(baseline.ObservationRef, recorded[0].ObservationRef);
++        Assert.Equal(ObservationFlags.None, recorded[0].Flags);
++        switch (scenario)
++        {
++            case "duplicate":
++                var (original, repeat) = (recorded[1], recorded[2]);
++                Assert.Equal(original.ObservationId, repeat.ObservationId);
++                Assert.Equal(ObservationFlags.None, original.Flags);
++                Assert.Equal(ObservationFlags.Duplicate, repeat.Flags);
++                AssertCurrentIs(current, original);
++                break;
++
++            case "late":
++                var (newest, late) = (recorded[^2], recorded[^1]);
++                Assert.All(recorded.Take(recorded.Count - 1), r => Assert.Equal(ObservationFlags.None, r.Flags));
++                Assert.Equal(ObservationFlags.OutOfOrder, late.Flags);
++                Assert.True(late.SourceTimestamp < newest.SourceTimestamp);
++                AssertCurrentIs(current, newest);
++                break;
++
++            case "malformed":
++                Assert.Equal(Fingerprint(stateBefore), Fingerprint(current));
++                var warning = Assert.Single(gateway.Warnings, w => w.StartsWith("Report rejected", StringComparison.Ordinal));
++                Assert.Contains("(SCHEMA_VIOLATION)", warning, StringComparison.Ordinal);
++                break;
++
++            default:
++                // Accepted and current, on receipt time, and saying so.
++                var untimed = recorded[1];
++                Assert.Null(untimed.SourceTimestamp);
++                Assert.Equal(ObservationFlags.SourceTimeUnavailable, untimed.Flags);
++                AssertCurrentIs(current, untimed);
++                Assert.All(current, state =>
++                {
++                    Assert.Null(state.Latest!.SourceTimestamp);
++                    Assert.Equal(state.Latest.ReceivedTimestamp, state.Latest.EffectiveTimestamp);
++                    Assert.Equal(ObservationFlags.SourceTimeUnavailable, state.Latest.Flags);
++                });
++                break;
++        }
++
++        if (scenario != "no-source-time")
++        {
++            Assert.All(current, state => Assert.Equal(ObservationFlags.None, state.Latest!.Flags));
++        }
++
++        Assert.Equal(othersBefore, await ReferencesAsync(gateway, others));
++
++        var diagnostics = await gateway.GetAsync<SystemDiagnostics>("system/diagnostics");
++        var duplicates = scenario == "duplicate" ? 1 : 0;
++        // The gateway counts out-of-order signal observations: one for each signal of the late report.
++        var outOfOrder = scenario == "late" ? current.Count : 0;
++        Assert.Equal(new GatewayCounters(3 + admitted, rejected, duplicates, 0, outOfOrder, 0), diagnostics.Gateway);
++
++        var attempted = 1 + (scenario == "duplicate" ? 2 : steps);
++        Assert.Equal(
++            new OriginCounters(origin, attempted, 0, attempted, duplicates, scenario == "late" ? 1 : 0, rejected),
++            diagnostics.Sources.Single(s => s.ProviderId == origin));
++        Assert.All(diagnostics.Sources.Where(s => s.ProviderId != origin),
++            s => Assert.Equal(new OriginCounters(s.ProviderId, 1, 0, 1, 0, 0, 0), s));
++    }
++
++    private static void AssertCurrentIs(IReadOnlyList<CurrentSignalState> current, ReportObservation report) =>
++        Assert.All(current, state => Assert.Equal(report.ObservationRef, state.Latest!.ObservationRef));
++
++    private static IReadOnlyList<string> Fingerprint(IReadOnlyList<CurrentSignalState> states) =>
++        [.. states.Select(state => JsonSerializer.Serialize(state, MoavJson.Options))];
++
++    private static async Task<IReadOnlyList<string>> ReferencesAsync(DemoGateway gateway, IEnumerable<Source> sources)
++    {
++        var references = new List<string>();
++        foreach (var source in sources)
++        {
++            references.AddRange((await source.CurrentAsync(gateway)).Select(s => s.Latest!.ObservationRef));
++        }
++
++        return references;
++    }
++
++    private static Task WaitForAsync(DemoGateway gateway, long accepted, long rejected) => DemoGateway.UntilAsync(
++        async () => (await gateway.GetAsync<SystemDiagnostics>("system/diagnostics")).Gateway is var c
++            && c.Accepted == accepted && c.Rejected == rejected,
++        $"{accepted} accepted and {rejected} rejected reports");
++
++    /// <summary>One source as the catalog describes it: its report and every signal of that report.</summary>
++    private sealed record Source(string ProviderId, string EntityId, string ReportId, IReadOnlyList<string> SignalIds)
++    {
++        public static async Task<Source> DiscoverAsync(DemoGateway gateway, string providerId)
++        {
++            var catalog = await gateway.GetAsync<JsonObject>("catalog");
++            IEnumerable<JsonNode> Of(string collection) =>
++                catalog[collection]!.AsArray().Select(n => n!).Where(n => (string)n["providerId"]! == providerId);
++            return new(providerId, (string)Assert.Single(Of("entities"))["id"]!, (string)Assert.Single(Of("reports"))["id"]!,
++                [.. Of("signals").Select(s => (string)s["id"]!)]);
++        }
++
++        public async Task<IReadOnlyList<CurrentSignalState>> CurrentAsync(DemoGateway gateway) =>
++            (await gateway.PostAsync<CurrentSignalsResult>("current/signals/query", new
++            {
++                streams = SignalIds.Select(id => new { providerId = ProviderId, entityId = EntityId, signalId = id }),
++            })).Items;
++
++        /// <summary>Waits until exactly this many reports are recorded, and returns them in admission order.</summary>
++        public async Task<IReadOnlyList<ReportObservation>> RecordedAsync(DemoGateway gateway, int count)
++        {
++            ReportObservation[] found = [];
++            await DemoGateway.UntilAsync(
++                async () =>
++                {
++                    var result = await gateway.PostAsync<HistoryResult<ReportKey, ReportObservation>>("history/reports/query", new
++                    {
++                        streams = new[] { new { providerId = ProviderId, entityId = EntityId, reportId = ReportId } },
++                        from = DemoGateway.Epoch.AddHours(-1).UtcDateTime,
++                        to = DemoGateway.Epoch.AddHours(1).UtcDateTime,
++                        timeBasis = "received",
++                    });
++                    found = [.. Assert.Single(result.Items).Items.Select(i => i.Observation).OrderBy(o => o.IngestionSequence)];
++                    return found.Length >= count;
++                },
++                $"{count} recorded reports of {ProviderId}");
++            Assert.Equal(count, found.Length);
++            return found;
++        }
++    }
++}
+diff --git a/tests/Moav.Gateway.Tests/Demo/DemoGateway.cs b/tests/Moav.Gateway.Tests/Demo/DemoGateway.cs
+new file mode 100644
+index 0000000..84c795e
+--- /dev/null
++++ b/tests/Moav.Gateway.Tests/Demo/DemoGateway.cs
+@@ -0,0 +1,159 @@
++using System.Collections.Concurrent;
++using System.Globalization;
++using System.Net;
++using System.Net.Http.Json;
++using System.Text.Json;
++using Microsoft.AspNetCore.Hosting;
++using Microsoft.AspNetCore.TestHost;
++using Microsoft.Extensions.DependencyInjection;
++using Microsoft.Extensions.Logging;
++using Microsoft.Extensions.Time.Testing;
++using Moav.Contracts.Requests;
++using Moav.Contracts.Serialization;
++
++namespace Moav.Gateway.Tests.Demo;
++
++/// <summary>
++/// The gateway with the combined synthetic adapter, recorded history and a real request ledger, driven through its public
++/// API. With a manual clock a source produces only when it is stepped, so every count is exact.
++/// </summary>
++internal sealed class DemoGateway : ProviderGatewayFactory
++{
++    public const string A = "demo.uav-a";
++    public const string B = "demo.uav-b";
++    public const string Station = "demo.station";
++
++    public static readonly DateTimeOffset Epoch = new(2030, 1, 1, 0, 0, 0, TimeSpan.Zero);
++
++    private int submissions;
++
++    private DemoGateway(FakeTimeProvider? clock, Dictionary<string, string?> overrides)
++        : base(overrides) => Clock = clock;
++
++    /// <summary>Null when the gateway runs on real time.</summary>
++    public FakeTimeProvider? Clock { get; }
++
++    public ConcurrentQueue<string> Warnings { get; } = new();
++
++    public HttpClient Http { get; private set; } = null!;
++
++    private static CancellationToken Token => TestContext.Current.CancellationToken;
++
++    public static async Task<DemoGateway> StartAsync(bool manualClock, params (string Key, string Value)[] settings)
++    {
++        var overrides = new Dictionary<string, string?>
++        {
++            ["Provider:Type"] = "Demo",
++            ["Provider:IntervalMs"] = 1000.ToString(CultureInfo.InvariantCulture),
++            ["History:Enabled"] = "true",
++            ["History:BatchSize"] = "1",
++        };
++        foreach (var (key, value) in settings)
++        {
++            overrides[key] = value;
++        }
++
++        var gateway = new DemoGateway(manualClock ? new FakeTimeProvider(Epoch) : null, overrides);
++        try
++        {
++            await gateway.WaitUntilReadyAsync();
++            gateway.Http = gateway.CreateClient();
++            return gateway;
++        }
++        catch
++        {
++            await gateway.DisposeAsync();
++            throw;
++        }
++    }
++
++    public static Uri Route(string path) => new("/api/v1/" + path, UriKind.Relative);
++
++    public async Task<T> GetAsync<T>(string path) =>
++        (await Http.GetFromJsonAsync<T>(Route(path), MoavJson.Options, Token))!;
++
++    public async Task<T> PostAsync<T>(string path, object body)
++    {
++        using var response = await Http.PostAsJsonAsync(Route(path), body, MoavJson.Options, Token);
++        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
++        return (await response.Content.ReadFromJsonAsync<T>(MoavJson.Options, Token))!;
++    }
++
++    /// <summary>A submission with a fresh idempotency key.</summary>
++    public SubmitRequest Request(string providerId, string operationId, object? input = null, string? entityId = null,
++        int? timeoutMs = null) =>
++        new(providerId, operationId, 1, $"demo-{Interlocked.Increment(ref submissions)}",
++            JsonSerializer.SerializeToElement(input ?? new { }), entityId, TimeoutMs: timeoutMs);
++
++    public Task<HttpResponseMessage> SubmitRawAsync(SubmitRequest request) =>
++        Http.PostAsJsonAsync(Route("requests"), request, MoavJson.Options, Token);
++
++    public async Task<string> SubmitAsync(SubmitRequest request)
++    {
++        using var response = await SubmitRawAsync(request);
++        Assert.Equal(HttpStatusCode.Accepted, response.StatusCode);
++        return (await response.Content.ReadFromJsonAsync<RequestAccepted>(MoavJson.Options, Token))!.RequestId;
++    }
++
++    public async Task<RequestDetail> WaitForStatusAsync(string requestId, RequestStatus status)
++    {
++        RequestDetail detail = null!;
++        await UntilAsync(
++            async () =>
++            {
++                detail = await GetAsync<RequestDetail>($"requests/{requestId}");
++                return detail.Status == status || detail.Outcome is not null;
++            },
++            $"request {requestId} to be {status}");
++        Assert.Equal(status, detail.Status);
++        return detail;
++    }
++
++    /// <summary>Submits one simulation control and requires it to succeed. The controls of a source share a prefix.</summary>
++    public async Task ControlAsync(string providerId, string control, object? input = null)
++    {
++        var prefix = providerId switch
++        {
++            A => "a.sim.",
++            B => "b.sim.",
++            _ => "station.sim.",
++        };
++        await WaitForStatusAsync(await SubmitAsync(Request(providerId, prefix + control, input)), RequestStatus.Succeeded);
++    }
++
++    public static Task UntilAsync(Func<Task<bool>> condition, string what) =>
++        Eventually.TrueAsync(condition, what, StartupGuard);
++
++    protected override void ConfigureWebHost(IWebHostBuilder builder)
++    {
++        base.ConfigureWebHost(builder);
++        builder.ConfigureLogging(logging => logging.AddProvider(new Capture(Warnings)));
++        if (Clock is { } clock)
++        {
++            builder.ConfigureTestServices(services => services.AddSingleton<TimeProvider>(clock));
++        }
++    }
++
++    private sealed class Capture(ConcurrentQueue<string> warnings) : ILoggerProvider, ILogger
++    {
++        public ILogger CreateLogger(string categoryName) => this;
++
++        public IDisposable? BeginScope<TState>(TState state)
++            where TState : notnull => null;
++
++        public bool IsEnabled(LogLevel logLevel) => logLevel >= LogLevel.Warning;
++
++        public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception,
++            Func<TState, Exception?, string> formatter)
++        {
++            if (IsEnabled(logLevel))
++            {
++                warnings.Enqueue(formatter(state, exception));
++            }
++        }
++
++        public void Dispose()
++        {
++        }
++    }
++}
+diff --git a/tests/Moav.Gateway.Tests/Demo/OperationOutcomeTests.cs b/tests/Moav.Gateway.Tests/Demo/OperationOutcomeTests.cs
+new file mode 100644
+index 0000000..92b03ff
+--- /dev/null
++++ b/tests/Moav.Gateway.Tests/Demo/OperationOutcomeTests.cs
+@@ -0,0 +1,88 @@
++using System.Net;
++using System.Net.Http.Json;
++using System.Text.Json.Nodes;
++using Moav.Contracts.Errors;
++using Moav.Contracts.Observations;
++using Moav.Contracts.Requests;
++
++namespace Moav.Gateway.Tests.Demo;
++
++/// <summary>
++/// APP-02, verification.md workflow 4: every outcome of a registered operation of the combined adapter, through the public
++/// request API, on real time.
++/// </summary>
++public sealed class OperationOutcomeTests
++{
++    private const string A = DemoGateway.A;
++
++    /// <summary>Long enough that the operation cannot finish on its own during a test.</summary>
++    private static readonly object Endless = new { steps = 20, stepMs = 10_000 };
++
++    private static CancellationToken Token => TestContext.Current.CancellationToken;
++
++    [Fact]
++    public async Task A_valid_submission_is_accepted_durably_and_succeeds_with_its_result()
++    {
++        await using var gateway = await DemoGateway.StartAsync(manualClock: false);
++        var operations = await gateway.GetAsync<JsonObject>($"operations?providerId={A}&limit=100");
++        Assert.Contains(operations["items"]!.AsArray(), o => (string)o!["id"]! == "a.generate-sample");
++
++        var id = await gateway.SubmitAsync(gateway.Request(A, "a.generate-sample", new { count = 3 }, "unit-a"));
++        var detail = await gateway.WaitForStatusAsync(id, RequestStatus.Succeeded);
++
++        Assert.Equal(3, detail.Outcome!.Result!.Value.GetProperty("samples").GetArrayLength());
++        Assert.Null(detail.Outcome.Error);
++    }
++
++    [Fact]
++    public async Task Input_that_violates_the_schema_is_rejected_and_creates_no_request()
++    {
++        await using var gateway = await DemoGateway.StartAsync(manualClock: false);
++
++        using var response = await gateway.SubmitRawAsync(gateway.Request(A, "a.generate-sample", new { count = 999 }, "unit-a"));
++
++        Assert.Equal(HttpStatusCode.UnprocessableEntity, response.StatusCode);
++        var problem = (await response.Content.ReadFromJsonAsync<JsonObject>(Token))!;
++        Assert.Equal(ErrorCodes.InputSchemaInvalid, (string)problem["code"]!);
++        Assert.Empty((await gateway.GetAsync<Page<RequestSummary>>("requests?limit=10")).Items);
++    }
++
++    [Fact]
++    public async Task A_running_operation_is_cancelled()
++    {
++        await using var gateway = await DemoGateway.StartAsync(manualClock: false);
++        var id = await gateway.SubmitAsync(gateway.Request(A, "a.run-steps", Endless));
++        await gateway.WaitForStatusAsync(id, RequestStatus.Running);
++
++        using var response = await gateway.Http.PostAsync(DemoGateway.Route($"requests/{id}/cancel"), null, Token);
++
++        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
++        var detail = await gateway.WaitForStatusAsync(id, RequestStatus.Cancelled);
++        Assert.NotNull(detail.CancellationRequestedAt);
++        Assert.Null(detail.Outcome!.Result);
++    }
++
++    [Fact]
++    public async Task An_operation_that_outlives_timeoutMs_times_out()
++    {
++        await using var gateway = await DemoGateway.StartAsync(manualClock: false);
++
++        var id = await gateway.SubmitAsync(gateway.Request(A, "a.run-steps", Endless, timeoutMs: 500));
++        var detail = await gateway.WaitForStatusAsync(id, RequestStatus.TimedOut);
++
++        Assert.Equal(TimeSpan.FromMilliseconds(500), detail.Deadline - detail.AcceptedAt);
++        Assert.Null(detail.Outcome!.Result);
++    }
++
++    [Fact]
++    public async Task Output_that_violates_the_schema_fails_without_publishing_a_result()
++    {
++        await using var gateway = await DemoGateway.StartAsync(manualClock: false);
++
++        var id = await gateway.SubmitAsync(gateway.Request(A, "a.invalid-output"));
++        var detail = await gateway.WaitForStatusAsync(id, RequestStatus.Failed);
++
++        Assert.Equal(ErrorCodes.ProviderOutputInvalid, detail.Outcome!.Error!.Code);
++        Assert.Null(detail.Outcome.Result);
++    }
++}
+diff --git a/tests/Moav.Gateway.Tests/Demo/SlowConsumerTests.cs b/tests/Moav.Gateway.Tests/Demo/SlowConsumerTests.cs
+new file mode 100644
+index 0000000..c6ef07b
+--- /dev/null
++++ b/tests/Moav.Gateway.Tests/Demo/SlowConsumerTests.cs
+@@ -0,0 +1,117 @@
++using Microsoft.AspNetCore.SignalR.Client;
++using Moav.Contracts.Identity;
++using Moav.Contracts.Subscriptions;
++
++namespace Moav.Gateway.Tests.Demo;
++
++/// <summary>
++/// SUB-01, verification.md workflow 7: two consumers of the same streams during a burst, one of them stalled on its first
++/// delivery. Only the stalled one loses observations, and it is told.
++/// </summary>
++public sealed class SlowConsumerTests
++{
++    private const string B = DemoGateway.B;
++
++    /// <summary>Signals of one report of source B.</summary>
++    private const int Signals = 5;
++
++    /// <summary>Reports one stepped event of the burst scenario produces.</summary>
++    private const int Copies = 5;
++
++    private const int Bursts = 3;
++
++    private static CancellationToken Token => TestContext.Current.CancellationToken;
++
++    [Fact]
++    public async Task A_stalled_consumer_gets_a_delivery_gap_and_the_other_consumer_gets_everything()
++    {
++        await using var gateway = await DemoGateway.StartAsync(manualClock: true, ("Ingestion:SubscriptionQueueCapacity", "40"));
++        await gateway.ControlAsync(B, "pause");
++        gateway.Clock!.Advance(TimeSpan.FromMinutes(1));
++
++        var stalled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
++        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
++        gateway.Dispatcher.SendHookForTests = (name, subscription) =>
++            name == HubNames.SignalBatch && subscription == "stalled" && stalled.TrySetResult() ? release.Task : Task.CompletedTask;
++
++        var catalog = await gateway.GetAsync<System.Text.Json.Nodes.JsonObject>("catalog");
++        StreamKey[] streams = [.. catalog["signals"]!.AsArray()
++            .Where(s => (string)s!["providerId"]! == B)
++            .Select(s => new StreamKey(B, "unit-b", (string)s!["id"]!))];
++        Assert.Equal(Signals, streams.Length);
++
++        await using var slowConnection = gateway.CreateHubConnection();
++        await using var fastConnection = gateway.CreateHubConnection();
++        var slow = new HubRecorder(slowConnection);
++        var fast = new HubRecorder(fastConnection);
++        await slowConnection.StartAsync(Token);
++        await fastConnection.StartAsync(Token);
++        try
++        {
++            foreach (var (connection, id) in new[] { (slowConnection, "stalled"), (fastConnection, "live") })
++            {
++                var ack = await connection.InvokeAsync<SubscriptionAck>(HubNames.SubscribeSignals,
++                    new SubscribeSignalsRequest(id, streams, DeliveryMode.EveryObservation, IncludeSnapshot: false), Token);
++                Assert.True(ack.Accepted);
++            }
++
++            await slow.NextAsync<SubscriptionAck>("stalled");
++            await fast.NextAsync<SubscriptionAck>("live");
++
++            var received = new List<SignalBatch>();
++            await gateway.ControlAsync(B, "step", new { count = 1 });
++            await ReceiveAsync(gateway, fast, received, Signals);
++            await DemoGateway.UntilAsync(() => Task.FromResult(stalled.Task.IsCompleted), "the stalled delivery");
++
++            // The live consumer drains each burst before the next, while the stalled one's queue fills and overflows.
++            await gateway.ControlAsync(B, "scenario", new { scenario = "burst" });
++            for (var burst = 1; burst <= Bursts; burst++)
++            {
++                await gateway.ControlAsync(B, "step", new { count = 1 });
++                await ReceiveAsync(gateway, fast, received, Signals + (burst * Copies * Signals));
++            }
++
++            release.SetResult();
++            await slow.NextAsync<SignalBatch>("stalled");
++            var gap = await slow.NextAsync<DeliveryGap>("stalled");
++            Assert.Equal(Bursts * Copies * Signals, gap.Lost);
++            Assert.Equal(1, gap.AfterBatchSequence);
++            Assert.Equal("queueOverflow", gap.Reason);
++            Assert.True(gap.Closed);
++
++            // No gap and no hole for the other consumer, which goes on receiving after the stalled one is closed.
++            await gateway.ControlAsync(B, "scenario", new { scenario = "normal" });
++            await gateway.ControlAsync(B, "step", new { count = 1 });
++            var total = Signals + (Bursts * Copies * Signals) + Signals;
++            await ReceiveAsync(gateway, fast, received, total);
++            Assert.Equal(Enumerable.Range(1, received.Count).Select(i => (long)i), received.Select(b => b.BatchSequence));
++            var sequences = received.SelectMany(b => b.Observations).Select(o => (o.IngestionSequence, o.SignalId)).ToList();
++            Assert.Equal(total, sequences.Distinct().Count());
++            Assert.False(fast.HasPending("live"));
++            Assert.False(slow.HasPending("stalled"));
++        }
++        finally
++        {
++            release.TrySetResult();
++        }
++    }
++
++    /// <summary>Advances past the batch delay until the consumer holds <paramref name="total"/> observations.</summary>
++    private static async Task ReceiveAsync(DemoGateway gateway, HubRecorder recorder, List<SignalBatch> received, int total)
++    {
++        await DemoGateway.UntilAsync(
++            async () =>
++            {
++                gateway.Clock!.Advance(TimeSpan.FromMilliseconds(50));
++                while (recorder.HasPending("live"))
++                {
++                    // Anything other than a batch, a delivery gap included, fails here.
++                    received.Add(await recorder.NextAsync<SignalBatch>("live"));
++                }
++
++                return received.Sum(b => b.Observations.Count) >= total;
++            },
++            $"{total} observations");
++        Assert.Equal(total, received.Sum(b => b.Observations.Count));
++    }
++}

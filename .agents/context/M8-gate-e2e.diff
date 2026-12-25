@@ -1,0 +1,2680 @@
+diff --git a/apps/demo/e2e/accessibility.spec.ts b/apps/demo/e2e/accessibility.spec.ts
+new file mode 100644
+index 0000000..d072c2e
+--- /dev/null
++++ b/apps/demo/e2e/accessibility.spec.ts
+@@ -0,0 +1,205 @@
++import AxeBuilder from '@axe-core/playwright';
++import type { Locator, Page } from '@playwright/test';
++import {
++  A,
++  B,
++  COMPARABLE,
++  WORKSPACES,
++  chooseOperation,
++  expectAdvance,
++  expectStatus,
++  inputEditor,
++  openWorkspace,
++  pick,
++  pickStreams,
++  runScenario,
++  selectComparable,
++  sourceCard,
++  streamRow,
++} from './support/demo';
++import { expectConnected } from './support/stack';
++import { evidence, expect, fillCharts, test } from './support/workflow';
++
++async function expectAccessible(page: Page, what: string): Promise<void> {
++  // Colours fade for a moment after a theme or state change; contrast is judged once they have settled.
++  await page.waitForTimeout(500);
++  const { violations } = await new AxeBuilder({ page }).analyze();
++  const serious = violations
++    .filter((v) => v.impact === 'serious' || v.impact === 'critical')
++    .map((v) => `${v.id}: ${v.nodes.map((n) => `${n.target.join(' ')} ${n.any[0]?.message ?? ''}`).join('; ')}`);
++  expect(serious, what).toEqual([]);
++}
++
++/** Form controls without an accessible name. */
++function unlabelled(page: Page): Promise<string[]> {
++  return page.evaluate(() =>
++    [...document.querySelectorAll<HTMLInputElement>('input, select, textarea')]
++      .filter((e) => e.getClientRects().length && e.getAttribute('aria-hidden') !== 'true')
++      .filter((e) => !e.labels?.length && !e.getAttribute('aria-label') && !e.getAttribute('aria-labelledby'))
++      .map((e) => e.outerHTML.slice(0, 120)),
++  );
++}
++
++test.use({ contextOptions: { reducedMotion: 'reduce' } });
++
++for (const theme of ['light', 'dark'] as const) {
++  test(`has no serious accessibility violations in the ${theme} theme`, async ({ page, launch }) => {
++    const stack = await launch();
++    await page.setViewportSize({ width: 1440, height: 900 });
++    await page.emulateMedia({ colorScheme: theme, reducedMotion: 'reduce' });
++    await page.goto(`${stack.app.url}/#/live`);
++    await expectConnected(page);
++    await expect(page.locator('.v-application')).toHaveClass(new RegExp(`v-theme--${theme}`));
++
++    for (const workspace of WORKSPACES) {
++      await test.step(`${workspace}, empty`, async () => {
++        await openWorkspace(page, workspace);
++        await expectAccessible(page, `${workspace}, empty`);
++        expect(await unlabelled(page)).toEqual([]);
++      });
++    }
++
++    await test.step('Live with charts and a report', async () => {
++      await openWorkspace(page, 'Live');
++      await selectComparable(page);
++      await page.getByTestId('report-toggle').first().click();
++      await expect(page.getByTestId('report-payload').first()).toContainText('{');
++      await expectAccessible(page, 'Live');
++      if (theme === 'dark') {
++        await fillCharts(page);
++        await evidence(page, 'dark-live');
++      }
++    });
++
++    await test.step('History with buckets, raw observations and a report', async () => {
++      await openWorkspace(page, 'History');
++      await pickStreams(page, [COMPARABLE[0].label, COMPARABLE[1].label]);
++      await page.getByTestId('history-last-1').click();
++      await pick(page, 'history-mode', 'Numeric buckets');
++      await page.getByTestId('history-run').click();
++      const chart = page.getByTestId('history-chart').first();
++      await expect(chart).toBeVisible();
++      // The chart is also a table.
++      await chart.getByText('Bucket table').click();
++      await expect(chart.getByRole('table').getByRole('row')).toHaveCount(61);
++      await expectAccessible(page, 'History, buckets');
++      await pick(page, 'history-mode', 'Raw observations');
++      await page.getByTestId('history-run').click();
++      await page.getByTestId('history-open-parent').first().click();
++      await expect(page.getByTestId('history-parent-provider')).toBeVisible();
++      await expectAccessible(page, 'History, raw');
++      expect(await unlabelled(page)).toEqual([]);
++    });
++
++    await test.step('Operations with an invalid input and a finished request', async () => {
++      await openWorkspace(page, 'Operations');
++      await chooseOperation(page, 'a.fail');
++      await page.getByTestId('submit').click();
++      await expectStatus(page.getByTestId('request-detail'), 'failed');
++      await chooseOperation(page, 'a.run-steps');
++      await inputEditor(page).fill('{"steps": 999}');
++      await expect(page.getByTestId('violations')).toBeVisible();
++      await expectAccessible(page, 'Operations');
++      expect(await unlabelled(page)).toEqual([]);
++    });
++
++    await test.step('Sources with an interrupted source', async () => {
++      await openWorkspace(page, 'Sources');
++      await runScenario(sourceCard(page, B), 'interrupted');
++      await expect(page.getByTestId('sources-banner')).toBeVisible();
++      await expect(page.getByTestId('timeline-entry').first()).toBeVisible();
++      await expectAccessible(page, 'Sources');
++      if (theme === 'dark') await evidence(page, 'dark-sources');
++    });
++  });
++}
++
++test('announces changes of state, but not every sample', async ({ page, launch }) => {
++  const stack = await launch();
++  await page.goto(`${stack.app.url}/#/live`);
++  await expectConnected(page);
++  await selectComparable(page);
++  const announcer = page.getByTestId('announcer');
++  await expect(announcer).toHaveAttribute('aria-live', 'polite');
++  await expect(announcer).toHaveText('Sample level, Review score, Queue depth: live.');
++
++  // Counts what a screen reader would be told while samples arrive.
++  await page.evaluate(() => {
++    const seen = window as unknown as { announced: number };
++    seen.announced = 0;
++    const observer = new MutationObserver((records) => (seen.announced += records.length));
++    const regions = '[aria-live]:not([aria-live="off"]), [role="status"], [role="alert"], [role="log"]';
++    for (const region of document.querySelectorAll(regions)) {
++      observer.observe(region, { subtree: true, childList: true, characterData: true });
++    }
++  });
++  const received = streamRow(page, A, COMPARABLE[0].signalId).getByTestId('received-timestamp');
++  for (let i = 0; i < 5; i++) await expectAdvance(received);
++  expect(await page.evaluate(() => (window as unknown as { announced: number }).announced)).toBe(0);
++  // A chart names itself and points to the table with its values.
++  await expect(page.getByTestId('unit-chart').getByRole('img')).toHaveAccessibleName(/count over receipt time.*table/);
++});
++
++/** Presses Tab until the target has the focus, checking that the focus is visible on it. */
++async function tabTo(page: Page, target: Locator): Promise<void> {
++  for (let i = 0; i < 150; i++) {
++    await page.keyboard.press('Tab');
++    if (await target.evaluate((e) => e === document.activeElement)) {
++      const visible = await target.evaluate((e) => {
++        // A text field shows the focus on its frame.
++        const shown = [e, e.closest('.v-field')].filter((x): x is Element => x !== null);
++        return shown.some((x) => {
++          const style = getComputedStyle(x);
++          return style.outlineStyle !== 'none' && parseFloat(style.outlineWidth) >= 2;
++        });
++      });
++      expect(visible, 'the focus is visible').toBe(true);
++      return;
++    }
++  }
++  throw new Error(`Tab does not reach ${String(target)}.`);
++}
++
++test('selects a stream, submits a request and cancels it with the keyboard alone', async ({ page, launch }) => {
++  const stack = await launch();
++  await page.goto(`${stack.app.url}/#/live`);
++  await expectConnected(page);
++  await expect(page.getByTestId('tree-source')).toHaveCount(3);
++
++  await test.step('skip the navigation', async () => {
++    await page.keyboard.press('Tab');
++    await expect(page.getByRole('button', { name: 'Skip to content' })).toBeFocused();
++    await page.keyboard.press('Enter');
++    await expect(page.locator('main')).toBeFocused();
++  });
++
++  await test.step('select a stream', async () => {
++    const box = page.locator(`input[data-signal="${COMPARABLE[0].signalId}"]`);
++    await tabTo(page, box);
++    await page.keyboard.press('Space');
++    await expect(box).toBeChecked();
++    await expect(streamRow(page, A, COMPARABLE[0].signalId).getByTestId('stream-status')).toHaveText('live');
++  });
++
++  await test.step('submit a request', async () => {
++    await tabTo(page, page.getByRole('link', { name: 'Operations' }));
++    await page.keyboard.press('Enter');
++    await expect(page.getByRole('heading', { level: 1 })).toHaveText('Operations');
++    await tabTo(page, page.locator('[data-operation="a.run-steps"]'));
++    await page.keyboard.press('Enter');
++    await expect(inputEditor(page)).toBeVisible();
++    await tabTo(page, inputEditor(page));
++    await page.keyboard.press('Control+A');
++    await page.keyboard.insertText('{"steps": 20, "stepMs": 1000}');
++    await tabTo(page, page.getByTestId('submit'));
++    await page.keyboard.press('Enter');
++    await expectStatus(page.getByTestId('request-detail'), 'running');
++  });
++
++  await test.step('cancel it', async () => {
++    await tabTo(page, page.getByTestId('cancel'));
++    await page.keyboard.press('Enter');
++    await expectStatus(page.getByTestId('request-detail'), 'cancelled');
++    await expect(page.getByTestId('announcer')).toContainText('Cancelled');
++  });
++});
+diff --git a/apps/demo/e2e/features/history.spec.ts b/apps/demo/e2e/features/history.spec.ts
+new file mode 100644
+index 0000000..6106149
+--- /dev/null
++++ b/apps/demo/e2e/features/history.spec.ts
+@@ -0,0 +1,106 @@
++import { readFile } from 'node:fs/promises';
++import { pick } from '../support/demo';
++import { expect, expectConnected, test } from '../support/stack';
++import { unzip } from '../support/zip';
++
++// The test may use fixture knowledge to decide what to look for; the application itself discovers everything.
++const COMPARED = ['a.level', 'b.review-score'];
++
++interface Catalog {
++  readonly sources: readonly { providerId: string; displayName: string }[];
++  readonly entities: readonly { providerId: string; displayName: string }[];
++  readonly signals: readonly { providerId: string; id: string; displayName: string; unit?: string }[];
++}
++
++interface Stream {
++  readonly providerId: string;
++  readonly label: string;
++}
++
++/** The picker's label of each compared stream. */
++async function labels(gatewayUrl: string): Promise<[Stream, Stream]> {
++  const catalog = (await (await fetch(`${gatewayUrl}/api/v1/catalog`)).json()) as Catalog;
++  const streams = COMPARED.map((id) => {
++    const signal = catalog.signals.find((s) => s.id === id);
++    const source = catalog.sources.find((s) => s.providerId === signal?.providerId);
++    const entity = catalog.entities.find((e) => e.providerId === signal?.providerId);
++    if (!signal || !source || !entity) {
++      throw new Error(`The catalog lacks ${id}.`);
++    }
++    const unit = signal.unit ? ` (${signal.unit})` : '';
++    return {
++      providerId: signal.providerId,
++      label: `${source.displayName} · ${entity.displayName} · ${signal.displayName}${unit}`,
++    };
++  });
++  return streams as [Stream, Stream];
++}
++
++test('compares two sources, zooms to raw, opens a parent report and exports with coverage', async ({
++  page,
++  launch,
++}) => {
++  const stack = await launch();
++  const streams = await labels(stack.gateway.url);
++  await page.goto(`${stack.app.url}/#/history`);
++  await expectConnected(page);
++
++  // Let both sources record for a while.
++  await page.waitForTimeout(4_000);
++  await page.getByTestId('history-streams').click();
++  for (const stream of streams) {
++    await page.getByRole('option', { name: stream.label, exact: true }).click();
++  }
++  await page.keyboard.press('Escape');
++  await page.getByTestId('history-last-1').click();
++
++  await test.step('buckets of both sources, with empty buckets before recording began', async () => {
++    await pick(page, 'history-mode', 'Numeric buckets');
++    await page.getByTestId('history-run').click();
++    await expect(page.getByTestId('history-chart')).toHaveCount(2);
++    await expect(page.getByTestId('history-coverage')).toBeVisible();
++    await expect(page.locator('[data-testid="history-bucket"][data-empty="true"]').first()).toBeVisible();
++  });
++
++  await test.step('zooming a bucket range shows the raw observations of it', async () => {
++    const buckets = page.getByTestId('history-chart').first().getByTestId('history-bucket');
++    const filled = await buckets.evaluateAll((all) =>
++      all.flatMap((bucket, i) => (bucket.getAttribute('data-empty') === 'false' ? [i] : [])),
++    );
++    expect(filled.length).toBeGreaterThan(1);
++    await buckets.nth(filled[0] ?? 0).click();
++    await buckets.nth(filled.at(-1) ?? 0).click({ modifiers: ['Shift'] });
++    await page.getByTestId('history-zoom').click();
++    await expect(page.getByTestId('history-row').first()).toBeVisible();
++    for (const stream of streams) {
++      await expect(page.getByTestId('history-row-stream').filter({ hasText: stream.label }).first()).toBeVisible();
++    }
++  });
++
++  await test.step('an observation opens its parent report', async () => {
++    const row = page.getByTestId('history-row').filter({ hasText: streams[1].label }).first();
++    await row.getByTestId('history-open-parent').click();
++    await expect(page.getByTestId('history-parent-provider')).toHaveText(streams[1].providerId);
++    await expect(page.getByTestId('history-parent-schema')).toContainText('version');
++    await expect(page.getByTestId('history-parent-catalog')).not.toBeEmpty();
++    await expect(page.getByTestId('history-parent-received')).toHaveText(
++      /^\s*\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\.\d{3}\s*$/,
++    );
++    await expect(page.getByTestId('history-parent-payload')).toContainText('{');
++  });
++
++  await test.step('the downloaded export contains coverage', async () => {
++    const downloading = page.waitForEvent('download');
++    await page.getByTestId('history-export').click();
++    const download = await downloading;
++    const entries = unzip(await readFile(await download.path()));
++    const manifest = JSON.parse(String(entries.get('manifest.json'))) as {
++      complete: boolean;
++      metadata: { receiptCoverage: { status: string } };
++    };
++    expect(manifest.complete).toBe(true);
++    expect(manifest.metadata.receiptCoverage.status).toBeTruthy();
++    expect(entries.get('signals.ndjson')?.length).toBeGreaterThan(0);
++    await expect(page.getByTestId('history-export-status')).toContainText('Saved');
++  });
++});
+diff --git a/apps/demo/e2e/features/live.spec.ts b/apps/demo/e2e/features/live.spec.ts
+new file mode 100644
+index 0000000..6585d61
+--- /dev/null
++++ b/apps/demo/e2e/features/live.spec.ts
+@@ -0,0 +1,147 @@
++import type { Locator, Page } from '@playwright/test';
++import { expect, expectConnected, test } from '../support/stack';
++import type { Stack } from '../support/stack';
++
++// The tests read the running gateway's catalog to decide what to look for; the application discovers everything itself.
++interface Catalog {
++  readonly sources: readonly { readonly providerId: string }[];
++  readonly entities: readonly { readonly providerId: string; readonly id: string }[];
++  readonly reports: readonly { readonly providerId: string; readonly id: string; readonly entityScoped: boolean }[];
++  readonly signals: readonly {
++    readonly providerId: string;
++    readonly id: string;
++    readonly valueType: string;
++    readonly unit?: string;
++    readonly tags: readonly string[];
++  }[];
++}
++
++async function readCatalog(stack: Stack): Promise<Catalog> {
++  const response = await fetch(`${stack.gateway.url}/api/v1/catalog`);
++  expect(response.status).toBe(200);
++  return (await response.json()) as Catalog;
++}
++
++/** One comparable numeric signal of each of the three sources. */
++function comparable(catalog: Catalog) {
++  return catalog.sources.map(({ providerId }) => {
++    const signal = catalog.signals.find(
++      (s) => s.providerId === providerId && s.tags.includes('comparable') && /int|float|decimal/.test(s.valueType),
++    );
++    if (!signal) throw new Error(`Source ${providerId} has no comparable numeric signal.`);
++    return signal;
++  });
++}
++
++function checkbox(page: Page, providerId: string, signalId: string): Locator {
++  return page.locator(`input[data-provider="${providerId}"][data-signal="${signalId}"]`).first();
++}
++
++function row(page: Page, providerId: string, signalId: string): Locator {
++  return page.locator(`[data-testid="stream-row"][data-provider="${providerId}"][data-signal="${signalId}"]`);
++}
++
++/** Waits until the cell has shown two different texts. */
++async function expectAdvance(cell: Locator): Promise<void> {
++  await expect(cell).not.toHaveText('');
++  const first = (await cell.textContent()) ?? '';
++  await expect(cell).not.toHaveText(first, { timeout: 30_000 });
++}
++
++test('subscribes three comparable signals and a report, shows them advancing and removes them all', async ({
++  page,
++  launch,
++}) => {
++  const stack = await launch();
++  const catalog = await readCatalog(stack);
++  const signals = comparable(catalog);
++  const report = catalog.reports.find((r) => r.providerId === signals[0]?.providerId);
++  if (!report) throw new Error('The first source has no report.');
++
++  await page.goto(stack.app.url);
++  await expectConnected(page);
++  await expect(page.getByTestId('no-stream')).toContainText('Pick a source');
++
++  await test.step('the tree shows all three origins and is searchable', async () => {
++    await expect(page.getByTestId('tree-source')).toHaveCount(3);
++    await page.getByTestId('tree-search').locator('input').fill('nothing like this');
++    await expect(page.getByTestId('tree-no-match')).toBeVisible();
++    await page.getByTestId('tree-search').locator('input').fill('');
++  });
++
++  await test.step('three signals advance, each with its unit and quality', async () => {
++    for (const s of signals) await checkbox(page, s.providerId, s.id).check();
++    await expect(page.getByTestId('stream-row')).toHaveCount(3);
++    for (const s of signals) {
++      const stream = row(page, s.providerId, s.id);
++      await expect(stream.getByTestId('stream-status')).toHaveText('live');
++      await expect(stream.getByTestId('unit')).toHaveText(s.unit ?? '');
++      await expect(stream.getByTestId('validity')).toHaveText(/^(valid|invalid)$/);
++      await expect(stream.getByTestId('availability')).toHaveText(/^(present|null|absent)$/);
++      await expect(stream.getByTestId('freshness')).toHaveText(/^(fresh|stale)$/);
++      await expect(stream.getByTestId('delivery')).toContainText('every observation');
++      await expect(stream.getByTestId('source-timestamp')).toContainText(/\d{2}:\d{2}:\d{2}\.\d{3}|not provided/);
++      await expectAdvance(stream.getByTestId('received-timestamp'));
++      await expectAdvance(stream.getByTestId('value'));
++    }
++    const units = new Set(signals.map((s) => s.unit));
++    await expect(page.getByTestId('unit-chart')).toHaveCount(units.size);
++    await expect(page.getByTestId('chart-series')).toHaveCount(3);
++  });
++
++  await test.step('a report subscription shows its latest payload', async () => {
++    await page
++      .locator(`[data-testid="report-toggle"][data-provider="${report.providerId}"][data-report="${report.id}"]`)
++      .first()
++      .click();
++    const card = page.getByTestId('report-card');
++    await expect(card.getByTestId('report-status')).toHaveText('live');
++    await expect(card.getByTestId('report-payload')).toContainText('{');
++    await expectAdvance(card.getByTestId('report-received'));
++  });
++
++  await test.step('a cut connection is shown and delivery recovers', async () => {
++    const [first] = signals;
++    const stream = row(page, first?.providerId ?? '', first?.id ?? '');
++    stack.proxy.cut();
++    await expect(stream.getByTestId('stream-status')).toHaveText('interrupted', { timeout: 30_000 });
++    stack.proxy.restore();
++    await expect(stream.getByTestId('stream-status')).toHaveText('live', { timeout: 60_000 });
++    await expectAdvance(stream.getByTestId('received-timestamp'));
++  });
++
++  await test.step('the page does not scroll sideways on a phone', async () => {
++    await page.setViewportSize({ width: 390, height: 844 });
++    expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBeLessThanOrEqual(0);
++    await page.setViewportSize({ width: 1280, height: 720 });
++  });
++
++  await test.step('removing everything empties the workspace', async () => {
++    await page.getByTestId('remove-all').click();
++    await expect(page.getByTestId('stream-row')).toHaveCount(0);
++    await expect(page.getByTestId('report-card')).toHaveCount(0);
++    await expect(page.getByTestId('no-stream')).toBeVisible();
++    for (const s of signals) await expect(checkbox(page, s.providerId, s.id)).not.toBeChecked();
++  });
++});
++
++test('shows loading and catalog-error states', async ({ page, launch }) => {
++  const stack = await launch();
++  let answer: () => void = () => undefined;
++  const held = new Promise<void>((resolve) => (answer = resolve));
++  await page.route('**/api/v1/catalog*', async (route) => {
++    await held;
++    await route.fulfill({ status: 404 });
++  });
++  await page.goto(stack.app.url);
++  await expect(page.getByTestId('catalog-loading')).toBeVisible();
++  answer();
++  const error = page.getByTestId('catalog-error');
++  await expect(error).toContainText('Catalog unavailable');
++  await expect(page.getByTestId('catalog-loading')).toBeHidden();
++  await expectConnected(page);
++  await page.unroute('**/api/v1/catalog*');
++  await error.getByRole('button', { name: 'Retry' }).click();
++  await expect(error).toBeHidden();
++  await expect(page.getByTestId('discovery-tree')).toBeVisible();
++});
+diff --git a/apps/demo/e2e/features/operations.spec.ts b/apps/demo/e2e/features/operations.spec.ts
+new file mode 100644
+index 0000000..1f640d1
+--- /dev/null
++++ b/apps/demo/e2e/features/operations.spec.ts
+@@ -0,0 +1,138 @@
++import type { Locator, Page } from '@playwright/test';
++import { expect, expectConnected, test } from '../support/stack';
++import type { Stack } from '../support/stack';
++
++// The tests read the running gateway's catalog to decide what to do; the application discovers everything itself.
++interface Operation {
++  readonly providerId: string;
++  readonly id: string;
++  readonly capabilities: readonly string[];
++  readonly target: { readonly requirement: 'none' | 'optional' | 'required' };
++  readonly timeout: { readonly minimumMs: number; readonly maximumMs: number };
++  readonly supportsProgress: boolean;
++  readonly cancellable: boolean;
++}
++
++async function readOperations(stack: Stack): Promise<readonly Operation[]> {
++  const response = await fetch(`${stack.gateway.url}/api/v1/operations?limit=500`);
++  expect(response.status).toBe(200);
++  return ((await response.json()) as { items: readonly Operation[] }).items;
++}
++
++function find(operations: readonly Operation[], what: string, match: (o: Operation) => boolean): Operation {
++  const found = operations.find(match);
++  if (!found) throw new Error(`The catalog has no ${what} operation.`);
++  return found;
++}
++
++async function choose(page: Page, operation: Operation): Promise<void> {
++  await page
++    .locator(`[data-testid="operation"][data-provider="${operation.providerId}"][data-operation="${operation.id}"]`)
++    .click();
++  await expect(page.getByTestId('submit-form')).toContainText(operation.id);
++  await expect(editor(page)).toBeVisible();
++}
++
++function editor(page: Page): Locator {
++  return page.getByTestId('input-editor').locator('textarea').first();
++}
++
++/** Submits and returns the detail view of the accepted request. */
++async function submit(page: Page): Promise<Locator> {
++  await page.getByTestId('submit').click();
++  const id = (await page.getByTestId('accepted-id').textContent()) ?? '';
++  expect(id).not.toBe('');
++  const detail = page.getByTestId('request-detail');
++  await expect(detail).toHaveAttribute('data-request', id);
++  return detail;
++}
++
++const status = (detail: Locator): Locator => detail.getByTestId('status');
++
++test('discovers operations, validates input and shows every terminal result', async ({ page, launch }) => {
++  const stack = await launch();
++  const operations = await readOperations(stack);
++  const steps = find(operations, 'progress', (o) => o.supportsProgress && o.cancellable);
++  const invalid = find(
++    operations,
++    'invalid output',
++    (o) => o.id.includes('invalid') && o.capabilities.includes('failure'),
++  );
++
++  await page.goto(`${stack.app.url}/#/operations`);
++  await expectConnected(page);
++  await expect(page.getByTestId('operation')).toHaveCount(operations.length);
++  await expect(page.getByTestId('operation-source')).toHaveCount(new Set(operations.map((o) => o.providerId)).size);
++
++  await test.step('an operation that requires a target cannot be submitted without one', async () => {
++    await choose(
++      page,
++      find(operations, 'target requiring', (o) => o.target.requirement === 'required'),
++    );
++    await expect(page.getByTestId('submit')).toBeDisabled();
++    await page.getByTestId('submit-form').locator('.v-select .v-field').click();
++    await page.getByRole('option').first().click();
++    await expect(page.getByTestId('submit')).toBeEnabled();
++  });
++
++  await choose(page, steps);
++  await expect(editor(page)).toHaveValue(/"steps"/);
++
++  await test.step('a schema violation is listed by path and blocks submission', async () => {
++    await editor(page).fill('{"steps": 999, "stepMs": -1}');
++    const violations = page.getByTestId('violations');
++    await expect(violations).toContainText('/steps violates maximum');
++    await expect(violations).toContainText('/stepMs violates minimum');
++    await expect(page.getByTestId('submit')).toBeDisabled();
++    await editor(page).fill('{"steps": 4, "stepMs": 500}');
++    await expect(violations).toBeHidden();
++    await page
++      .getByTestId('timeout')
++      .locator('input')
++      .fill(String(steps.timeout.maximumMs + 1));
++    await expect(page.getByTestId('submit')).toBeDisabled();
++    await page.getByTestId('timeout').locator('input').fill('');
++  });
++
++  await test.step('success with progress, also while another workspace is open', async () => {
++    const detail = await submit(page);
++    await expect(detail.getByTestId('progress')).toContainText('%');
++    await page.goto(`${stack.app.url}/#/live`);
++    await page.goto(`${stack.app.url}/#/operations`);
++    await expect(status(detail)).toHaveAttribute('data-status', 'succeeded', { timeout: 30_000 });
++    await expect(detail.getByTestId('result')).toContainText('"completedSteps": 4');
++    await expect(detail.locator('[data-testid="event"][data-status="running"]').first()).toBeVisible();
++    await expect(detail.getByTestId('cancel')).toHaveCount(0);
++  });
++
++  await test.step('cancellation', async () => {
++    await choose(page, steps);
++    await editor(page).fill('{"steps": 20, "stepMs": 1000}');
++    const detail = await submit(page);
++    await expect(status(detail)).toHaveAttribute('data-status', 'running');
++    await detail.getByTestId('cancel').click();
++    await expect(status(detail)).toHaveAttribute('data-status', 'cancelled', { timeout: 30_000 });
++    await expect(status(detail)).toContainText('Cancelled');
++  });
++
++  await test.step('timeout', async () => {
++    await editor(page).fill('{"steps": 20, "stepMs": 1000}');
++    await page.getByTestId('timeout').locator('input').fill(String(steps.timeout.minimumMs));
++    const detail = await submit(page);
++    await expect(status(detail)).toHaveAttribute('data-status', 'timedOut', { timeout: 30_000 });
++    await expect(status(detail)).toContainText('Timed out');
++  });
++
++  await test.step('invalid output', async () => {
++    await choose(page, invalid);
++    const detail = await submit(page);
++    await expect(status(detail)).toHaveAttribute('data-status', 'invalidOutput', { timeout: 30_000 });
++    await expect(detail.getByTestId('request-error')).toContainText('PROVIDER_OUTPUT_INVALID');
++  });
++
++  await test.step('the list holds every request and fits a phone', async () => {
++    await expect(page.getByTestId('request-row')).toHaveCount(4);
++    await page.setViewportSize({ width: 390, height: 844 });
++    expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBeLessThanOrEqual(0);
++  });
++});
+diff --git a/apps/demo/e2e/features/sources.spec.ts b/apps/demo/e2e/features/sources.spec.ts
+new file mode 100644
+index 0000000..4d26d58
+--- /dev/null
++++ b/apps/demo/e2e/features/sources.spec.ts
+@@ -0,0 +1,116 @@
++import type { Locator } from '@playwright/test';
++import { A, B, STATION, sourceCard as card, expectAdvance, runScenario as selectScenario } from '../support/demo';
++import { expect, expectConnected, test } from '../support/stack';
++
++/** Waits until new observations of the source arrive. */
++async function expectData(source: Locator): Promise<void> {
++  const cell = source.getByTestId('source-last-data');
++  await expect(cell).toContainText(/\d{2}:\d{2}:\d{2}\.\d{3}/);
++  await expectAdvance(cell);
++}
++
++test('controls one source at a time, shows its status and records recovery', async ({ page, launch }) => {
++  const stack = await launch();
++  await page.goto(`${stack.app.url}/#/sources`);
++  await expectConnected(page);
++  const a = card(page, A);
++  const b = card(page, B);
++  const station = card(page, STATION);
++  const banner = page.getByTestId('sources-banner');
++  const timeline = page.getByTestId('timeline-entry');
++
++  await test.step('each discovered source has a card with status, controls and counts', async () => {
++    await expect(page.getByTestId('source-card')).toHaveCount(3);
++    for (const source of [a, b, station]) {
++      await expect(source.getByTestId('source-state')).toHaveText('Active');
++      await expect(source.getByTestId('source-connectivity')).toHaveText('connected');
++      await expect(source.getByTestId('source-health')).toHaveText('healthy');
++      await expect(source.getByTestId('control')).toHaveCount(8);
++      await expect(source.getByTestId('provider-counts').locator('[data-count="attempted"]')).toHaveText(/^[\d,]+$/);
++      await expectData(source);
++    }
++    // The gateway counts all sources together, so its counts are shown once.
++    await expect(page.getByTestId('gateway-counts').locator('[data-count="accepted"]')).toHaveText(/^[\d,]+$/);
++    // The speed member is named by each source's own schema.
++    await expect(a.locator('[data-kind="speed"] [data-field="speed"]')).toBeVisible();
++    await expect(b.locator('[data-kind="speed"] [data-field="multiplier"]')).toBeVisible();
++    await expect(banner).toBeHidden();
++  });
++
++  await test.step('an intentional pause is not a degradation', async () => {
++    await a.locator('[data-kind="pause"]').getByRole('button').click();
++    await expect(a.getByTestId('source-state')).toHaveText('Paused (intentional)');
++    await expect(banner).toBeHidden();
++    await a.locator('[data-kind="resume"]').getByRole('button').click();
++    await expect(a.getByTestId('source-state')).toHaveText('Active');
++  });
++
++  await test.step('interrupting B leaves A and the station live', async () => {
++    await selectScenario(b, 'interrupted');
++    await expect(b.getByTestId('source-state')).toHaveText('Interrupted');
++    await expect(b.getByTestId('source-health')).toHaveText('unavailable');
++    await expect(a.getByTestId('source-state')).toHaveText('Active');
++    await expect(station.getByTestId('source-state')).toHaveText('Active');
++    await expectData(a);
++    await expectData(station);
++    const bName = (await b.getByRole('heading', { level: 2 }).textContent()) ?? '';
++    const aName = (await a.getByRole('heading', { level: 2 }).textContent()) ?? '';
++    await expect(banner).toContainText(bName);
++    await expect(banner).not.toContainText(aName);
++    await expect(page.getByTestId('degraded-banner')).toContainText(B);
++    await expect(page.getByTestId('degraded-banner')).not.toContainText(A);
++    await expect(page.getByTestId('degraded-banner')).not.toContainText(STATION);
++
++    // The gateway refuses work for a disconnected source, and the refusal is shown on that source.
++    await b.locator('[data-kind="pause"]').getByRole('button').click();
++    await expect(b.getByTestId('request').first().getByTestId('request-status')).toHaveText('rejected');
++    await expect(b.getByTestId('request-error')).toContainText(/unavailable/i);
++  });
++
++  await test.step('restoring B clears the degradation and leaves an explicit gap', async () => {
++    await selectScenario(b, 'normal');
++    await expect(b.getByTestId('source-state')).toHaveText('Active');
++    await expect(banner).toBeHidden();
++    await expectData(b);
++    await expect(timeline.and(page.locator('[data-kind="gap"]')).first()).toContainText('no observations');
++  });
++
++  await test.step('cutting the client connection is recorded through to backfill', async () => {
++    stack.proxy.cut();
++    await expect(timeline.and(page.locator('[data-kind="disconnect"]')).first()).toBeVisible({ timeout: 30_000 });
++    await expect(a.getByTestId('source-health')).toContainText('last known');
++    stack.proxy.restore();
++    await expectConnected(page);
++    await expect(timeline.and(page.locator('[data-kind="reconnect"]')).first()).toBeVisible();
++    await expect(timeline.and(page.locator('[data-kind="revalidation"]'))).toHaveCount(3, { timeout: 60_000 });
++    await expect(timeline.and(page.locator('[data-kind="backfill"]'))).toHaveCount(3, { timeout: 60_000 });
++    await expectData(a);
++  });
++
++  await test.step('a station scenario changes neither UAV', async () => {
++    await selectScenario(station, 'silent');
++    await expect(station.getByTestId('source-state')).toHaveText('Silent (unexpected)');
++    for (const uav of [a, b]) {
++      await expect(uav.getByTestId('source-state')).toHaveText('Active');
++      await expectData(uav);
++    }
++    // The gateway's ledger is the authority on what was sent where.
++    const response = await fetch(`${stack.gateway.url}/api/v1/requests?limit=100`);
++    const { items } = (await response.json()) as { items: { providerId: string; operationId: string }[] };
++    const scenarios = items.filter((r) => r.operationId.endsWith('.sim.scenario')).map((r) => r.providerId);
++    expect(scenarios.sort()).toEqual([STATION, B, B].sort());
++    await selectScenario(station, 'normal');
++  });
++
++  await test.step('statistics are a request with a shown result', async () => {
++    await station.locator('[data-kind="statistics"]').getByRole('button').click();
++    const request = station.getByTestId('request').first();
++    await expect(request.getByTestId('request-status')).toHaveText('succeeded');
++    await expect(request.getByTestId('request-result')).toContainText('"emitted"');
++  });
++
++  await test.step('the page does not scroll sideways on a phone', async () => {
++    await page.setViewportSize({ width: 390, height: 844 });
++    expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBeLessThanOrEqual(0);
++  });
++});
+diff --git a/apps/demo/e2e/harness.spec.ts b/apps/demo/e2e/harness.spec.ts
+new file mode 100644
+index 0000000..7fb82b4
+--- /dev/null
++++ b/apps/demo/e2e/harness.spec.ts
+@@ -0,0 +1,54 @@
++// The stack harness itself: what the workspace specs rely on.
++import { access, readdir } from 'node:fs/promises';
++import { createStack, expect, expectConnected, test } from './support/stack';
++
++async function json<T>(url: string): Promise<T> {
++  const response = await fetch(url, { signal: AbortSignal.timeout(10_000) });
++  expect(response.status, url).toBe(200);
++  return (await response.json()) as T;
++}
++
++interface SystemInfo {
++  readonly adapterInstanceId: string;
++  readonly gatewaySessionId: string;
++}
++
++test('runs the combined adapter with temporary history, restarts on the same port and reconnects', async ({
++  page,
++  launch,
++}) => {
++  const stack = await launch();
++  const before = await json<SystemInfo>(`${stack.proxy.url}/api/v1/system/info`);
++  expect(before.adapterInstanceId).toBe('demo.combined');
++  await json(`${stack.proxy.url}/api/v1/history/availability`);
++  expect(await readdir(stack.directory)).toEqual(expect.arrayContaining(['history.sqlite', 'requests.db']));
++  await page.goto(stack.app.url);
++  await expectConnected(page);
++
++  const { url } = stack.gateway;
++  await stack.gateway.restart();
++  expect(stack.gateway.url).toBe(url);
++  const after = await json<SystemInfo>(`${stack.proxy.url}/api/v1/system/info`);
++  expect(after.gatewaySessionId).not.toBe(before.gatewaySessionId);
++  await expectConnected(page);
++});
++
++test('cuts and restores the client connection and removes everything when disposed', async () => {
++  const stack = await createStack({ providerType: 'GroundStation' });
++  try {
++    const info = `${stack.proxy.url}/api/v1/system/info`;
++    await json(info);
++    stack.proxy.cut();
++    await expect(json(info)).rejects.toThrow();
++    // The gateway itself keeps running.
++    await json(`${stack.gateway.url}/api/v1/system/info`);
++    stack.proxy.restore();
++    await json(info);
++  } finally {
++    await stack.dispose();
++  }
++  await expect(access(stack.directory)).rejects.toThrow();
++  for (const url of [stack.gateway.url, stack.proxy.url, stack.app.url]) {
++    await expect(fetch(url, { signal: AbortSignal.timeout(5_000) }), url).rejects.toThrow();
++  }
++});
+diff --git a/apps/demo/e2e/live-signal.spec.ts b/apps/demo/e2e/live-signal.spec.ts
+deleted file mode 100644
+index 6243415..0000000
+--- a/apps/demo/e2e/live-signal.spec.ts
++++ /dev/null
+@@ -1,160 +0,0 @@
+-import { readFile, writeFile } from 'node:fs/promises';
+-import path from 'node:path';
+-import { expect, test } from '@playwright/test';
+-import type { Page } from '@playwright/test';
+-import { repoRoot, startGateway, startAppServer } from './processes';
+-import type { OwnedProcess } from './processes';
+-
+-// The tests may use fixture knowledge to decide what to look for; the application itself discovers everything.
+-const LEVEL_SIGNAL_ID = 'a.level';
+-
+-interface CatalogSignal {
+-  readonly providerId: string;
+-  readonly id: string;
+-  readonly displayName: string;
+-  readonly unit?: string;
+-}
+-
+-interface Catalog {
+-  readonly sources: readonly { readonly providerId: string; readonly displayName: string }[];
+-  readonly entities: readonly { readonly providerId: string; readonly id: string; readonly displayName: string }[];
+-  readonly signals: readonly CatalogSignal[];
+-}
+-
+-interface Target {
+-  readonly source: string;
+-  readonly entity: { readonly id: string; readonly displayName: string };
+-  readonly signal: CatalogSignal;
+-}
+-
+-let gateway: OwnedProcess | undefined;
+-let app: OwnedProcess | undefined;
+-let target: Target | undefined;
+-
+-test.describe.configure({ mode: 'serial' });
+-
+-async function launch(catalogPath?: string): Promise<void> {
+-  gateway = await startGateway(catalogPath);
+-  app = await startAppServer(gateway.url);
+-
+-  // The descriptor as the real gateway publishes it.
+-  const response = await fetch(`${gateway.url}/api/v1/catalog`);
+-  expect(response.status).toBe(200);
+-  const catalog = (await response.json()) as Catalog;
+-  const signal = catalog.signals.find((s) => s.id === LEVEL_SIGNAL_ID);
+-  const entity = catalog.entities.find((e) => e.providerId === signal?.providerId);
+-  const source = catalog.sources.find((s) => s.providerId === signal?.providerId);
+-  if (!signal?.unit || !entity || !source) {
+-    throw new Error('The catalog lacks the level signal with a unit, its entity or its source.');
+-  }
+-  target = { source: source.displayName, entity, signal };
+-}
+-
+-test.afterEach(async () => {
+-  await app?.stop();
+-  await gateway?.stop();
+-});
+-
+-function setup(): { gateway: OwnedProcess; app: OwnedProcess; target: Target } {
+-  if (!gateway || !app || !target) {
+-    throw new Error('setup failed');
+-  }
+-  return { gateway, app, target };
+-}
+-
+-function labelOf(signal: CatalogSignal): string {
+-  return `${signal.displayName} (${signal.unit ?? ''})`;
+-}
+-
+-async function pick(page: Page, testId: string, option: string): Promise<void> {
+-  await page.getByTestId(testId).click();
+-  const item = page.getByRole('option', { name: option, exact: true });
+-  await expect(item).toBeVisible();
+-  await item.click();
+-  await expect(page.getByRole('listbox')).toBeHidden();
+-}
+-
+-/** Opens the app, waits for the connection and selects the target stream by the label the picker must show. */
+-async function selectStream(page: Page, url: string, t: Target, label: string): Promise<void> {
+-  await page.goto(url);
+-  await expect(page.getByTestId('connection-state').filter({ hasText: /^\s*connected\s*$/ })).toBeVisible({
+-    timeout: 30_000,
+-  });
+-  await pick(page, 'source-select', t.source);
+-  await pick(page, 'entity-select', t.entity.displayName);
+-  await page.getByTestId('signal-select').click();
+-  await expect(page.getByRole('option', { name: label, exact: true })).toBeVisible();
+-  await page.getByRole('option', { name: label, exact: true }).click();
+-  await expect(page.getByTestId('signal-select')).toContainText(label);
+-}
+-
+-/**
+- * Samples the live row until at least two distinct finite numeric values and two distinct deliveries have been shown.
+- * Every sample must belong to the selected stream and carry `unit`.
+- */
+-async function expectLiveValues(page: Page, t: Target, unit: string): Promise<void> {
+-  await expect(page.getByTestId('stream-status')).toHaveText('live');
+-  const unitSuffix = ` ${unit}`;
+-  const deliveries = new Set<string>();
+-  const values = new Set<number>();
+-  await expect
+-    .poll(
+-      async () => {
+-        const text = async (id: string): Promise<string> => (await page.getByTestId(id).textContent()) ?? '';
+-        const [provider, entityId, signalId, value, received, sequence] = await Promise.all([
+-          text('provider-id'),
+-          text('entity-id'),
+-          text('signal-id'),
+-          text('value'),
+-          text('received-timestamp'),
+-          text('ingestion-sequence'),
+-        ]);
+-        expect([provider, entityId, signalId]).toEqual([t.signal.providerId, t.entity.id, t.signal.id]);
+-        expect(value.endsWith(unitSuffix), `value '${value}' ends with '${unitSuffix}'`).toBe(true);
+-        const numeric = Number(value.slice(0, -unitSuffix.length));
+-        expect(Number.isFinite(numeric), `value '${value}' is a finite number`).toBe(true);
+-        values.add(numeric);
+-        deliveries.add(`${received}#${sequence}`);
+-        return Math.min(values.size, deliveries.size);
+-      },
+-      { timeout: 20_000, intervals: [200] },
+-    )
+-    .toBeGreaterThanOrEqual(2);
+-  await expect(page.getByTestId('received-timestamp')).toHaveText(/^\d{4}-\d{2}-\d{2}T/);
+-}
+-
+-test('discovers the published descriptor and shows live values', async ({ page }) => {
+-  await launch();
+-  const { app: server, target: t } = setup();
+-  await selectStream(page, server.url, t, labelOf(t.signal));
+-  await expectLiveValues(page, t, t.signal.unit ?? '');
+-});
+-
+-test('discovers a changed descriptor, keeps the live stream and makes a gateway stop visible', async ({
+-  page,
+-}, testInfo) => {
+-  const fixture = await readFile(path.join(repoRoot, 'contracts/fixtures/a-overview/catalog.json'), 'utf8');
+-  const catalog = JSON.parse(fixture) as Catalog;
+-  const signals = catalog.signals.map((signal) =>
+-    signal.id === LEVEL_SIGNAL_ID ? { ...signal, displayName: 'Revised level', unit: 'ticks' } : signal,
+-  );
+-  const catalogPath = testInfo.outputPath('catalog.json');
+-  await writeFile(catalogPath, JSON.stringify({ ...catalog, revision: 'demo-a-r2', signals }));
+-  await launch(catalogPath);
+-  const { app: server, gateway: gw, target: t } = setup();
+-  expect(t.signal).toMatchObject({ displayName: 'Revised level', unit: 'ticks' });
+-
+-  await test.step('the picker shows the changed display name and unit', async () => {
+-    await selectStream(page, server.url, t, labelOf(t.signal));
+-  });
+-
+-  await test.step('live values from the real gateway keep updating with the changed unit', async () => {
+-    await expectLiveValues(page, t, 'ticks');
+-  });
+-
+-  await test.step('killing the gateway shows a visible interrupted or disconnected state within 15 s', async () => {
+-    await gw.stop();
+-    const down = page.getByTestId('connection-state').filter({ hasText: /^\s*(interrupted|disconnected)\s*$/ });
+-    await expect(down).toBeVisible({ timeout: 15_000 });
+-  });
+-});
+diff --git a/apps/demo/e2e/responsive.spec.ts b/apps/demo/e2e/responsive.spec.ts
+new file mode 100644
+index 0000000..ed76395
+--- /dev/null
++++ b/apps/demo/e2e/responsive.spec.ts
+@@ -0,0 +1,86 @@
++// No page scrolls sideways, wide content scrolls inside its container and the navigation stays reachable.
++import type { Page } from '@playwright/test';
++import {
++  COMPARABLE,
++  WORKSPACES,
++  chooseOperation,
++  openWorkspace,
++  pickStreams,
++  runControl,
++  selectComparable,
++  sidewaysScroll,
++  sourceCard,
++  submitRequest,
++} from './support/demo';
++import { expectConnected } from './support/stack';
++import { evidence, expect, fillCharts, test } from './support/workflow';
++
++const VIEWPORTS = [
++  { width: 390, height: 844 },
++  { width: 768, height: 1024 },
++  { width: 1440, height: 900 },
++] as const;
++
++/** Elements that reach past the window without a scrolling container around them. */
++function escaping(page: Page): Promise<string[]> {
++  return page.evaluate(() => {
++    const contained = (element: Element): boolean => {
++      for (let e = element.parentElement; e; e = e.parentElement) {
++        if (/auto|scroll|hidden|clip/.test(getComputedStyle(e).overflowX)) return true;
++      }
++      return false;
++    };
++    return [...document.querySelectorAll('main *')]
++      .filter((e) => e.getBoundingClientRect().right > window.innerWidth + 1 && !contained(e))
++      .map((e) => `${e.tagName}.${e.className.toString()}`);
++  });
++}
++
++test('every workspace fits a phone, a tablet and a desktop', async ({ page, launch }) => {
++  const stack = await launch();
++  await page.goto(`${stack.app.url}/#/live`);
++  await expectConnected(page);
++
++  await test.step('fill every workspace', async () => {
++    await selectComparable(page);
++    await page.getByTestId('report-toggle').first().click();
++    await openWorkspace(page, 'History');
++    await pickStreams(page, [COMPARABLE[0].label, COMPARABLE[2].label]);
++    await page.getByTestId('history-last-1').click();
++    await page.getByTestId('history-run').click();
++    await page.getByTestId('history-open-parent').first().click();
++    await expect(page.getByTestId('history-parent-provider')).toBeVisible();
++    await openWorkspace(page, 'Operations');
++    await chooseOperation(page, 'a.acknowledge');
++    await submitRequest(page);
++    await openWorkspace(page, 'Sources');
++    await runControl(sourceCard(page, COMPARABLE[0].providerId), 'statistics');
++  });
++
++  for (const viewport of VIEWPORTS) {
++    await test.step(`${viewport.width}x${viewport.height}`, async () => {
++      await page.setViewportSize(viewport);
++      // The layout follows the window a moment later: below 960 px the navigation is behind a button.
++      await expect(page.getByTestId('nav-toggle')).toBeVisible({ visible: viewport.width < 960 });
++      for (const workspace of WORKSPACES) {
++        await openWorkspace(page, workspace);
++        if (workspace === 'Live') await expect(page.getByTestId('stream-row')).toHaveCount(3);
++        if (workspace === 'History') await expect(page.getByTestId('history-row').first()).toBeVisible();
++        await expect.poll(() => sidewaysScroll(page), `${workspace} at ${viewport.width}`).toBe(0);
++        expect(await escaping(page), `${workspace} at ${viewport.width}`).toEqual([]);
++      }
++      if (viewport.width === 390) {
++        await openWorkspace(page, 'History');
++        // The table is wider than its container, which scrolls.
++        const table = page.getByRole('region', { name: 'Raw observations' }).last();
++        expect(await table.evaluate((e) => e.scrollWidth - e.clientWidth)).toBeGreaterThan(0);
++        await table.evaluate((e) => (e.scrollLeft = 80));
++        expect(await table.evaluate((e) => e.scrollLeft)).toBe(80);
++        await openWorkspace(page, 'Live');
++        await expect(page.getByTestId('chart-series')).toHaveCount(3);
++        await fillCharts(page);
++        await evidence(page, 'narrow-live', 1900);
++      }
++    });
++  }
++});
+diff --git a/apps/demo/e2e/shell.spec.ts b/apps/demo/e2e/shell.spec.ts
+new file mode 100644
+index 0000000..69ac60d
+--- /dev/null
++++ b/apps/demo/e2e/shell.spec.ts
+@@ -0,0 +1,80 @@
++import { expect, expectConnected, test } from './support/stack';
++
++test('shows connection and health, and remembers the theme override per deployment and adapter', async ({
++  page,
++  launch,
++}) => {
++  const stack = await launch();
++  await page.emulateMedia({ colorScheme: 'dark' });
++  await page.goto(stack.app.url);
++  await expectConnected(page);
++  await expect(page.getByTestId('health-summary')).toHaveText('healthy · 3/3 sources');
++  const app = page.locator('.v-application');
++  await expect(app).toHaveClass(/v-theme--dark/);
++
++  await page.getByRole('button', { name: 'Switch to light theme' }).press('Enter');
++  await expect(app).toHaveClass(/v-theme--light/);
++  const keys = await page.evaluate(() => Object.keys(window.localStorage));
++  expect(keys).toContain(`moav-demo:theme:${JSON.stringify([stack.app.url, 'demo.combined'])}`);
++
++  await page.reload();
++  await expectConnected(page);
++  await expect(app).toHaveClass(/v-theme--light/);
++});
++
++test('has a keyboard operable navigation that becomes a drawer below 960 px', async ({ page, launch }) => {
++  const stack = await launch();
++  await page.setViewportSize({ width: 960, height: 800 });
++  await page.goto(stack.app.url);
++  const navigation = page.getByRole('navigation', { name: 'Workspaces' });
++  const live = navigation.getByRole('link', { name: 'Live' });
++  await expect(live).toBeVisible();
++  await expect(live).toHaveAttribute('aria-current', 'page');
++  await expect(page.getByTestId('nav-toggle')).toHaveCount(0);
++  await live.focus();
++  await page.keyboard.press('Enter');
++  await expect(page).toHaveURL(/#\/live$/);
++
++  await page.setViewportSize({ width: 959, height: 800 });
++  const toggle = page.getByRole('button', { name: 'Workspaces menu' });
++  await expect(toggle).toHaveAttribute('aria-expanded', 'false');
++  await expect(live).not.toBeInViewport();
++  await toggle.press('Enter');
++  await expect(toggle).toHaveAttribute('aria-expanded', 'true');
++  await expect(live).toBeInViewport();
++  await live.focus();
++  await page.keyboard.press('Escape');
++  await expect(live).not.toBeInViewport();
++
++  await page.setViewportSize({ width: 390, height: 844 });
++  await expectConnected(page);
++  expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBeLessThanOrEqual(0);
++});
++
++test('shows empty, loading, error with retry and degraded states', async ({ page, launch }) => {
++  const stack = await launch();
++  await test.step('a failing catalog is an error with a working Retry', async () => {
++    await page.route('**/api/v1/catalog*', (route) => route.fulfill({ status: 404 }));
++    await page.goto(stack.app.url);
++    const error = page.getByTestId('catalog-error');
++    await expect(error).toContainText('Catalog unavailable');
++    await expectConnected(page);
++    await page.unroute('**/api/v1/catalog*');
++    await error.getByRole('button', { name: 'Retry' }).click();
++    await expect(error).toBeHidden();
++    await expect(page.getByTestId('catalog-revision')).toBeVisible();
++  });
++
++  await test.step('nothing selected is an empty state', async () => {
++    await expect(page.getByTestId('no-stream')).toContainText('Pick a source');
++  });
++
++  await test.step('a lost connection shows the degraded banner until it is back', async () => {
++    await expect(page.getByTestId('degraded-banner')).toBeHidden();
++    stack.proxy.cut();
++    await expect(page.getByTestId('degraded-banner')).toContainText(/Connection (interrupted|disconnected)/);
++    stack.proxy.restore();
++    await expectConnected(page);
++    await expect(page.getByTestId('degraded-banner')).toBeHidden();
++  });
++});
+diff --git a/apps/demo/e2e/states.spec.ts b/apps/demo/e2e/states.spec.ts
+new file mode 100644
+index 0000000..9e0a43e
+--- /dev/null
++++ b/apps/demo/e2e/states.spec.ts
+@@ -0,0 +1,146 @@
++// Every workspace has its own empty, loading, error and degraded state, each with a way on. The Live workspace's
++// loading and error states are in features/live.spec.ts, its degraded state is in workflows/w5.spec.ts.
++import type { Page } from '@playwright/test';
++import { B, COMPARABLE, openWorkspace, pickStreams, runScenario, sourceCard } from './support/demo';
++import { expect, expectConnected, test } from './support/stack';
++
++/** Holds the matching requests until the returned function is called, then lets them through. */
++async function hold(page: Page, url: RegExp): Promise<() => Promise<void>> {
++  let release: () => void = () => undefined;
++  const held = new Promise<void>((resolve) => (release = resolve));
++  await page.route(url, async (route) => {
++    await held;
++    await route.continue().catch(() => undefined);
++  });
++  return async () => {
++    release();
++    await page.unroute(url);
++  };
++}
++
++const CATALOG = /\/api\/v1\/catalog/;
++const OPERATIONS = /\/api\/v1\/operations/;
++const HISTORY = /\/api\/v1\/history\/signals/;
++
++test('Live, Operations and Sources say when a catalog has nothing for them', async ({ page, launch }) => {
++  const stack = await launch();
++  await page.route(CATALOG, async (route) => {
++    const response = await route.fetch();
++    const catalog = (await response.json()) as Record<string, unknown>;
++    const nothing = Object.fromEntries(Object.entries(catalog).map(([k, v]) => [k, Array.isArray(v) ? [] : v]));
++    await route.fulfill({ response, json: nothing });
++  });
++  await page.route(OPERATIONS, async (route) => {
++    const response = await route.fetch();
++    const body = (await response.json()) as object;
++    await route.fulfill({ response, json: { ...body, items: [] } });
++  });
++  await page.goto(`${stack.app.url}/#/live`);
++  await expect(page.getByTestId('catalog-empty')).toContainText('Configure a provider');
++  await expect(page.getByTestId('no-stream')).toBeVisible();
++  await openWorkspace(page, 'Sources');
++  await expect(page.getByTestId('sources-empty')).toContainText('Configure a provider');
++  await openWorkspace(page, 'Operations');
++  await expect(page.getByTestId('operations-empty').getByRole('button', { name: 'Read again' })).toBeVisible();
++});
++
++test('History has empty, loading, error and degraded states', async ({ page, launch }) => {
++  const stack = await launch();
++  await page.goto(`${stack.app.url}/#/history`);
++  await expectConnected(page);
++  await expect(page.getByTestId('history-idle')).toContainText('Pick streams');
++  await expect(page.getByTestId('history-problem')).toBeVisible();
++  await pickStreams(page, [COMPARABLE[0].label]);
++
++  await test.step('nothing found', async () => {
++    await page.getByTestId('history-from').locator('input').fill('2020-01-01T00:00:00Z');
++    await page.getByTestId('history-to').locator('input').fill('2020-01-01T00:01:00Z');
++    await page.getByTestId('history-run').click();
++    await expect(page.getByTestId('history-empty')).toContainText('Widen the interval');
++    // What is not recorded is said, not hidden.
++    await expect(page.locator('[data-testid^="history-warning-"]').first()).toBeVisible();
++  });
++
++  await test.step('loading', async () => {
++    const release = await hold(page, HISTORY);
++    await page.getByTestId('history-last-1').click();
++    await page.getByTestId('history-run').click();
++    await expect(page.getByTestId('history-loading')).toBeVisible();
++    await release();
++    await expect(page.getByTestId('history-row').first()).toBeVisible();
++  });
++
++  await test.step('a failed query can be run again', async () => {
++    await page.route(HISTORY, (route) => route.fulfill({ status: 500 }));
++    await page.getByTestId('history-run').click();
++    const failure = page.locator('[data-testid^="history-failure-"]');
++    await expect(failure).toBeVisible();
++    await page.unroute(HISTORY);
++    await failure.getByRole('button').click();
++    await expect(page.getByTestId('history-row').first()).toBeVisible();
++  });
++});
++
++test('History says that the gateway does not record', async ({ page, launch }) => {
++  const stack = await launch({ env: { History__Enabled: 'false' } });
++  await page.goto(`${stack.app.url}/#/history`);
++  await expectConnected(page);
++  const failure = page.getByTestId('history-failure-disabled');
++  await expect(failure).toBeVisible();
++  await expect(failure.getByRole('button')).toBeVisible();
++});
++
++test('Operations and Sources have empty, loading, error and degraded states', async ({ page, launch }) => {
++  const stack = await launch();
++
++  await test.step('loading and failed operations', async () => {
++    const release = await hold(page, OPERATIONS);
++    await page.goto(`${stack.app.url}/#/operations`);
++    await expect(page.getByTestId('operations-loading')).toBeVisible();
++    await expect(page.getByTestId('no-operation')).toContainText('Pick an operation');
++    await expect(page.getByTestId('no-requests')).toBeVisible();
++    await release();
++    await expect(page.getByTestId('operation-source')).toHaveCount(3);
++
++    await page.route(OPERATIONS, (route) => route.fulfill({ status: 404 }));
++    await page.reload();
++    const error = page.getByTestId('operations-error');
++    await expect(error).toContainText('Operations unavailable');
++    // Connecting reads the list once more by itself; what is tested here is the button.
++    await expectConnected(page);
++    await page.waitForLoadState('networkidle');
++    await page.unroute(OPERATIONS);
++    await error.getByRole('button', { name: 'Retry' }).click();
++    await expect(page.getByTestId('operation-source')).toHaveCount(3);
++  });
++
++  await test.step('loading and failed catalog', async () => {
++    const release = await hold(page, CATALOG);
++    await page.goto(`${stack.app.url}/#/sources`);
++    await page.reload();
++    await expect(page.getByTestId('catalog-loading')).toBeVisible();
++    await release();
++    await expect(page.getByTestId('source-card')).toHaveCount(3);
++    await expect(page.getByTestId('timeline-empty')).toBeVisible();
++
++    await page.route(CATALOG, (route) => route.fulfill({ status: 404 }));
++    await page.reload();
++    const error = page.getByTestId('catalog-error');
++    await expect(error).toContainText('Catalog unavailable');
++    await expectConnected(page);
++    await page.waitForLoadState('networkidle');
++    await page.unroute(CATALOG);
++    await error.getByRole('button', { name: 'Retry' }).click();
++    await expect(page.getByTestId('source-card')).toHaveCount(3);
++  });
++
++  await test.step('degraded: the affected source is named, and a refused request says why', async () => {
++    await runScenario(sourceCard(page, B), 'interrupted');
++    await expect(page.getByTestId('sources-banner')).toContainText('Synthetic UAV B');
++    await openWorkspace(page, 'Operations');
++    await expect(page.getByTestId('degraded-banner')).toContainText(B);
++    await page.locator('[data-testid="operation"][data-operation="b.sim.pause"]').click();
++    await page.getByTestId('submit').click();
++    await expect(page.getByTestId('submission')).toContainText('did not accept');
++  });
++});
+diff --git a/apps/demo/e2e/support/demo.ts b/apps/demo/e2e/support/demo.ts
+new file mode 100644
+index 0000000..f57bf90
+--- /dev/null
++++ b/apps/demo/e2e/support/demo.ts
+@@ -0,0 +1,134 @@
++// What the specs know about the combined demo adapter. The application itself discovers all of it.
++import type { Locator, Page } from '@playwright/test';
++import { expect } from './stack';
++
++export const A = 'demo.uav-a';
++export const B = 'demo.uav-b';
++export const STATION = 'demo.station';
++
++export const SOURCE_NAMES: Readonly<Record<string, string>> = {
++  [A]: 'Synthetic UAV A',
++  [B]: 'Synthetic UAV B',
++  [STATION]: 'Synthetic ground station',
++};
++
++/** The comparable numeric signal of each source, and the name history gives the stream. */
++export const COMPARABLE = [
++  { providerId: A, signalId: 'a.level', label: 'Synthetic UAV A · Unit A · Sample level (count)' },
++  { providerId: B, signalId: 'b.review-score', label: 'Synthetic UAV B · Unit B · Review score (count)' },
++  { providerId: STATION, signalId: 'station.depth', label: 'Synthetic ground station · Desk 1 · Queue depth (count)' },
++] as const;
++
++export type WorkspaceName = 'Live' | 'History' | 'Operations' | 'Sources';
++export const WORKSPACES: readonly WorkspaceName[] = ['Live', 'History', 'Operations', 'Sources'];
++
++/** Follows the navigation, through its drawer on a narrow page. */
++export async function openWorkspace(page: Page, name: WorkspaceName): Promise<void> {
++  const toggle = page.getByTestId('nav-toggle');
++  if (await toggle.isVisible()) await toggle.click();
++  await page.getByRole('navigation', { name: 'Workspaces' }).getByRole('link', { name }).click();
++  await expect(page.getByRole('heading', { level: 1 })).toHaveText(name);
++}
++
++// ---- Live ---------------------------------------------------------------------------------------------------------------
++
++export function signalBox(page: Page, providerId: string, signalId: string): Locator {
++  return page.locator(`input[data-provider="${providerId}"][data-signal="${signalId}"]`).first();
++}
++
++export function streamRow(page: Page, providerId: string, signalId: string): Locator {
++  return page.locator(`[data-testid="stream-row"][data-provider="${providerId}"][data-signal="${signalId}"]`);
++}
++
++/** Selects the comparable signal of each source and waits until all of them are live. */
++export async function selectComparable(page: Page): Promise<void> {
++  for (const { providerId, signalId } of COMPARABLE) {
++    await signalBox(page, providerId, signalId).check();
++  }
++  for (const { providerId, signalId } of COMPARABLE) {
++    await expect(streamRow(page, providerId, signalId).getByTestId('stream-status')).toHaveText('live');
++  }
++}
++
++/** Waits until the element has shown two different texts. */
++export async function expectAdvance(element: Locator): Promise<void> {
++  await expect(element).not.toHaveText('');
++  const first = (await element.textContent()) ?? '';
++  await expect(element).not.toHaveText(first, { timeout: 30_000 });
++}
++
++// ---- History ------------------------------------------------------------------------------------------------------------
++
++export async function pick(page: Page, testId: string, option: string): Promise<void> {
++  await page.getByTestId(testId).click();
++  await page.getByRole('option', { name: option, exact: true }).click();
++  // The list fades out; the next one must not be mistaken for it.
++  await expect(page.getByRole('option')).toHaveCount(0);
++}
++
++export async function pickStreams(page: Page, labels: readonly string[]): Promise<void> {
++  await page.getByTestId('history-streams').click();
++  for (const label of labels) {
++    await page.getByRole('option', { name: label, exact: true }).click();
++  }
++  await page.keyboard.press('Escape');
++}
++
++// ---- Operations ---------------------------------------------------------------------------------------------------------
++
++export async function chooseOperation(page: Page, operationId: string): Promise<void> {
++  await page.locator(`[data-testid="operation"][data-operation="${operationId}"]`).click();
++  await expect(page.getByTestId('submit-form')).toContainText(operationId);
++  await expect(inputEditor(page)).toBeVisible();
++}
++
++export function inputEditor(page: Page): Locator {
++  return page.getByTestId('input-editor').locator('textarea').first();
++}
++
++/** Submits and returns the detail view of the accepted request. */
++export async function submitRequest(page: Page): Promise<Locator> {
++  await page.getByTestId('submit').click();
++  const id = (await page.getByTestId('accepted-id').textContent()) ?? '';
++  expect(id).not.toBe('');
++  const detail = page.getByTestId('request-detail');
++  await expect(detail).toHaveAttribute('data-request', id);
++  return detail;
++}
++
++/** Waits for the lifecycle status of a request's detail view. */
++export async function expectStatus(detail: Locator, status: string): Promise<void> {
++  await expect(detail.getByTestId('status')).toHaveAttribute('data-status', status, { timeout: 30_000 });
++}
++
++// ---- Sources ------------------------------------------------------------------------------------------------------------
++
++export function sourceCard(page: Page, providerId: string): Locator {
++  return page.locator(`[data-testid="source-card"][data-provider="${providerId}"]`);
++}
++
++/** Runs one control of a source and waits for the outcome of its request. */
++export async function runControl(source: Locator, kind: string): Promise<Locator> {
++  await source.locator(`[data-testid="control"][data-kind="${kind}"]`).getByRole('button').click();
++  const request = source.getByTestId('request').first();
++  await expect(request).toHaveAttribute('data-kind', kind);
++  await expect(request.getByTestId('request-status')).toHaveText('succeeded', { timeout: 30_000 });
++  return request;
++}
++
++export async function runScenario(source: Locator, scenario: string): Promise<void> {
++  await source.locator('[data-kind="scenario"] select[data-field="scenario"]').selectOption(scenario);
++  const request = await runControl(source, 'scenario');
++  await expect(request.getByTestId('request-result')).toContainText(`"scenario": "${scenario}"`);
++}
++
++/** The number a counter shows. */
++export async function countOf(scope: Locator, name: string): Promise<number> {
++  const text = (await scope.locator(`[data-count="${name}"]`).textContent()) ?? '';
++  return Number(text.replaceAll(',', ''));
++}
++
++/** How far the page can scroll sideways; 0 when it fits. */
++export function sidewaysScroll(page: Page): Promise<number> {
++  return page.evaluate(() => Math.max(0, document.documentElement.scrollWidth - window.innerWidth));
++}
+diff --git a/apps/demo/e2e/support/global-setup.ts b/apps/demo/e2e/support/global-setup.ts
+new file mode 100644
+index 0000000..c8e4844
+--- /dev/null
++++ b/apps/demo/e2e/support/global-setup.ts
+@@ -0,0 +1,25 @@
++import { execFileSync } from 'node:child_process';
++import { GATEWAY_PROJECT, repoRoot } from './processes';
++
++/** Builds the gateway once, so that stacks start faster and no two of them build at the same time. */
++export default function globalSetup(): void {
++  try {
++    execFileSync('dotnet', ['build', GATEWAY_PROJECT, '-c', 'Release', '--nologo', '-v', 'quiet'], {
++      cwd: repoRoot,
++      encoding: 'utf8',
++      stdio: ['ignore', 'pipe', 'pipe'],
++      windowsHide: true,
++      env: {
++        ...process.env,
++        DOTNET_CLI_TELEMETRY_OPTOUT: '1',
++        // Build nodes and the compiler server would outlive the run.
++        MSBUILDDISABLENODEREUSE: '1',
++        UseSharedCompilation: 'false',
++      },
++    });
++  } catch (error) {
++    throw new Error(`The gateway does not build.\n${String((error as { stdout?: unknown }).stdout ?? '')}`, {
++      cause: error,
++    });
++  }
++}
+diff --git a/apps/demo/e2e/processes.ts b/apps/demo/e2e/support/processes.ts
+similarity index 61%
+rename from apps/demo/e2e/processes.ts
+rename to apps/demo/e2e/support/processes.ts
+index 05e6b9e..983ee15 100644
+--- a/apps/demo/e2e/processes.ts
++++ b/apps/demo/e2e/support/processes.ts
+@@ -5,10 +5,11 @@ import { createServer } from 'node:net';
+ import path from 'node:path';
+ import { fileURLToPath } from 'node:url';
+ 
+-/** Repository root (apps/demo/e2e → ../../..). */
+-export const repoRoot = fileURLToPath(new URL('../../../', import.meta.url));
++/** Repository root (apps/demo/e2e/support → ../../../..). */
++export const repoRoot = fileURLToPath(new URL('../../../../', import.meta.url));
++export const GATEWAY_PROJECT = 'src/Moav.Gateway/Moav.Gateway.csproj';
+ /** The demo application directory. */
+-export const appRoot = fileURLToPath(new URL('../', import.meta.url));
++export const appRoot = fileURLToPath(new URL('../../', import.meta.url));
+ 
+ /** A process tree started by this suite. Only these trees are ever killed. */
+ export interface OwnedProcess {
+@@ -19,45 +20,92 @@ export interface OwnedProcess {
+   output(): string;
+ }
+ 
++export interface GatewayOptions {
++  /** `Provider__Type`. Default `Demo`, the combined adapter. */
++  readonly providerType?: string;
++  /** `Provider__CatalogPath`; single UAV sources only. */
++  readonly catalogPath?: string;
++  readonly intervalMs?: number;
++  /** Further environment variables, applied last. */
++  readonly env?: Readonly<Record<string, string>>;
++}
++
++export interface Gateway extends OwnedProcess {
++  readonly port: number;
++  /**
++   * Kills the running process and starts a new one on the same port with the same storage, with `changes` applied to the
++   * options it was started with.
++   */
++  restart(changes?: GatewayOptions): Promise<void>;
++}
++
+ const GATEWAY_LISTENING = /Now listening on:\s*(http:\/\/127\.0\.0\.1:\d+)/;
+ 
+ /**
+- * Starts the real gateway with synthetic provider A on an ephemeral loopback port and waits for `/health/ready`
+- * (same command as the SDK integration tests).
++ * Starts the real gateway on an ephemeral loopback port and waits for `/health/ready`. History is enabled; the history
++ * and request databases are created in `dataDirectory`, which the caller owns and removes.
+  */
+-export async function startGateway(catalogPath?: string, timeoutMs = 120_000): Promise<OwnedProcess> {
+-  const child = spawn(
+-    'dotnet',
+-    ['run', '--project', 'src/Moav.Gateway/Moav.Gateway.csproj', '-c', 'Release', '--no-launch-profile'],
+-    {
+-      cwd: repoRoot,
+-      env: {
+-        ...process.env,
+-        ASPNETCORE_URLS: 'http://127.0.0.1:0',
+-        ASPNETCORE_ENVIRONMENT: 'Production',
+-        Provider__Type: 'SyntheticUavA',
+-        Provider__CatalogPath: catalogPath,
+-        Provider__IntervalMs: '200',
+-        DOTNET_CLI_TELEMETRY_OPTOUT: '1',
+-        DOTNET_NOLOGO: '1',
+-        // Build nodes and the compiler server would outlive the killed tree; keep every process inside it.
+-        MSBUILDDISABLENODEREUSE: '1',
+-        UseSharedCompilation: 'false',
++export async function startGateway(
++  dataDirectory: string,
++  options: GatewayOptions = {},
++  timeoutMs = 120_000,
++): Promise<Gateway> {
++  const launch = async (port: number) => {
++    const child = spawn(
++      'dotnet',
++      // `global-setup.ts` built it, once for the whole run.
++      ['run', '--project', GATEWAY_PROJECT, '-c', 'Release', '--no-build', '--no-launch-profile'],
++      {
++        cwd: repoRoot,
++        env: {
++          ...process.env,
++          ASPNETCORE_URLS: `http://127.0.0.1:${port}`,
++          ASPNETCORE_ENVIRONMENT: 'Production',
++          Provider__Type: options.providerType ?? 'Demo',
++          Provider__CatalogPath: options.catalogPath,
++          Provider__IntervalMs: String(options.intervalMs ?? 200),
++          History__Enabled: 'true',
++          History__Path: path.join(dataDirectory, 'history.sqlite'),
++          Requests__Path: path.join(dataDirectory, 'requests.db'),
++          DOTNET_CLI_TELEMETRY_OPTOUT: '1',
++          DOTNET_NOLOGO: '1',
++          // A reused build node would outlive the killed tree; keep every process inside it.
++          MSBUILDDISABLENODEREUSE: '1',
++          ...options.env,
++        },
++        stdio: ['ignore', 'pipe', 'pipe'],
++        detached: process.platform !== 'win32',
++        windowsHide: true,
+       },
+-      stdio: ['ignore', 'pipe', 'pipe'],
+-      detached: process.platform !== 'win32',
+-      windowsHide: true,
++    );
++    const owned = own(child);
++    try {
++      const url = await owned.waitFor(GATEWAY_LISTENING, timeoutMs, 'Gateway');
++      await waitForHttp(`${url}/health/ready`, timeoutMs);
++      return { url, running: owned.as(url) };
++    } catch (error) {
++      await owned.stop();
++      throw new Error(`${error instanceof Error ? error.message : String(error)}\n${owned.output()}`, { cause: error });
++    }
++  };
++
++  const first = await launch(0);
++  const port = Number(new URL(first.url).port);
++  let running = first.running;
++  return {
++    url: first.url,
++    port,
++    get pid() {
++      return running.pid;
+     },
+-  );
+-  const owned = own(child);
+-  try {
+-    const url = await owned.waitFor(GATEWAY_LISTENING, timeoutMs, 'Gateway');
+-    await waitForHttp(`${url}/health/ready`, timeoutMs);
+-    return owned.as(url);
+-  } catch (error) {
+-    await owned.stop();
+-    throw new Error(`${error instanceof Error ? error.message : String(error)}\n${owned.output()}`, { cause: error });
+-  }
++    output: () => running.output(),
++    stop: () => running.stop(),
++    async restart(changes) {
++      options = { ...options, ...changes };
++      await running.stop();
++      running = (await launch(port)).running;
++    },
++  };
+ }
+ 
+ /**
+@@ -71,7 +119,8 @@ export async function startAppServer(gatewayUrl: string, timeoutMs = 60_000): Pr
+   const vite = path.join(path.dirname(createRequire(import.meta.url).resolve('vite/package.json')), 'bin', 'vite.js');
+   const child = spawn(
+     process.execPath,
+-    [vite, command, '--host', '127.0.0.1', '--port', String(port), '--strictPort'],
++    // Several stacks may serve the same build at once; Vite otherwise refuses a second server for one project.
++    [vite, command, '--host', '127.0.0.1', '--port', String(port), '--strictPort', '--bypass-lock'],
+     {
+       cwd: appRoot,
+       env: { ...process.env, MOAV_GATEWAY_URL: gatewayUrl, NO_COLOR: '1', FORCE_COLOR: '0' },
+diff --git a/apps/demo/e2e/support/proxy.ts b/apps/demo/e2e/support/proxy.ts
+new file mode 100644
+index 0000000..0a86b69
+--- /dev/null
++++ b/apps/demo/e2e/support/proxy.ts
+@@ -0,0 +1,80 @@
++import { connect, createServer } from 'node:net';
++import type { Socket } from 'node:net';
++
++/** A loopback TCP relay whose connections a test can cut and restore, or stall. */
++export interface TcpProxy {
++  readonly url: string;
++  /** Drops every connection and refuses new ones until `restore()`. */
++  cut(): void;
++  restore(): void;
++  /** Stops reading what the target sends, as a client that cannot keep up does. Connections stay open. */
++  stall(): void;
++  resume(): void;
++  stop(): Promise<void>;
++}
++
++export async function startTcpProxy(targetPort: number): Promise<TcpProxy> {
++  /** Each client connection by its connection to the target. */
++  const relays = new Map<Socket, Socket>();
++  let open = true;
++  let stalled = false;
++  const server = createServer((client) => {
++    if (!open) {
++      client.destroy();
++      return;
++    }
++    const upstream = connect(targetPort, '127.0.0.1');
++    relays.set(upstream, client);
++    for (const [socket, peer] of [
++      [client, upstream],
++      [upstream, client],
++    ] as const) {
++      socket.on('error', () => socket.destroy());
++      socket.on('close', () => {
++        relays.delete(upstream);
++        peer.destroy();
++      });
++    }
++    client.pipe(upstream);
++    if (!stalled) upstream.pipe(client);
++  });
++  await new Promise<void>((resolve, reject) => {
++    server.once('error', reject);
++    server.listen(0, '127.0.0.1', resolve);
++  });
++  const address = server.address();
++  if (!address || typeof address !== 'object') {
++    throw new Error('The proxy has no port.');
++  }
++  const destroyAll = (): void =>
++    relays.forEach((client, upstream) => {
++      client.destroy();
++      upstream.destroy();
++    });
++  return {
++    url: `http://127.0.0.1:${address.port}`,
++    cut() {
++      open = false;
++      destroyAll();
++    },
++    restore() {
++      open = true;
++    },
++    stall() {
++      stalled = true;
++      relays.forEach((_, upstream) => {
++        upstream.unpipe();
++        upstream.pause();
++      });
++    },
++    resume() {
++      if (!stalled) return;
++      stalled = false;
++      relays.forEach((client, upstream) => upstream.pipe(client));
++    },
++    stop() {
++      destroyAll();
++      return new Promise<void>((resolve) => server.close(() => resolve()));
++    },
++  };
++}
+diff --git a/apps/demo/e2e/support/stack.ts b/apps/demo/e2e/support/stack.ts
+new file mode 100644
+index 0000000..f92c98d
+--- /dev/null
++++ b/apps/demo/e2e/support/stack.ts
+@@ -0,0 +1,75 @@
++// The stack every browser test runs against: real gateway ← TCP proxy ← application server ← browser.
++import { mkdtemp, rm } from 'node:fs/promises';
++import { tmpdir } from 'node:os';
++import path from 'node:path';
++import { test as base, expect } from '@playwright/test';
++import type { Page } from '@playwright/test';
++import { startAppServer, startGateway } from './processes';
++import type { Gateway, GatewayOptions, OwnedProcess } from './processes';
++import { startTcpProxy } from './proxy';
++import type { TcpProxy } from './proxy';
++
++export { expect };
++
++export interface StackOptions extends GatewayOptions {
++  /** Writes files the gateway needs (for example a catalog) into the temporary directory before it starts. */
++  readonly prepare?: (directory: string) => Promise<GatewayOptions>;
++}
++
++export interface Stack {
++  /** Temporary directory holding the gateway's databases; removed by `dispose()`. */
++  readonly directory: string;
++  readonly gateway: Gateway;
++  readonly proxy: TcpProxy;
++  readonly app: OwnedProcess;
++  /** Stops every process and removes the temporary directory. */
++  dispose(): Promise<void>;
++}
++
++export async function createStack(options: StackOptions = {}): Promise<Stack> {
++  const directory = await mkdtemp(path.join(tmpdir(), 'moav-e2e-'));
++  const cleanups: (() => Promise<void>)[] = [
++    // A killed process may hold its database files for a moment.
++    () => rm(directory, { recursive: true, force: true, maxRetries: 40, retryDelay: 250 }),
++  ];
++  const dispose = async (): Promise<void> => {
++    while (cleanups.length) {
++      await cleanups.pop()?.();
++    }
++  };
++  try {
++    const prepared = await options.prepare?.(directory);
++    const gateway = await startGateway(directory, { ...options, ...prepared });
++    cleanups.push(() => gateway.stop());
++    const proxy = await startTcpProxy(gateway.port);
++    cleanups.push(() => proxy.stop());
++    const app = await startAppServer(proxy.url);
++    cleanups.push(() => app.stop());
++    return { directory, gateway, proxy, app, dispose };
++  } catch (error) {
++    await dispose();
++    throw error;
++  }
++}
++
++/** `launch()` starts a stack that is disposed after the test, whatever its outcome. */
++export const test = base.extend<{ launch: (options?: StackOptions) => Promise<Stack> }>({
++  // Playwright requires the destructuring pattern even when a fixture needs no other fixture.
++  // eslint-disable-next-line no-empty-pattern
++  launch: async ({}, use) => {
++    const stacks: Stack[] = [];
++    await use(async (options) => {
++      const stack = await createStack(options);
++      stacks.push(stack);
++      return stack;
++    });
++    for (const stack of stacks) {
++      await stack.dispose();
++    }
++  },
++});
++
++/** Waits until the app bar reports the connection as `connected`. */
++export async function expectConnected(page: Page): Promise<void> {
++  await expect(page.getByTestId('connection-state')).toHaveText('connected', { timeout: 60_000 });
++}
+diff --git a/apps/demo/e2e/support/workflow.ts b/apps/demo/e2e/support/workflow.ts
+new file mode 100644
+index 0000000..e20052d
+--- /dev/null
++++ b/apps/demo/e2e/support/workflow.ts
+@@ -0,0 +1,84 @@
++// The test of a workflow: the stack, a guard on the browser console and optional screenshots.
++import { copyFile, mkdir } from 'node:fs/promises';
++import path from 'node:path';
++import type { Page } from '@playwright/test';
++import { repoRoot } from './processes';
++import { expect, test as base } from './stack';
++
++export { expect };
++
++export interface ConsoleGuard {
++  /** Accepts console errors that the workflow provokes on purpose, for example by cutting the connection. */
++  allow(...patterns: RegExp[]): void;
++}
++
++/** What a browser logs while its server is away. */
++export const CONNECTION_LOSS = [
++  /Failed to load resource: (net::ERR_|the server responded with a status of 50\d)/,
++  /WebSocket connection to .* failed/,
++  /WebSocket closed with status code/,
++  /Connection disconnected with error/,
++  /Failed to (complete negotiation|start the (connection|transport))/,
++  /\/api\/v1\/.* net::ERR_/,
++];
++
++/** Fails the test on every uncaught exception and on every console error that was not allowed. */
++export const test = base.extend<{ consoleGuard: ConsoleGuard }>({
++  consoleGuard: [
++    async ({ page, launch }, use) => {
++      // Depending on `launch` makes the check below run before the stacks are gone.
++      void launch;
++      const allowed: RegExp[] = [];
++      const errors: string[] = [];
++      const exceptions: string[] = [];
++      page.on('console', (message) => {
++        if (message.type() === 'error') errors.push(`${message.text()} (${message.location().url})`);
++      });
++      page.on('pageerror', (error) => exceptions.push(String(error)));
++      await use({ allow: (...patterns) => void allowed.push(...patterns) });
++      expect(exceptions, 'uncaught exceptions').toEqual([]);
++      expect(
++        errors.filter((text) => !allowed.some((pattern) => pattern.test(text))),
++        'console errors',
++      ).toEqual([]);
++    },
++    { auto: true },
++  ],
++});
++
++const SCREENSHOTS = path.join(repoRoot, 'docs/implementation/m8-screenshots');
++/** A page longer than this is shown from its top. */
++const MAX_HEIGHT = 1500;
++
++/**
++ * Saves the page as it is as `<name>.png` in the test's output folder, which git ignores, and with `MOAV_SCREENSHOTS=1`
++ * also in `docs/implementation/m8-screenshots/`. The window grows to the length of the page, so fixed parts are drawn
++ * once and nothing is cut.
++ */
++export async function evidence(page: Page, name: string, maxHeight = MAX_HEIGHT): Promise<void> {
++  const viewport = page.viewportSize();
++  if (!viewport) return;
++  await expect(page.locator('.v-progress-circular:visible')).toHaveCount(0);
++  await page.mouse.move(0, 0);
++  await page.evaluate(() => {
++    window.scrollTo(0, 0);
++    // Lists start at their top; a table stays where the workflow scrolled it.
++    for (const area of document.querySelectorAll('main *:not(:has(table))')) {
++      if (area.scrollTop > 0) area.scrollTop = 0;
++    }
++  });
++  const length = await page.evaluate(() => document.documentElement.scrollHeight);
++  await page.setViewportSize({ width: viewport.width, height: Math.min(Math.max(length, viewport.height), maxHeight) });
++  const file = base.info().outputPath(`${name}.png`);
++  await page.screenshot({ path: file, animations: 'disabled' });
++  await page.setViewportSize(viewport);
++  if (process.env.MOAV_SCREENSHOTS === '1') {
++    await mkdir(SCREENSHOTS, { recursive: true });
++    await copyFile(file, path.join(SCREENSHOTS, `${name}.png`));
++  }
++}
++
++/** Lets a live chart collect enough samples to show a shape. */
++export async function fillCharts(page: Page): Promise<void> {
++  await page.waitForTimeout(8_000);
++}
+diff --git a/apps/demo/e2e/support/zip.ts b/apps/demo/e2e/support/zip.ts
+new file mode 100644
+index 0000000..ba37389
+--- /dev/null
++++ b/apps/demo/e2e/support/zip.ts
+@@ -0,0 +1,20 @@
++import { inflateRawSync } from 'node:zlib';
++
++/** The entries of a ZIP archive, read from its central directory. */
++export function unzip(data: Buffer): Map<string, Buffer> {
++  const end = data.lastIndexOf(Buffer.from([0x50, 0x4b, 0x05, 0x06]));
++  const entries = new Map<string, Buffer>();
++  let offset = data.readUInt32LE(end + 16);
++  for (let i = 0; i < data.readUInt16LE(end + 10); i++) {
++    const method = data.readUInt16LE(offset + 10);
++    const size = data.readUInt32LE(offset + 20);
++    const nameLength = data.readUInt16LE(offset + 28);
++    const local = data.readUInt32LE(offset + 42);
++    const name = data.toString('utf8', offset + 46, offset + 46 + nameLength);
++    const start = local + 30 + data.readUInt16LE(local + 26) + data.readUInt16LE(local + 28);
++    const raw = data.subarray(start, start + size);
++    entries.set(name, method === 8 ? inflateRawSync(raw) : raw);
++    offset += 46 + nameLength + data.readUInt16LE(offset + 30) + data.readUInt16LE(offset + 32);
++  }
++  return entries;
++}
+diff --git a/apps/demo/e2e/workflows/w1.spec.ts b/apps/demo/e2e/workflows/w1.spec.ts
+new file mode 100644
+index 0000000..183c57c
+--- /dev/null
++++ b/apps/demo/e2e/workflows/w1.spec.ts
+@@ -0,0 +1,94 @@
++// Workflow 1: discover, subscribe, verify snapshot and live values, release all interests, across the three sources.
++import {
++  COMPARABLE,
++  SOURCE_NAMES,
++  expectAdvance,
++  openWorkspace,
++  runControl,
++  selectComparable,
++  signalBox,
++  sourceCard,
++  streamRow,
++} from '../support/demo';
++import { expectConnected } from '../support/stack';
++import { evidence, expect, fillCharts, test } from '../support/workflow';
++
++test('W1 discovers three sources, shows snapshot and live values, and releases every interest', async ({
++  page,
++  launch,
++}) => {
++  await page.setViewportSize({ width: 1440, height: 900 });
++  const stack = await launch();
++  const subscribed: string[] = [];
++  const released: string[] = [];
++  page.on('websocket', (socket) =>
++    socket.on('framesent', ({ payload }) => {
++      for (const message of String(payload).split('\u001e')) {
++        const target = /"target":"(\w+)"/.exec(message)?.[1] ?? '';
++        if (/^Subscribe(Signals|Reports)$/.test(target)) subscribed.push(target);
++        if (/^Unsubscribe/.test(target)) released.push(target);
++      }
++    }),
++  );
++  await page.goto(`${stack.app.url}/#/live`);
++  await expectConnected(page);
++
++  await test.step('discover', async () => {
++    await expect(page.getByTestId('tree-source')).toHaveCount(3);
++    for (const name of Object.values(SOURCE_NAMES)) {
++      await expect(page.getByTestId('tree-source').filter({ hasText: name })).toBeVisible();
++    }
++    await page.getByTestId('tree-search').locator('input').fill('queue');
++    await expect(page.getByTestId('tree-source')).toHaveCount(1);
++    await page.getByTestId('tree-search').locator('input').fill('');
++    await expect(page.getByTestId('tree-source')).toHaveCount(3);
++  });
++
++  await test.step('the snapshot shows the last value of a source that sends nothing', async () => {
++    const [first] = COMPARABLE;
++    await openWorkspace(page, 'Sources');
++    await runControl(sourceCard(page, first.providerId), 'pause');
++    await openWorkspace(page, 'Live');
++    await signalBox(page, first.providerId, first.signalId).check();
++    const row = streamRow(page, first.providerId, first.signalId);
++    await expect(row.getByTestId('value')).toHaveText(/^\d+$/);
++    await expect(row.getByTestId('delivery')).toContainText('snapshot');
++    await openWorkspace(page, 'Sources');
++    await runControl(sourceCard(page, first.providerId), 'resume');
++    await openWorkspace(page, 'Live');
++    await expect(row.getByTestId('delivery')).not.toContainText('snapshot');
++  });
++
++  await test.step('live values of all sources advance on one chart per unit', async () => {
++    await selectComparable(page);
++    await page.locator('[data-testid="report-toggle"][data-report="a.overview"]').click();
++    for (const { providerId, signalId } of COMPARABLE) {
++      const row = streamRow(page, providerId, signalId);
++      await expect(row.getByTestId('unit')).toHaveText('count');
++      await expect(row.getByTestId('validity')).toHaveText('valid');
++      await expect(row.getByTestId('freshness')).toHaveText('fresh');
++      await expect(row.getByTestId('delivery')).toContainText('every observation');
++      await expectAdvance(row.getByTestId('received-timestamp'));
++      await expectAdvance(row.getByTestId('value'));
++    }
++    await expect(page.getByTestId('unit-chart')).toHaveCount(1);
++    await expect(page.getByTestId('chart-series')).toHaveCount(3);
++    await expect(page.getByTestId('report-card').getByTestId('report-status')).toHaveText('live');
++    await fillCharts(page);
++    await evidence(page, 'w1-live-three-sources');
++  });
++
++  await test.step('release all interests', async () => {
++    const interests = subscribed.length;
++    expect(interests).toBeGreaterThanOrEqual(4);
++    await page.getByTestId('remove-all').click();
++    await expect(page.getByTestId('stream-row')).toHaveCount(0);
++    await expect(page.getByTestId('report-card')).toHaveCount(0);
++    await expect(page.getByTestId('no-stream')).toBeVisible();
++    for (const { providerId, signalId } of COMPARABLE) {
++      await expect(signalBox(page, providerId, signalId)).not.toBeChecked();
++    }
++    // The gateway was told about each of them.
++    await expect.poll(() => released.length).toBe(interests);
++  });
++});
+diff --git a/apps/demo/e2e/workflows/w2.spec.ts b/apps/demo/e2e/workflows/w2.spec.ts
+new file mode 100644
+index 0000000..c952363
+--- /dev/null
++++ b/apps/demo/e2e/workflows/w2.spec.ts
+@@ -0,0 +1,75 @@
++// Workflow 2: compare sources over a historical interval, zoom to raw, inspect the original report, export with coverage.
++import { readFile } from 'node:fs/promises';
++import { B, COMPARABLE, pick, pickStreams } from '../support/demo';
++import { expectConnected } from '../support/stack';
++import { evidence, expect, test } from '../support/workflow';
++import { unzip } from '../support/zip';
++
++test('W2 compares two sources over an interval, zooms to raw, opens a report and exports with coverage', async ({
++  page,
++  launch,
++}) => {
++  await page.setViewportSize({ width: 1440, height: 900 });
++  const stack = await launch();
++  const [a, b] = COMPARABLE;
++  await page.goto(`${stack.app.url}/#/history`);
++  await expectConnected(page);
++  await expect(page.getByTestId('history-idle')).toBeVisible();
++  // Both sources record for a while; longer for a picture worth looking at.
++  await page.waitForTimeout(20_000);
++
++  await test.step('buckets of both sources over one interval, on one scale', async () => {
++    await pickStreams(page, [a.label, b.label]);
++    await page.getByTestId('history-last-1').click();
++    await pick(page, 'history-mode', 'Numeric buckets');
++    await page.getByTestId('history-run').click();
++    const charts = page.getByTestId('history-chart');
++    await expect(charts).toHaveCount(2);
++    await expect(charts.first()).toContainText(a.label);
++    await expect(charts.last()).toContainText(b.label);
++    await expect(page.getByTestId('history-coverage')).toContainText('Retained');
++  });
++
++  await test.step('zoom to raw', async () => {
++    const buckets = page.getByTestId('history-chart').first().getByTestId('history-bucket');
++    const filled = await buckets.evaluateAll((all) =>
++      all.flatMap((bucket, i) => (bucket.getAttribute('data-empty') === 'false' ? [i] : [])),
++    );
++    expect(filled.length).toBeGreaterThan(2);
++    await buckets.nth(filled.at(-3) ?? 0).click();
++    await buckets.nth(filled.at(-1) ?? 0).click({ modifiers: ['Shift'] });
++    await expect(page.getByTestId('history-selected-range')).toContainText('Selected');
++    await evidence(page, 'w2-history-buckets');
++    await page.getByTestId('history-zoom').click();
++    for (const { label } of [a, b]) {
++      await expect(page.getByTestId('history-row-stream').filter({ hasText: label }).first()).toBeVisible();
++    }
++  });
++
++  await test.step('the original report of an observation', async () => {
++    const row = page.getByTestId('history-row').filter({ hasText: b.label }).first();
++    const received = await row.getByTestId('history-row-received-time').textContent();
++    await row.getByTestId('history-open-parent').click();
++    const report = page.getByTestId('history-parent');
++    await expect(report.getByTestId('history-parent-provider')).toHaveText(B);
++    await expect(report.getByTestId('history-parent-received')).toHaveText(received ?? '');
++    await expect(report.getByTestId('history-parent-schema')).toContainText('version');
++    // The keyboard follows the report that was opened.
++    await expect(report.getByRole('heading', { name: 'Original report' })).toBeFocused();
++    await evidence(page, 'w2-history-raw-report');
++  });
++
++  await test.step('export with coverage', async () => {
++    const downloading = page.waitForEvent('download');
++    await page.getByTestId('history-export').click();
++    const entries = unzip(await readFile(await (await downloading).path()));
++    const manifest = JSON.parse(String(entries.get('manifest.json'))) as {
++      complete: boolean;
++      metadata: { receiptCoverage: { status: string } };
++    };
++    expect(manifest.complete).toBe(true);
++    expect(manifest.metadata.receiptCoverage.status).toBeTruthy();
++    expect(entries.get('signals.ndjson')?.length).toBeGreaterThan(0);
++    await expect(page.getByTestId('history-export-status')).toContainText('Saved');
++  });
++});
+diff --git a/apps/demo/e2e/workflows/w3.spec.ts b/apps/demo/e2e/workflows/w3.spec.ts
+new file mode 100644
+index 0000000..8d8c2c1
+--- /dev/null
++++ b/apps/demo/e2e/workflows/w3.spec.ts
+@@ -0,0 +1,100 @@
++// Workflow 3: inject repeated, invalid and late observations; compare eligibility, raw history, quality, diagnostics.
++import type { Page } from '@playwright/test';
++import {
++  A,
++  B,
++  COMPARABLE,
++  countOf,
++  expectAdvance,
++  openWorkspace,
++  pick,
++  pickStreams,
++  runScenario,
++  signalBox,
++  sourceCard,
++  streamRow,
++} from '../support/demo';
++import { expectConnected } from '../support/stack';
++import { evidence, expect, test } from '../support/workflow';
++
++async function query(page: Page, choices: Readonly<Record<string, string>>): Promise<void> {
++  for (const [testId, option] of Object.entries(choices)) await pick(page, testId, option);
++  await page.getByTestId('history-run').click();
++  await expect(page.getByTestId('history-row').first()).toBeVisible();
++}
++
++test('W3 shows repeated, invalid and late observations apart from the eligible ones', async ({ page, launch }) => {
++  await page.setViewportSize({ width: 1440, height: 900 });
++  const stack = await launch();
++  const [level] = COMPARABLE;
++  await page.goto(`${stack.app.url}/#/sources`);
++  await expectConnected(page);
++  const a = sourceCard(page, A);
++  const b = sourceCard(page, B);
++
++  await test.step('inject invalid, repeated, late and malformed observations into one source', async () => {
++    await runScenario(a, 'out-of-range');
++    await page.waitForTimeout(1_500);
++    for (const [scenario, counter] of [
++      ['duplicate', 'duplicate'],
++      ['late', 'delayed'],
++      ['malformed', 'malformed'],
++    ] as const) {
++      await runScenario(a, scenario);
++      await expect.poll(() => countOf(a, counter), { timeout: 30_000 }).toBeGreaterThan(1);
++    }
++  });
++
++  await test.step('diagnostics count each kind, at its source only', async () => {
++    const gateway = page.getByTestId('gateway-counts');
++    for (const counter of ['duplicates', 'outOfOrder', 'rejected']) {
++      await expect.poll(() => countOf(gateway, counter), { timeout: 30_000 }).toBeGreaterThan(0);
++    }
++    for (const counter of ['duplicate', 'delayed', 'malformed']) {
++      expect(await countOf(b, counter), counter).toBe(0);
++    }
++    await expect(b.getByTestId('source-state')).toHaveText('Active');
++    await evidence(page, 'w3-sources-diagnostics');
++  });
++
++  await test.step('only eligible observations become the current value', async () => {
++    await runScenario(a, 'duplicate');
++    await openWorkspace(page, 'Live');
++    await signalBox(page, level.providerId, level.signalId).check();
++    const row = streamRow(page, level.providerId, level.signalId);
++    await expect(row.getByTestId('stream-status')).toHaveText('live');
++    await expectAdvance(row.getByTestId('received-timestamp'));
++    await expect(row).not.toContainText('duplicate');
++    await openWorkspace(page, 'Sources');
++    await runScenario(a, 'normal');
++  });
++
++  await test.step('raw history keeps them all, with their quality', async () => {
++    await openWorkspace(page, 'History');
++    await pickStreams(page, [level.label]);
++    await page.getByTestId('history-last-5').click();
++    const rows = page.getByTestId('history-row');
++    const flagged = (label: string) => rows.filter({ has: page.locator('.v-chip', { hasText: label }) });
++
++    await query(page, { 'history-mode': 'Raw observations' });
++    await expect(flagged('Outside expected range').first()).toBeVisible();
++    // Show the table from the first repeated observation on.
++    await flagged('Duplicate')
++      .first()
++      .evaluate((row: HTMLElement) => {
++        const area = row.closest('.scroll-area');
++        const head = row.closest('table')?.tHead;
++        if (area && head) area.scrollTop = row.offsetTop - head.offsetHeight;
++      });
++    await evidence(page, 'w3-history-quality');
++
++    await query(page, { 'history-flag-duplicate': 'Only' });
++    await expect(flagged('Duplicate')).toHaveCount(await rows.count());
++    await query(page, { 'history-flag-duplicate': 'Hide' });
++    await expect(flagged('Duplicate')).toHaveCount(0);
++    await query(page, { 'history-flag-duplicate': 'Show', 'history-flag-outOfOrder': 'Only' });
++    await expect(flagged('Late')).toHaveCount(await rows.count());
++    await query(page, { 'history-flag-outOfOrder': 'Show', 'history-quality': 'Valid measurements only' });
++    for (const label of ['Duplicate', 'Late', 'Invalid']) await expect(flagged(label), label).toHaveCount(0);
++  });
++});
+diff --git a/apps/demo/e2e/workflows/w4.spec.ts b/apps/demo/e2e/workflows/w4.spec.ts
+new file mode 100644
+index 0000000..d5c497d
+--- /dev/null
++++ b/apps/demo/e2e/workflows/w4.spec.ts
+@@ -0,0 +1,85 @@
++// Workflow 4: discover an operation, validate JSON, observe durable acceptance and the terminal result; repeat for
++// rejection, cancellation, timeout and invalid output.
++import {
++  B,
++  chooseOperation,
++  expectStatus,
++  inputEditor,
++  openWorkspace,
++  runScenario,
++  sourceCard,
++  submitRequest,
++} from '../support/demo';
++import { expectConnected } from '../support/stack';
++import { evidence, expect, test } from '../support/workflow';
++
++test('W4 validates, submits and follows a request to each kind of ending', async ({ page, launch, consoleGuard }) => {
++  await page.setViewportSize({ width: 1440, height: 900 });
++  const stack = await launch();
++  await page.goto(`${stack.app.url}/#/operations`);
++  await expectConnected(page);
++
++  await test.step('discover and validate', async () => {
++    await expect(page.getByTestId('operation-source')).toHaveCount(3);
++    await chooseOperation(page, 'a.run-steps');
++    await inputEditor(page).fill('{"steps": 999');
++    await expect(page.getByTestId('violations')).toContainText('Not valid JSON');
++    await inputEditor(page).fill('{"steps": 999, "stepMs": 200}');
++    await expect(page.getByTestId('violations')).toContainText('/steps violates maximum');
++    await expect(page.getByTestId('submit')).toBeDisabled();
++    await inputEditor(page).fill('{"steps": 4, "stepMs": 400}');
++    await expect(page.getByTestId('violations')).toBeHidden();
++  });
++
++  await test.step('durable acceptance, progress and success', async () => {
++    const detail = await submitRequest(page);
++    const id = (await detail.getAttribute('data-request')) ?? '';
++    // The gateway's ledger has the request before it has ended.
++    const response = await fetch(`${stack.gateway.url}/api/v1/requests/${id}`);
++    expect(response.status).toBe(200);
++    await expect(detail.getByTestId('progress')).toContainText('%');
++    await expectStatus(detail, 'succeeded');
++    await expect(detail.getByTestId('result')).toContainText('"completedSteps": 4');
++    await expect(detail.getByTestId('event').first()).toHaveAttribute('data-status', 'accepted');
++    await expect(detail.getByTestId('event').last()).toHaveAttribute('data-status', 'succeeded');
++  });
++
++  await test.step('cancellation', async () => {
++    await inputEditor(page).fill('{"steps": 20, "stepMs": 1000}');
++    const detail = await submitRequest(page);
++    await expectStatus(detail, 'running');
++    await expect(detail.getByTestId('progress')).toContainText('%');
++    await evidence(page, 'w4-request-running');
++    await detail.getByTestId('cancel').click();
++    await expectStatus(detail, 'cancelled');
++  });
++
++  await test.step('timeout', async () => {
++    await page.getByTestId('timeout').locator('input').fill('500');
++    const detail = await submitRequest(page);
++    await expectStatus(detail, 'timedOut');
++  });
++
++  await test.step('invalid output', async () => {
++    await chooseOperation(page, 'a.invalid-output');
++    const detail = await submitRequest(page);
++    await expectStatus(detail, 'invalidOutput');
++    await expect(detail.getByTestId('request-error')).toContainText('PROVIDER_OUTPUT_INVALID');
++  });
++
++  await test.step('rejection by the gateway', async () => {
++    await openWorkspace(page, 'Sources');
++    await runScenario(sourceCard(page, B), 'interrupted');
++    await expect(sourceCard(page, B).getByTestId('source-state')).toHaveText('Interrupted');
++    await openWorkspace(page, 'Operations');
++    // The refusal is an HTTP error, which the browser logs.
++    consoleGuard.allow(/status of (409|503).*\/api\/v1\/requests/);
++    await chooseOperation(page, 'b.sim.pause');
++    await page.getByTestId('submit').click();
++    const submission = page.getByTestId('submission');
++    await expect(submission.getByTestId('status')).toHaveAttribute('data-status', 'rejected');
++    await expect(submission).toContainText('did not accept');
++    await expect(page.getByTestId('request-row')).toHaveCount(4);
++    await evidence(page, 'w4-request-endings');
++  });
++});
+diff --git a/apps/demo/e2e/workflows/w5.spec.ts b/apps/demo/e2e/workflows/w5.spec.ts
+new file mode 100644
+index 0000000..27e3e88
+--- /dev/null
++++ b/apps/demo/e2e/workflows/w5.spec.ts
+@@ -0,0 +1,110 @@
++// Workflow 5: interrupt one source, then the client connection; restore each on its own; verify backfill, explicit gaps
++// and the authoritative state of a request.
++import {
++  A,
++  B,
++  COMPARABLE,
++  STATION,
++  chooseOperation,
++  expectAdvance,
++  expectStatus,
++  inputEditor,
++  openWorkspace,
++  runScenario,
++  selectComparable,
++  sourceCard,
++  streamRow,
++  submitRequest,
++} from '../support/demo';
++import { expectConnected } from '../support/stack';
++import { CONNECTION_LOSS, evidence, expect, fillCharts, test } from '../support/workflow';
++
++test('W5 recovers from a lost source and from a lost connection, each on its own', async ({
++  page,
++  launch,
++  consoleGuard,
++}) => {
++  await page.setViewportSize({ width: 1440, height: 900 });
++  const stack = await launch();
++  await page.goto(`${stack.app.url}/#/sources`);
++  await expectConnected(page);
++  const entries = (kind: string) => page.locator(`[data-testid="timeline-entry"][data-kind="${kind}"]`);
++  const cardB = sourceCard(page, B);
++
++  await test.step('one source is interrupted, the others go on', async () => {
++    await runScenario(cardB, 'interrupted');
++    await expect(cardB.getByTestId('source-state')).toHaveText('Interrupted');
++    await expect(page.getByTestId('sources-banner')).toContainText('Synthetic UAV B');
++    for (const other of [A, STATION]) {
++      await expect(sourceCard(page, other).getByTestId('source-state')).toHaveText('Active');
++      await expectAdvance(sourceCard(page, other).getByTestId('source-last-data'));
++    }
++    await evidence(page, 'w5-source-interrupted');
++  });
++
++  await test.step('restored, it leaves an explicit gap', async () => {
++    await runScenario(cardB, 'normal');
++    await expect(cardB.getByTestId('source-state')).toHaveText('Active');
++    await expect(page.getByTestId('sources-banner')).toBeHidden();
++    await expect(entries('gap').first()).toContainText('Synthetic UAV B: Gap: no observations');
++    await expectAdvance(cardB.getByTestId('source-last-data'));
++  });
++
++  await test.step('the client connection is lost while a request runs', async () => {
++    await openWorkspace(page, 'Operations');
++    await chooseOperation(page, 'a.run-steps');
++    await inputEditor(page).fill('{"steps": 20, "stepMs": 600}');
++    await expectStatus(await submitRequest(page), 'running');
++    await openWorkspace(page, 'Live');
++    await selectComparable(page);
++    await fillCharts(page);
++    consoleGuard.allow(...CONNECTION_LOSS);
++    stack.proxy.cut();
++    await expect(page.getByTestId('live-degraded')).toContainText('last values stay visible', { timeout: 30_000 });
++    await expect(page.getByTestId('degraded-banner')).toContainText('Connection');
++    for (const { providerId, signalId } of COMPARABLE) {
++      await expect(streamRow(page, providerId, signalId).getByTestId('stream-status')).toHaveText('interrupted');
++      await expect(streamRow(page, providerId, signalId).getByTestId('value')).not.toBeEmpty();
++    }
++    await evidence(page, 'w5-connection-lost');
++    // The request ends while nobody listens.
++    await page.waitForTimeout(5_000);
++  });
++
++  await test.step('restored, live delivery is backfilled without a gap', async () => {
++    stack.proxy.restore();
++    await expectConnected(page);
++    await expect(page.getByTestId('live-degraded')).toBeHidden({ timeout: 60_000 });
++    for (const { providerId, signalId } of COMPARABLE) {
++      const row = streamRow(page, providerId, signalId);
++      await expect(row.getByTestId('stream-status')).toHaveText('live');
++      await expect(row.getByTestId('stream-notice')).toHaveCount(0);
++      await expectAdvance(row.getByTestId('received-timestamp'));
++    }
++  });
++
++  await test.step('the request shows what the gateway recorded', async () => {
++    await openWorkspace(page, 'Operations');
++    const detail = page.getByTestId('request-detail');
++    await expectStatus(detail, 'succeeded');
++    await expect(detail.getByTestId('result')).toContainText('"completedSteps": 20');
++    await expect(detail.getByTestId('event').last()).toHaveAttribute('data-status', 'succeeded');
++  });
++
++  await test.step('the timeline tells a loss of the connection from a loss of a source', async () => {
++    await openWorkspace(page, 'Sources');
++    for (const source of [A, B, STATION]) {
++      await expectAdvance(sourceCard(page, source).getByTestId('source-last-data'));
++    }
++    stack.proxy.cut();
++    const disconnects = entries('disconnect');
++    await expect(disconnects.first()).toContainText('Client connection', { timeout: 30_000 });
++    await expect(sourceCard(page, A).getByTestId('source-health')).toContainText('last known');
++    stack.proxy.restore();
++    await expectConnected(page);
++    await expect(entries('reconnect').first()).toBeVisible();
++    await expect(entries('backfill')).toHaveCount(3, { timeout: 60_000 });
++    await expect(entries('backfill').first()).toContainText('Backfill complete');
++    await evidence(page, 'w5-recovery-timeline');
++  });
++});
+diff --git a/apps/demo/e2e/workflows/w6.spec.ts b/apps/demo/e2e/workflows/w6.spec.ts
+new file mode 100644
+index 0000000..9dcbf5c
+--- /dev/null
++++ b/apps/demo/e2e/workflows/w6.spec.ts
+@@ -0,0 +1,108 @@
++// Workflow 6: restart with each standalone provider without changing the consumer; verify different metadata, typed
++// handling of what no longer exists, and the operations each provider supports.
++import { CommunicationClient, MoavSubscriptionError } from '@moav/client';
++import {
++  A,
++  B,
++  COMPARABLE,
++  SOURCE_NAMES,
++  STATION,
++  expectAdvance,
++  openWorkspace,
++  runControl,
++  selectComparable,
++  signalBox,
++  sourceCard,
++  streamRow,
++} from '../support/demo';
++import { expectConnected } from '../support/stack';
++import { CONNECTION_LOSS, evidence, expect, fillCharts, test } from '../support/workflow';
++
++const STANDALONE = [
++  // On its own, source A serves a fixture without operations unless told to simulate.
++  {
++    providerType: 'SyntheticUavA',
++    providerId: A,
++    env: { Provider__Dataset: 'Simulation' },
++    shot: 'w6-standalone-uav-a',
++  },
++  { providerType: 'SyntheticUavB', providerId: B, env: {}, shot: 'w6-standalone-uav-b' },
++  { providerType: 'GroundStation', providerId: STATION, env: {}, shot: 'w6-standalone-station' },
++] as const;
++
++test('W6 follows the gateway through every standalone provider in one page load', async ({
++  page,
++  launch,
++  consoleGuard,
++}) => {
++  await page.setViewportSize({ width: 1440, height: 900 });
++  const stack = await launch();
++  let loads = 0;
++  page.on('load', () => loads++);
++  await page.goto(`${stack.app.url}/#/live`);
++  await expectConnected(page);
++  await selectComparable(page);
++  consoleGuard.allow(...CONNECTION_LOSS);
++  const revisions = new Set([await page.getByTestId('catalog-revision').getAttribute('title')]);
++
++  for (const { providerType, providerId, env, shot } of STANDALONE) {
++    const stream = COMPARABLE.find((s) => s.providerId === providerId);
++    const foreign = COMPARABLE.find((s) => s.providerId !== providerId);
++    if (!stream || !foreign) throw new Error(`No comparable stream of ${providerId}.`);
++
++    await test.step(`${providerType}: other metadata`, async () => {
++      await openWorkspace(page, 'Live');
++      await stack.gateway.restart({ providerType, env });
++      await expect(page.getByTestId('tree-source')).toHaveCount(1, { timeout: 60_000 });
++      await expect(page.getByTestId('tree-source')).toContainText(SOURCE_NAMES[providerId] ?? '');
++      await expectConnected(page);
++      await expect(page.getByTestId('health-summary')).toHaveText('healthy · 1/1 sources');
++      const revision = await page.getByTestId('catalog-revision').getAttribute('title');
++      expect(revisions).not.toContain(revision);
++      revisions.add(revision);
++    });
++
++    await test.step(`${providerType}: nothing of another provider is kept or accepted`, async () => {
++      await expect(streamRow(page, foreign.providerId, foreign.signalId)).toHaveCount(0);
++      const client = new CommunicationClient({ baseUrl: stack.gateway.url, applicationId: 'w6' });
++      try {
++        await client.connect();
++        const entityId = foreign.providerId === A ? 'unit-a' : 'unit-b';
++        const refused = await client
++          .subscribeSignals({ streams: [{ providerId: foreign.providerId, entityId, signalId: foreign.signalId }] })
++          .then(
++            () => undefined,
++            (error: unknown) => error,
++          );
++        expect(refused).toBeInstanceOf(MoavSubscriptionError);
++        expect((refused as MoavSubscriptionError).rejections.length).toBeGreaterThan(0);
++      } finally {
++        await client.dispose();
++      }
++    });
++
++    await test.step(`${providerType}: live values`, async () => {
++      await signalBox(page, stream.providerId, stream.signalId).check();
++      const row = streamRow(page, stream.providerId, stream.signalId);
++      await expect(row.getByTestId('stream-status')).toHaveText('live');
++      await expectAdvance(row.getByTestId('value'));
++      await fillCharts(page);
++      await evidence(page, shot);
++    });
++
++    await test.step(`${providerType}: its own operations`, async () => {
++      await openWorkspace(page, 'Operations');
++      await expect(page.getByTestId('operation-source')).toHaveCount(1);
++      const owners = await page
++        .getByTestId('operation')
++        .evaluateAll((all) => [...new Set(all.map((o) => o.getAttribute('data-provider')))]);
++      expect(owners).toEqual([providerId]);
++      await expect(page.getByTestId('operation')).toHaveCount(providerId === A ? 13 : 8);
++      await openWorkspace(page, 'Sources');
++      await expect(page.getByTestId('source-card')).toHaveCount(1);
++      const request = await runControl(sourceCard(page, providerId), 'statistics');
++      await expect(request.getByTestId('request-result')).toContainText('"emitted"');
++    });
++  }
++  expect(loads, 'page loads').toBe(1);
++});
+diff --git a/apps/demo/e2e/workflows/w7.spec.ts b/apps/demo/e2e/workflows/w7.spec.ts
+new file mode 100644
+index 0000000..ca88719
+--- /dev/null
++++ b/apps/demo/e2e/workflows/w7.spec.ts
+@@ -0,0 +1,156 @@
++// Workflow 7: saturate one consumer during a burst; verify that the others go on, that resources stay bounded, that
++// telemetry shows the burst, and that the slow consumer recovers. scripts/m8-walkthrough.mjs covers the reference BFF.
++import { CommunicationClient, MoavDeliveryGapError } from '@moav/client';
++import type { SignalSubscription } from '@moav/client';
++import type { Page } from '@playwright/test';
++import {
++  A,
++  COMPARABLE,
++  countOf,
++  expectAdvance,
++  openWorkspace,
++  runControl,
++  runScenario,
++  selectComparable,
++  sourceCard,
++  streamRow,
++} from '../support/demo';
++import { startTcpProxy } from '../support/proxy';
++import { expectConnected } from '../support/stack';
++import { evidence, expect, test } from '../support/workflow';
++
++const NUMERIC = ['a.level', 'a.reading-x', 'a.available', 'a.phase'];
++const SLOW_SUBSCRIPTIONS = 12;
++/** Observations the gateway holds for one subscription; what a slow consumer can cost it. */
++const QUEUE = 1_000;
++const RESPONSE_LIMIT_MS = 1_000;
++
++function subscribeAll(client: CommunicationClient): Promise<SignalSubscription> {
++  return client.subscribeSignals({
++    streams: NUMERIC.map((signalId) => ({ providerId: A, entityId: 'unit-a', signalId })),
++    delivery: 'everyObservation',
++    includeSnapshot: true,
++  });
++}
++
++/** Time from a click on the theme button until the page has been drawn in the other theme. */
++function themeSwitchMs(page: Page): Promise<number> {
++  return page.evaluate(
++    () =>
++      new Promise<number>((resolve) => {
++        const app = document.querySelector('.v-application');
++        const before = app?.className;
++        const started = performance.now();
++        document.querySelector<HTMLElement>('[data-testid="theme-toggle"]')?.click();
++        const look = (): void => {
++          if (app?.className !== before) resolve(performance.now() - started);
++          else requestAnimationFrame(look);
++        };
++        requestAnimationFrame(look);
++      }),
++  );
++}
++
++test('W7 keeps the UI responsive and without gaps while a slow consumer falls behind in a burst', async ({
++  page,
++  launch,
++}) => {
++  await page.setViewportSize({ width: 1440, height: 900 });
++  const stack = await launch({ env: { Ingestion__SubscriptionQueueCapacity: String(QUEUE) } });
++  await page.goto(`${stack.app.url}/#/live`);
++  await expectConnected(page);
++  await selectComparable(page);
++
++  // The second consumer has a connection of its own, which stops reading.
++  const slowLine = await startTcpProxy(stack.gateway.port);
++  const slow = new CommunicationClient({ baseUrl: slowLine.url, applicationId: 'w7-slow' });
++  // Drives the burst, so that the UI under test only watches.
++  const driver = new CommunicationClient({ baseUrl: stack.gateway.url, applicationId: 'w7-driver' });
++  const control = async (operationId: string, input: Record<string, unknown>): Promise<void> => {
++    const outcome = await driver.execute({
++      providerId: A,
++      operationId,
++      operationVersion: 1,
++      idempotencyKey: `${operationId}-${Date.now()}`,
++      input: input as never,
++    });
++    expect(outcome.status, operationId).toBe('succeeded');
++  };
++
++  try {
++    await driver.connect();
++    await slow.connect();
++    // Enough traffic to fill the socket buffers on the way, so that the gateway's own queue is what overflows.
++    const handles = await Promise.all(Array.from({ length: SLOW_SUBSCRIPTIONS }, () => subscribeAll(slow)));
++    let received = 0;
++    for (const handle of handles) handle.onBatch((batch) => (received += batch.observations.length));
++    await expect.poll(() => received).toBeGreaterThan(0);
++    const gaps: MoavDeliveryGapError[] = [];
++    for (const handle of handles) {
++      void handle.closed.then(({ error }) => {
++        if (error instanceof MoavDeliveryGapError) gaps.push(error);
++      });
++    }
++
++    await test.step('one consumer stops reading while the source bursts', async () => {
++      await control('a.sim.scenario', { scenario: 'burst' });
++      await control('a.sim.speed', { speed: 20 });
++      slowLine.stall();
++      // The gateway drops a consumer that blocks a send for ten seconds, so this one reads again before that.
++      const resume = Date.now() + 6_000;
++      const responses: number[] = [];
++      for (let i = 0; i < 12; i++) {
++        responses.push(await themeSwitchMs(page));
++        await page.waitForTimeout(1_000);
++        if (Date.now() > resume) slowLine.resume();
++      }
++      expect(Math.max(...responses), `theme switches took ${responses.map(Math.round).join(', ')} ms`).toBeLessThan(
++        RESPONSE_LIMIT_MS,
++      );
++    });
++
++    await test.step('the UI lost nothing', async () => {
++      for (const { providerId, signalId } of COMPARABLE) {
++        const row = streamRow(page, providerId, signalId);
++        await expect(row.getByTestId('stream-status')).toHaveText('live');
++        await expect(row.getByTestId('stream-notice')).toHaveCount(0);
++        await expect(row.getByTestId('stream-error')).toHaveCount(0);
++        await expectAdvance(row.getByTestId('received-timestamp'));
++      }
++      await expect(page.getByTestId('truncation')).toHaveCount(0);
++      await expect(page.getByTestId('health-summary')).toHaveText('healthy · 3/3 sources');
++      await evidence(page, 'w7-live-during-burst');
++    });
++
++    await test.step('the slow consumer is told what it lost, and recovers', async () => {
++      await control('a.sim.speed', { speed: 1 });
++      await control('a.sim.scenario', { scenario: 'normal' });
++      await expect.poll(() => gaps.length, { timeout: 45_000 }).toBeGreaterThan(0);
++      expect(Number(gaps[0]?.gap.lost)).toBeGreaterThan(0);
++      await Promise.all(handles.map((handle) => handle.unsubscribe().catch(() => undefined)));
++      const again = await subscribeAll(slow);
++      const snapshot = await again.snapshot;
++      expect(snapshot).toHaveLength(NUMERIC.length);
++      let fresh = 0;
++      again.onBatch((batch) => (fresh += batch.observations.length));
++      await expect.poll(() => fresh).toBeGreaterThan(NUMERIC.length);
++      expect(again.deliveryGaps).toHaveLength(0);
++      await again.unsubscribe();
++    });
++
++    await test.step('telemetry shows the burst at its source', async () => {
++      await openWorkspace(page, 'Sources');
++      const a = sourceCard(page, A);
++      await expect(a.getByTestId('source-state')).toHaveText('Active');
++      await expect.poll(() => countOf(a, 'emitted')).toBeGreaterThan(3 * QUEUE);
++      const quiet = sourceCard(page, COMPARABLE[1].providerId);
++      expect(await countOf(quiet, 'emitted')).toBeLessThan(await countOf(a, 'emitted'));
++      await runScenario(a, 'normal');
++      await runControl(a, 'statistics');
++      await evidence(page, 'w7-burst-telemetry');
++    });
++  } finally {
++    await Promise.all([slow.dispose(), driver.dispose()]);
++    await slowLine.stop();
++  }
++});

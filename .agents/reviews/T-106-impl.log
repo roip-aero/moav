@@ -1,31 +1,31 @@
-**T-106 is written but not verified.** Four of your six verify commands needed an approval this session couldn't get, so `coverage.mjs` and `verify-clean.mjs` have never run.
+**T-106 is not finished: I couldn't run `node scripts/coverage.mjs`, so the .NET coverage fix is untested and I set no thresholds.** The command needs a permission approval that this session never got; `--self-test` was refused the same way.
 
-| Verify command | Result |
-| --- | --- |
-| `node scripts/coverage.mjs --self-test` | **Not run** (approval required); checked only by reading the code |
-| `node scripts/coverage.mjs` | **Not run** (approval required) |
-| `node scripts/verify-clean.mjs` | **Not run** (approval required) |
-| `powershell.exe … -File scripts/verify.ps1` | **Not run** (approval required) |
-| `npm run lint` | Pass |
-| `npm run format:check` | Pass |
+**Why the .NET groups failed:** the merged Cobertura report contains no branch data at all. Every line says `branch="False"` and there is no `condition-coverage`. Windows paths aren't the cause, since the script already converts backslashes before matching.
 
-`npm test` also passes: 2 root tests, 712 client tests (1 skipped) and 268 demo tests. I didn't run `dotnet build`, `dotnet test` or `dotnet format` directly; I changed no C# code.
+**The attempted fix:** I added `scripts/coverage.settings.xml` to switch on static instrumentation, and `scripts/coverage.mjs` now passes it with the test output DLLs. This is a hypothesis: I found no documentation saying it records branches.
 
-**Before merging**
-1. Run the four commands above.
-2. Record any .NET shortfalls. `scripts/coverage-gates.json` is empty because I couldn't measure .NET, so any .NET group below target will fail the run. For each one, add its measured value rounded down, for example `"shortfalls": { "core": 87 }` (an invented number). The keys are `core`, `csharpSdk` and `application`. List them in the task report as not met.
-3. Merge T-105 first, or the `load-smoke` job and the endurance workflow will fail: `scripts/load` isn't on this branch.
+**To finish:** approve or run `node scripts/coverage.mjs` (the last run took roughly 8 minutes, going by report timestamps).
+- **If percentages appear:** any .NET group below target goes into `scripts/coverage-gates.json` at its measured value rounded down, listed as not met.
+- **If it still says "no branches":** I'd try `coverlet` as a local tool in place of `dotnet-coverage`.
 
-**By acceptance criterion**
-- **Coverage script:** written, with fixtures for the pass and fail cases. TypeScript SDK coverage is **86.59%** (2254/2603) against 85%, so it's met. I measured it with the new `npm run test:coverage`, not through `coverage.mjs`. The three .NET groups are unmeasured.
-- **Shortfall gating:** implemented as you described. No .NET shortfalls are recorded yet.
-- **Clean installation:** `verify-clean.mjs` gives the clone its own home folder, caches and browser download, and allows only nuget.org and the public npm registry. It needs Node 24 and checks only committed code.
-- **CI:** the existing jobs are unchanged. I added coverage, Aspire distributed tests, Playwright, Compose, load smoke and clean installation, with read-only permissions and nothing published. None of it has run on GitHub.
-- **Endurance:** the new `endurance.yml` runs the two-hour test weekly or on demand. The eight-hour test is manual only and needs a self-hosted runner, because GitHub-hosted jobs stop at six hours. Both upload their results.
-- **Solution and package files:** no projects or NuGet packages to add.
+**Slow-consumer test:** I hardened it against a likely race, though I didn't reproduce your 12.4 s failure. The test moved the fake clock once, possibly before a delivery loop had started its 50 ms timer, which would leave the loop waiting until the 10 s hang guard. It now advances in 50 ms steps until the batch arrives, at most 5 s of fake time. The assertions and the 11 s blocked-send step are unchanged. It hasn't been rerun under coverage.
 
-**Choices to check**
-- **Group boundaries:** "ordering, quality and request lifecycle" covers the `Ingestion`, `Live`, `Requests/Admission` and `Requests/Execution` folders of `Moav.Application`. The rest of that project counts as application services.
-- **Excluded tests:** coverage skips the AppHost, BFF and architecture test projects.
+| Check | Result |
+|---|---|
+| `dotnet build` (Gateway tests, Release) | 0 warnings, 0 errors |
+| `dotnet test` (Gateway tests, Release) | 479 passed, 2 skipped, 0 failed |
+| `dotnet format --verify-no-changes` | clean |
+| `npm run lint`, `npm run format:check` | clean |
+| `npm test` | passed (client 712 passed, 1 skipped; demo 268 passed) |
+| `node scripts/coverage.mjs` and `--self-test` | **not run** |
 
-I also reformatted `dotnet-tools.json`, which was failing the format check. `verify.ps1` and `verify.sh` are unchanged.
+| Acceptance criterion | Status |
+|---|---|
+| Coverage of the four groups | **Not met.** TypeScript was 86.59% against 85% in your run; the three .NET groups are unmeasured. |
+| Thresholds and open shortfalls | **Not done.** `coverage-gates.json` records none, so a .NET group below target would fail the run. |
+| Clean-installation check | Unchanged and not run this round. |
+| CI workflow | Unchanged this round, not run. |
+| Endurance workflow | Unchanged this round, not run. |
+| `Moav.slnx` and `Directory.Packages.props` | Not edited; nothing to add. |
+
+I also couldn't read `C:/Workspaces/moav/.agents/GOAL.md`, which is outside the allowed directories; I did read `architecture.md`. There is no `T-106-findings.md`. Nothing was committed.

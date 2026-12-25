@@ -1,9 +1,12 @@
 <script setup lang="ts">
 import { streamKeyToString } from '@moav/client';
 import { computed } from 'vue';
-import { followSelectedStream } from '../composables/followSelectedStream';
-import { formatLocalTime } from '../format';
-import { useMoavStore } from '../stores/moav';
+import EmptyState from '../../components/EmptyState.vue';
+import ErrorState from '../../components/ErrorState.vue';
+import LoadingState from '../../components/LoadingState.vue';
+import { formatLocalTime } from '../../format';
+import { followSelectedStream } from './followSelectedStream';
+import { useMoavStore } from './store';
 
 const store = useMoavStore();
 
@@ -57,7 +60,7 @@ const rows = computed<Row[]>(() => {
 
 <template>
   <v-card>
-    <v-card-title class="d-flex align-center ga-2">
+    <v-card-title class="d-flex align-center flex-wrap ga-2">
       Live value
       <v-chip size="small" data-testid="stream-status">{{ store.streamStatus }}</v-chip>
       <v-chip v-if="store.stale" size="small" color="warning" data-testid="stale">
@@ -85,16 +88,20 @@ const rows = computed<Row[]>(() => {
           <v-btn variant="text" @click="store.retryCatalog()">Retry</v-btn>
         </template>
       </v-alert>
-      <v-alert v-if="store.streamError" type="error" variant="tonal" class="mb-3" data-testid="stream-error">
-        {{ store.streamError }}
-        <template #append>
-          <v-btn variant="text" @click="store.retryStream()">Resubscribe</v-btn>
-        </template>
-      </v-alert>
-      <p v-if="!store.stream" class="text-medium-emphasis" data-testid="no-stream">
-        Pick a source, an entity and a numeric signal to see live values.
-      </p>
-      <p v-else-if="rows.length === 0" class="text-medium-emphasis" data-testid="waiting">Waiting for data…</p>
+      <ErrorState
+        v-if="store.streamError"
+        :message="store.streamError"
+        retry-label="Resubscribe"
+        class="mb-3"
+        data-testid="stream-error"
+        @retry="store.retryStream()"
+      />
+      <EmptyState
+        v-if="!store.stream"
+        message="Pick a source, an entity and a numeric signal to see live values."
+        data-testid="no-stream"
+      />
+      <LoadingState v-else-if="rows.length === 0" message="Waiting for data…" data-testid="waiting" />
       <v-table v-else density="compact">
         <tbody>
           <tr v-for="row in rows" :key="row.testId">

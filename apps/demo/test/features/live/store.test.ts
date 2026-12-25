@@ -14,10 +14,11 @@ import type * as Sdk from '@moav/client';
 import { createPinia, setActivePinia } from 'pinia';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { effectScope } from 'vue';
-import { followSelectedStream } from '../src/composables/followSelectedStream';
-import { installPageLifecycle } from '../src/lifecycle';
-import { linkStatusOf, useMoavStore } from '../src/stores/moav';
-import { CATALOG, observation } from './catalog-fixture';
+import { followSelectedStream } from '../../../src/features/live/followSelectedStream';
+import { useMoavStore } from '../../../src/features/live/store';
+import { installPageLifecycle } from '../../../src/lifecycle';
+import { linkStatusOf } from '../../../src/stores/session';
+import { CATALOG, observation } from '../../catalog-fixture';
 
 // The SDK is mocked at the module boundary: only CommunicationClient is replaced; error classes and helpers are real.
 const fakes = vi.hoisted(() => {
@@ -152,6 +153,7 @@ const fakes = vi.hoisted(() => {
     readonly dispose = vi.fn(async () => {
       this.connectionState = 'disposed';
     });
+    readonly subscribeHealth = vi.fn(async () => ({ state: 'live' }));
 
     constructor(readonly options: { baseUrl: string; applicationId?: string }) {
       FakeClient.instances.push(this);

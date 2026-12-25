@@ -24,11 +24,26 @@ proxy to another gateway, for example `MOAV_GATEWAY_URL=http://127.0.0.1:5081 np
 The application uses `window.location.origin` as the gateway base URL. `VITE_MOAV_BASE_URL` overrides it at build time,
 but then the gateway must accept the page's origin.
 
+## Structure
+
+- A workspace is a folder `src/features/<id>/` whose `index.ts` default-exports `{ id, title, order, icon, component }`
+  (`src/shell/registry.ts`). The folder is found through `import.meta.glob`; adding one needs no change elsewhere.
+  Duplicate ids are rejected. The address is `#/<id>`.
+- `src/stores/session.ts` owns the one `CommunicationClient`, the connection state, the catalog, system health and a
+  session `epoch` that changes on every reconnect. A feature store releases and restores what it owns with
+  `session.extend(...)`.
+- `src/stores/investigation.ts` carries selected streams, a `[from, to)` interval, an observation reference and the
+  target workspace from one workspace to another. Streams missing from a new catalog revision are dropped.
+- `src/components/` holds the shared empty, loading, error and degraded states. `src/tokens.ts` holds the type scale,
+  spacing and both themes.
+- The theme follows `prefers-color-scheme` until the user overrides it; the override is stored per deployment and
+  adapter. The navigation is a drawer below 960 px.
+
 ## Behaviour
 
-- One shared `CommunicationClient` lives in the Pinia store (`src/stores/moav.ts`). It is created on start-up and
-  disposed on `pagehide`. When the browser restores the page from its back/forward cache (`pageshow` with
-  `persisted`), the store waits for that teardown, then creates a new client and subscribes the selected stream again.
+- The shared client is created on start-up and disposed on `pagehide`. When the browser restores the page from its
+  back/forward cache (`pageshow` with `persisted`), the session waits for that teardown, then creates a new client and
+  the live view subscribes the selected stream again.
 - The live panel subscribes to the selected stream with a snapshot. It releases the subscription when the selection
   changes or the panel unmounts.
 - Timestamps are shown exactly as the SDK delivers them. A local-time rendering appears next to them. Values are shown
@@ -62,10 +77,13 @@ npm run test:e2e --workspace @moav/demo
 ```
 
 `test/source-rules.test.ts` fails when anything under `src/` uses `fetch`, `XMLHttpRequest`, `EventSource`, `WebSocket`
-or `@microsoft/signalr` directly, or hardcodes an identity from the shared fixture catalog.
+or `@microsoft/signalr` directly, or hardcodes an identity from the shared fixture catalog or any `synthetic/*/catalog.json`.
 
-`test:e2e` builds `@moav/client` and the application. Playwright then starts the real gateway (`dotnet run`, synthetic
-provider A, ephemeral loopback port) and `vite preview` proxying to it. Two tests run against it:
+`test:e2e` builds `@moav/client` and the application. For each test, `e2e/support` starts the real gateway
+(`dotnet run`, ephemeral loopback port, `Provider__Type=Demo` unless the test asks otherwise, history enabled with
+temporary databases), a TCP proxy that the test can cut and restore, and `vite preview` proxying through it. The
+gateway can be restarted on the same port. Processes and temporary files are removed after the test. Specs of a
+workspace live in `e2e/features/`. The live specs run synthetic provider A:
 
 - The published descriptor: the `a.level` display name and unit from `GET /api/v1/catalog` appear in the signal select,
   and live values update. At least two distinct finite numeric values and two distinct deliveries appear, always with
@@ -75,6 +93,6 @@ provider A, ephemeral loopback port) and `vite preview` proxying to it. Two test
   with the changed unit. Then the test kills the gateway, and the connection chip must be visible with `interrupted` or
   `disconnected` within 15 s.
 
-Set `MOAV_E2E_SERVER=dev` to run the same tests against the Vite dev server instead of `vite preview`. The test kills
-the process trees they started. They need the .NET SDK and uses the installed Microsoft Edge
+Set `MOAV_E2E_SERVER=dev` to run the same tests against the Vite dev server instead of `vite preview`. The tests need
+the .NET SDK and use the installed Microsoft Edge
 (`channel: 'msedge'`), so no Playwright browser download is needed.

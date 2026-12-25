@@ -5,10 +5,10 @@ import { createServer } from 'node:net';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-/** Repository root (apps/demo/e2e → ../../..). */
-export const repoRoot = fileURLToPath(new URL('../../../', import.meta.url));
+/** Repository root (apps/demo/e2e/support → ../../../..). */
+export const repoRoot = fileURLToPath(new URL('../../../../', import.meta.url));
 /** The demo application directory. */
-export const appRoot = fileURLToPath(new URL('../', import.meta.url));
+export const appRoot = fileURLToPath(new URL('../../', import.meta.url));
 
 /** A process tree started by this suite. Only these trees are ever killed. */
 export interface OwnedProcess {
@@ -19,45 +19,88 @@ export interface OwnedProcess {
   output(): string;
 }
 
+export interface GatewayOptions {
+  /** `Provider__Type`. Default `Demo`, the combined adapter. */
+  readonly providerType?: string;
+  /** `Provider__CatalogPath`; single UAV sources only. */
+  readonly catalogPath?: string;
+  readonly intervalMs?: number;
+  /** Further environment variables, applied last. */
+  readonly env?: Readonly<Record<string, string>>;
+}
+
+export interface Gateway extends OwnedProcess {
+  readonly port: number;
+  /** Kills the running process and starts a new one on the same port with the same storage. */
+  restart(): Promise<void>;
+}
+
 const GATEWAY_LISTENING = /Now listening on:\s*(http:\/\/127\.0\.0\.1:\d+)/;
 
 /**
- * Starts the real gateway with synthetic provider A on an ephemeral loopback port and waits for `/health/ready`
- * (same command as the SDK integration tests).
+ * Starts the real gateway on an ephemeral loopback port and waits for `/health/ready`. History is enabled; the history
+ * and request databases are created in `dataDirectory`, which the caller owns and removes.
  */
-export async function startGateway(catalogPath?: string, timeoutMs = 120_000): Promise<OwnedProcess> {
-  const child = spawn(
-    'dotnet',
-    ['run', '--project', 'src/Moav.Gateway/Moav.Gateway.csproj', '-c', 'Release', '--no-launch-profile'],
-    {
-      cwd: repoRoot,
-      env: {
-        ...process.env,
-        ASPNETCORE_URLS: 'http://127.0.0.1:0',
-        ASPNETCORE_ENVIRONMENT: 'Production',
-        Provider__Type: 'SyntheticUavA',
-        Provider__CatalogPath: catalogPath,
-        Provider__IntervalMs: '200',
-        DOTNET_CLI_TELEMETRY_OPTOUT: '1',
-        DOTNET_NOLOGO: '1',
-        // Build nodes and the compiler server would outlive the killed tree; keep every process inside it.
-        MSBUILDDISABLENODEREUSE: '1',
-        UseSharedCompilation: 'false',
+export async function startGateway(
+  dataDirectory: string,
+  options: GatewayOptions = {},
+  timeoutMs = 120_000,
+): Promise<Gateway> {
+  const launch = async (port: number) => {
+    const child = spawn(
+      'dotnet',
+      ['run', '--project', 'src/Moav.Gateway/Moav.Gateway.csproj', '-c', 'Release', '--no-launch-profile'],
+      {
+        cwd: repoRoot,
+        env: {
+          ...process.env,
+          ASPNETCORE_URLS: `http://127.0.0.1:${port}`,
+          ASPNETCORE_ENVIRONMENT: 'Production',
+          Provider__Type: options.providerType ?? 'Demo',
+          Provider__CatalogPath: options.catalogPath,
+          Provider__IntervalMs: String(options.intervalMs ?? 200),
+          History__Enabled: 'true',
+          History__Path: path.join(dataDirectory, 'history.sqlite'),
+          Requests__Path: path.join(dataDirectory, 'requests.db'),
+          DOTNET_CLI_TELEMETRY_OPTOUT: '1',
+          DOTNET_NOLOGO: '1',
+          // Build nodes and the compiler server would outlive the killed tree; keep every process inside it.
+          MSBUILDDISABLENODEREUSE: '1',
+          UseSharedCompilation: 'false',
+          ...options.env,
+        },
+        stdio: ['ignore', 'pipe', 'pipe'],
+        detached: process.platform !== 'win32',
+        windowsHide: true,
       },
-      stdio: ['ignore', 'pipe', 'pipe'],
-      detached: process.platform !== 'win32',
-      windowsHide: true,
+    );
+    const owned = own(child);
+    try {
+      const url = await owned.waitFor(GATEWAY_LISTENING, timeoutMs, 'Gateway');
+      await waitForHttp(`${url}/health/ready`, timeoutMs);
+      return { url, running: owned.as(url) };
+    } catch (error) {
+      await owned.stop();
+      throw new Error(`${error instanceof Error ? error.message : String(error)}\n${owned.output()}`, { cause: error });
+    }
+  };
+
+  const first = await launch(0);
+  const port = Number(new URL(first.url).port);
+  let running = first.running;
+  return {
+    url: first.url,
+    port,
+    get pid() {
+      return running.pid;
     },
-  );
-  const owned = own(child);
-  try {
-    const url = await owned.waitFor(GATEWAY_LISTENING, timeoutMs, 'Gateway');
-    await waitForHttp(`${url}/health/ready`, timeoutMs);
-    return owned.as(url);
-  } catch (error) {
-    await owned.stop();
-    throw new Error(`${error instanceof Error ? error.message : String(error)}\n${owned.output()}`, { cause: error });
-  }
+    output: () => running.output(),
+    stop: () => running.stop(),
+    async restart() {
+      await running.stop();
+      running = (await launch(port)).running;
+    },
+  };
 }
 
 /**

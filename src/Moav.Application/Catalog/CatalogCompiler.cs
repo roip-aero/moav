@@ -41,10 +41,22 @@ public sealed class CatalogValidationException : Exception
 /// </summary>
 public static class CatalogCompiler
 {
-    /// <summary>Compiles <paramref name="catalog"/> or throws <see cref="CatalogValidationException"/> listing every problem.</summary>
-    public static CompiledCatalog Compile(ProviderCatalog catalog, string adapterInstanceId, int maxSchemaDepth = 32, CatalogManifest? previous = null)
+    /// <summary>
+    /// Compiles <paramref name="catalog"/> or throws <see cref="CatalogValidationException"/> listing every problem. A catalog
+    /// above the <paramref name="limits"/> (default <see cref="CatalogLimits.Default"/>) is refused before any preparation.
+    /// </summary>
+    public static CompiledCatalog Compile(ProviderCatalog catalog, string adapterInstanceId, int maxSchemaDepth = 32, CatalogManifest? previous = null,
+        CatalogLimits? limits = null)
     {
         ArgumentNullException.ThrowIfNull(catalog);
+
+        // Refuse an oversized catalog before paying for schema preparation.
+        var exceeded = (limits ?? CatalogLimits.Default).Check(catalog);
+        if (exceeded.Count > 0)
+        {
+            throw new CatalogValidationException(exceeded);
+        }
+
         var errors = new List<string>();
 
         if (string.IsNullOrWhiteSpace(catalog.Revision))

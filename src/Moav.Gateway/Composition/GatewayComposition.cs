@@ -3,6 +3,7 @@ using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Diagnostics.HealthChecks;
 using Microsoft.Extensions.Options;
 using Moav.Application;
+using Moav.Application.Catalog;
 using Moav.Application.History.Contracts;
 using Moav.Application.History.Maintenance;
 using Moav.Application.History.Models;
@@ -18,6 +19,7 @@ using Moav.Gateway.Health;
 using Moav.Gateway.Hubs;
 using Moav.Gateway.Runtime;
 using Moav.Infrastructure.Sqlite;
+using Moav.Provider.Abstractions;
 using Moav.ServiceDefaults;
 
 namespace Moav.Gateway.Composition;
@@ -48,6 +50,15 @@ internal static class GatewayComposition
         services.AddSingleton<IValidateOptions<RequestOptions>, RequestOptionsValidator>();
         services.AddSingleton<IValidateOptions<RequestOptions>>(sp =>
             new SuppliedValueValidator<RequestOptions>(sp.GetRequiredService<IConfiguration>(), RequestOptions.SectionName));
+        services.AddOptions<GatewayOptions>().BindConfiguration(GatewayOptions.SectionName).ValidateOnStart();
+        services.AddSingleton<IValidateOptions<GatewayOptions>, GatewayOptionsValidator>();
+        services.AddSingleton<IValidateOptions<GatewayOptions>>(sp =>
+            new SuppliedValueValidator<GatewayOptions>(sp.GetRequiredService<IConfiguration>(), GatewayOptions.SectionName));
+        services.AddOptions<DeliveryOptions>().BindConfiguration(IngestionOptions.SectionName)
+            .Validate(options => options.MaxConnections > 0, "Ingestion:MaxConnections must be positive.")
+            .ValidateOnStart();
+        services.AddSingleton<IValidateOptions<DeliveryOptions>>(sp =>
+            new SuppliedValueValidator<DeliveryOptions>(sp.GetRequiredService<IConfiguration>(), IngestionOptions.SectionName));
         services.TryAddSingleton(TimeProvider.System);
         services.TryAddSingleton<IProviderFactory, ProviderComposition>();
         return services;
@@ -98,11 +109,16 @@ internal static class GatewayComposition
         });
         services.AddSingleton<HistoryRuntime>();
         services.AddSingleton<GatewayMetrics>();
-        services.AddOptions<DeliveryOptions>().BindConfiguration(IngestionOptions.SectionName)
-            .Validate(options => options.MaxConnections > 0, "Ingestion:MaxConnections must be positive.")
-            .ValidateOnStart();
         services.AddSingleton<SubscriptionDispatcher>();
+        // Startup filters wrap in registration order: a refused origin must not reach the connection ceiling.
+        services.AddSingleton<IStartupFilter, OriginFilter>();
         services.AddSingleton<IStartupFilter, ConnectionCeiling>();
+        // The hosted service compiles through this, which applies the configured catalog ceilings.
+        services.TryAddSingleton<Func<ProviderCatalog, string, int, CompiledCatalog>>(sp =>
+        {
+            var limits = sp.GetRequiredService<IOptions<GatewayOptions>>().Value.ToCatalogLimits();
+            return (catalog, adapter, depth) => CatalogCompiler.Compile(catalog, adapter, depth, limits: limits);
+        });
         AddRequests(services);
         services.AddHostedService<ProviderHostedService>();
 

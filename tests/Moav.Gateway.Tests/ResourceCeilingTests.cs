@@ -40,7 +40,8 @@ public sealed class ResourceCeilingTests
     [InlineData(2000, "2000")]
     public async Task One_request_is_accepted_at_the_signal_ceiling_and_refused_one_above(int limit, string? configured)
     {
-        var settings = new Dictionary<string, string?>();
+        // 501 entities are needed to select 2001 streams; raise the catalog's entity ceiling so only the signal ceiling is under test.
+        var settings = new Dictionary<string, string?> { ["Gateway:MaxEntities"] = "501" };
         if (configured is not null)
         {
             settings["Ingestion:MaxSignalStreamsPerSubscription"] = configured;

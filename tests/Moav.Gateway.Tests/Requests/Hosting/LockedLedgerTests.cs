@@ -20,7 +20,7 @@ public sealed class LockedLedgerTests
         // A file still in rollback-journal mode, locked as by another instance that is creating it.
         await using var other = await LockAsync(directory.LedgerPath);
 
-        var opening = Task.Run(() => new SqliteRequestLedger(directory.LedgerPath), Token);
+        var opening = OnOwnThread(() => new SqliteRequestLedger(directory.LedgerPath));
         await ReleaseAfterHoldAsync(other, opening);
 
         Assert.Empty((await (await opening).QueryAsync(new RequestQuery(), Token)).Items);
@@ -74,13 +74,19 @@ public sealed class LockedLedgerTests
         return connection;
     }
 
-    // Holding the lock is the scenario itself, not a wait for something to happen.
-    private static async Task ReleaseAfterHoldAsync(SqliteConnection holder, Task blocked)
-    {
-        await Task.Delay(Hold, Token);
-        Assert.False(blocked.IsCompleted, "the call did not wait for the lock");
-        await using var command = holder.CreateCommand();
-        command.CommandText = "ROLLBACK";
-        await command.ExecuteNonQueryAsync(Token);
-    }
+    // Holding the lock is the scenario itself, not a wait for something to happen. The hold must end within the ledger's
+    // busy timeout, so it has its own thread: while other hosts start, a thread-pool timer can resume seconds late.
+    private static Task<int> ReleaseAfterHoldAsync(SqliteConnection holder, Task blocked) =>
+        OnOwnThread(() =>
+        {
+            Thread.Sleep(Hold);
+            Assert.False(blocked.IsCompleted, "the call did not wait for the lock");
+            using var command = holder.CreateCommand();
+            command.CommandText = "ROLLBACK";
+            return command.ExecuteNonQuery();
+        });
+
+    // Starts at once even when the thread pool is starved.
+    private static Task<T> OnOwnThread<T>(Func<T> work) =>
+        Task.Factory.StartNew(work, Token, TaskCreationOptions.LongRunning, TaskScheduler.Default);
 }

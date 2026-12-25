@@ -1,6 +1,6 @@
 # Implementation roadmap
 
-**Status** · M0 to M6 are implemented and verified in CI through [GitHub Actions](../../.github/workflows/ci.yml). The [M5 crash and parity additions](evidence/m5/README.md) have so far passed locally only. M3 passed [local SQLite feasibility checks](evidence/m3/README.md#sustained-measurements) at a recorder capacity of 2,048. See the [evidence matrix](requirements.md) for test counts and outstanding V1 requirements.
+**Status** · M0 to M7 are implemented and verified in CI through [GitHub Actions](../../.github/workflows/ci.yml). The [M5 crash and parity additions](evidence/m5/README.md) and the [M7 walkthroughs and anomaly matrix](evidence/m7/README.md) have so far passed locally only. M3 passed [local SQLite feasibility checks](evidence/m3/README.md#sustained-measurements) at a recorder capacity of 2,048. See the [evidence matrix](requirements.md) for test counts and outstanding V1 requirements.
 
 ## M0 · Foundation
 
@@ -59,11 +59,16 @@ M5 leaves these open. Provider-wide scenario changes belong to M7. Branch covera
 
 The [exit record](m6-evidence.md) covers the recovered snapshot, resource limits, one shared subscription, final release and transactional checkpoint rollback. Health, diagnostics, full telemetry, broader CI and compatibility checks continue through M9.
 
+## M7 · Sources, scenarios and isolation
+
+**Exit notes** · Synthetic A, B and the station run standalone and combined, with deterministic scenarios and the Benchmark provider. On Windows the .NET suites passed 2,258 tests with four skips and the npm suites 931 with one skip, three runs each. The [exit record](evidence/m7/README.md) gives commands, seeds and limits. The source-isolation walkthrough passed through both SDKs and the reference BFF, and all twelve anomaly cases passed through the gateway. PRV-01, SIM-01, SIM-02, OPS-03 and SUB-01 passed. No benchmark measurement was run.
+
+M7 leaves these open. DEMO-01 still needs the demonstration in the Vue application, and M8 adds cross-source investigation and the seven workflows. REL-01 still needs endurance and deployment verification, and M9 adds benchmarks, Compose and clean installation checks. API-01 lacks the `/system/capabilities` route.
+
 ## Remaining milestones
 
 | Stage | Deliverable and exit evidence |
 | --- | --- |
-| M7 | Real synthetic A, B and station standalone and combined. Finish deterministic scenarios, Benchmark provider and source-isolation walkthrough |
 | M8 | Complete direct demonstration, cross-source investigation and seven end-to-end workflows with capability-based behavior |
 | M9 | Compose, CI, benchmarks, endurance, failure recovery, conformance and documentation. Verify clean installations before V1 release |
 | M10 | Optional isolated fictional transport milestone after V1. Core tests remain independent |

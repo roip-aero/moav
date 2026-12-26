@@ -1,0 +1,17 @@
+Implement task T-115: M9 H2 residual: 20-series one-hour query headroom at steady-state database size.
+You are working in an isolated git worktree of the Moav repository on branch agent/T-115-m9-series-headroom.
+Read C:/Workspaces/moav/.agents/GOAL.md and C:/Workspaces/moav/.agents/context/architecture.md (absolute paths in the main checkout; the "Orchestrator decisions" section is binding and newer than any copy in this worktree), and these ADR/spec references: .agents/context/t115-notes.md, .agents/reviews/T-113-impl-summary.md, docs/specification/verification.md.
+Files you own (do not touch anything else): src/Moav.Application/History/**, src/Moav.Infrastructure.Sqlite/**, src/Moav.Gateway/Api/HistoryEndpoints.cs, tests/Moav.Application.Tests/History/**, tests/Moav.Gateway.Tests/History/**, scripts/load/**.
+NEVER edit Moav.slnx or Directory.Packages.props: build/test your projects by path (dotnet build <csproj>, dotnet test <csproj>); if you need a NuGet package not centrally declared, use VersionOverride on the PackageReference.
+Acceptance criteria:
+- Read C:/Workspaces/moav/.agents/context/t115-notes.md first. The 8-hour release run failed only because "20 series over one hour, 500 buckets each" p95 was 2.0 to 2.4 s (target < 2000 ms) in 84 of 96 windows once the database reached steady state.
+- Reach p95 at most 1,200 ms for that query in every window of a 5-minute load run measured against a steady-state database (one hour of the supported workload already recorded; add a harness option such as --prefill-minutes if needed and document it in the harness usage text), with no regression in any other row, history lost 0, and memory and WAL not materially higher. Report before/after numbers and the exact commands in the summary.
+- Query results stay semantically identical: bucket boundaries, min/max/mean/count, quality, gaps, unknown coverage, receipts, retention and compaction. Existing history tests pass unchanged; add equivalence tests for any new path (rollup vs raw, including partial buckets at both ends, gaps, unknown coverage, retention cutting a bucket). Any schema change goes through the existing migration mechanism and works on an existing database.
+- Do not edit Moav.slnx or Directory.Packages.props: list needed projects/packages in the summary (the orchestrator adds them)
+If C:/Workspaces/moav/.agents/reviews/T-115-findings.md exists (absolute path, outside this worktree), fix every listed blocker in it first.
+Write tests first where the docs require it. Use only invented synthetic data.
+Before finishing run: dotnet build and dotnet test for your projects (-c Release, warnings are errors), dotnet format <csproj> --verify-no-changes, and for npm work: npm run lint, npm run format:check, npm test. Fix failures. Do NOT commit; leave changes in the working tree. End with a short summary of files changed and test results.
+
+Work only inside C:/Workspaces/wt-T-115. Do not commit, push, or change git branches.
+The orchestrator runs the task verify commands EXACTLY as listed (same paths, same script arguments). Before finishing, run every one of them yourself and make each pass; do not rename projects or change script interfaces away from them.
+End with a concise summary per acceptance criterion.

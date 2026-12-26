@@ -11,7 +11,118 @@ How to build and verify Moav locally. Commands are independent of any CI provide
 | npm | 11.19.0 | One `package-lock.json` for all workspaces |
 | OS | Windows 11 (Git Bash and PowerShell 5.1) | The scripts are also POSIX `bash` compatible |
 
-No database server, message broker, container runtime or telemetry collector is required for the fast checks.
+No database server, message broker, container runtime or telemetry collector is required for the fast checks. Compose needs Docker, and the browser tests need Microsoft Edge.
+
+## Startup modes
+
+| Mode | Command, from the repository root | Gateway | Demo |
+| --- | --- | --- | --- |
+| Native | `dotnet run --project src/Moav.Gateway -- --Provider:Type=Demo`, then `npm run dev --workspace @moav/demo` | <http://127.0.0.1:5080> | <http://127.0.0.1:5173> |
+| Hybrid | `docker compose -f deploy/compose.yaml up --build gateway`, then `npm run dev --workspace @moav/demo` | Container, <http://127.0.0.1:5080> | Local, <http://127.0.0.1:5173> |
+| Aspire | `dotnet run --project src/Moav.AppHost` | Assigned by Aspire | Port 5173 |
+| Compose | `docker compose -f deploy/compose.yaml up --build` | <http://127.0.0.1:5080> | <http://127.0.0.1:8080> |
+
+The demo needs `npm ci` and `npm run build --workspace @moav/client` first, except under Compose. Details are under
+[Run the demo](#run-the-demo). For the hybrid mode, Vite proxies `/api` and `/hubs` to `MOAV_GATEWAY_URL`, which
+defaults to the address above.
+
+Under Aspire, `Bff:Enabled=true` adds the reference BFF and `Demo:Enabled=false` leaves out the Vue app.
+
+Compose profiles `bff` and `benchmark` add the reference BFF on port 5090 and a benchmark gateway on port 5081, for
+example `docker compose -f deploy/compose.yaml --profile bff up --build`. The [Compose guide](../deploy/README.md)
+lists port variables and checks. Stop with `docker compose -f deploy/compose.yaml down`.
+
+### Volumes and data
+
+| Compose volume | Holds |
+| --- | --- |
+| `history-data` | History database with its `-wal` and `-shm` files |
+| `requests-data` | Request ledger with its `-wal` and `-shm` files |
+| `bff-data` | BFF records |
+| `benchmark-history-data`, `benchmark-requests-data` | Benchmark gateway databases |
+
+`down` keeps the volumes. `docker compose -f deploy/compose.yaml down --volumes` **deletes the data**. Natively, set
+`History:Path` and `Requests:Path` to keep databases at a chosen location. A gateway with a full one-hour history (about
+5 GiB at the supported load) takes about 3 minutes to start.
+
+### Browser origin allowlist
+
+Requests without an `Origin` header, and loopback origins on any port, are accepted. Any other origin gets 403 on
+`/api/v1` and on the hub. To accept more, list them as `scheme://host[:port]` without a path or wildcard:
+
+```sh
+dotnet run --project src/Moav.Gateway -- --Provider:Type=Demo --Gateway:AllowedOrigins:0=https://dashboard.example.test:8443
+```
+
+In environment variables write `Gateway__AllowedOrigins__0`. `AllowedHosts` separately limits the host names the
+gateway answers to. Origin filtering does not authenticate users.
+
+### Validate configuration
+
+```sh
+dotnet run --project src/Moav.Gateway -- --Provider:Type=Demo --validate-config
+```
+
+It exits 0 when the settings and catalog are valid, and 1 with the option path otherwise. It creates no database and
+starts no ingestion.
+
+### Telemetry export
+
+Traces, metrics and structured logs are exported over OTLP only when `OTEL_EXPORTER_OTLP_ENDPOINT` is set. In
+PowerShell, with your own collector listening on the address:
+
+```powershell
+$env:OTEL_EXPORTER_OTLP_ENDPOINT = 'http://127.0.0.1:4317'
+dotnet run --project src/Moav.Gateway -- --Provider:Type=Demo
+```
+
+Aspire sets this for its dashboard. Under Compose, add the variable to a service; the stack has no collector. An
+unreachable collector does not stop ingestion.
+
+### Coverage
+
+```sh
+node scripts/coverage.mjs --self-test
+node scripts/coverage.mjs
+```
+
+The second command measures branch coverage for four groups and fails below the floors in
+[`coverage-gates.json`](../scripts/coverage-gates.json). Reports go to `artifacts/coverage/`.
+
+### Load and endurance
+
+```sh
+dotnet run --project scripts/load/Moav.Load.csproj -c Release -- --smoke
+dotnet run --project scripts/load/Moav.Load.csproj -c Release
+dotnet run --project scripts/load/Moav.Load.csproj -c Release -- --duration 00:15:00
+dotnet run --project scripts/load/Moav.Load.csproj -c Release -- --duration 02:00:00 --retention-minutes 60
+dotnet run --project scripts/load/Moav.Load.csproj -c Release -- --duration 08:00:00 --release
+```
+
+In order: a correctness check of under 3 minutes, the benchmark matrix, and the 15 minute, two-hour and eight-hour
+runs. Use a quiet machine with several GB free for anything but `--smoke`. Only `--release` fails on a missed target.
+See [results and exit codes](implementation/evidence/m9/performance/README.md). CI runs the long jobs only from
+[`endurance.yml`](../.github/workflows/endurance.yml).
+
+### Which commands were run for M9
+
+Status on 2026-12-26 on Windows. "Not run" means not run as written for the M9 record.
+
+| Command | Status |
+| --- | --- |
+| `dotnet build`, `dotnet test`, `dotnet format --verify-no-changes`, `npm run build`, `npm run lint`, `npm run format:check`, `npm test` | Run |
+| `npm run test:e2e --workspace @moav/demo` | Run |
+| `node scripts/coverage.mjs` and its `--self-test` | Run |
+| `node scripts/compose-check.mjs` and its `--self-test` | Run |
+| Load `--smoke` | Run |
+| Load benchmark, 15 minute, two-hour and eight-hour | Run at earlier commits, see [evidence](implementation/evidence/m9/performance/README.md) |
+| `--validate-config` with the `Demo` provider | Run |
+| Native gateway with the `Demo` provider | Run, with `-c Release`, a seed and another port |
+| Vite dev server, hybrid mode, Aspire `dotnet run` | **Not run**. The AppHost distributed tests ran |
+| Extra origin, telemetry export variable | **Not run** as written. Covered by gateway tests and the load OTLP phase |
+| All `docker compose` commands | **Not run**. An earlier Compose smoke run passed |
+| `verify.sh`, `verify.ps1`, `dotnet restore`, `npm ci`, `dotnet format` and `npm run format` without verification, OpenAPI generation | **Not run** |
+| `verify-clean.mjs`, `verify-m6.mjs` and package probes, smoke scripts, `history-load`, BFF scripts, `m8-walkthrough.mjs`, manual demo and runbook commands | **Not run** |
 
 ## Repository layout
 

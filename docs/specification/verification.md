@@ -1,6 +1,6 @@
 # Verification and release evidence
 
-All figures are acceptance targets. No benchmarks have run. Use entirely synthetic workloads. Record build, machine, dataset revision, seed, rate distribution, SDK modes, concurrency, storage settings, actual offered and admitted rates, drops, percentile method and raw results. Report backpressure explicitly so reduced generation cannot be counted as success.
+All figures are acceptance targets, not results. For measured results, including the targets that were missed, see the [M9 performance evidence](../implementation/evidence/m9/performance/README.md). Use entirely synthetic workloads. Record build, machine, dataset revision, seed, rate distribution, SDK modes, concurrency, storage settings, actual offered and admitted rates, drops, percentile method and raw results. Report backpressure explicitly so reduced generation cannot be counted as success.
 
 ## Workloads
 

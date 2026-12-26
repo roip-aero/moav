@@ -1,6 +1,6 @@
 # Implementation roadmap
 
-**Status** · M0 to M8 are implemented. [GitHub Actions](../../.github/workflows/ci.yml) verifies the build, .NET and Vitest suites, smoke test and packages. It does not run the M8 browser workflows, which passed [locally](m8-evidence.md) (30 Playwright tests), and the CI results of the M8 changes have not been recorded. The [M5 crash and parity additions](evidence/m5/README.md) and the [M7 walkthroughs and anomaly matrix](evidence/m7/README.md) were recorded from local runs only. M3 passed [local SQLite feasibility checks](evidence/m3/README.md#sustained-measurements) at a recorder capacity of 2,048. See the [evidence matrix](requirements.md) for test counts and outstanding V1 requirements.
+**Status** · M0 to M8 are implemented. M9 is implemented but [not fully met](#m9--hardening-and-release), and V1 is not ready for release. [GitHub Actions](../../.github/workflows/ci.yml) now defines build, test, coverage, browser, Compose, load and clean-install jobs. No CI result for M8 or M9 has been recorded. The [M5 crash and parity additions](evidence/m5/README.md) and the [M7 walkthroughs and anomaly matrix](evidence/m7/README.md) were recorded from local runs only. M3 passed [local SQLite feasibility checks](evidence/m3/README.md#sustained-measurements) at a recorder capacity of 2,048. See the [evidence matrix](requirements.md) for test counts and outstanding V1 requirements.
 
 ## M0 · Foundation
 
@@ -79,6 +79,18 @@ M8 leaves these open. One BFF log test failed once in six runs and its cause is 
 | --- | --- |
 | M9 | Compose, CI, benchmarks, endurance, failure recovery, conformance and documentation. Verify clean installations before V1 release |
 | M10 | Optional isolated fictional transport milestone after V1. Core tests remain independent |
+
+### M9 · Hardening and release
+
+**Exit notes** · The [M9 exit record](evidence/m9/README.md) gives commands, counts and limits.
+
+**Passed**, locally on Windows: 2,700 .NET tests with four skips and 983 npm tests with one skip, three runs each; 32 browser tests including the seven workflows; all four [branch coverage](evidence/m9/README.md#branch-coverage) targets; the static Compose checks. The load runs on a quiet machine lost no history, and five of six latency targets passed in every measured window.
+
+**Failed**: the [eight-hour release run](evidence/m9/performance/README.md#endurance-targets) missed the 20-series one-hour query target in 84 of 96 windows. A later fix passed a two-hour run. The eight-hour run was not repeated.
+
+**Not run** on the final revision: the clean-clone check, the Compose smoke and served-demo browser suite (both passed in an earlier run, before the last query and UI changes), Linux and Node 20. CI results were not checked.
+
+**Before V1 release**: see [what remains](evidence/m9/README.md#what-remains-before-v1). In short, a passing eight-hour run, the release checks above on the release revision with a green CI run, the two missing API features, public API compatibility checks and the BFF gaps.
 
 ## Verification cadence
 

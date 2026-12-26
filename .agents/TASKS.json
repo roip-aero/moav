@@ -5185,6 +5185,87 @@
       ]
     },
     {
+      "owner": "claude",
+      "reviewer": "gemini",
+      "reviewer_fallback": "codex",
+      "status": "pending",
+      "retries": 0,
+      "wave": 4,
+      "needs_projects": [],
+      "needs_packages": [],
+      "milestone": "M9",
+      "id": "T-116",
+      "key": "demo-glowup",
+      "title": "Demo UI glow-up: visual polish of every workspace for the full demo",
+      "depends_on": [
+        "T-114"
+      ],
+      "branch": "agent/T-116-demo-glowup",
+      "worktree": "../wt-T-116",
+      "adr_refs": [
+        "docs/implementation/m8-screenshots/README.md",
+        "apps/demo/e2e/accessibility.spec.ts",
+        "docs/implementation/requirements.md"
+      ],
+      "files": [
+        "apps/demo/src/**",
+        "apps/demo/e2e/**",
+        "apps/demo/index.html",
+        "apps/demo/public/**",
+        "docs/implementation/m8-screenshots/**"
+      ],
+      "acceptance_criteria": [
+        "Goal: the demo (apps/demo, Vue 3 + Vuetify) looks like a polished, deliberate operations console in front of an audience, not a default Vuetify app. Use the frontend-design skill if it is available to you. First look at every current screenshot in C:/Workspaces/moav/docs/implementation/m8-screenshots/ (Read the PNGs) and write down the five weakest visual points before changing anything.",
+        "Visual pass across all four workspaces (Live, History, Operations/requests, Sources) and the shell: one coherent theme (light and dark) with a restrained palette and status colours that read at a glance, a clear type scale and hierarchy, consistent spacing and card density, a branded app bar/navigation, readable charts (axes, legends, gridlines, series colours that work in both themes and for colour-blind viewers), and designed empty, loading, error, degraded and reconnecting states. Mobile (390 px) stays usable.",
+        "No behaviour change: no new features, no changed data flow, every data-testid and accessible name kept; WCAG AA contrast in both themes; the accessibility suite (axe plus the every-control-has-a-name check) and all Playwright workflows pass unchanged except for screenshot refreshes.",
+        "Refresh every screenshot in docs/implementation/m8-screenshots/ by running the demo Playwright suite, keep the README table accurate, and in your summary list the before/after improvements per workspace.",
+        "Do not edit Moav.slnx or Directory.Packages.props, and do not add new npm dependencies (fonts must be self-hosted files under apps/demo/public or system fonts)."
+      ],
+      "verify": [
+        "npm run lint",
+        "npm run format:check",
+        "npm run build",
+        "npm test",
+        "npx playwright test --config apps/demo/playwright.config.ts"
+      ]
+    },
+    {
+      "owner": "claude",
+      "reviewer": "gemini",
+      "reviewer_fallback": "codex",
+      "status": "pending",
+      "retries": 0,
+      "wave": 4,
+      "needs_projects": [],
+      "needs_packages": [],
+      "milestone": "M9",
+      "id": "T-117",
+      "key": "client-recovery-order-flake",
+      "title": "Investigate rare ReconnectScansCommittedOccurrencesAndDisclosesLoss(complete) failure under load",
+      "depends_on": [
+        "T-115"
+      ],
+      "branch": "agent/T-117-client-recovery-order",
+      "worktree": "../wt-T-117",
+      "adr_refs": [
+        "tests/Moav.Client.Tests/LifecycleTests.cs"
+      ],
+      "files": [
+        "src/Moav.Client/**",
+        "tests/Moav.Client.Tests/**"
+      ],
+      "acceptance_criteria": [
+        "During a full gate (all suites in parallel) Moav.Client.Tests.LifecycleTests.ReconnectScansCommittedOccurrencesAndDisclosesLoss(scenario: \"complete\") failed once at LifecycleTests.cs:712: Assert.Equal(0, recovered.BatchSequence) got 1, i.e. the first batch read after a recovery with historical backfill was not the recovered batch 0. It passes alone and in three full runs of the project.",
+        "Determine whether this is a real ordering defect in the C# SDK (a live batch delivered to the reader before the backfilled batch, or the recovered batch dropped/replaced) or a test that assumes timing. Reproduce it deterministically (for example by delaying the scan response or injecting a live batch during recovery via the test handler), then fix the root cause: if the SDK can deliver live data ahead of backfill or lose the backfill, fix src/Moav.Client so recovered history always precedes later live batches; if only the test is wrong, make the test assert the real contract without timing assumptions.",
+        "Add a deterministic regression test for the race. Explain the root cause in the summary. Do not edit Moav.slnx or Directory.Packages.props."
+      ],
+      "verify": [
+        "dotnet build Moav.slnx -c Release",
+        "dotnet test --project tests/Moav.Client.Tests/Moav.Client.Tests.csproj -c Release",
+        "dotnet format Moav.slnx --verify-no-changes"
+      ]
+    },
+    {
       "id": "T-107",
       "key": "m9-exit",
       "milestone": "M9",
@@ -5206,7 +5287,9 @@
         "T-112",
         "T-113",
         "T-114",
-        "T-115"
+        "T-115",
+        "T-116",
+        "T-117"
       ],
       "status": "pending",
       "retries": 0,

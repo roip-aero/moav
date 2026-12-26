@@ -31,7 +31,13 @@ function actionOf(kind: string): string {
 </script>
 
 <template>
-  <SectionCard :title="card.name" data-testid="source-card" :data-provider="card.providerId">
+  <SectionCard
+    :title="card.name"
+    class="source-card"
+    :data-tone="card.state.tone"
+    data-testid="source-card"
+    :data-provider="card.providerId"
+  >
     <template #status>
       <ToneChip :tone="card.state.tone" data-testid="source-state">{{ card.state.label }}</ToneChip>
     </template>
@@ -124,10 +130,34 @@ function actionOf(kind: string): string {
 </template>
 
 <style scoped>
+/* The state of a source shows along the whole top of its card. */
+.source-card {
+  border-top: 4px solid rgb(var(--v-theme-neutral));
+}
+
+.source-card[data-tone='success'] {
+  border-top-color: rgb(var(--v-theme-success));
+}
+
+.source-card[data-tone='info'] {
+  border-top-color: rgb(var(--v-theme-info));
+}
+
+.source-card[data-tone='warning'] {
+  border-top-color: rgb(var(--v-theme-warning));
+}
+
+.source-card[data-tone='error'] {
+  border-top-color: rgb(var(--v-theme-error));
+}
+
 .controls {
   display: flex;
   flex-wrap: wrap;
   gap: var(--moav-space-sm);
+  padding: 0.75rem;
+  border-radius: var(--moav-radius-control);
+  background: rgb(var(--v-theme-panel));
 }
 
 .requests {
@@ -156,32 +186,46 @@ function actionOf(kind: string): string {
 .counts {
   width: 100%;
   border-collapse: collapse;
-  font-size: var(--moav-text-caption);
 }
 
-/* Two pairs a line. */
+/* Readout tiles, three a line. */
 .counts tbody {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 0 var(--moav-space-lg);
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: var(--moav-space-sm);
 }
 
 .counts tr {
   display: flex;
-  justify-content: space-between;
+  flex-direction: column;
+  padding: var(--moav-space-xs) var(--moav-space-sm);
+  border-radius: var(--moav-radius-control);
+  background: rgb(var(--v-theme-panel));
 }
 
 .counts th {
+  font-size: var(--moav-text-caption);
   font-weight: 400;
+  text-align: left;
   text-transform: capitalize;
   color: rgba(var(--v-theme-on-surface), var(--v-medium-emphasis-opacity));
 }
 
 .counts td {
+  font-family: var(--moav-font-display);
+  font-size: 1.375rem;
   font-variant-numeric: tabular-nums;
+  font-weight: 600;
+  line-height: 1.2;
 }
 
 .counts tr:has(.none) {
   grid-column: 1 / -1;
+}
+
+.counts .none {
+  font-family: var(--moav-font-text);
+  font-size: var(--moav-text-caption);
+  font-weight: 400;
 }
 </style>

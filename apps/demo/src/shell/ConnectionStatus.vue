@@ -19,8 +19,10 @@ const color = computed(() => TONES[session.linkStatus]);
 <template>
   <div class="d-flex align-center ga-2 mr-2">
     <v-chip
-      :color="color"
+      :color="`rail-${color}`"
       variant="flat"
+      class="moav-lamp"
+      :class="`moav-lamp-${color}`"
       size="small"
       role="status"
       data-testid="connection-state"

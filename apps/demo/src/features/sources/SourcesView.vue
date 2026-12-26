@@ -138,6 +138,27 @@ const announcement = computed(() => store.cards.map((c) => `${c.name}: ${c.state
   overflow-wrap: anywhere;
 }
 
+.timeline strong {
+  padding-left: var(--moav-space-sm);
+  border-left: 4px solid rgb(var(--v-theme-neutral));
+}
+
+.timeline li[data-kind='disconnect'] strong {
+  border-left-color: rgb(var(--v-theme-error));
+}
+
+.timeline li[data-kind='reconnect'] strong {
+  border-left-color: rgb(var(--v-theme-success));
+}
+
+.timeline li[data-kind='backfill'] strong {
+  border-left-color: rgb(var(--v-theme-info));
+}
+
+.timeline li[data-kind='gap'] strong {
+  border-left-color: rgb(var(--v-theme-warning));
+}
+
 .timeline li + li {
   border-top: 1px solid rgba(var(--v-border-color), var(--v-border-opacity));
 }

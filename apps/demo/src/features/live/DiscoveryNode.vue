@@ -133,7 +133,18 @@ summary {
 }
 
 label.leaf {
+  padding-inline: var(--moav-space-xs);
+  border-radius: var(--moav-radius-control);
   cursor: pointer;
+}
+
+label.leaf:hover {
+  background: rgba(var(--v-theme-on-surface), 0.05);
+}
+
+label.leaf:has(input:checked) {
+  background: rgba(var(--v-theme-primary), 0.1);
+  font-weight: 600;
 }
 
 /* Lines up with the names that have a checkbox. */

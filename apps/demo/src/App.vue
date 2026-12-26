@@ -71,7 +71,8 @@ function shortRevision(revision: string): string {
     >
       <div class="brand moav-display">
         <!-- A strip chart: three traces, one of them with a gap. -->
-        <svg viewBox="0 0 28 20" width="28" height="20" aria-hidden="true">
+        <svg viewBox="-4 -6 36 32" width="36" height="32" aria-hidden="true">
+          <rect x="-4" y="-6" width="36" height="32" rx="7" />
           <path d="M1 5h6l3-3 4 5 4-3h9" />
           <path d="M1 11h9m6 0h11" />
           <path d="M1 17h5l4-3 5 4 4-2h8" />
@@ -91,7 +92,7 @@ function shortRevision(revision: string): string {
         </li>
       </ul>
     </v-navigation-drawer>
-    <v-app-bar height="52" border="b" flat aria-label="Application">
+    <v-app-bar color="rail" height="56" flat aria-label="Application">
       <v-app-bar-nav-icon
         v-if="!mdAndUp"
         aria-label="Workspaces menu"
@@ -101,7 +102,7 @@ function shortRevision(revision: string): string {
         @click="drawerOpen = !drawerOpen"
       />
       <span v-if="!mdAndUp" class="bar-brand moav-display">Moav</span>
-      <p class="facts moav-caption moav-muted">
+      <p class="facts moav-caption">
         <span v-if="session.catalog" :title="session.catalog.revision" data-testid="catalog-revision">
           Catalog <code>{{ shortRevision(session.catalog.revision) }}</code>
         </span>
@@ -109,8 +110,9 @@ function shortRevision(revision: string): string {
       </p>
       <template #append>
         <v-chip
-          class="mr-2 d-none d-sm-inline-flex"
-          :color="healthTone(session.health?.status)"
+          class="mr-2 d-none d-sm-inline-flex moav-lamp"
+          :class="`moav-lamp-${healthTone(session.health?.status)}`"
+          :color="`rail-${healthTone(session.health?.status)}`"
           variant="tonal"
           size="small"
           data-testid="health-summary"
@@ -160,51 +162,57 @@ function shortRevision(revision: string): string {
   display: flex;
   align-items: center;
   gap: var(--moav-space-sm);
-  height: 52px;
+  height: 56px;
   padding: 0 var(--moav-space-md);
-  font-size: var(--moav-text-title);
+  font-size: 1.375rem;
   font-weight: 700;
+  letter-spacing: 0.03em;
+}
+
+.brand rect {
+  fill: rgba(var(--v-theme-rail-accent), 0.14);
 }
 
 .brand path {
   fill: none;
-  stroke: currentcolor;
+  stroke: rgb(var(--v-theme-rail-accent));
   stroke-width: 1.75;
   stroke-linejoin: round;
 }
 
 .nav {
-  margin: var(--moav-space-sm) 0 0;
-  padding: 0;
+  margin: var(--moav-space-md) 0 0;
+  padding: 0 var(--moav-space-sm);
   list-style: none;
 }
 
-/* The tab of the open workspace joins the page it belongs to. */
+/* The open workspace is lit: a lamp bar on its left and a tinted tab. */
 .nav a {
   display: flex;
   align-items: center;
   gap: var(--moav-space-md);
   min-height: 44px;
-  margin-left: var(--moav-space-sm);
+  margin-bottom: var(--moav-space-xs);
   padding: 0 var(--moav-space-md);
-  border-radius: var(--moav-radius-card) 0 0 var(--moav-radius-card);
+  border-left: 3px solid transparent;
+  border-radius: var(--moav-radius-control);
   color: inherit;
   font-weight: 500;
   text-decoration: none;
 }
 
 .nav a:hover {
-  background: rgba(var(--v-theme-on-rail), 0.12);
+  background: rgba(var(--v-theme-on-rail), 0.1);
 }
 
 .nav a[aria-current] {
-  background: rgb(var(--v-theme-background));
-  color: rgb(var(--v-theme-on-background));
-  font-weight: 600;
+  border-left-color: rgb(var(--v-theme-rail-accent));
+  background: rgba(var(--v-theme-rail-accent), 0.16);
+  font-weight: 700;
 }
 
-.v-application .nav a[aria-current]:focus-visible {
-  outline-color: rgb(var(--v-theme-primary));
+.nav a[aria-current] .v-icon {
+  color: rgb(var(--v-theme-rail-accent));
 }
 
 .bar-brand {
@@ -213,6 +221,7 @@ function shortRevision(revision: string): string {
 }
 
 .facts {
+  color: rgba(var(--v-theme-on-rail), 0.8);
   display: flex;
   gap: var(--moav-space-lg);
   min-width: 0;

@@ -12,7 +12,7 @@ import type { Plot } from './model';
 import { useHistoryStore } from './store';
 
 const WIDTH = 600;
-const HEIGHT = 72;
+const HEIGHT = 120;
 const PAD = 6;
 
 const store = useHistoryStore();
@@ -137,6 +137,7 @@ function isSelected(index: number): boolean {
       <figcaption>{{ panel.title }}</figcaption>
       <div class="scale moav-muted" aria-hidden="true">
         <span>{{ formatAxis(panel.domain.max) }}</span>
+        <span>{{ formatAxis((panel.domain.max + panel.domain.min) / 2) }}</span>
         <span>{{ formatAxis(panel.domain.min) }}</span>
       </div>
       <svg
@@ -152,7 +153,18 @@ function isSelected(index: number): boolean {
           </pattern>
         </defs>
         <line x1="0" :x2="WIDTH" y1="0" y2="0" class="axis" />
-        <line x1="0" :x2="WIDTH" :y1="HEIGHT" :y2="HEIGHT" class="axis" />
+        <line x1="0" :x2="WIDTH" :y1="HEIGHT / 2" :y2="HEIGHT / 2" class="axis" />
+        <line x1="0" :x2="WIDTH" :y1="HEIGHT" :y2="HEIGHT" class="axis base" />
+        <line x1="0" x2="0" y1="0" :y2="HEIGHT" class="axis base" />
+        <line
+          v-for="quarter in [1, 2, 3]"
+          :key="quarter"
+          :x1="(WIDTH * quarter) / 4"
+          :x2="(WIDTH * quarter) / 4"
+          y1="0"
+          :y2="HEIGHT"
+          class="axis quarter"
+        />
         <g v-for="(run, i) in panel.runs" :key="i">
           <polygon :points="band(run)" class="band" />
           <polyline :points="line(run)" class="average" />
@@ -247,6 +259,9 @@ figure + figure {
 
 figcaption {
   grid-area: caption;
+  margin-bottom: var(--moav-space-xs);
+  font-family: var(--moav-font-display);
+  font-size: var(--moav-text-body);
   font-weight: 600;
 }
 
@@ -278,30 +293,42 @@ details {
   height: auto;
 }
 
-.axis,
+.axis {
+  stroke: rgba(var(--v-theme-on-surface), 0.16);
+  stroke-width: 1;
+}
+
+.base {
+  stroke: rgba(var(--v-theme-on-surface), 0.45);
+}
+
+.quarter {
+  stroke-dasharray: 2 4;
+}
+
 .hatch {
-  stroke: rgba(var(--v-theme-on-surface), 0.2);
+  stroke: rgba(var(--v-theme-on-surface), 0.13);
   stroke-width: 1;
 }
 
 .band {
-  fill: rgba(var(--v-theme-primary), 0.18);
+  fill: rgba(var(--v-theme-series-1), 0.2);
 }
 
 .average {
   fill: none;
-  stroke: rgb(var(--v-theme-primary));
-  stroke-width: 1.5;
+  stroke: rgb(var(--v-theme-series-1));
+  stroke-width: 2;
   stroke-linejoin: round;
 }
 
 .spread {
-  stroke: rgba(var(--v-theme-primary), 0.35);
+  stroke: rgba(var(--v-theme-series-1), 0.45);
   stroke-width: 2;
 }
 
 .point {
-  fill: rgb(var(--v-theme-primary));
+  fill: rgb(var(--v-theme-series-1));
 }
 
 .hit {
@@ -320,7 +347,7 @@ details {
 
 .hit:focus-visible {
   outline: none;
-  stroke: rgb(var(--v-theme-on-surface));
-  stroke-width: 2;
+  stroke: rgb(var(--v-theme-primary));
+  stroke-width: 2.5;
 }
 </style>

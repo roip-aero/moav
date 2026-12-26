@@ -84,7 +84,7 @@ export const vuetify = createVuetify({
   },
   // One look for every workspace; components state only what differs.
   defaults: {
-    VAlert: { variant: 'tonal', border: 'start', density: 'compact' },
+    VAlert: { variant: 'tonal', density: 'compact' },
     VBtn: { variant: 'outlined' },
     VCard: { variant: 'flat', border: true },
     VSelect: { variant: 'outlined', density: 'compact', hideDetails: 'auto', color: 'primary' },

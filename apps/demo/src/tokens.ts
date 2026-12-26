@@ -2,9 +2,9 @@
 // colour names or the CSS variables from `tokenCssVariables()`, never literal values.
 
 export const typeScale = {
-  readout: '1.75rem',
-  heading: '1.625rem',
-  title: '1.125rem',
+  readout: '2rem',
+  heading: '1.875rem',
+  title: '1.0625rem',
   body: '0.9375rem',
   caption: '0.8125rem',
 } as const;
@@ -27,14 +27,14 @@ export const spacing = {
   xl: '2rem',
 } as const;
 
-export const radii = { control: '4px', card: '6px' } as const;
+export const radii = { control: '6px', card: '10px' } as const;
 
 /** What a status colour means. */
 export type StatusTone = 'success' | 'warning' | 'error' | 'info' | 'neutral';
 
 export const statusColors: Readonly<Record<'light' | 'dark', Readonly<Record<StatusTone, string>>>> = {
-  light: { success: '#1B5E20', warning: '#7A4200', error: '#A8231B', info: '#0B4FB8', neutral: '#46575C' },
-  dark: { success: '#8AD0A0', warning: '#F5CF6B', error: '#F5B9B4', info: '#A9CBFA', neutral: '#B7C6C9' },
+  light: { success: '#146C2E', warning: '#855000', error: '#B3261E', info: '#0A55C4', neutral: '#46575C' },
+  dark: { success: '#7FDB9A', warning: '#FFCB57', error: '#FFB0A8', info: '#A3C9FF', neutral: '#B7C6C9' },
 };
 
 /** Identity of a charted stream, in fixed order. Never used for a status. */
@@ -47,41 +47,60 @@ function seriesTheme(name: 'light' | 'dark'): Record<string, string> {
   return Object.fromEntries(seriesColors[name].map((color, i) => [`series-${i + 1}`, color]));
 }
 
-/** Drafting paper and petrol ink; the navigation is an instrument panel of the same ink in both themes. */
+/** Status colours as they read on the dark frame, in both themes (`rail-success`, …). */
+function railTheme(): Record<string, string> {
+  return Object.fromEntries(
+    Object.entries(statusColors.dark).flatMap(([tone, color]) => [
+      [`rail-${tone}`, color],
+      [`on-rail-${tone}`, '#08181F'],
+    ]),
+  );
+}
+
+/**
+ * A cool instrument console: white panels on a blue-grey deck in petrol ink, framed by a dark bar and navigation in
+ * both themes. Colour is kept for actions, states and data.
+ */
 export const themes = {
   light: {
     dark: false,
     colors: {
-      background: '#E9EFEE',
-      surface: '#FBFCFC',
+      background: '#E8EDF0',
+      surface: '#FFFFFF',
+      panel: '#F3F6F8',
       'surface-variant': '#3B5157',
-      'on-background': '#10292F',
-      'on-surface': '#10292F',
-      primary: '#0B5563',
+      'on-background': '#10242C',
+      'on-surface': '#10242C',
+      primary: '#0A5C6E',
       'on-primary': '#FFFFFF',
-      rail: '#12363F',
-      'on-rail': '#DDEBEC',
+      rail: '#0C222B',
+      'on-rail': '#E3EEF0',
+      'rail-accent': '#5FD0DF',
+      ...railTheme(),
       ...statusColors.light,
       ...seriesTheme('light'),
     },
-    variables: { 'border-color': '#10292F', 'border-opacity': 0.16, 'medium-emphasis-opacity': 0.76 },
+    variables: { 'border-color': '#10242C', 'border-opacity': 0.13, 'medium-emphasis-opacity': 0.76 },
   },
   dark: {
     dark: true,
     colors: {
-      background: '#0E1C21',
-      surface: '#16282E',
+      background: '#0A1419',
+      surface: '#13222A',
+      panel: '#182A33',
       'surface-variant': '#B9CDD1',
-      'on-background': '#DCE8E9',
-      'on-surface': '#DCE8E9',
-      primary: '#7CCBD8',
-      'on-primary': '#06262D',
-      rail: '#0A2730',
-      'on-rail': '#D3E5E7',
+      'on-background': '#E0EBED',
+      'on-surface': '#E0EBED',
+      primary: '#6FCFDD',
+      'on-primary': '#04222A',
+      rail: '#061016',
+      'on-rail': '#D8E7EA',
+      'rail-accent': '#5FD0DF',
+      ...railTheme(),
       ...statusColors.dark,
       ...seriesTheme('dark'),
     },
-    variables: { 'border-color': '#DCE8E9', 'border-opacity': 0.16, 'medium-emphasis-opacity': 0.76 },
+    variables: { 'border-color': '#C8E0E6', 'border-opacity': 0.15, 'medium-emphasis-opacity': 0.76 },
   },
 };
 

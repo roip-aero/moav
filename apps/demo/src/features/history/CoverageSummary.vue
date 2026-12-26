@@ -52,11 +52,15 @@ const status = computed(() => props.metadata.receiptCoverage.status);
   flex-wrap: wrap;
   gap: var(--moav-space-sm) var(--moav-space-xl);
   margin: 0;
+  padding: 0.75rem var(--moav-space-md);
+  border: 1px solid rgba(var(--v-border-color), var(--v-border-opacity));
+  border-radius: var(--moav-radius-card);
+  background: rgb(var(--v-theme-surface));
   font-size: var(--moav-text-caption);
 }
 
 dt {
-  color: rgba(var(--v-theme-on-background), var(--v-medium-emphasis-opacity));
+  color: rgba(var(--v-theme-on-surface), var(--v-medium-emphasis-opacity));
 }
 
 dd {

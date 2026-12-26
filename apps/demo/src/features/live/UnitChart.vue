@@ -12,20 +12,25 @@ const props = defineProps<{ chart: Chart; from: number; to: number }>();
 const store = useMoavStore();
 
 const WIDTH = 600;
-const HEIGHT = 160;
+const HEIGHT = 220;
 const PAD = 4;
-/** Colour follows the stream; past eight colours the dash pattern tells them apart. */
+/**
+ * Colour follows the stream. The dash pattern tells streams apart as well: only the first three are solid, the colours
+ * that stay apart from each other for every kind of colour vision, and no two streams share both colour and dash.
+ */
 const COLOURS = seriesColors.light.length;
-const DASHES = ['', '8 4', '2 4'];
+const DASHES = ['', '9 4', '2 4', '12 4 2 4', '6 3', '1 3', '16 5'];
 
 const span = computed(() => Math.max(props.to - props.from, 1));
 const x = (at: number): number => ((at - props.from) / span.value) * WIDTH;
 const y = (value: number): number =>
   HEIGHT - PAD - ((value - props.chart.min) / (props.chart.max - props.chart.min)) * (HEIGHT - 2 * PAD);
-const ticks = computed(() => [props.chart.max, (props.chart.max + props.chart.min) / 2, props.chart.min]);
+const ticks = computed(() =>
+  [4, 3, 2, 1, 0].map((quarter) => props.chart.min + ((props.chart.max - props.chart.min) * quarter) / 4),
+);
 
 const colour = (slot: number): string => `rgb(var(--v-theme-series-${(slot % COLOURS) + 1}))`;
-const dash = (slot: number): string => DASHES[Math.floor(slot / COLOURS) % DASHES.length] ?? '';
+const dash = (slot: number): string => DASHES[Math.floor(slot / 3) % DASHES.length] ?? '';
 
 function path(line: readonly Vertex[]): string {
   const points = line.map((v) => `${x(v.at).toFixed(1)},${y(v.y).toFixed(1)}`);
@@ -83,7 +88,8 @@ const spoken = computed(() => {
       </span>
     </figcaption>
     <div class="scale moav-muted" aria-hidden="true">
-      <span v-for="(tick, index) in ticks" :key="index">{{ formatAxis(tick) }}</span>
+      <!-- Every other gridline is labelled; the hidden labels keep the others in step. -->
+      <span v-for="(tick, index) in ticks" :key="index" :class="{ unlabelled: index % 2 }">{{ formatAxis(tick) }}</span>
     </div>
     <svg
       class="plot"
@@ -102,6 +108,15 @@ const spoken = computed(() => {
       @blur="hover = null"
     >
       <line v-for="(tick, index) in ticks" :key="index" class="grid" x1="0" :x2="WIDTH" :y1="y(tick)" :y2="y(tick)" />
+      <line
+        v-for="quarter in [1, 2, 3]"
+        :key="`time-${quarter}`"
+        class="grid time"
+        :x1="(WIDTH * quarter) / 4"
+        :x2="(WIDTH * quarter) / 4"
+        y1="0"
+        :y2="HEIGHT"
+      />
       <line v-if="hover !== null" class="crosshair" :x1="x(hover)" :x2="x(hover)" y1="0" :y2="HEIGHT" />
       <g v-for="series in chart.series" :key="series.id" data-testid="chart-series">
         <path
@@ -162,6 +177,7 @@ figcaption {
   grid-area: caption;
   align-items: baseline;
   justify-content: space-between;
+  margin-bottom: var(--moav-space-xs);
 }
 
 .scale {
@@ -174,11 +190,18 @@ figcaption {
   line-height: 1;
 }
 
+.scale .unlabelled {
+  visibility: hidden;
+}
+
 .plot {
   display: block;
   grid-area: plot;
   width: 100%;
-  height: 10rem;
+  height: 14rem;
+  border-bottom: 1px solid rgba(var(--v-theme-on-surface), 0.45);
+  border-left: 1px solid rgba(var(--v-theme-on-surface), 0.45);
+  background: rgba(var(--v-theme-panel), 0.6);
 }
 
 .plot:focus-visible {
@@ -225,6 +248,7 @@ figcaption {
 }
 
 .value {
+  font-variant-numeric: tabular-nums;
   font-size: var(--moav-text-readout);
   font-weight: 600;
   line-height: 1.2;
@@ -247,6 +271,10 @@ figcaption {
   stroke: currentcolor;
   stroke-opacity: 0.14;
   vector-effect: non-scaling-stroke;
+}
+
+.grid.time {
+  stroke-dasharray: 2 4;
 }
 
 .crosshair {

@@ -5139,6 +5139,52 @@
       ]
     },
     {
+      "id": "T-115",
+      "key": "m9-series-headroom",
+      "milestone": "M9",
+      "title": "M9 H2 residual: 20-series one-hour query headroom at steady-state database size",
+      "owner": "claude",
+      "reviewer": "gemini",
+      "reviewer_fallback": "codex",
+      "depends_on": [
+        "T-113"
+      ],
+      "status": "pending",
+      "retries": 0,
+      "wave": 4,
+      "branch": "agent/T-115-m9-series-headroom",
+      "worktree": "../wt-T-115",
+      "adr_refs": [
+        ".agents/context/t115-notes.md",
+        ".agents/reviews/T-113-impl-summary.md",
+        "docs/specification/verification.md"
+      ],
+      "files": [
+        "src/Moav.Application/History/**",
+        "src/Moav.Infrastructure.Sqlite/**",
+        "src/Moav.Gateway/Api/HistoryEndpoints.cs",
+        "tests/Moav.Application.Tests/History/**",
+        "tests/Moav.Gateway.Tests/History/**",
+        "scripts/load/**"
+      ],
+      "needs_projects": [],
+      "needs_packages": [],
+      "acceptance_criteria": [
+        "Read C:/Workspaces/moav/.agents/context/t115-notes.md first. The 8-hour release run failed only because \"20 series over one hour, 500 buckets each\" p95 was 2.0 to 2.4 s (target < 2000 ms) in 84 of 96 windows once the database reached steady state.",
+        "Reach p95 at most 1,200 ms for that query in every window of a 5-minute load run measured against a steady-state database (one hour of the supported workload already recorded; add a harness option such as --prefill-minutes if needed and document it in the harness usage text), with no regression in any other row, history lost 0, and memory and WAL not materially higher. Report before/after numbers and the exact commands in the summary.",
+        "Query results stay semantically identical: bucket boundaries, min/max/mean/count, quality, gaps, unknown coverage, receipts, retention and compaction. Existing history tests pass unchanged; add equivalence tests for any new path (rollup vs raw, including partial buckets at both ends, gaps, unknown coverage, retention cutting a bucket). Any schema change goes through the existing migration mechanism and works on an existing database.",
+        "Do not edit Moav.slnx or Directory.Packages.props: list needed projects/packages in the summary (the orchestrator adds them)"
+      ],
+      "verify": [
+        "dotnet build Moav.slnx -c Release",
+        "dotnet test --project tests/Moav.Application.Tests/Moav.Application.Tests.csproj -c Release",
+        "dotnet test --project tests/Moav.Gateway.Tests/Moav.Gateway.Tests.csproj -c Release",
+        "dotnet format Moav.slnx --verify-no-changes",
+        "dotnet run --project scripts/load/Moav.Load.csproj -c Release -- --self-check",
+        "dotnet run --project scripts/load/Moav.Load.csproj -c Release -- --duration 00:05:00"
+      ]
+    },
+    {
       "id": "T-107",
       "key": "m9-exit",
       "milestone": "M9",
@@ -5159,7 +5205,8 @@
         "T-109",
         "T-112",
         "T-113",
-        "T-114"
+        "T-114",
+        "T-115"
       ],
       "status": "pending",
       "retries": 0,

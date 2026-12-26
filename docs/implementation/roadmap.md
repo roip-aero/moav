@@ -86,7 +86,7 @@ M8 leaves these open. One BFF log test failed once in six runs and its cause is 
 
 **Passed**, locally on Windows: 2,700 .NET tests with four skips and 983 npm tests with one skip, three runs each; 32 browser tests including the seven workflows; all four [branch coverage](evidence/m9/README.md#branch-coverage) targets; the static Compose checks. The load runs on a quiet machine lost no history, and five of six latency targets passed in every measured window.
 
-**Failed**: the [eight-hour release run](evidence/m9/performance/README.md#endurance-targets) missed the 20-series one-hour query target in 84 of 96 windows. A later fix passed a two-hour run. The eight-hour run was not repeated.
+**Failed**: the [eight-hour release run](evidence/m9/performance/README.md#endurance-targets) missed the 20-series one-hour query target in 84 of 96 windows. After a later fix, a two-hour run without `--release` met every latency target in all 24 windows (its first raw-page window was incomplete). The eight-hour run was not repeated.
 
 **Not run** on the final revision: the clean-clone check, the Compose smoke and served-demo browser suite (both passed in an earlier run, before the last query and UI changes), Linux and Node 20. CI results were not checked.
 

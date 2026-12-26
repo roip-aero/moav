@@ -5,7 +5,8 @@ Targets are those of [verification](../../../../specification/verification.md#wo
 **Result.** None of the five runs listed below lost history or had an unexplained loss. Five of the six latency targets
 passed in every phase and window that could be measured. **The eight-hour release run failed**: the 20-series one-hour
 query missed its 2 s target in 84 of 96 windows, and in 12 of 24 windows of the two-hour run on the same build. A fix
-(T-115) followed and passed a two-hour run, but **the eight-hour run was not repeated after it**.
+(T-115) followed; a two-hour run after it (without `--release`) met every latency target in all 24 windows, with one
+incomplete raw-page window in its first five minutes, but **the eight-hour run was not repeated after it**.
 
 All figures are p95 from 2026-12-25 and 2026-12-26 on one Windows 11 machine (Intel family 6 model 198, 20 logical
 processors). Each JSON file records the machine, build, seed (105), dataset revision (`benchmark-r1`), rates, samples and

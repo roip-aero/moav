@@ -86,8 +86,9 @@ node scripts/coverage.mjs --self-test
 node scripts/coverage.mjs
 ```
 
-The second command measures branch coverage for four groups and fails below the floors in
-[`coverage-gates.json`](../scripts/coverage-gates.json). Reports go to `artifacts/coverage/`.
+The second command measures branch coverage for four groups and fails below each group's target in
+`scripts/coverage.mjs`. [`coverage-gates.json`](../scripts/coverage-gates.json) can record a lower floor for a group that
+has an open shortfall; it currently records none. Reports go to `artifacts/coverage/`.
 
 ### Load and endurance
 

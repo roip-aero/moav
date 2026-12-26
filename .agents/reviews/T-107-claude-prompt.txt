@@ -1,0 +1,21 @@
+Implement task T-107: M9 exit: final verification, documentation and requirements evidence.
+You are working in an isolated git worktree of the Moav repository on branch agent/T-107-m9-exit.
+Read C:/Workspaces/moav/.agents/GOAL.md and C:/Workspaces/moav/.agents/context/architecture.md (absolute paths in the main checkout; the "Orchestrator decisions" section is binding and newer than any copy in this worktree), and these ADR/spec references: docs/decisions/README.md, .agents/context/architecture.md, .agents/context/roadmap-map.md#milestone-m9.
+Files you own (do not touch anything else): docs/implementation/roadmap.md, docs/implementation/requirements.md, docs/implementation/evidence/m9/README.md, docs/development.md, README.md, docs/specification/verification.md, docs/implementation/evidence/m9/**.
+NEVER edit Moav.slnx or Directory.Packages.props: build/test your projects by path (dotnet build <csproj>, dotnet test <csproj>); if you need a NuGet package not centrally declared, use VersionOverride on the PackageReference.
+Acceptance criteria:
+- DOC-01, roadmap.md 'Remaining milestones': roadmap.md gains M9 exit notes stating what passed, what was not run (including the 8-hour endurance run or container checks, if applicable) and what remains before V1 release.
+- DOC-01: requirements.md updates the status cells of DEP-01, TEL-01, ENV-01, TST-01, TST-02, CI-01, ARC-01, REL-01, API-01, REC-01, BFF-01 and every other row that names M9, each linked to executable evidence. A requirement with any unmet part stays Partial.
+- DOC-01: an M9 verification table gives per-project .NET, per-workspace Vitest and root node test counts, with failures and skips, taken from three consecutive actual runs. Earlier historical tables are unchanged.
+- TST-01, verification.md 'Seven acceptance workflows': the evidence record maps each of the seven workflows and ARC-01 to a named test and its observed result, or marks it open.
+- DEP-01: development.md documents native, hybrid, Aspire and Compose startup, volumes, origin allowlist, telemetry export, coverage, load and endurance commands. Each documented command was run, or is marked as not run.
+- Do not edit Moav.slnx or Directory.Packages.props: list needed projects/packages in the summary (the orchestrator adds them)
+- Resolves M9 gate findings H2, H3, M4 and L4 in C:/Workspaces/moav/.agents/reviews/T-107x-findings.md: rerun the benchmarks after T-110 and report the latency targets honestly; run the required two-hour and eight-hour runs (in the background; record real results); meet the branch-coverage targets by adding tests, or record honestly any that are still unmet; update the specification statement about benchmarks.
+- The orchestrator runs the two-hour and eight-hour runs on a quiet machine and leaves their JSON outputs plus a post-T-110 15-minute run and benchmark run under artifacts/load/ (paths given in .agents/context/t107-notes.md). Copy them into docs/implementation/evidence/m9/performance/ and report every target from the real numbers; do not rerun them yourself.
+If C:/Workspaces/moav/.agents/reviews/T-107-findings.md exists (absolute path, outside this worktree), fix every listed blocker in it first.
+Write tests first where the docs require it. Use only invented synthetic data.
+Before finishing run: dotnet build and dotnet test for your projects (-c Release, warnings are errors), dotnet format <csproj> --verify-no-changes, and for npm work: npm run lint, npm run format:check, npm test. Fix failures. Do NOT commit; leave changes in the working tree. End with a short summary of files changed and test results.
+
+Work only inside C:/Workspaces/wt-T-107. Do not commit, push, or change git branches.
+The orchestrator runs the task verify commands EXACTLY as listed (same paths, same script arguments). Before finishing, run every one of them yourself and make each pass; do not rename projects or change script interfaces away from them.
+End with a concise summary per acceptance criterion.

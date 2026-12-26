@@ -178,3 +178,46 @@ M8 delivered the demo foundation (shell, design tokens, shared session store, e2
   - **UI:** a Claude Opus read-only review found 1 high, 4 medium and 10 low findings, fixed in T-108. A fix check confirmed all of them fixed.
   - **Gemini's limits:** the free tier could not review the large UI diff (quota) and hallucinated two findings, so it remains the per-task reviewer only.
 - **Gate on main:** 2,408 .NET tests; SDK, demo, Playwright and smoke all green.
+
+## M9 complete: roadmap V1 scope done (2026-12-26)
+
+M9 delivered production hardening and release evidence: load, endurance and process-kill harness (`scripts/load/`),
+resource ceilings, Compose deployment with volumes and a non-root image, telemetry export, coverage gates, CI jobs for
+load, endurance, coverage and the Compose-served demo, and the exit record:
+
+- **Implementation:** T-100 to T-106 and T-109 (Claude), then the gate fixes T-110 to T-117 (Claude Sonnet) and the
+  exit T-107. Gemini reviewed every task; Codex was on its weekly limit throughout.
+- **Milestone gate:** a Claude Opus read-only review returned NOT READY: 1 critical, 3 high, 4 medium and 4 low findings
+  (`.agents/reviews/M9-gate-review.md`). The critical finding: history lost 67 to 74% of reports at the supported
+  sustained rate.
+  - **Fixes:** T-110 (C1, H1), T-111 (M1 to M3, L1 to L3), T-113 and T-115 (H2), T-112 (M4) and T-107 (H3, L4).
+  - **Fix check** (`.agents/reviews/M9-fix-check.md`): every finding is fixed except H3, which is honestly recorded.
+    The check's doc-accuracy points were corrected: result files committed, two-hour wording, coverage doc, and smoke
+    burst loss ceilings lowered from 85% and 94% to 5%.
+- **Extra work found during M9:**
+  - T-114: comboboxes with no accessible name, found by the Compose-served Playwright run.
+  - T-116: a UI glow-up of every workspace, with refreshed screenshots.
+  - T-117: a recovery test that assumed timing; the SDK ordering is correct.
+  - A debug hook that executed SQL from an environment variable was removed (T-113).
+- **Release evidence** (`docs/implementation/evidence/m9/`), all on one Windows 11 machine, nothing else running:
+  - **History:** no lost history or unexplained loss in any run, including the peak burst.
+  - **Coverage:** branch coverage meets its targets: core about 92.7% (90%), C# SDK about 88% (85%).
+  - **Containers:** Compose smoke (12 steps) and the Compose-served demo Playwright suite (6/6) passed.
+  - **8-hour `--release` run:** **failed** only on the 20-series one-hour query (p95 2.0 to 2.4 s in 84 of 96
+    windows). Memory, database and WAL were flat, and every other target passed.
+  - **After T-115:** a 2-hour confirmation met every latency target in all 24 windows, with the series query at
+    522 to 571 ms. **The 8-hour run was not repeated after T-115.**
+- **Known limits (recorded, not fixed):**
+  - A first (cold-cache) 20-series query costs about 2 s.
+  - Gateway startup on a 5 GiB database takes about 3 minutes.
+  - Effective-time and source-time aggregate queries over an hour were not measured.
+  - No CI run of the new jobs has been observed (`gh` is not signed in here).
+- **Gate on main:** 2,704 .NET tests with 0 warnings; SDK, demo (269), Playwright (32) and smoke all green.
+
+### Roadmap status
+
+M0 to M9 are complete. M10 is optional and after V1, so it was not started. Before a V1 release:
+
+- Repeat the 8-hour `--release` run on the current build.
+- Decide whether the cold-query and startup limits are acceptable.
+- Watch the first CI runs of the load, endurance and compose jobs.

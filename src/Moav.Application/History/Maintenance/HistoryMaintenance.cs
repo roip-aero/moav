@@ -19,10 +19,14 @@ public sealed class HistoryMaintenance(IHistoryMaintenance store, TimeProvider t
         while (true)
         {
             cancellationToken.ThrowIfCancellationRequested();
+            var started = timeProvider.GetTimestamp();
             var result = await store.ApplyRetentionAsync(request, cancellationToken).ConfigureAwait(false);
             total = checked(total + result.Removed);
             if (!request.UnderPressure && result.HasMore)
             {
+                // A backlog, as after a restart, takes many batches, each holding the writer for seconds. Leave the
+                // recorder the writer for as long again, or its queue overflows and history is lost.
+                await Task.Delay(timeProvider.GetElapsedTime(started), timeProvider, cancellationToken).ConfigureAwait(false);
                 continue;
             }
             if (result.Available == null || result.Available.From > now ||

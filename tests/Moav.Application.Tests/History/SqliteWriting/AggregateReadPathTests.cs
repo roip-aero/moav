@@ -207,6 +207,160 @@ public sealed class AggregateReadPathTests : IDisposable
         }
     }
 
+    // Ranges of ten minutes or more are kept in memory while recording; repeated scans must not tell.
+    private static RawQuery<StreamKey> Long(int from = 5, int to = 1200) =>
+        new([.. Keys], At(from), At(to), HistoryClock.Received) { Limit = 7 };
+
+    private async Task<(IHistoryStore Reference, SqliteHistoryStore Store)> Recording(string name, long? capacity = null)
+    {
+        var store = new SqliteHistoryStore(Path.Combine(directory.FullName, name + ".db"));
+        if (capacity is { } limit)
+        {
+            store.SeriesCacheCapacity = limit;
+        }
+        await store.RecordLifecycleAsync(new("gw", RecorderEvent.Started, At(0)), Token);
+        await Fill(store);
+        return (await Fill(new MemoryHistory()), store);
+    }
+
+    private static async Task SameAsReference(IHistoryStore reference, SqliteHistoryStore store, RawQuery<StreamKey> query,
+        bool append = false) => Assert.Equal(
+            await Consume(reference, query with { Limit = 10_000 }, append: false),
+            await Consume(store, query, append));
+
+    /// <summary>A row whose receipt time is not the one its number implies, as after a receipt clock stepped back.</summary>
+    private static AcceptedOccurrence Received(int number, int second)
+    {
+        var row = Row(number);
+        var at = At(second);
+        return new(row.Report with { ReceivedTimestamp = at, SourceTimestamp = at },
+            row.Signals.Select(s => s with { ReceivedTimestamp = at, SourceTimestamp = at, EffectiveTimestamp = at }));
+    }
+
+    private static async Task Both(IHistoryStore reference, IHistoryStore store, params AcceptedOccurrence[] rows)
+    {
+        await reference.WriteBatchAsync([.. rows], Token);
+        await store.WriteBatchAsync([.. rows], Token);
+    }
+
+    [Theory]
+    [InlineData(QualityPolicy.AllObservations, ObservationFlags.None, ObservationFlags.None)]
+    [InlineData(QualityPolicy.ValidMeasurements, ObservationFlags.None, ObservationFlags.None)]
+    [InlineData(QualityPolicy.AllObservations, ObservationFlags.OutsideExpectedRange, ObservationFlags.None)]
+    [InlineData(QualityPolicy.AllObservations, ObservationFlags.None, ObservationFlags.OutsideExpectedRange)]
+    public async Task Repeated_scans_are_served_from_memory_and_read_like_the_reference(
+        QualityPolicy policy, ObservationFlags required, ObservationFlags excluded)
+    {
+        var (reference, store) = await Recording("repeated");
+        using var owned = store;
+        var query = Long() with { QualityPolicy = policy, Required = required, Excluded = excluded };
+
+        await SameAsReference(reference, store, query, append: true);
+        // Even the first scan rereads where one page ended and the next begins.
+        var cold = store.SeriesCacheHits;
+        await reference.WriteBatchAsync([Row(1000), Row(1001), Row(1002)], Token);
+        await SameAsReference(reference, store, query);
+        var warm = store.SeriesCacheHits - cold;
+        Assert.True(warm > cold);
+        // Other page sizes cut the held rows elsewhere.
+        foreach (var limit in new[] { 6, 8, 64, 10_000 })
+        {
+            await SameAsReference(reference, store, query with { Limit = limit });
+        }
+    }
+
+    [Fact]
+    public async Task A_moving_window_takes_in_new_rows_and_clips_both_ends_like_the_reference()
+    {
+        var (reference, store) = await Recording("window");
+        using var owned = store;
+        // Both ends move through four-second buckets; the last range starts beyond everything held.
+        foreach (var (from, number) in new[] { (5, 200), (6, 201), (11, 210), (45, 260), (90, 300), (700, 2300) })
+        {
+            await Both(reference, store, Row(number));
+            await SameAsReference(reference, store, Long(from, from + 800));
+        }
+        Assert.True(store.SeriesCacheHits > 0);
+        // A wider range than the one held is read again.
+        await SameAsReference(reference, store, Long());
+        await SameAsReference(reference, store, Long());
+    }
+
+    [Fact]
+    public async Task Rows_received_behind_what_is_held_appear_in_the_next_scan()
+    {
+        var (reference, store) = await Recording("late");
+        using var owned = store;
+        await SameAsReference(reference, store, Long());
+        await Both(reference, store, Received(400, 8), Received(401, 55), Received(402, 75));
+        await SameAsReference(reference, store, Long());
+        Assert.True(store.SeriesCacheHits > 0);
+    }
+
+    [Fact]
+    public async Task Retention_cutting_a_bucket_removes_held_rows_too()
+    {
+        var (reference, store) = await Recording("retention");
+        using var owned = store;
+        await SameAsReference(reference, store, Long());
+
+        // At(10.5) is inside a bucket, and so is At(22): the oldest rows go, one limited step splitting a receipt tick.
+        foreach (var request in new RetentionRequest[] { new(At(10).AddMilliseconds(500)), new(At(22), Limit: 4) })
+        {
+            await reference.ApplyRetentionAsync(request, Token);
+            await store.ApplyRetentionAsync(request, Token);
+            await SameAsReference(reference, store, Long());
+        }
+        var hits = store.SeriesCacheHits;
+        await SameAsReference(reference, store, Long());
+        Assert.True(store.SeriesCacheHits > hits);
+
+        // Removal by another owner of the file is noticed too, also with an older receipt time recorded afterwards.
+        using (var other = new SqliteHistoryStore(Path.Combine(directory.FullName, "retention.db")))
+        {
+            await other.ApplyRetentionAsync(new(At(30)), Token);
+        }
+        await reference.ApplyRetentionAsync(new(At(30)), Token);
+        await Both(reference, store, Received(500, 9));
+        await SameAsReference(reference, store, Long());
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(5)]
+    [InlineData(40)]
+    public async Task A_full_cache_still_reads_like_the_reference(int capacity)
+    {
+        var (reference, store) = await Recording("full", capacity);
+        using var owned = store;
+        for (var i = 0; i < 3; i++)
+        {
+            await SameAsReference(reference, store, Long());
+            // A second selection competes for the same room.
+            await store.QuerySignalsAsync(new([Keys[1], Keys[3]], At(5), At(1200), HistoryClock.Received), Token);
+        }
+    }
+
+    [Fact]
+    public async Task A_scan_keeps_its_boundary_while_later_scans_move_on()
+    {
+        var (reference, store) = await Recording("boundary");
+        using var owned = store;
+        var query = Long() with { Limit = 7, CountMatches = true };
+        var first = await store.QuerySignalsAsync(query, Token);
+        await store.WriteBatchAsync([Received(600, 6)], Token);
+        var later = await store.QuerySignalsAsync(query with { Limit = 10_000 }, Token);
+
+        var pinned = await store.QuerySignalsAsync(
+            query with { Limit = 10_000, Boundary = first.Boundary, After = first.Next, CountMatches = false }, Token);
+        var all = first.Series.Zip(pinned.Series, (a, b) => a.Items.Concat(b.Items).Select(i => i.Observation.ObservationRef));
+        var expected = await reference.QuerySignalsAsync(query with { Limit = 10_000 }, Token);
+
+        Assert.Equal(expected.Series.Select(s => s.Items.Select(i => i.Observation.ObservationRef)), all);
+        Assert.Equal(expected.MatchingRows, first.MatchingRows);
+        Assert.Equal(expected.MatchingRows + 3, later.MatchingRows);
+    }
+
     [Theory]
     [InlineData(HistoryClock.Received, false)]
     [InlineData(HistoryClock.Received, true)]

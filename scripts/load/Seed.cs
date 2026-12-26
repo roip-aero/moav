@@ -50,6 +50,89 @@ internal static class Seed
         return count;
     }
 
+    /// <summary>
+    /// Writes the supported workload's past: every report definition at its catalog rate, through the store's own append
+    /// path, from <paramref name="span"/> ago until the writing has caught up with the clock. Retention runs as it goes, so
+    /// the database has reused freed pages like one that has recorded for longer than it retains.
+    /// </summary>
+    public static async Task<long> WorkloadAsync(string path, CatalogManifest catalog, TimeSpan span, TimeSpan retention, int seed,
+        CancellationToken token)
+    {
+        using var store = new SqliteHistoryStore(path);
+        await store.SaveCatalogAsync(catalog, token);
+        var entity = catalog.Entities[0].Id;
+        var bySignal = catalog.Signals.GroupBy(s => s.ReportId, StringComparer.Ordinal)
+            .ToDictionary(g => g.Key, g => g.ToArray(), StringComparer.Ordinal);
+        // One second of the schedule in due order: a definition's reports are spread evenly over it.
+        var definitions = catalog.Reports.GroupBy(r => r.ExpectedIntervalMs!.Value).ToArray();
+        var slots = definitions.SelectMany(group =>
+        {
+            var reports = group.ToArray();
+            var rate = 1000 / (int)group.Key;
+            return Enumerable.Range(0, rate * reports.Length).Select(i =>
+                (Offset: TimeSpan.FromTicks((i + 1) * TimeSpan.TicksPerSecond / (rate * reports.Length)),
+                    Report: reports[i % reports.Length], Occurrence: i / reports.Length));
+        }).OrderBy(s => s.Offset).ToArray();
+        var random = new Random(seed);
+        var start = DateTimeOffset.UtcNow - span;
+        // The seeding session's name: the final accounting leaves its reports out.
+        await store.RecordLifecycleAsync(new("gw-seed", RecorderEvent.Started, start), token);
+        var batch = ImmutableArray.CreateBuilder<AcceptedOccurrence>();
+        var written = 0L;
+        var reported = start;
+        for (var second = 0L; start.AddSeconds(second) < DateTimeOffset.UtcNow - TimeSpan.FromSeconds(1); second++)
+        {
+            foreach (var (offset, report, occurrence) in slots)
+            {
+                var at = start.AddSeconds(second) + offset;
+                var signals = bySignal[report.Id];
+                // A cycling definition measures one window of its fields per report.
+                var present = (int)(signals.Length * report.ExpectedIntervalMs!.Value / signals[0].ExpectedIntervalMs!.Value);
+                var index = (second * (1000 / (int)report.ExpectedIntervalMs.Value)) + occurrence;
+                var first = (int)(index % (signals.Length / present)) * present;
+                var values = Enumerable.Range(first, present)
+                    .ToDictionary(i => signals[i].ValuePath[1..], _ => random.Next(1000), StringComparer.Ordinal);
+                var data = JsonSerializer.SerializeToElement(values);
+                var sequence = ++written;
+                var reference = string.Create(CultureInfo.InvariantCulture, $"gw-seed-{sequence}");
+                batch.Add(new(new(report.ProviderId, entity, report.Id, catalog.Revision, report.SchemaVersion, "prefill",
+                    reference, "gw-seed", sequence, reference, at, at, data, Validity.Valid, ObservationFlags.None),
+                    [.. signals.Select(s => data.TryGetProperty(s.ValuePath[1..], out var value)
+                        ? new SignalObservation(report.ProviderId, entity, s.Id, report.Id, reference, catalog.Revision,
+                            "gw-seed", sequence, at, at, at, value, Availability.Present, Validity.Valid, ObservationFlags.None)
+                        : new SignalObservation(report.ProviderId, entity, s.Id, report.Id, reference, catalog.Revision,
+                            "gw-seed", sequence, at, at, at, null, Availability.Absent, Validity.Valid, ObservationFlags.None))]));
+                if (batch.Count < 500)
+                {
+                    continue;
+                }
+
+                await store.WriteBatchAsync(batch.ToImmutable(), token);
+                batch.Clear();
+                // About every half minute of history, as the gateway's maintenance does.
+                while (written % 10_000 == 0
+                    && (await store.ApplyRetentionAsync(new(at - retention, 10_000), token)).Removed == 10_000)
+                {
+                }
+            }
+
+            if (start.AddSeconds(second) - reported >= TimeSpan.FromMinutes(5))
+            {
+                reported = start.AddSeconds(second);
+                Console.WriteLine(string.Create(CultureInfo.InvariantCulture,
+                    $"prefill: {written} reports written, {(DateTimeOffset.UtcNow - reported).TotalMinutes:0.0} minutes behind the clock"));
+            }
+        }
+
+        if (batch.Count > 0)
+        {
+            await store.WriteBatchAsync(batch.ToImmutable(), token);
+        }
+
+        await store.RecordLifecycleAsync(new("gw-seed", RecorderEvent.Stopped, DateTimeOffset.UtcNow), token);
+        return written;
+    }
+
     /// <summary>One report of the first fast definition, with a value for each of its signals.</summary>
     public static AcceptedOccurrence Occurrence(CatalogManifest catalog, string gateway, long sequence, DateTimeOffset at, Random random)
     {

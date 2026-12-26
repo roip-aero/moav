@@ -57,6 +57,17 @@ public sealed partial class SqliteHistoryStore : IDisposable
         return OpenReader();
     }
 
+    private bool Recording
+    {
+        get
+        {
+            lock (lifetime)
+            {
+                return recording;
+            }
+        }
+    }
+
     /// <summary>Like the appender, readers stay open only during a live recording session.</summary>
     private void ReturnReader(SqliteConnection db, bool reusable)
     {
@@ -143,6 +154,10 @@ public sealed partial class SqliteHistoryStore : IDisposable
                 }
                 appendConnection?.Dispose();
                 appendConnection = null;
+                lock (series.Gate)
+                {
+                    series.Clear();
+                }
             }
             return result;
         }

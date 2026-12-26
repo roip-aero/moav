@@ -32,6 +32,19 @@ string? output = null;
 var seriesQuery = true;
 var release = false;
 var workRoot = Path.GetTempPath();
+var prefill = 0;
+const string Usage = """
+    Usage: [--smoke | --duration hh:mm:ss [--release] | --microbench | --self-check]; no mode runs the benchmark.
+      --seed n                  Seed for payload values and stream selections.
+      --retention-minutes n     History retention of the measured gateway.
+      --prefill-minutes n       Before each launch, write n minutes of the full supported workload (all report definitions,
+                                not only the queried series) directly into its history, with retention running, so queries
+                                are measured against a database at steady state. 60 writes about 1.1 million reports,
+                                needs about 6 GiB under --work-dir and takes several minutes per launch.
+      --without-series-query    Diagnostic: omit the one-hour series query.
+      --output file             Result file.
+      --work-dir directory      Where databases and gateway logs are written.
+    """;
 for (var i = 0; i < args.Length; i++)
 {
     string Value() => ++i < args.Length ? args[i] : throw new ArgumentException($"{args[i - 1]} needs a value.");
@@ -58,6 +71,12 @@ for (var i = 0; i < args.Length; i++)
         case "--retention-minutes":
             retention = int.Parse(Value(), CultureInfo.InvariantCulture);
             break;
+        case "--prefill-minutes":
+            prefill = int.Parse(Value(), CultureInfo.InvariantCulture);
+            break;
+        case "--help":
+            Console.WriteLine(Usage);
+            return 0;
         case "--output":
             output = Value();
             break;
@@ -65,7 +84,8 @@ for (var i = 0; i < args.Length; i++)
             workRoot = Value();
             break;
         default:
-            Console.Error.WriteLine($"Unknown option {args[i]}. Use --smoke, --duration hh:mm:ss [--release], --microbench, --self-check or no option for the benchmark.");
+            Console.Error.WriteLine($"Unknown option {args[i]}.");
+            Console.Error.WriteLine(Usage);
             return 2;
     }
 }
@@ -103,7 +123,7 @@ try
         "endurance" => new PhaseDurations(duration, TimeSpan.Zero, TimeSpan.Zero, TimeSpan.Zero, TimeSpan.FromHours(1)),
         _ => new PhaseDurations(Seconds(90), Seconds(20), Seconds(30), Seconds(20), TimeSpan.FromHours(1)),
     };
-    var options = new Options(work, seed, durations, seriesQuery, release);
+    var options = new Options(work, seed, durations, seriesQuery, release, TimeSpan.FromMinutes(prefill));
     if (mode == "endurance")
     {
         endurance = await Scenarios.EnduranceAsync(options, retention == 0 ? 60 : retention, launches, cancel.Token);
@@ -168,6 +188,7 @@ var report = new
     },
     dataset = new { revision = "benchmark-r1", provider = "demo.benchmark", reportDefinitions = 100, signals = 5000 },
     seed,
+    prefillMinutes = prefill,
     targetRates = new { sustainedReportsPerSecond = 300, sustainedObservationsPerSecond = 7500, peakReportsPerSecond = 1500, peakSeconds = 10 },
     sdk = new
     {

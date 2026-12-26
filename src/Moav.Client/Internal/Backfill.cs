@@ -21,6 +21,21 @@ internal sealed partial class SignalSubscription
     private RecoveryOutcome? outcome;
     public RecoveryOutcome? LastRecovery => Volatile.Read(ref outcome);
 
+    /// <summary>Batches published to the reader and not yet read. For tests.</summary>
+    internal int QueuedBatches => buffer.Reader.Count;
+
+    /// <summary>Live batches held until the recovery scan has published its history. For tests.</summary>
+    internal int HeldBatches
+    {
+        get
+        {
+            lock (sync)
+            {
+                return pendingLive.Count;
+            }
+        }
+    }
+
     private void BeginRecovery()
     {
         scanning = Recovery.Mode == RecoveryMode.HistoricalBackfill;

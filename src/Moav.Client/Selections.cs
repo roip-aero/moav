@@ -12,7 +12,9 @@ public sealed record RecoveryOutcome(HistoryPosition? Checkpoint, bool Complete,
 public enum RecoveryMode { Snapshot, LiveOnly, HistoricalBackfill }
 
 /// <summary>HistoricalBackfill requires a positive receipt-time window. BufferCapacity limits pending live
-/// observations. Checkpoint optionally overrides the committed baseline captured on first subscription.</summary>
+/// observations. Checkpoint optionally overrides the committed baseline captured on first subscription.
+/// After a reconnect the reader first gets any batches it had not yet read from before the outage, then the recovered
+/// history (BatchSequence 0), then live batches of the new generation (BatchSequence restarting above 0).</summary>
 public sealed record RecoveryOptions(RecoveryMode Mode = RecoveryMode.Snapshot, TimeSpan? Duration = null, int BufferCapacity = 1024, HistoryPosition? Checkpoint = null);
 
 public sealed partial class CommunicationClient

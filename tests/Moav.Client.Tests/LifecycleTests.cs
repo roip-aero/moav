@@ -697,6 +697,19 @@ public sealed class LifecycleTests : IAsyncLifetime
             Recovery = new(RecoveryMode.HistoricalBackfill, TimeSpan.FromSeconds(30), scenario == "overflow" ? 1 : 100)
         }, Ct);
         var generation = handle.Ack.Generation;
+        if (scenario == "full")
+        {
+            // A live batch delivered before the outage may occupy the only slot, and recovery never overwrites it.
+            // Read it while the scan is held: nothing but recovery publishes to the buffer then.
+            handler.BeforeFirstScan = async token =>
+            {
+                await using var queued = handle.ReadAllAsync(token).GetAsyncEnumerator(token);
+                while (((Internal.SignalSubscription)handle).QueuedBatches > 0)
+                {
+                    Assert.True(await queued.MoveNextAsync());
+                }
+            };
+        }
         gateway.AbortHubConnections();
         await Eventually.TrueAsync(() => handle.LastRecovery != null, "recovery result");
         Assert.True(handle.Snapshot!.Generation > generation);
@@ -708,17 +721,72 @@ public sealed class LifecycleTests : IAsyncLifetime
         {
             Assert.Equal("end", handle.LastRecovery.Checkpoint!.Token);
             Assert.Equal(3, handler.Scans);
-            var recovered = await handle.ReadAllAsync(Ct).FirstAsync(Ct);
-            Assert.Equal(0, recovered.BatchSequence);
-            Assert.Equal(2, recovered.Observations.Count);
-            Assert.All(recovered.Observations, x => Assert.Equal("older-runtime", x.GatewaySessionId));
-            Assert.True((await handle.ReadAllAsync(Ct).FirstAsync(Ct)).BatchSequence > 0);
+            await using var batches = handle.ReadAllAsync(Ct).GetAsyncEnumerator(Ct);
+            await ReadThroughRecoveredAsync(batches, generation);
         }
         if (scenario == "full") { Assert.Equal("page", handle.LastRecovery.Checkpoint!.Token); Assert.Equal(2, handler.Scans); }
         if (scenario is "expired" or "foreign")
         {
             Assert.True(handle.LastRecovery.SnapshotRequired);
         }
+    }
+
+    [Fact]
+    public async Task RecoveredHistorySitsBetweenBatchesQueuedBeforeTheOutageAndLaterLiveBatches()
+    {
+        using var handler = new ReplayHandler();
+        using var http = new HttpClient(handler);
+        await using var client = new CommunicationClient(gateway.Options(), http);
+        await client.ConnectAsync(Ct);
+        await using var handle = await client.SubscribeSignalsAsync([LevelA, new(ProviderA, "unit-a", "a.phase")], new SignalSubscriptionOptions
+        {
+            Delivery = DeliveryMode.EveryObservation,
+            Recovery = new(RecoveryMode.HistoricalBackfill, TimeSpan.FromSeconds(30))
+        }, Ct);
+        var subscription = (Internal.SignalSubscription)handle;
+        var generation = handle.Ack.Generation;
+
+        // Both sides of the race are forced: an unread batch at the outage, and a live batch arriving before the history.
+        await Eventually.TrueAsync(() => subscription.QueuedBatches > 0, "a live batch queued before the outage");
+        handler.BeforeFirstScan = _ => Eventually.TrueAsync(() => subscription.HeldBatches > 0, "a live batch arriving during recovery");
+        gateway.AbortHubConnections();
+        await Eventually.TrueAsync(() => handle.LastRecovery != null, "recovery result");
+        Assert.True(handle.LastRecovery!.Complete, handle.LastRecovery.Reason);
+
+        await using var batches = handle.ReadAllAsync(Ct).GetAsyncEnumerator(Ct);
+        var queued = await ReadThroughRecoveredAsync(batches, generation);
+        Assert.NotEmpty(queued);
+        Assert.Equal(1, queued[0].BatchSequence);
+    }
+
+    /// <summary>
+    /// Reads across a reconnect with backfill. Unread batches of the old generation stay queued and come first, then the
+    /// recovered history (batch sequence 0), then the new generation's live batches. Returns the old generation's batches.
+    /// </summary>
+    private static async Task<List<SignalBatch>> ReadThroughRecoveredAsync(IAsyncEnumerator<SignalBatch> batches, long generation)
+    {
+        async Task<SignalBatch> NextAsync()
+        {
+            Assert.True(await batches.MoveNextAsync().AsTask().WaitAsync(KestrelGateway.HangGuard, Ct));
+            return batches.Current;
+        }
+
+        var queued = new List<SignalBatch>();
+        var recovered = await NextAsync();
+        while (recovered.Generation == generation)
+        {
+            Assert.True(recovered.BatchSequence > 0);
+            queued.Add(recovered);
+            recovered = await NextAsync();
+        }
+
+        Assert.Equal(0, recovered.BatchSequence);
+        Assert.Equal(2, recovered.Observations.Count);
+        Assert.All(recovered.Observations, x => Assert.Equal("older-runtime", x.GatewaySessionId));
+        var live = await NextAsync();
+        Assert.Equal(recovered.Generation, live.Generation);
+        Assert.True(live.BatchSequence > 0);
+        return queued;
     }
 
     [Fact]
@@ -757,12 +825,32 @@ public sealed class LifecycleTests : IAsyncLifetime
             var live = await peer.ReadAllAsync(token).FirstAsync(b => b.Observations[0].IngestionSequence > boundary, token);
             return live.Observations[0];
         };
+        var generation = recovering.Ack.Generation;
         gateway.AbortHubConnections();
         await Eventually.TrueAsync(() => recovering.LastRecovery != null, "completed overlapping scan");
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(Ct);
         timeout.CancelAfter(KestrelGateway.HangGuard);
-        var batches = await recovering.ReadAllAsync(timeout.Token).Take(5).ToArrayAsync(timeout.Token);
-        Assert.Equal(0, batches[0].BatchSequence);
+        // Batches still unread from before the outage come first; the recovered occurrence leads the new generation.
+        var batches = new List<SignalBatch>();
+        var resumed = 0;
+        await foreach (var batch in recovering.ReadAllAsync(timeout.Token))
+        {
+            batches.Add(batch);
+            if (batch.Generation == generation)
+            {
+                continue;
+            }
+
+            if (resumed == 0)
+            {
+                Assert.Equal(0, batch.BatchSequence);
+            }
+
+            if (++resumed == 5)
+            {
+                break;
+            }
+        }
         var observations = batches.SelectMany(b => b.Observations).ToArray();
         Assert.Equal(observations.Length, observations.Select(o => o.ObservationRef).Distinct().Count());
         Assert.True(observations.Max(o => o.IngestionSequence) - observations.Min(o => o.IngestionSequence) >= observations.Length);
@@ -776,6 +864,7 @@ public sealed class LifecycleTests : IAsyncLifetime
         public int Scans;
         public bool Cancelled;
         public Func<CancellationToken, Task<Moav.Contracts.Observations.SignalObservation>>? Overlap;
+        public Func<CancellationToken, Task>? BeforeFirstScan;
         private int checks;
         private static HttpResponseMessage Json<T>(T data) => FakeHandler.Json(HttpStatusCode.OK, JsonSerializer.Serialize(data, MoavJson.Options));
 
@@ -802,7 +891,7 @@ public sealed class LifecycleTests : IAsyncLifetime
             }
             if (path.EndsWith("/recovery/query", StringComparison.Ordinal))
             {
-                Scans++;
+                if (++Scans == 1 && BeforeFirstScan != null) { await BeforeFirstScan(cancellationToken); }
                 if (Scenario == "blocked")
                 {
                     try { await Task.Delay(Timeout.Infinite, cancellationToken); }

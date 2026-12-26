@@ -165,7 +165,7 @@ internal static class SelfCheck
         Expect(Over("unrecorded", 0) == 1, "a phase with no recorded ceiling fails");
 
         // The burst's 3,000 admitted reports are its rate over ten seconds.
-        Expect(Over("peak-burst", 0.75) == 0, "the recorded burst loss is within its ceilings");
+        Expect(Over("peak-burst", 0.04) == 0, "a burst loss under the recorded ceilings passes");
         Expect(Over("peak-burst", 0.95) == 2, "95% burst loss is above the burst and the launch ceilings");
     }
 

@@ -35,6 +35,7 @@ const store = useOperationsStore();
   z-index: 1;
   margin: 0;
   padding: var(--moav-space-sm) 0;
+  border-bottom: 1px solid rgba(var(--v-border-color), var(--v-border-opacity));
   background: rgb(var(--v-theme-surface));
 }
 

@@ -47,7 +47,8 @@ const source = computed(
         :model-value="detail.progress.percent"
         color="primary"
         aria-label="Request progress"
-        height="8"
+        height="10"
+        rounded
       />
       <span class="moav-caption">
         {{ detail.progress.percent === undefined ? '' : `${detail.progress.percent}%` }}
@@ -133,6 +134,10 @@ section {
   margin: 0;
   padding: 0;
   list-style: none;
+}
+
+.events li + li {
+  border-top: 1px solid rgba(var(--v-border-color), var(--v-border-opacity));
 }
 
 .events li {

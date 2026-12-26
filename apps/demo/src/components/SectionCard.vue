@@ -30,7 +30,9 @@ const id = useId();
   align-items: center;
   gap: var(--moav-space-xs) var(--moav-space-sm);
   min-height: 3rem;
-  padding: var(--moav-space-sm) var(--moav-space-md) 0;
+  padding: var(--moav-space-sm) var(--moav-space-md);
+  border-bottom: 1px solid rgba(var(--v-border-color), var(--v-border-opacity));
+  background: rgb(var(--v-theme-panel));
 }
 
 .title {
@@ -48,6 +50,6 @@ const id = useId();
 }
 
 .body {
-  padding: var(--moav-space-sm) var(--moav-space-md) var(--moav-space-md);
+  padding: var(--moav-space-md);
 }
 </style>

@@ -20,7 +20,7 @@ defineProps<{ title: string; description: string }>();
   align-items: flex-end;
   justify-content: space-between;
   gap: var(--moav-space-sm) var(--moav-space-lg);
-  margin-bottom: var(--moav-space-md);
+  margin-bottom: var(--moav-space-lg);
 }
 
 .about {
@@ -30,8 +30,9 @@ defineProps<{ title: string; description: string }>();
 h1 {
   margin: 0;
   font-size: var(--moav-text-heading);
-  font-weight: 600;
-  line-height: 1.25;
+  font-weight: 700;
+  line-height: 1.15;
+  letter-spacing: 0.01em;
 }
 
 p {

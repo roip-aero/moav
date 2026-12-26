@@ -6,5 +6,7 @@ defineProps<{ tone: StatusTone }>();
 </script>
 
 <template>
-  <v-chip :color="tone" size="small" variant="tonal"><slot /></v-chip>
+  <v-chip :color="tone" size="small" variant="tonal" class="moav-lamp" :class="`moav-lamp-${tone}`">
+    <slot />
+  </v-chip>
 </template>

@@ -17,7 +17,7 @@ public sealed partial class SqliteHistoryStore
 
     private enum Select { Count, Range, Previous, Omitted }
 
-    private static RawPage<TKey, T> Series<TKey, T>(SqliteTransaction tx, RawQuery<TKey> query,
+    private RawPage<TKey, T> Series<TKey, T>(SqliteTransaction tx, RawQuery<TKey> query,
         Func<TKey, (string Provider, string? Entity, string Id)> key, Func<SqliteDataReader, T> decode, CancellationToken token) where TKey : notnull
     {
         query.Validate();
@@ -51,7 +51,7 @@ public sealed partial class SqliteHistoryStore
             Groups(tx, query.Streams, key, token) is { } groups)
         {
             // TKey is StreamKey here, so T is SignalObservation.
-            return (RawPage<TKey, T>)(object)MergeSignals(tx, query, boundary, end, excluded, quality, groups, token);
+            return (RawPage<TKey, T>)(object)MergeSignals(tx, query, boundary, end, excluded, groups, token);
         }
 
         // Which report streams carry a signal stream, and whether any declares its own source time.

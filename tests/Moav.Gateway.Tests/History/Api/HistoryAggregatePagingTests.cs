@@ -104,4 +104,65 @@ public sealed class HistoryAggregatePagingTests
             directory.Delete(true);
         }
     }
+
+    // Ten minutes is long enough to be kept in memory between queries.
+    [Fact]
+    public async Task RepeatedLongScansKeepBucketsGapsAndUnknownCoverageAsStorageChanges()
+    {
+        var directory = Directory.CreateTempSubdirectory();
+        try
+        {
+            await using var host = new ScriptedGatewayFactory(new(Fixtures.Catalog()), new()
+            {
+                ["History:Path"] = Path.Combine(directory.FullName, "repeated.sqlite"),
+                ["History:Enabled"] = "true",
+                ["History:FlushIntervalMs"] = "60000",
+            })
+            { Clock = new FakeTimeProvider(At(20)) };
+            await host.WaitUntilReadyAsync();
+            var store = host.Services.GetRequiredService<IHistoryStore>();
+            await store.SaveCatalogAsync(Catalog(), Token);
+            await store.WriteBatchAsync([.. Received.Select(Row)], Token);
+            await store.RecordLossAsync(new(new(At(5), At(9)), "overflow", true, null, "test.one"), Token);
+
+            using var client = host.CreateClient();
+            async Task<JsonNode> Query()
+            {
+                using var response = await client.PostAsJsonAsync(new Uri("/api/v1/history/signals/query", UriKind.Relative), new
+                {
+                    streams = Signals.Select(id => new { providerId = "test.one", entityId = "a", signalId = id }),
+                    from = At(1),
+                    to = At(601),
+                    timeBasis = "received",
+                    mode = "numericBuckets",
+                    bucketWidthMs = 4000,
+                    limit = 10_000,
+                }, Token);
+                response.EnsureSuccessStatusCode();
+                return (await response.Content.ReadFromJsonAsync<JsonNode>(Token))!;
+            }
+            static int[] Counts(JsonNode result) =>
+                [.. result["items"]![0]!["buckets"]!.AsArray().Take(4).Select(b => b!["totalCount"]!.GetValue<int>())];
+
+            var cold = await Query();
+            var warm = await Query();
+            Assert.True(JsonNode.DeepEquals(cold, warm));
+            Assert.Equal([4, 0, 4, 0], Counts(warm));
+            Assert.Equal("unknown", warm["metadata"]!["receiptCoverage"]!["status"]!.GetValue<string>());
+            Assert.Single(warm["metadata"]!["receiptCoverage"]!["gaps"]!.AsArray());
+
+            await store.WriteBatchAsync([Row(14)], Token);
+            var appended = await Query();
+            Assert.Equal([4, 0, 4, 1], Counts(appended));
+            // Retention cuts the first bucket.
+            await store.ApplyRetentionAsync(new(At(3)), Token);
+            var trimmed = await Query();
+            Assert.Equal([2, 0, 4, 1], Counts(trimmed));
+            Assert.Equal("ref-3", trimmed["items"]![0]!["buckets"]![0]!["first"]!["observation"]!["observationRef"]!.GetValue<string>());
+        }
+        finally
+        {
+            directory.Delete(true);
+        }
+    }
 }

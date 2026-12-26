@@ -32,7 +32,10 @@ internal sealed class GatewayProcess : IAsyncDisposable
 
     public Uri Address { get; }
 
-    public static async Task<GatewayProcess> StartAsync(GatewaySettings settings, CancellationToken token)
+    /// <param name="settings">The child's configuration.</param>
+    /// <param name="readyLimit">How long startup may take; it restores current state from all retained history.</param>
+    /// <param name="token">Cancels the start.</param>
+    public static async Task<GatewayProcess> StartAsync(GatewaySettings settings, TimeSpan readyLimit, CancellationToken token)
     {
         var port = FreePort();
         var address = new Uri($"http://127.0.0.1:{port.ToString(CultureInfo.InvariantCulture)}/");
@@ -61,7 +64,7 @@ internal sealed class GatewayProcess : IAsyncDisposable
         try
         {
             gateway.Limit(Cores);
-            await gateway.WaitReadyAsync(token);
+            await gateway.WaitReadyAsync(readyLimit, token);
             return gateway;
         }
         catch
@@ -209,11 +212,11 @@ internal sealed class GatewayProcess : IAsyncDisposable
         }
     }
 
-    private async Task WaitReadyAsync(CancellationToken token)
+    private async Task WaitReadyAsync(TimeSpan limit, CancellationToken token)
     {
         using var http = new HttpClient { BaseAddress = Address, Timeout = TimeSpan.FromSeconds(2) };
         var clock = Stopwatch.StartNew();
-        while (clock.Elapsed < TimeSpan.FromSeconds(90))
+        while (clock.Elapsed < limit)
         {
             if (process.HasExited)
             {

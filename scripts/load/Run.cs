@@ -29,7 +29,8 @@ internal sealed record Launch(string Profile, string RateProfile, bool Export, D
 
 internal sealed record PhaseDurations(TimeSpan Sustained, TimeSpan Overload, TimeSpan Recovery, TimeSpan PeakRecovery, TimeSpan SeedSpan);
 
-internal sealed record Options(string WorkDirectory, int Seed, PhaseDurations Durations, bool SeriesQuery, bool Release = false);
+internal sealed record Options(string WorkDirectory, int Seed, PhaseDurations Durations, bool SeriesQuery, bool Release = false,
+    TimeSpan Prefill = default);
 
 /// <summary>One gateway launch: its consumers, phases, queries and end-to-end accounting.</summary>
 internal sealed class Run : IAsyncDisposable
@@ -80,10 +81,21 @@ internal sealed class Run : IAsyncDisposable
 
             run.Settings = new(directory, Path.Combine(directory, "history.db"), peak, run.collector?.Endpoint, retentionMinutes, ceiling);
             var catalog = await Seed.CatalogAsync(token);
-            run.Seeded = await Seed.HistoryAsync(run.Settings.HistoryPath, catalog, options.Durations.SeedSpan, options.Seed, token);
+            run.Seeded = options.Prefill > TimeSpan.Zero
+                ? await Seed.WorkloadAsync(run.Settings.HistoryPath, catalog, options.Prefill,
+                    TimeSpan.FromMinutes(retentionMinutes), options.Seed, token)
+                : await Seed.HistoryAsync(run.Settings.HistoryPath, catalog, options.Durations.SeedSpan, options.Seed, token);
             run.signals = [.. catalog.Signals.OrderBy(s => s.ReportId.Contains(".slow-", StringComparison.Ordinal))];
             run.entity = catalog.Entities[0].Id;
-            run.Gateway = await GatewayProcess.StartAsync(run.Settings, token);
+            var starting = System.Diagnostics.Stopwatch.StartNew();
+            run.Gateway = await GatewayProcess.StartAsync(run.Settings,
+                options.Prefill > TimeSpan.Zero ? TimeSpan.FromMinutes(20) : TimeSpan.FromSeconds(90), token);
+            if (options.Prefill > TimeSpan.Zero)
+            {
+                // Nothing is received while the gateway restores, so this is also the hole before the measured traffic.
+                Console.WriteLine(string.Create(CultureInfo.InvariantCulture,
+                    $"gateway ready {starting.Elapsed.TotalSeconds:0} s after the prefill"));
+            }
             return run;
         }
         catch

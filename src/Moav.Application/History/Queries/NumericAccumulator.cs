@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Numerics;
+using System.Text.Json;
 using Moav.Application.Ingestion;
 using Moav.Contracts.Catalog;
 using Moav.Contracts.History;
@@ -14,6 +15,9 @@ public sealed class NumericAccumulator
     private Point? first, last, minimum, maximum;
     private ExactDecimal low, high;
     private BigInteger sum;
+    private Int128 integers;
+    private long smallest, largest;
+    private bool integersOnly = true;
     private int scale = 28;
     private int total, valid, conforming, invalid, present, explicitNull, duplicate, late, outside, missingTime;
 
@@ -69,6 +73,15 @@ public sealed class NumericAccumulator
             return;
         }
 
+        // Integers, the common case, need neither text nor BigInteger until a bucket also holds something else.
+        if (integersOnly && value.ValueKind == JsonValueKind.Number && descriptor.ValueType is LogicalValueType.Int32
+            or LogicalValueType.UInt32 or LogicalValueType.Int64 or LogicalValueType.UInt64 or LogicalValueType.Decimal
+            && value.TryGetInt64(out var integer))
+        {
+            AddInteger(item, integer);
+            return;
+        }
+
         // Round-trip the declared IEEE type before expanding any exponent.
         ExactDecimal number;
         var parsed = descriptor.ValueType switch
@@ -82,6 +95,16 @@ public sealed class NumericAccumulator
             number.Digits.Length - number.PointPosition > 512)
         {
             throw new OverflowException("Numeric buckets support up to 512 significant, integer and fractional digits each.");
+        }
+
+        if (integersOnly)
+        {
+            // The extrema so far were integers: compare exactly from here on.
+            integersOnly = false;
+            if (minimum is not null)
+            {
+                (low, high) = (Exact(smallest), Exact(largest));
+            }
         }
 
         first ??= item;
@@ -116,6 +139,29 @@ public sealed class NumericAccumulator
         sum += number.Negative ? -units : units;
     }
 
+    private void AddInteger(Point item, long integer)
+    {
+        first ??= item;
+        last = item;
+        if (minimum is null || integer < smallest)
+        {
+            (minimum, smallest) = (item, integer);
+        }
+
+        if (maximum is null || integer > largest)
+        {
+            (maximum, largest) = (item, integer);
+        }
+
+        valid++;
+        integers += integer;
+    }
+
+    private static ExactDecimal Exact(long integer) =>
+        ExactDecimal.TryParse(integer.ToString(CultureInfo.InvariantCulture), out var number)
+            ? number
+            : throw new InvalidOperationException("An integer is always an exact number.");
+
     private static readonly BigInteger[] Powers = [.. Enumerable.Range(0, 64).Select(n => BigInteger.Pow(10, n))];
 
     private static BigInteger PowerOfTen(int exponent) => exponent < Powers.Length ? Powers[exponent] : BigInteger.Pow(10, exponent);
@@ -127,7 +173,8 @@ public sealed class NumericAccumulator
 
     private string Average()
     {
-        var units = BigInteger.DivRem(BigInteger.Abs(sum), valid, out var remainder);
+        var whole = sum + ((BigInteger)integers * PowerOfTen(scale));
+        var units = BigInteger.DivRem(BigInteger.Abs(whole), valid, out var remainder);
         if (2 * remainder > valid || (2 * remainder == valid && !units.IsEven))
         {
             units++;
@@ -139,6 +186,6 @@ public sealed class NumericAccumulator
         }
 
         var digits = units.ToString(CultureInfo.InvariantCulture).PadLeft(scale + 1, '0');
-        return (sum.Sign < 0 ? "-" : "") + digits.Insert(digits.Length - scale, ".").TrimEnd('0').TrimEnd('.');
+        return (whole.Sign < 0 ? "-" : "") + digits.Insert(digits.Length - scale, ".").TrimEnd('0').TrimEnd('.');
     }
 }

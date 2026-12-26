@@ -1,0 +1,16 @@
+Implement task T-117: Investigate rare ReconnectScansCommittedOccurrencesAndDisclosesLoss(complete) failure under load.
+You are working in an isolated git worktree of the Moav repository on branch agent/T-117-client-recovery-order.
+Read C:/Workspaces/moav/.agents/GOAL.md and C:/Workspaces/moav/.agents/context/architecture.md (absolute paths in the main checkout; the "Orchestrator decisions" section is binding and newer than any copy in this worktree), and these ADR/spec references: tests/Moav.Client.Tests/LifecycleTests.cs.
+Files you own (do not touch anything else): src/Moav.Client/**, tests/Moav.Client.Tests/**.
+NEVER edit Moav.slnx or Directory.Packages.props: build/test your projects by path (dotnet build <csproj>, dotnet test <csproj>); if you need a NuGet package not centrally declared, use VersionOverride on the PackageReference.
+Acceptance criteria:
+- During a full gate (all suites in parallel) Moav.Client.Tests.LifecycleTests.ReconnectScansCommittedOccurrencesAndDisclosesLoss(scenario: "complete") failed once at LifecycleTests.cs:712: Assert.Equal(0, recovered.BatchSequence) got 1, i.e. the first batch read after a recovery with historical backfill was not the recovered batch 0. It passes alone and in three full runs of the project.
+- Determine whether this is a real ordering defect in the C# SDK (a live batch delivered to the reader before the backfilled batch, or the recovered batch dropped/replaced) or a test that assumes timing. Reproduce it deterministically (for example by delaying the scan response or injecting a live batch during recovery via the test handler), then fix the root cause: if the SDK can deliver live data ahead of backfill or lose the backfill, fix src/Moav.Client so recovered history always precedes later live batches; if only the test is wrong, make the test assert the real contract without timing assumptions.
+- Add a deterministic regression test for the race. Explain the root cause in the summary. Do not edit Moav.slnx or Directory.Packages.props.
+If C:/Workspaces/moav/.agents/reviews/T-117-findings.md exists (absolute path, outside this worktree), fix every listed blocker in it first.
+Write tests first where the docs require it. Use only invented synthetic data.
+Before finishing run: dotnet build and dotnet test for your projects (-c Release, warnings are errors), dotnet format <csproj> --verify-no-changes, and for npm work: npm run lint, npm run format:check, npm test. Fix failures. Do NOT commit; leave changes in the working tree. End with a short summary of files changed and test results.
+
+Work only inside C:/Workspaces/wt-T-117. Do not commit, push, or change git branches.
+The orchestrator runs the task verify commands EXACTLY as listed (same paths, same script arguments). Before finishing, run every one of them yourself and make each pass; do not rename projects or change script interfaces away from them.
+End with a concise summary per acceptance criterion.

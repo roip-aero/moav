@@ -1,0 +1,18 @@
+Implement task T-116: Demo UI glow-up: visual polish of every workspace for the full demo.
+You are working in an isolated git worktree of the Moav repository on branch agent/T-116-demo-glowup.
+Read C:/Workspaces/moav/.agents/GOAL.md and C:/Workspaces/moav/.agents/context/architecture.md (absolute paths in the main checkout; the "Orchestrator decisions" section is binding and newer than any copy in this worktree), and these ADR/spec references: docs/implementation/m8-screenshots/README.md, apps/demo/e2e/accessibility.spec.ts, docs/implementation/requirements.md.
+Files you own (do not touch anything else): apps/demo/src/**, apps/demo/e2e/**, apps/demo/index.html, apps/demo/public/**, docs/implementation/m8-screenshots/**.
+NEVER edit Moav.slnx or Directory.Packages.props: build/test your projects by path (dotnet build <csproj>, dotnet test <csproj>); if you need a NuGet package not centrally declared, use VersionOverride on the PackageReference.
+Acceptance criteria:
+- Goal: the demo (apps/demo, Vue 3 + Vuetify) looks like a polished, deliberate operations console in front of an audience, not a default Vuetify app. Use the frontend-design skill if it is available to you. First look at every current screenshot in C:/Workspaces/moav/docs/implementation/m8-screenshots/ (Read the PNGs) and write down the five weakest visual points before changing anything.
+- Visual pass across all four workspaces (Live, History, Operations/requests, Sources) and the shell: one coherent theme (light and dark) with a restrained palette and status colours that read at a glance, a clear type scale and hierarchy, consistent spacing and card density, a branded app bar/navigation, readable charts (axes, legends, gridlines, series colours that work in both themes and for colour-blind viewers), and designed empty, loading, error, degraded and reconnecting states. Mobile (390 px) stays usable.
+- No behaviour change: no new features, no changed data flow, every data-testid and accessible name kept; WCAG AA contrast in both themes; the accessibility suite (axe plus the every-control-has-a-name check) and all Playwright workflows pass unchanged except for screenshot refreshes.
+- Refresh every screenshot in docs/implementation/m8-screenshots/ by running the demo Playwright suite, keep the README table accurate, and in your summary list the before/after improvements per workspace.
+- Do not edit Moav.slnx or Directory.Packages.props, and do not add new npm dependencies (fonts must be self-hosted files under apps/demo/public or system fonts).
+If C:/Workspaces/moav/.agents/reviews/T-116-findings.md exists (absolute path, outside this worktree), fix every listed blocker in it first.
+Write tests first where the docs require it. Use only invented synthetic data.
+Before finishing run: dotnet build and dotnet test for your projects (-c Release, warnings are errors), dotnet format <csproj> --verify-no-changes, and for npm work: npm run lint, npm run format:check, npm test. Fix failures. Do NOT commit; leave changes in the working tree. End with a short summary of files changed and test results.
+
+Work only inside C:/Workspaces/wt-T-116. Do not commit, push, or change git branches.
+The orchestrator runs the task verify commands EXACTLY as listed (same paths, same script arguments). Before finishing, run every one of them yourself and make each pass; do not rename projects or change script interfaces away from them.
+End with a concise summary per acceptance criterion.
